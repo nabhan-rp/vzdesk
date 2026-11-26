@@ -1,0 +1,112 @@
+#:schema node_modules/wrangler/config-schema.json
+name = "vzdesk"
+main = "cloudflare/worker-desk.ts"
+compatibility_date = "2026-01-01"
+compatibility_flags = ["nodejs_compat"]
+# Single main environment: test on https://vzdesk.<account-subdomain>.workers.dev first,
+# then enable custom *.vz.gay routes for production cutover (see private /docs/03-staging-workers-dev-ke-produksi.md).
+workers_dev = true
+
+# Hybrid Multi-Subdomain Routes on Cloudflare Workers (comment out during initial workers.dev-only staging if DNS is not ready)
+# Hub (desk.vz.gay) + 17 Dedicated App Subdomains + UGC Publishing (view.vz.gay & pub.vz.gay alias)
+routes = [
+  { pattern = "desk.vz.gay", custom_domain = true },
+  { pattern = "view.vz.gay", custom_domain = true },
+  { pattern = "pub.vz.gay", custom_domain = true },
+  { pattern = "docs.vz.gay", custom_domain = true },
+  { pattern = "sheets.vz.gay", custom_domain = true },
+  { pattern = "presentations.vz.gay", custom_domain = true },
+  { pattern = "forms.vz.gay", custom_domain = true },
+  { pattern = "diary.vz.gay", custom_domain = true },
+  { pattern = "press.vz.gay", custom_domain = true },
+  { pattern = "flowcharts.vz.gay", custom_domain = true },
+  { pattern = "draw.vz.gay", custom_domain = true },
+  { pattern = "craft.vz.gay", custom_domain = true },
+  { pattern = "design.vz.gay", custom_domain = true },
+  { pattern = "motion.vz.gay", custom_domain = true },
+  { pattern = "math.vz.gay", custom_domain = true },
+  { pattern = "ekonometrics.vz.gay", custom_domain = true },
+  { pattern = "metrics.vz.gay", custom_domain = true },
+  { pattern = "chat.vz.gay", custom_domain = true },
+  { pattern = "groups.vz.gay", custom_domain = true },
+  { pattern = "contacts.vz.gay", custom_domain = true }
+]
+
+[assets]
+directory = "./dist"
+binding = "ASSETS"
+not_found_handling = "single-page-application"
+run_worker_first = [
+  "/api/*",
+  "/ws",
+  "/s/*",
+  "/u/*",
+  "/robots.txt",
+  "/sitemap.xml",
+  "/*",
+  "!/assets/*",
+  "!/favicon.svg"
+]
+
+[observability]
+enabled = true
+head_sampling_rate = 1
+
+[vars]
+APP_DOMAIN = "desk.vz.gay"
+APP_URL = "https://desk.vz.gay"
+PORTAL_URL = "https://vz.gay"
+UGC_CANONICAL_HOST = "view.vz.gay"
+UGC_ALIAS_HOST = "pub.vz.gay"
+AUTH0_DOMAIN = "accounts.vz.gay"
+AUTH0_AUDIENCE = "https://desk.vz.gay/api"
+MAIL_ORIGIN = "https://mail.vz.gay"
+LINKS_ORIGIN = "https://links.vz.gay"
+FILES_ORIGIN = "https://files.vz.gay"
+# Set AUTH0_CLIENT_ID and GEMINI_API_KEY via `npx wrangler secret put ...` or Cloudflare Workers Dashboard
+
+# 1. VZ Desk Dedicated D1 SQLite Database (17-App Documents, ACLs, UGC Slugs, Forms)
+# Run: npx wrangler d1 create vz_desk_db
+# Run: npx wrangler d1 execute vz_desk_db --remote --file=cloudflare/schema.sql
+# [[d1_databases]]
+# binding = "DESK_DB"
+# database_name = "vz_desk_db"
+# database_id = "<YOUR_VZ_DESK_D1_ID>"
+
+# 2. Existing Galbay Ecosystem D1 & KV Bindings (Zero code merge — preserves all existing links & files!)
+[[d1_databases]]
+binding = "LINKS_DB"
+database_name = "vzlinks-db"
+database_id = "9b82b9f1-e78c-4194-a038-435892efacfe"
+
+[[d1_databases]]
+binding = "FILES_DB"
+database_name = "vzfiles_db"
+database_id = "b7115ed0-e36a-46c8-aa27-0fb8f453ec54"
+
+[[kv_namespaces]]
+binding = "LINKS_KV"
+id = "9fb255e46c7b4501922aa6881c806493"
+
+# 3. Worker-to-Worker Service Binding to existing `vzmail` Worker (mail.vz.gay & links.vz.gay)
+[[services]]
+binding = "VZMAIL_SERVICE"
+service = "vzmail"
+
+# 4. VZ Desk Dedicated Edge Cache KV & R2 Storage (uncomment after creation)
+# [[kv_namespaces]]
+# binding = "DESK_KV"
+# id = "<YOUR_DESK_KV_ID>"
+#
+# [[r2_buckets]]
+# binding = "DESK_R2"
+# bucket_name = "vz-desk-assets"
+
+# 5. Built-in Durable Object for Real-time Collaboration & VZ Chat (same Worker deployment!)
+[[durable_objects.bindings]]
+name = "DESK_ROOMS"
+class_name = "DeskRoomDO"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["DeskRoomDO"]

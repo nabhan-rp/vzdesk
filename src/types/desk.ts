@@ -1,0 +1,554 @@
+export type Language = 'id' | 'en';
+export type ThemeMode = 'light' | 'dark' | 'system';
+
+export type DeskDocType =
+  | 'docs'
+  | 'sheets'
+  | 'presentations'
+  | 'forms'
+  | 'diary'
+  | 'press'
+  | 'flowcharts'
+  | 'draw'
+  | 'craft'
+  | 'design'
+  | 'motion'
+  | 'math'
+  | 'ekonometrics'
+  | 'metrics'
+  | 'chat'
+  | 'groups'
+  | 'contacts';
+
+export type WorkspaceView =
+  | 'home'
+  | 'editor'
+  | 'suite'
+  | 'ecosystem'
+  | 'ugc_directory'
+  | 'vault'
+  | 'legal'
+  | 'changelog';
+
+export type LegalTab = 'terms' | 'privacy' | 'storage' | 'abuse';
+
+export type AbuseReportCategory =
+  | 'gay_rights'
+  | 'li_phishing_spam'
+  | 'dmca_copyright'
+  | 'uu_pdp_privacy'
+  | 'other';
+
+export interface AbuseReportPayload {
+  category: AbuseReportCategory;
+  targetUrl?: string;
+  reporterName?: string;
+  reporterEmail: string;
+  details: string;
+}
+
+export interface AbuseReportRecord extends AbuseReportPayload {
+  ticketId: string;
+  receivedAt: string;
+  escalationEmail: string;
+}
+
+export type EcosystemTab = 'mail' | 'links' | 'files';
+
+export type ShareVisibility = 'private' | 'restricted' | 'unlisted' | 'published';
+export type ShareRole = 'viewer' | 'commenter' | 'editor';
+
+export interface ShareEmailGrant {
+  email: string; // Auth0 SSO login email (NOT @imy.li alias)
+  role: ShareRole;
+  addedAt: string;
+}
+
+export interface PublishConfig {
+  slug: string;
+  seoTitle: string;
+  seoDescription: string;
+  category: string;
+  canonicalHost: 'view.vz.gay';
+  aliasHost: 'pub.vz.gay';
+  publishedAt: string;
+  viewCount: number;
+  shortlinkUrl?: string;
+}
+
+export interface SharePolicy {
+  visibility: ShareVisibility;
+  allowedEmails: ShareEmailGrant[];
+  allowedGroupIds: string[];
+  unlistedToken: string;
+  unlistedCanEdit: boolean;
+  publish?: PublishConfig;
+}
+
+export interface SheetData {
+  columns: number;
+  rows: number;
+  cells: Record<string, string>;
+  columnWidths?: Record<string, number>;
+}
+
+export type SlideTheme = 'editorial' | 'slate' | 'blueprint';
+
+export interface PresentationData {
+  markdown: string;
+  theme: SlideTheme;
+}
+
+export type FlowNodeKind = 'start' | 'process' | 'decision' | 'storage' | 'edge';
+
+export interface FlowNode {
+  id: string;
+  label: string;
+  sublabel?: string;
+  kind: FlowNodeKind;
+  x: number;
+  y: number;
+}
+
+export interface FlowEdge {
+  id: string;
+  from: string;
+  to: string;
+  label?: string;
+}
+
+export interface FlowchartData {
+  nodes: FlowNode[];
+  edges: FlowEdge[];
+}
+
+export type FormFieldType = 'text' | 'email' | 'textarea' | 'select' | 'number' | 'rating';
+
+export interface FormField {
+  id: string;
+  label: string;
+  type: FormFieldType;
+  required: boolean;
+  placeholder?: string;
+  options?: string[];
+}
+
+export interface FormResponseRecord {
+  id: string;
+  submittedAt: string;
+  respondent: string;
+  values: Record<string, string>;
+}
+
+export interface FormDataModel {
+  description: string;
+  submitLabel: string;
+  fields: FormField[];
+  responses: FormResponseRecord[];
+}
+
+// 5. VZ Diary
+export interface DiaryEntry {
+  id: string;
+  date: string;
+  title: string;
+  mood: 'focused' | 'calm' | 'energized' | 'reflective';
+  tags: string[];
+  body: string;
+}
+
+export interface DiaryData {
+  notebookName: string;
+  entries: DiaryEntry[];
+}
+
+// 6. VZ Press
+export interface PressSection {
+  id: string;
+  kicker: string;
+  heading: string;
+  body: string;
+}
+
+export interface PressData {
+  format: 'a4' | 'newsletter' | 'brochure';
+  columns: 1 | 2 | 3;
+  masthead: string;
+  issueLabel: string;
+  leadTitle: string;
+  leadSummary: string;
+  sections: PressSection[];
+}
+
+// 8. VZ Draw
+export type DrawShapeKind = 'rect' | 'ellipse' | 'line' | 'text';
+
+export interface DrawShape {
+  id: string;
+  kind: DrawShapeKind;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  stroke: string;
+  fill: string;
+  strokeWidth: number;
+  text?: string;
+}
+
+export interface DrawData {
+  width: number;
+  height: number;
+  background: string;
+  shapes: DrawShape[];
+}
+
+// 9. VZ Craft (3D parametric scene)
+export type CraftPrimitiveKind = 'box' | 'sphere' | 'cylinder' | 'cone' | 'pyramid';
+
+export interface CraftPrimitive {
+  id: string;
+  name: string;
+  kind: CraftPrimitiveKind;
+  x: number;
+  y: number;
+  z: number;
+  sx: number;
+  sy: number;
+  sz: number;
+  color: string;
+}
+
+export interface CraftData {
+  yaw: number;
+  pitch: number;
+  wireframe: boolean;
+  primitives: CraftPrimitive[];
+}
+
+// 10. VZ Design (layer-based graphic studio)
+export interface DesignLayer {
+  id: string;
+  name: string;
+  kind: 'text' | 'rect' | 'circle';
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  fill: string;
+  textColor?: string;
+  text?: string;
+  fontSize?: number;
+  radius?: number;
+  opacity: number;
+}
+
+export interface DesignData {
+  preset: '16:9' | '1:1' | 'a4';
+  width: number;
+  height: number;
+  background: string;
+  layers: DesignLayer[];
+}
+
+// 11. VZ Motion (keyframe timeline animation)
+export interface MotionTrack {
+  id: string;
+  name: string;
+  shape: 'rect' | 'circle' | 'pill';
+  color: string;
+  size: number;
+  startX: number;
+  startY: number;
+  endX: number;
+  endY: number;
+  startScale: number;
+  endScale: number;
+  startRotate: number;
+  endRotate: number;
+  startOpacity: number;
+  endOpacity: number;
+}
+
+export interface MotionData {
+  durationSec: number;
+  fps: number;
+  background: string;
+  tracks: MotionTrack[];
+}
+
+// 12. VZ Math
+export interface MathBlock {
+  id: string;
+  label: string;
+  expression: string;
+  note?: string;
+}
+
+export interface MathData {
+  blocks: MathBlock[];
+  plotExpression: string;
+  xMin: number;
+  xMax: number;
+}
+
+// 13. VZ Ekonometrics
+export interface EkonometricsRow {
+  id: string;
+  label: string;
+  x: number;
+  y: number;
+}
+
+export interface EkonometricsData {
+  xLabel: string;
+  yLabel: string;
+  notes: string;
+  rows: EkonometricsRow[];
+}
+
+// 14. VZ Metrics
+export interface MetricsPoint {
+  date: string;
+  views: number;
+  visitors: number;
+  ugcReads: number;
+}
+
+export interface MetricsPageStat {
+  slug: string;
+  title: string;
+  docType: DeskDocType;
+  views: number;
+  avgDurationSec: number;
+}
+
+export interface MetricsData {
+  siteDomain: string;
+  period: '7d' | '30d' | '90d';
+  series: MetricsPoint[];
+  topPages: MetricsPageStat[];
+  referrers: { source: string; count: number }[];
+}
+
+// 15. VZ Chat
+export interface ChatMessage {
+  id: string;
+  senderName: string;
+  senderEmail: string;
+  text: string;
+  sentAt: string;
+  attachedDocId?: string;
+}
+
+export interface ChatChannel {
+  id: string;
+  name: string;
+  topic: string;
+  messages: ChatMessage[];
+}
+
+export interface ChatData {
+  channels: ChatChannel[];
+}
+
+// 16. VZ Groups
+export interface TeamGroup {
+  id: string;
+  name: string;
+  handle: string;
+  description: string;
+  defaultRole: ShareRole;
+  members: { email: string; name: string; role: ShareRole }[];
+}
+
+export interface GroupsData {
+  groups: TeamGroup[];
+}
+
+// 17. VZ Contacts
+export interface ContactEntry {
+  id: string;
+  name: string;
+  ssoEmail: string;
+  imyMail?: string;
+  org: string;
+  role: string;
+  phone?: string;
+  groupTag: string;
+}
+
+export interface ContactsData {
+  contacts: ContactEntry[];
+}
+
+export type ActivityActionType = 'created' | 'edited' | 'renamed' | 'sharing' | 'snapshot';
+
+export interface DocumentActivityEntry {
+  id: string;
+  action: ActivityActionType;
+  summary: string;
+  detail?: string;
+  actorName: string;
+  actorEmail?: string;
+  actorColor: string;
+  version: number;
+  timestamp: string;
+}
+
+export type ShortcutCategory = 'document' | 'navigation' | 'tools';
+
+export type ShortcutActionId =
+  | 'create_new'
+  | 'save_snapshot'
+  | 'open_share'
+  | 'toggle_activity'
+  | 'toggle_ai'
+  | 'view_home'
+  | 'view_suite'
+  | 'view_ecosystem'
+  | 'view_ugc'
+  | 'view_vault'
+  | 'focus_search'
+  | 'open_vault_modal'
+  | 'open_shortcuts';
+
+export interface DeskDocument {
+  id: string;
+  type: DeskDocType;
+  title: string;
+  folder: string;
+  starred: boolean;
+  version: number;
+  ownerSub?: string;
+  ownerName: string;
+  ownerEmail: string;
+  createdAt: string;
+  updatedAt: string;
+  sharing: SharePolicy;
+  activityLog?: DocumentActivityEntry[];
+  // Content payloads (one active per doc type)
+  docContent?: string;
+  sheetData?: SheetData;
+  presentationData?: PresentationData;
+  flowchartData?: FlowchartData;
+  formData?: FormDataModel;
+  diaryData?: DiaryData;
+  pressData?: PressData;
+  drawData?: DrawData;
+  craftData?: CraftData;
+  designData?: DesignData;
+  motionData?: MotionData;
+  mathData?: MathData;
+  ekonometricsData?: EkonometricsData;
+  metricsData?: MetricsData;
+  chatData?: ChatData;
+  groupsData?: GroupsData;
+  contactsData?: ContactsData;
+}
+
+export interface CollaboratorPresence {
+  clientId: string;
+  name: string;
+  email: string;
+  color: string;
+  activeCell?: string;
+  activeSlide?: number;
+  activeNodeId?: string;
+  cursorLine?: number;
+  lastSeen: number;
+}
+
+export interface AuthUser {
+  id: string;
+  sub?: string;
+  name: string;
+  email: string;
+  provider: 'workspace' | 'auth0';
+  color: string;
+  picture?: string;
+}
+
+export interface Auth0PublicConfig {
+  configured: boolean;
+  domain: string;
+  clientId: string;
+  audience: string;
+  callbackUrl: string;
+  appUrl: string;
+  ugcCanonicalHost: string;
+  ugcAliasHost: string;
+  accountPortalStatus: 'local-panel' | 'external';
+}
+
+export type VzDeskGroupId =
+  | 'documents_publishing'
+  | 'visual_3d'
+  | 'analytics_math'
+  | 'communication';
+
+export interface VzDeskSuiteApp {
+  id: string;
+  docType: DeskDocType;
+  domain: string;
+  group: VzDeskGroupId;
+  iconName: string;
+  name: { id: string; en: string };
+  reference: { id: string; en: string };
+  description: { id: string; en: string };
+  formatNote: { id: string; en: string };
+}
+
+export type HostRouteMode = 'hub' | 'app' | 'ugc' | 'unlisted';
+
+export interface HostContext {
+  mode: HostRouteMode;
+  hostname: string;
+  appType?: DeskDocType;
+  slug?: string;
+  shareToken?: string;
+  isAliasHost: boolean;
+  canonicalHost: string;
+  simulatedHost?: string;
+}
+
+export type EcosystemDataSource = 'service-binding' | 'd1-binding' | 'api-proxy' | 'local-preview';
+
+export interface EcosystemShortlink {
+  slug: string;
+  targetUrl: string;
+  title?: string;
+  clicks: number;
+  createdAt: string;
+  shortUrl: string;
+}
+
+export interface EcosystemFileRecord {
+  hash: string;
+  name: string;
+  size: number;
+  url: string;
+  sourceType: string;
+  profileLabel?: string;
+  createdAt: string;
+}
+
+export interface EcosystemMailPacket {
+  id: string;
+  from: string;
+  to: string;
+  subject: string;
+  snippet: string;
+  receivedAt: string;
+  ttlHours: number;
+}
+
+export interface EcosystemSyncResponse<T> {
+  service: 'mail' | 'links' | 'files';
+  source: EcosystemDataSource;
+  liveHost: string;
+  synced: boolean;
+  note?: string;
+  items: T[];
+}
+

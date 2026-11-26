@@ -1,0 +1,450 @@
+import { useEffect, useRef, useState } from 'react';
+import { ArrowUpRight, Download, KeyRound, Lock, ShieldCheck, Unlock, Upload, X } from 'lucide-react';
+import { DESK_COPY } from '../data/i18n';
+import type { useAnfVault } from '../hooks/useAnfVault';
+import type { DeskDocument, Language } from '../types/desk';
+import { downloadBlobFile } from '../utils/download';
+import {
+  decryptUniversalVault,
+  encryptBytesToAnf,
+  inspectEncryptedBytes,
+  serializeDeskDocumentForAnf,
+  type AnfContainerMode,
+  type DetectedContainerInfo,
+  type RestoredDeskDocument,
+} from '../utils/vaultCrypto';
+
+type VaultHandle = ReturnType<typeof useAnfVault>;
+
+interface VaultModalProps {
+  isOpen: boolean;
+  initialTab?: 'encrypt' | 'decrypt';
+  lang: Language;
+  activeDoc: DeskDocument | null;
+  vault: VaultHandle;
+  onClose: () => void;
+  onRestoreDeskDocument: (restored: RestoredDeskDocument) => Promise<void>;
+  onOpenFullVault: () => void;
+}
+
+export function VaultModal({
+  isOpen,
+  initialTab = 'encrypt',
+  lang,
+  activeDoc,
+  vault,
+  onClose,
+  onRestoreDeskDocument,
+  onOpenFullVault,
+}: VaultModalProps) {
+  const t = DESK_COPY[lang].vault;
+  const docCopy = DESK_COPY[lang].docTypes;
+  const isId = lang === 'id';
+
+  const [tab, setTab] = useState<'encrypt' | 'decrypt'>(activeDoc ? initialTab : 'decrypt');
+  const [keySource, setKeySource] = useState<'mnemonic' | 'custom'>(
+    vault.status === 'unlocked' ? 'mnemonic' : 'custom'
+  );
+  const [mode, setMode] = useState<AnfContainerMode>('standard');
+  const [passphrase, setPassphrase] = useState('');
+  const [fileBuffer, setFileBuffer] = useState<ArrayBuffer | null>(null);
+  const [fileName, setFileName] = useState('');
+  const [detected, setDetected] = useState<DetectedContainerInfo | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [status, setStatus] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const fileRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    setTab(activeDoc ? initialTab : 'decrypt');
+    setKeySource(vault.status === 'unlocked' ? 'mnemonic' : 'custom');
+    setError(null);
+    setStatus(null);
+  }, [isOpen, initialTab, activeDoc, vault.status]);
+
+  if (!isOpen) return null;
+
+  const resolveKey = (): string => {
+    if (keySource === 'mnemonic') {
+      if (!vault.vaultPassphrase) {
+        throw new Error(
+          isId
+            ? 'Brankas 12-kata masih terkunci. Buka lewat halaman Brankas .anf atau pilih Passphrase Kustom.'
+            : '12-word vault is locked. Unlock it in the .anf Vault page or switch to Custom Passphrase.'
+        );
+      }
+      return vault.vaultPassphrase;
+    }
+    if (passphrase.trim().length < 4) {
+      throw new Error(
+        isId ? 'Kata sandi minimal 4 karakter.' : 'Passphrase must be at least 4 characters.'
+      );
+    }
+    return passphrase.trim();
+  };
+
+  const handleEncrypt = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeDoc) return;
+    setError(null);
+    setStatus(null);
+
+    let key: string;
+    try {
+      key = resolveKey();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Key required');
+      return;
+    }
+
+    setBusy(true);
+    try {
+      const serialized = serializeDeskDocumentForAnf(activeDoc);
+      const result = await encryptBytesToAnf(serialized.bytes, key, {
+        fileName: serialized.fileName,
+        mimeType: serialized.mimeType,
+        mode,
+        vzDocType: serialized.vzDocType,
+        vzDocTitle: serialized.vzDocTitle,
+      });
+      downloadBlobFile(result.outputFileName, result.bytes, 'application/octet-stream');
+      setStatus(
+        isId
+          ? `Berkas ${result.outputFileName} (${mode === 'polyglot' ? 'Polyglot' : 'Standar'}) berhasil diunduh.`
+          : `Encrypted ${result.outputFileName} (${mode}) downloaded.`
+      );
+      setPassphrase('');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Encryption failed');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDecrypt = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setStatus(null);
+    if (!fileBuffer) {
+      setError(
+        isId
+          ? 'Pilih berkas .anf, .cvp, atau .enc terlebih dahulu.'
+          : 'Select a .anf, .cvp, or .enc file first.'
+      );
+      return;
+    }
+
+    let key: string;
+    try {
+      key = resolveKey();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Key required');
+      return;
+    }
+
+    setBusy(true);
+    try {
+      const result = await decryptUniversalVault(fileBuffer, key);
+      if (result.restoredDeskDoc) {
+        await onRestoreDeskDocument(result.restoredDeskDoc);
+        setPassphrase('');
+        setFileBuffer(null);
+        setFileName('');
+        setDetected(null);
+        onClose();
+      } else {
+        downloadBlobFile(result.fileName, result.bytes, result.mimeType);
+        setStatus(
+          isId
+            ? `Berkas biner "${result.fileName}" berhasil didekripsi & diunduh.`
+            : `Binary file "${result.fileName}" decrypted and downloaded.`
+        );
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Decryption failed');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-[2px] no-print">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="vault-modal-title"
+        className="w-full max-w-lg rounded-2xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] shadow-2xl overflow-hidden"
+      >
+        <div className="px-5 py-4 border-b border-slate-200 dark:border-[#232732] flex items-center justify-between gap-2">
+          <div>
+            <h2 id="vault-modal-title" className="font-display text-base font-semibold text-slate-900 dark:text-white">
+              {t.title}
+            </h2>
+            <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">{t.subtitle}</p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close vault modal"
+            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="p-5 space-y-4">
+          {/* Encrypt / Decrypt Switcher */}
+          <div className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-slate-100 dark:bg-[#1C202B]">
+            <button
+              type="button"
+              disabled={!activeDoc}
+              onClick={() => {
+                setTab('encrypt');
+                setError(null);
+              }}
+              className={`py-1.5 px-3 rounded-md text-xs font-medium transition-colors cursor-pointer disabled:opacity-40 ${
+                tab === 'encrypt'
+                  ? 'bg-white dark:bg-[#262C3B] text-slate-900 dark:text-white shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400'
+              }`}
+            >
+              {t.encryptTab}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setTab('decrypt');
+                setError(null);
+              }}
+              className={`py-1.5 px-3 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+                tab === 'decrypt'
+                  ? 'bg-white dark:bg-[#262C3B] text-slate-900 dark:text-white shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400'
+              }`}
+            >
+              {t.decryptTab}
+            </button>
+          </div>
+
+          {/* Key Source Switcher (12-Word Vault vs Custom Passphrase) */}
+          <div className="grid grid-cols-2 gap-1.5">
+            <button
+              type="button"
+              onClick={() => setKeySource('mnemonic')}
+              className={`py-1.5 px-2.5 rounded-lg border text-xs font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer ${
+                keySource === 'mnemonic'
+                  ? 'border-blue-600 bg-blue-50/70 dark:bg-blue-500/10 text-blue-700 dark:text-blue-300'
+                  : 'border-slate-200 dark:border-[#232732] text-slate-600 dark:text-slate-400'
+              }`}
+            >
+              <KeyRound className="w-3.5 h-3.5" />
+              <span>{isId ? '12-Kata Brankas' : '12-Word Vault'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setKeySource('custom')}
+              className={`py-1.5 px-2.5 rounded-lg border text-xs font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer ${
+                keySource === 'custom'
+                  ? 'border-blue-600 bg-blue-50/70 dark:bg-blue-500/10 text-blue-700 dark:text-blue-300'
+                  : 'border-slate-200 dark:border-[#232732] text-slate-600 dark:text-slate-400'
+              }`}
+            >
+              <Lock className="w-3.5 h-3.5" />
+              <span>{isId ? 'Passphrase Kustom' : 'Custom Passphrase'}</span>
+            </button>
+          </div>
+
+          {error && (
+            <div className="p-3 rounded-lg bg-rose-50 dark:bg-rose-500/15 border border-rose-200 dark:border-rose-500/30 text-xs text-rose-700 dark:text-rose-300">
+              {error}
+            </div>
+          )}
+
+          {status && (
+            <div className="p-3 rounded-lg bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-200 dark:border-emerald-500/30 text-xs text-emerald-700 dark:text-emerald-300">
+              {status}
+            </div>
+          )}
+
+          {tab === 'encrypt' && activeDoc ? (
+            <form onSubmit={handleEncrypt} className="space-y-3.5">
+              <div className="p-3 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] flex items-center justify-between gap-2 text-xs">
+                <div className="min-w-0">
+                  <div className="text-slate-500 dark:text-slate-400">
+                    {docCopy[activeDoc.type].label}
+                  </div>
+                  <div className="mt-0.5 font-semibold text-slate-900 dark:text-white truncate">
+                    {activeDoc.title}
+                  </div>
+                </div>
+                <span className="font-mono text-[11px] text-blue-700 dark:text-blue-400 shrink-0">
+                  → .anf
+                </span>
+              </div>
+
+              {/* Standard vs Polyglot Mode */}
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setMode('standard')}
+                  className={`py-1.5 px-2.5 rounded-lg border text-xs font-medium cursor-pointer ${
+                    mode === 'standard'
+                      ? 'border-blue-600 bg-blue-50/70 dark:bg-blue-500/10 text-blue-700 dark:text-blue-300'
+                      : 'border-slate-200 dark:border-[#232732] text-slate-600 dark:text-slate-400'
+                  }`}
+                >
+                  {isId ? 'Mode Standar .anf' : 'Standard .anf'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMode('polyglot')}
+                  className={`py-1.5 px-2.5 rounded-lg border text-xs font-medium cursor-pointer ${
+                    mode === 'polyglot'
+                      ? 'border-blue-600 bg-blue-50/70 dark:bg-blue-500/10 text-blue-700 dark:text-blue-300'
+                      : 'border-slate-200 dark:border-[#232732] text-slate-600 dark:text-slate-400'
+                  }`}
+                >
+                  {isId ? 'Polyglot Stealth .anf' : 'Polyglot Stealth .anf'}
+                </button>
+              </div>
+
+              {keySource === 'custom' ? (
+                <div>
+                  <label
+                    htmlFor="vault-pass-enc"
+                    className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5"
+                  >
+                    {t.passphraseLabel}
+                  </label>
+                  <input
+                    id="vault-pass-enc"
+                    type="password"
+                    required
+                    minLength={4}
+                    value={passphrase}
+                    onChange={(e) => setPassphrase(e.target.value)}
+                    placeholder={t.passphrasePlaceholder}
+                    className="w-full px-3 py-2 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600/40"
+                  />
+                </div>
+              ) : vault.status === 'unlocked' ? (
+                <div className="p-2.5 rounded-lg bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-500/30 text-xs text-emerald-700 dark:text-emerald-300 flex items-center gap-2">
+                  <ShieldCheck className="w-4 h-4 shrink-0" />
+                  <span>
+                    {isId
+                      ? 'Menggunakan kunci 12-kata brankas yang aktif.'
+                      : 'Using your unlocked 12-word vault key.'}
+                  </span>
+                </div>
+              ) : (
+                <div className="p-2.5 rounded-lg bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/30 text-xs text-amber-800 dark:text-amber-200">
+                  {isId
+                    ? 'Brankas 12-kata belum terbuka. Klik "Buka Halaman Brankas .anf" di bawah untuk membuka dengan PIN.'
+                    : '12-word vault is locked. Open the full .anf Vault page below to unlock with PIN.'}
+                </div>
+              )}
+
+              <button
+                type="submit"
+                disabled={busy}
+                className="w-full py-2.5 px-4 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-sm font-medium inline-flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <Lock className="w-4 h-4" />
+                <span>{t.encryptDownload}</span>
+              </button>
+            </form>
+          ) : (
+            <form onSubmit={handleDecrypt} className="space-y-3.5">
+              <div>
+                <input
+                  ref={fileRef}
+                  type="file"
+                  accept=".anf,.cvp,.enc,*"
+                  className="hidden"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    if (!file) return;
+                    setError(null);
+                    setStatus(null);
+                    setFileName(file.name);
+                    void file.arrayBuffer().then((buf) => {
+                      setFileBuffer(buf);
+                      setDetected(inspectEncryptedBytes(buf));
+                    });
+                    e.target.value = '';
+                  }}
+                />
+                <button
+                  type="button"
+                  onClick={() => fileRef.current?.click()}
+                  className="w-full py-3 px-4 rounded-lg border border-dashed border-slate-300 dark:border-[#343B4C] text-xs font-medium text-slate-700 dark:text-slate-300 hover:border-blue-500 inline-flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <Upload className="w-4 h-4" />
+                  <span className="truncate">{fileName || t.selectEncFile}</span>
+                </button>
+              </div>
+
+              {detected && (
+                <div className="p-2.5 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] text-xs flex items-center justify-between gap-2">
+                  <span className="truncate font-medium text-slate-900 dark:text-white">
+                    {detected.vzDocTitle || detected.fileName}
+                  </span>
+                  <span className="font-mono text-[11px] text-blue-700 dark:text-blue-400 shrink-0">
+                    {detected.kind}
+                  </span>
+                </div>
+              )}
+
+              {keySource === 'custom' && (
+                <div>
+                  <label
+                    htmlFor="vault-pass-dec"
+                    className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5"
+                  >
+                    {t.passphraseLabel}
+                  </label>
+                  <input
+                    id="vault-pass-dec"
+                    type="password"
+                    required
+                    minLength={4}
+                    value={passphrase}
+                    onChange={(e) => setPassphrase(e.target.value)}
+                    placeholder={t.passphrasePlaceholder}
+                    className="w-full px-3 py-2 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600/40"
+                  />
+                </div>
+              )}
+
+              <button
+                type="submit"
+                disabled={busy || !fileBuffer}
+                className="w-full py-2.5 px-4 rounded-lg bg-slate-900 dark:bg-blue-600 hover:bg-slate-800 dark:hover:bg-blue-500 disabled:opacity-50 text-white text-sm font-medium inline-flex items-center justify-center gap-2 cursor-pointer"
+              >
+                {detected?.vzDocType ? <Unlock className="w-4 h-4" /> : <Download className="w-4 h-4" />}
+                <span>{t.decryptAndOpen}</span>
+              </button>
+            </form>
+          )}
+
+          {/* Link to full Brankas .anf page */}
+          <div className="pt-3 border-t border-slate-200 dark:border-[#232732]">
+            <button
+              type="button"
+              onClick={onOpenFullVault}
+              className="w-full py-2 px-3 rounded-lg border border-slate-200 dark:border-[#232732] hover:bg-slate-50 dark:hover:bg-[#1C202B] text-xs font-medium text-slate-700 dark:text-slate-200 inline-flex items-center justify-between cursor-pointer transition-colors"
+            >
+              <span>
+                {isId
+                  ? 'Buka Halaman Brankas .anf (Multi-File · ZIP Ganda · 12-Kata)'
+                  : 'Open Full .anf Vault (Multi-File · Double-ZIP · 12-Word Key)'}
+              </span>
+              <ArrowUpRight className="w-3.5 h-3.5 shrink-0" />
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

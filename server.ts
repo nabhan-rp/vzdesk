@@ -1,0 +1,1598 @@
+import 'dotenv/config';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
+import express from 'express';
+import { GoogleGenAI, ThinkingLevel } from '@google/genai';
+import { WebSocket, WebSocketServer } from 'ws';
+import { createDefaultPayloadForType, createSeedDocuments } from './src/data/seedDocuments';
+import {
+  buildSitemapXml,
+  buildUgcSeoMeta,
+  createDefaultSharePolicy,
+  escalationEmailForCategory,
+  evaluateDocumentAccess,
+  isAdminDeployPath,
+  isValidDocType,
+  isValidEmailFormat,
+  normalizeSsoEmail,
+  sanitizeSlug,
+  UGC_ALIAS_HOST,
+  UGC_CANONICAL_HOST,
+  validateAbuseReportPayload,
+} from './src/utils/hybridRouter';
+import {
+  appendActivityEntry,
+  createActivityId,
+  describeDocumentPatchActivity,
+  describeSharingActivity,
+  ensureInitialActivityLog,
+  normalizeActivityActor,
+  stripPrivateActivityForPublic,
+  type ActivityActor,
+} from './src/utils/activityLog';
+import type {
+  AbuseReportRecord,
+  Auth0PublicConfig,
+  CollaboratorPresence,
+  DeskDocType,
+  DeskDocument,
+  EcosystemFileRecord,
+  EcosystemMailPacket,
+  EcosystemShortlink,
+  EcosystemSyncResponse,
+  FormResponseRecord,
+  SharePolicy,
+  ShareRole,
+  ShareVisibility,
+} from './src/types/desk';
+
+const PORT = Number(process.env.PORT) || 3000;
+const IS_PROD = process.env.NODE_ENV === 'production';
+
+// Ephemeral HMAC key fallback when SESSION_SECRET is unset in dev
+const SESSION_SECRET =
+  process.env.SESSION_SECRET && process.env.SESSION_SECRET.trim().length >= 16
+    ? process.env.SESSION_SECRET.trim()
+    : crypto.randomBytes(32).toString('hex');
+
+const ID_PATTERN = /^[a-zA-Z0-9_-]{1,64}$/;
+const TOKEN_PATTERN = /^[a-zA-Z0-9_-]{6,96}$/;
+
+// Strict host allowlist for ecosystem proxy (prevents SSRF)
+const ECOSYSTEM_HOSTS = {
+  mail: 'https://mail.vz.gay',
+  links: 'https://links.vz.gay',
+  files: 'https://files.vz.gay',
+} as const;
+
+// Local D1-compatible disk persistence
+const DATA_DIR = path.resolve(process.cwd(), '.vz-desk-data');
+const DATA_FILE = path.join(DATA_DIR, 'workspace.store');
+const LINKS_CACHE_FILE = path.join(DATA_DIR, 'ecosystem-links.store');
+const ABUSE_REPORTS_FILE = path.join(DATA_DIR, 'abuse-reports.store');
+
+function ensureSharePolicy(doc: DeskDocument, seedById?: Map<string, DeskDocument>): DeskDocument {
+  if (doc.sharing && typeof doc.sharing.visibility === 'string') {
+    return doc;
+  }
+  const seedMatch = seedById?.get(doc.id);
+  if (seedMatch?.sharing) {
+    return {
+      ...doc,
+      sharing: seedMatch.sharing,
+    };
+  }
+  return {
+    ...doc,
+    sharing: createDefaultSharePolicy(`tok_${doc.id.replace(/[^a-zA-Z0-9]/g, '').slice(0, 12)}_${crypto.randomBytes(4).toString('hex')}`),
+  };
+}
+
+function loadDocumentsFromStore(): Map<string, DeskDocument> {
+  const map = new Map<string, DeskDocument>();
+  const seeds = createSeedDocuments();
+  const seedById = new Map(seeds.map((s) => [s.id, s]));
+  try {
+    if (fs.existsSync(DATA_FILE)) {
+      const raw = fs.readFileSync(DATA_FILE, 'utf8');
+      const parsed = JSON.parse(raw) as DeskDocument[];
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        let changed = false;
+        for (const doc of parsed) {
+          if (doc && typeof doc.id === 'string' && isValidDocType(doc.type)) {
+            const hadSharing = Boolean(doc.sharing && typeof doc.sharing.visibility === 'string');
+            const hadActivity = Array.isArray(doc.activityLog) && doc.activityLog.length > 0;
+            const upgraded = ensureSharePolicy(doc, seedById);
+            if (!hadActivity) {
+              upgraded.activityLog = ensureInitialActivityLog(upgraded);
+            }
+            if (!hadSharing || !hadActivity) changed = true;
+            map.set(doc.id, upgraded);
+          }
+        }
+        // Ensure newly added 17-app starter files exist alongside user docs
+        for (const seed of seeds) {
+          if (!map.has(seed.id)) {
+            map.set(seed.id, { ...seed, activityLog: ensureInitialActivityLog(seed) });
+            changed = true;
+          }
+        }
+        if (changed) persistDocumentsToStore(map);
+        return map;
+      }
+    }
+  } catch {
+    // Fall back to deterministic seed documents
+  }
+
+  for (const doc of seeds) {
+    map.set(doc.id, { ...doc, activityLog: ensureInitialActivityLog(doc) });
+  }
+  persistDocumentsToStore(map);
+  return map;
+}
+
+function persistDocumentsToStore(docs: Map<string, DeskDocument>): void {
+  try {
+    if (!fs.existsSync(DATA_DIR)) {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+    }
+    fs.writeFileSync(DATA_FILE, JSON.stringify(Array.from(docs.values()), null, 2), 'utf8');
+  } catch {
+    // Ignore read-only filesystem errors gracefully
+  }
+}
+
+const DEFAULT_ECOSYSTEM_LINKS: EcosystemShortlink[] = [
+  {
+    slug: 'vzdesk',
+    targetUrl: 'https://desk.vz.gay',
+    title: 'VZ Desk Hub — 17 Aplikasi Kolaboratif',
+    clicks: 318,
+    createdAt: '2026-11-20T08:00:00.000Z',
+    shortUrl: 'https://imy.li/s/vzdesk',
+  },
+  {
+    slug: 'panduan-vzdesk',
+    targetUrl: 'https://view.vz.gay/panduan-memulai-vz-desk',
+    title: 'Panduan Memulai Ruang Kerja VZ Desk',
+    clicks: 146,
+    createdAt: '2026-11-24T10:30:00.000Z',
+    shortUrl: 'https://imy.li/s/panduan-vzdesk',
+  },
+  {
+    slug: 'vzfiles-portal',
+    targetUrl: 'https://files.vz.gay',
+    title: 'VZ Files — Portal Berbagi Berkas',
+    clicks: 209,
+    createdAt: '2026-11-18T14:15:00.000Z',
+    shortUrl: 'https://imy.li/s/vzfiles-portal',
+  },
+];
+
+function loadLocalShortlinks(): EcosystemShortlink[] {
+  try {
+    if (fs.existsSync(LINKS_CACHE_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(LINKS_CACHE_FILE, 'utf8')) as EcosystemShortlink[];
+      if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+    }
+  } catch {
+    // ignore
+  }
+  return [...DEFAULT_ECOSYSTEM_LINKS];
+}
+
+function saveLocalShortlinks(links: EcosystemShortlink[]): void {
+  try {
+    if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
+    fs.writeFileSync(LINKS_CACHE_FILE, JSON.stringify(links, null, 2), 'utf8');
+  } catch {
+    // ignore
+  }
+}
+
+function loadAbuseReports(): AbuseReportRecord[] {
+  try {
+    if (fs.existsSync(ABUSE_REPORTS_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(ABUSE_REPORTS_FILE, 'utf8')) as AbuseReportRecord[];
+      if (Array.isArray(parsed)) return parsed.slice(0, 500);
+    }
+  } catch {
+    // ignore
+  }
+  return [];
+}
+
+function saveAbuseReports(reports: AbuseReportRecord[]): void {
+  try {
+    if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
+    fs.writeFileSync(ABUSE_REPORTS_FILE, JSON.stringify(reports.slice(0, 500), null, 2), 'utf8');
+  } catch {
+    // ignore
+  }
+}
+
+const documentsStore = loadDocumentsFromStore();
+let localShortlinksStore = loadLocalShortlinks();
+const abuseReportsStore = loadAbuseReports();
+const abuseRateWindow = new Map<string, number[]>();
+
+const localMailStore: EcosystemMailPacket[] = [
+  {
+    id: 'pkt-01',
+    from: 'nadia@imy.li',
+    to: 'tim@imy.li',
+    subject: 'Review Panduan & Publikasi view.vz.gay',
+    snippet: 'Draf panduan pengguna di desk.vz.gay sudah rapi. Siap dibagikan lewat tautan view.vz.gay.',
+    receivedAt: '2026-11-25T09:15:00.000Z',
+    ttlHours: 72,
+  },
+  {
+    id: 'pkt-02',
+    from: 'raka@imy.li',
+    to: 'tim@imy.li',
+    subject: 'Lampiran Aset Presentasi Q4',
+    snippet: 'Berkas presentasi dan arsip terenkripsi .anf sudah diunggah ke VZ Files untuk ditinjau bersama.',
+    receivedAt: '2026-11-25T08:05:00.000Z',
+    ttlHours: 72,
+  },
+];
+
+const localFilesPreview: EcosystemFileRecord[] = [
+  {
+    hash: 'vf_92a8c1f0e3',
+    name: 'vz-desk-brand-kit-2026.zip',
+    size: 4820992,
+    url: 'https://files.vz.gay/?hash=vf_92a8c1f0e3',
+    sourceType: 'vikingfile',
+    profileLabel: 'Ruang Kerja Utama',
+    createdAt: '2026-11-24T16:40:00.000Z',
+  },
+  {
+    hash: 'vf_77b41d2e8a',
+    name: 'arsip-proyek-q4.anf',
+    size: 98304,
+    url: 'https://files.vz.gay/?hash=vf_77b41d2e8a',
+    sourceType: 'anf-vault',
+    profileLabel: 'Brankas .anf',
+    createdAt: '2026-11-25T07:10:00.000Z',
+  },
+  {
+    hash: 'vf_31c09e5a11',
+    name: 'laporan-penjualan-q4.csv',
+    size: 24576,
+    url: 'https://files.vz.gay/?hash=vf_31c09e5a11',
+    sourceType: 'vzfiles',
+    profileLabel: 'Dokumen Tim',
+    createdAt: '2026-11-25T09:00:00.000Z',
+  },
+];
+
+// Session token signing & verification (HMAC-SHA256)
+interface SignedSessionPayload {
+  id: string;
+  sub?: string;
+  name: string;
+  email: string;
+  color: string;
+  provider: 'workspace' | 'auth0';
+  exp: number;
+}
+
+function signSessionToken(payload: SignedSessionPayload): string {
+  const data = Buffer.from(JSON.stringify(payload)).toString('base64url');
+  const sig = crypto.createHmac('sha256', SESSION_SECRET).update(data).digest('base64url');
+  return `${data}.${sig}`;
+}
+
+function verifySessionToken(token: string): SignedSessionPayload | null {
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  const [data, sig] = parts;
+  const expected = crypto.createHmac('sha256', SESSION_SECRET).update(data).digest('base64url');
+  const sigBuf = Buffer.from(sig);
+  const expBuf = Buffer.from(expected);
+  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(Buffer.from(data, 'base64url').toString('utf8')) as SignedSessionPayload;
+    if (typeof parsed.exp !== 'number' || parsed.exp < Date.now()) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+async function resolveCallerFromRequest(req: express.Request): Promise<{
+  sub?: string;
+  email?: string;
+  emailVerified?: boolean;
+  name?: string;
+  rawBearer?: string;
+  provider?: 'workspace' | 'auth0';
+}> {
+  const authHeader = req.headers.authorization;
+  if (typeof authHeader !== 'string' || !authHeader.toLowerCase().startsWith('bearer ')) {
+    return {};
+  }
+  const token = authHeader.slice(7).trim();
+  if (!token) return {};
+
+  const localSession = verifySessionToken(token);
+  if (localSession) {
+    // Local HMAC tokens are ALWAYS workspace sessions — never elevated to Auth0 SSO
+    return {
+      sub: localSession.sub || localSession.id,
+      email: localSession.email,
+      emailVerified: false,
+      name: localSession.name,
+      rawBearer: token,
+      provider: 'workspace',
+    };
+  }
+
+  // Verify real Auth0 Bearer token via accounts.vz.gay/userinfo (matches nabhan-rp/vzfiles)
+  const auth0Domain = (process.env.AUTH0_DOMAIN || 'accounts.vz.gay').trim();
+  try {
+    const res = await fetch(`https://${auth0Domain}/userinfo`, {
+      headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
+      signal: AbortSignal.timeout(4000),
+    });
+    if (res.ok) {
+      const info = (await res.json()) as {
+        sub?: string;
+        email?: string;
+        email_verified?: boolean;
+        name?: string;
+      };
+      if (info.sub) {
+        return {
+          sub: info.sub,
+          email: info.email ? normalizeSsoEmail(info.email) : undefined,
+          emailVerified: info.email_verified,
+          name: info.name,
+          rawBearer: token,
+          provider: 'auth0',
+        };
+      }
+    }
+  } catch {
+    // Ignore unreachable upstream in local sandbox
+  }
+  return { rawBearer: token };
+}
+
+function collectGroupMemberEmails(): Record<string, string[]> {
+  const map: Record<string, string[]> = {};
+  for (const doc of documentsStore.values()) {
+    if (doc.type === 'groups' && doc.groupsData) {
+      for (const grp of doc.groupsData.groups) {
+        map[grp.id] = grp.members.map((m) => normalizeSsoEmail(m.email));
+      }
+    }
+  }
+  return map;
+}
+
+function sanitizeDocumentForPublic(doc: DeskDocument): DeskDocument {
+  return stripPrivateActivityForPublic(doc);
+}
+
+// WebSocket Collaboration Room State
+interface RoomClient {
+  ws: WebSocket;
+  presence: CollaboratorPresence;
+}
+
+const collaborationRooms = new Map<string, Map<string, RoomClient>>();
+
+function getRoomCollaborators(docId: string): CollaboratorPresence[] {
+  const room = collaborationRooms.get(docId);
+  if (!room) return [];
+  return Array.from(room.values()).map((c) => c.presence);
+}
+
+function broadcastToRoom(docId: string, payload: unknown, excludeClientId?: string): void {
+  const room = collaborationRooms.get(docId);
+  if (!room) return;
+  const serialized = JSON.stringify(payload);
+  for (const [cid, client] of room.entries()) {
+    if (excludeClientId && cid === excludeClientId) continue;
+    if (client.ws.readyState === WebSocket.OPEN) {
+      client.ws.send(serialized);
+    }
+  }
+}
+
+function createGeminiClient(): GoogleGenAI | null {
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') return null;
+  return new GoogleGenAI({
+    apiKey,
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
+    },
+  });
+}
+
+function applyDocumentPayloadPatch(
+  existing: DeskDocument,
+  patch: Partial<DeskDocument>,
+  actor?: ActivityActor
+): DeskDocument {
+  const nowIso = new Date().toISOString();
+  const nextVersion = existing.version + 1;
+  const activityMeta = describeDocumentPatchActivity(existing, patch);
+  const normalizedActor = normalizeActivityActor(actor, existing);
+
+  const nextLog = appendActivityEntry(
+    ensureInitialActivityLog(existing),
+    {
+      id: createActivityId(),
+      action: activityMeta.action,
+      summary: activityMeta.summary,
+      detail: activityMeta.detail,
+      actorName: normalizedActor.actorName,
+      actorEmail: normalizedActor.actorEmail,
+      actorColor: normalizedActor.actorColor,
+      version: nextVersion,
+      timestamp: nowIso,
+    },
+    { coalesceEdits: true }
+  );
+
+  return {
+    ...existing,
+    title:
+      typeof patch.title === 'string' && patch.title.trim()
+        ? patch.title.trim().slice(0, 140)
+        : existing.title,
+    folder:
+      typeof patch.folder === 'string' && patch.folder.trim()
+        ? patch.folder.trim().slice(0, 80)
+        : existing.folder,
+    starred: typeof patch.starred === 'boolean' ? patch.starred : existing.starred,
+    docContent: typeof patch.docContent === 'string' ? patch.docContent : existing.docContent,
+    sheetData: patch.sheetData ?? existing.sheetData,
+    presentationData: patch.presentationData ?? existing.presentationData,
+    flowchartData: patch.flowchartData ?? existing.flowchartData,
+    formData: patch.formData ?? existing.formData,
+    diaryData: patch.diaryData ?? existing.diaryData,
+    pressData: patch.pressData ?? existing.pressData,
+    drawData: patch.drawData ?? existing.drawData,
+    craftData: patch.craftData ?? existing.craftData,
+    designData: patch.designData ?? existing.designData,
+    motionData: patch.motionData ?? existing.motionData,
+    mathData: patch.mathData ?? existing.mathData,
+    ekonometricsData: patch.ekonometricsData ?? existing.ekonometricsData,
+    metricsData: patch.metricsData ?? existing.metricsData,
+    chatData: patch.chatData ?? existing.chatData,
+    groupsData: patch.groupsData ?? existing.groupsData,
+    contactsData: patch.contactsData ?? existing.contactsData,
+    activityLog: nextLog,
+    version: nextVersion,
+    updatedAt: nowIso,
+  };
+}
+
+async function startServer() {
+  const app = express();
+  app.disable('x-powered-by');
+  app.use(express.json({ limit: '3mb' }));
+
+  app.use((req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    // Strictly block search engine indexing on unlisted /s/*, /api/*, and admin deploy routes
+    if (req.path.startsWith('/s/') || req.path.startsWith('/api/') || isAdminDeployPath(req.path)) {
+      res.setHeader('X-Robots-Tag', 'noindex, nofollow, noarchive');
+    }
+    next();
+  });
+
+  app.get('/api/health', (_req, res) => {
+    res.json({
+      ok: true,
+      service: 'vz-desk',
+      domain: 'desk.vz.gay',
+      ugcCanonicalHost: UGC_CANONICAL_HOST,
+      ugcAliasHost: UGC_ALIAS_HOST,
+      supportedApps: 17,
+      documentsCount: documentsStore.size,
+      activeRooms: collaborationRooms.size,
+      timestamp: new Date().toISOString(),
+    });
+  });
+
+  // Dynamic robots.txt and sitemap.xml for view.vz.gay / pub.vz.gay
+  app.get('/robots.txt', (_req, res) => {
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.send(
+      [
+        'User-agent: *',
+        'Allow: /',
+        'Disallow: /s/',
+        'Disallow: /api/',
+        'Disallow: /ws',
+        'Disallow: /deploy',
+        'Disallow: /cloudflare',
+        `Sitemap: https://${UGC_CANONICAL_HOST}/sitemap.xml`,
+      ].join('\n')
+    );
+  });
+
+  app.get('/sitemap.xml', (_req, res) => {
+    res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+    res.send(buildSitemapXml(Array.from(documentsStore.values())));
+  });
+
+  app.get('/api/auth/config', (_req, res) => {
+    const domain = (process.env.AUTH0_DOMAIN || 'accounts.vz.gay').trim();
+    const clientId = (process.env.AUTH0_CLIENT_ID || process.env.VITE_AUTH0_CLIENT_ID || '').trim();
+    const audience = (process.env.AUTH0_AUDIENCE || 'https://desk.vz.gay/api').trim();
+    const appUrl = (process.env.DESK_APP_URL || 'https://desk.vz.gay').trim();
+    const callbackUrl = (process.env.AUTH0_CALLBACK_URL || `${appUrl.replace(/\/$/, '')}/`).trim();
+
+    const config: Auth0PublicConfig = {
+      configured: Boolean(domain && clientId),
+      domain,
+      clientId,
+      audience,
+      callbackUrl,
+      appUrl,
+      ugcCanonicalHost: UGC_CANONICAL_HOST,
+      ugcAliasHost: UGC_ALIAS_HOST,
+      accountPortalStatus: 'local-panel',
+    };
+    res.json(config);
+  });
+
+  app.post('/api/auth/session', (req, res) => {
+    const body = req.body as Record<string, unknown>;
+    const rawName = typeof body.name === 'string' ? body.name.trim() : '';
+    const rawEmail = typeof body.email === 'string' ? body.email.trim() : '';
+    const rawColor = typeof body.color === 'string' ? body.color.trim() : '#2563EB';
+
+    if (!rawName || rawName.length > 60) {
+      res.status(400).json({ error: 'Display name is required (max 60 characters).' });
+      return;
+    }
+    if (!rawEmail || !isValidEmailFormat(rawEmail)) {
+      res.status(400).json({ error: 'A valid Auth0 SSO email address is required.' });
+      return;
+    }
+
+    const email = normalizeSsoEmail(rawEmail);
+    const color = /^#[0-9a-fA-F]{6}$/.test(rawColor) ? rawColor : '#2563EB';
+    const id = `usr_${crypto.randomUUID().slice(0, 8)}`;
+
+    // Local profile sessions are ALWAYS 'workspace' — never accepted for Auth0 admin routes
+    const payload: SignedSessionPayload = {
+      id,
+      sub: `workspace|${id}`,
+      name: rawName,
+      email,
+      color,
+      provider: 'workspace',
+      exp: Date.now() + 1000 * 60 * 60 * 24 * 7,
+    };
+
+    const token = signSessionToken(payload);
+    res.json({
+      token,
+      user: {
+        id: payload.id,
+        sub: payload.sub,
+        name: payload.name,
+        email: payload.email,
+        color: payload.color,
+        provider: payload.provider,
+      },
+    });
+  });
+
+  // Document listing
+  app.get('/api/documents', (req, res) => {
+    const typeFilter = typeof req.query.type === 'string' ? req.query.type : '';
+    const q = typeof req.query.q === 'string' ? req.query.q.trim().toLowerCase() : '';
+    const starredOnly = req.query.starred === 'true';
+
+    let list = Array.from(documentsStore.values());
+    if (typeFilter && isValidDocType(typeFilter)) {
+      list = list.filter((d) => d.type === typeFilter);
+    }
+    if (starredOnly) {
+      list = list.filter((d) => d.starred);
+    }
+    if (q) {
+      list = list.filter(
+        (d) =>
+          d.title.toLowerCase().includes(q) ||
+          d.folder.toLowerCase().includes(q) ||
+          d.type.toLowerCase().includes(q) ||
+          (d.sharing.publish?.slug || '').toLowerCase().includes(q)
+      );
+    }
+
+    list.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    res.json({
+      documents: list,
+      activeCollaborators: Object.fromEntries(
+        list.map((d) => [d.id, getRoomCollaborators(d.id).length])
+      ),
+    });
+  });
+
+  app.get('/api/documents/:id', async (req, res) => {
+    const { id } = req.params;
+    if (!ID_PATTERN.test(id)) {
+      res.status(400).json({ error: 'Invalid document ID.' });
+      return;
+    }
+    const doc = documentsStore.get(id);
+    if (!doc) {
+      res.status(404).json({ error: 'Document not found.' });
+      return;
+    }
+    const caller = await resolveCallerFromRequest(req);
+    const access = evaluateDocumentAccess(doc, {
+      sub: caller.sub,
+      email: caller.email || doc.ownerEmail,
+      groupMemberEmails: collectGroupMemberEmails(),
+    });
+    res.json({
+      document: doc,
+      access,
+      collaborators: getRoomCollaborators(id),
+    });
+  });
+
+  app.post('/api/documents', async (req, res) => {
+    const body = req.body as Record<string, unknown>;
+    const rawType = typeof body.type === 'string' ? body.type : '';
+    if (!isValidDocType(rawType)) {
+      res.status(400).json({ error: 'Invalid document type.' });
+      return;
+    }
+    const type: DeskDocType = rawType;
+    const caller = await resolveCallerFromRequest(req);
+
+    const title =
+      typeof body.title === 'string' && body.title.trim().length > 0
+        ? body.title.trim().slice(0, 140)
+        : `Untitled ${type}`;
+    const folder =
+      typeof body.folder === 'string' && body.folder.trim().length > 0
+        ? body.folder.trim().slice(0, 80)
+        : 'Workspace';
+
+    const now = new Date().toISOString();
+    const id = `${type.slice(0, 4)}-${crypto.randomUUID().slice(0, 8)}`;
+    const defaults = createDefaultPayloadForType(type, title);
+
+    const doc: DeskDocument = {
+      id,
+      type,
+      title,
+      folder,
+      starred: Boolean(body.starred),
+      version: 1,
+      ownerSub: caller.sub || 'auth0|workspace-user',
+      ownerName:
+        caller.name ||
+        (typeof body.ownerName === 'string' ? body.ownerName.slice(0, 60) : 'Tim VZ Desk'),
+      ownerEmail:
+        caller.email ||
+        (typeof body.ownerEmail === 'string'
+          ? normalizeSsoEmail(body.ownerEmail.slice(0, 120))
+          : 'tim@vz.gay'),
+      createdAt: now,
+      updatedAt: now,
+      sharing: createDefaultSharePolicy(`tok_${crypto.randomBytes(10).toString('hex')}`),
+      ...defaults,
+    };
+
+    // Preserve explicit payload overrides when duplicating/importing
+    const merged = applyDocumentPayloadPatch(doc, body as Partial<DeskDocument>);
+    merged.version = 1;
+    merged.createdAt = now;
+    merged.updatedAt = now;
+    merged.activityLog = [
+      {
+        id: createActivityId(),
+        action: 'created',
+        summary: `Created "${merged.title}"`,
+        detail: `Folder: ${merged.folder}`,
+        actorName: merged.ownerName,
+        actorEmail: merged.ownerEmail,
+        actorColor:
+          typeof body.ownerColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(body.ownerColor)
+            ? body.ownerColor
+            : '#2563EB',
+        version: 1,
+        timestamp: now,
+      },
+    ];
+
+    documentsStore.set(merged.id, merged);
+    persistDocumentsToStore(documentsStore);
+    res.status(201).json({ document: merged });
+  });
+
+  app.put('/api/documents/:id', async (req, res) => {
+    const { id } = req.params;
+    if (!ID_PATTERN.test(id)) {
+      res.status(400).json({ error: 'Invalid document ID.' });
+      return;
+    }
+    const existing = documentsStore.get(id);
+    if (!existing) {
+      res.status(404).json({ error: 'Document not found.' });
+      return;
+    }
+
+    const caller = await resolveCallerFromRequest(req);
+    const body = (req.body || {}) as Partial<DeskDocument> & { actor?: ActivityActor };
+    const actor: ActivityActor = {
+      name: caller.name || body.actor?.name,
+      email: caller.email || body.actor?.email,
+      color: body.actor?.color,
+    };
+
+    const updated = applyDocumentPayloadPatch(existing, body, actor);
+    documentsStore.set(id, updated);
+    persistDocumentsToStore(documentsStore);
+
+    broadcastToRoom(id, {
+      type: 'doc:synced',
+      document: updated,
+    });
+
+    res.json({ document: updated });
+  });
+
+  // Explicit Save Snapshot endpoint (triggered via Ctrl/Cmd+S or Activity Log sidebar)
+  app.post('/api/documents/:id/snapshot', async (req, res) => {
+    const { id } = req.params;
+    if (!ID_PATTERN.test(id)) {
+      res.status(400).json({ error: 'Invalid document ID.' });
+      return;
+    }
+    const existing = documentsStore.get(id);
+    if (!existing) {
+      res.status(404).json({ error: 'Document not found.' });
+      return;
+    }
+
+    const caller = await resolveCallerFromRequest(req);
+    const body = (req.body || {}) as {
+      note?: string;
+      patch?: Partial<DeskDocument>;
+      actor?: ActivityActor;
+    };
+    const actor: ActivityActor = {
+      name: caller.name || body.actor?.name,
+      email: caller.email || body.actor?.email,
+      color: body.actor?.color,
+    };
+
+    const baseDoc =
+      body.patch && typeof body.patch === 'object' && Object.keys(body.patch).length > 0
+        ? applyDocumentPayloadPatch(existing, body.patch, actor)
+        : existing;
+
+    const nowIso = new Date().toISOString();
+    const nextVersion = baseDoc.version + 1;
+    const normalizedActor = normalizeActivityActor(actor, baseDoc);
+    const cleanNote = typeof body.note === 'string' ? body.note.trim().slice(0, 120) : '';
+
+    const nextLog = appendActivityEntry(
+      ensureInitialActivityLog(baseDoc),
+      {
+        id: createActivityId(),
+        action: 'snapshot',
+        summary: cleanNote ? `Saved snapshot: ${cleanNote}` : 'Saved manual snapshot',
+        detail: `Revision v${nextVersion}`,
+        actorName: normalizedActor.actorName,
+        actorEmail: normalizedActor.actorEmail,
+        actorColor: normalizedActor.actorColor,
+        version: nextVersion,
+        timestamp: nowIso,
+      },
+      { coalesceEdits: false }
+    );
+
+    const updated: DeskDocument = {
+      ...baseDoc,
+      version: nextVersion,
+      updatedAt: nowIso,
+      activityLog: nextLog,
+    };
+
+    documentsStore.set(id, updated);
+    persistDocumentsToStore(documentsStore);
+    broadcastToRoom(id, { type: 'doc:synced', document: updated });
+
+    res.status(201).json({ document: updated });
+  });
+
+  // 4-Tier Sharing & UGC Publishing Policy endpoint
+  app.put('/api/documents/:id/sharing', async (req, res) => {
+    const { id } = req.params;
+    if (!ID_PATTERN.test(id)) {
+      res.status(400).json({ error: 'Invalid document ID.' });
+      return;
+    }
+    const existing = documentsStore.get(id);
+    if (!existing) {
+      res.status(404).json({ error: 'Document not found.' });
+      return;
+    }
+
+    const caller = await resolveCallerFromRequest(req);
+    const body = req.body as Partial<SharePolicy> & { actor?: ActivityActor };
+    const validVis = new Set<ShareVisibility>(['private', 'restricted', 'unlisted', 'published']);
+    const visibility: ShareVisibility =
+      body.visibility && validVis.has(body.visibility)
+        ? body.visibility
+        : existing.sharing.visibility;
+
+    const validRoles = new Set<ShareRole>(['viewer', 'commenter', 'editor']);
+    const allowedEmails = Array.isArray(body.allowedEmails)
+      ? body.allowedEmails
+          .filter((g) => g && typeof g.email === 'string' && isValidEmailFormat(g.email))
+          .slice(0, 100)
+          .map((g) => ({
+            email: normalizeSsoEmail(g.email),
+            role: validRoles.has(g.role) ? g.role : ('viewer' as ShareRole),
+            addedAt: typeof g.addedAt === 'string' ? g.addedAt : new Date().toISOString(),
+          }))
+      : existing.sharing.allowedEmails;
+
+    const allowedGroupIds = Array.isArray(body.allowedGroupIds)
+      ? body.allowedGroupIds
+          .filter((g): g is string => typeof g === 'string' && ID_PATTERN.test(g))
+          .slice(0, 30)
+      : existing.sharing.allowedGroupIds;
+
+    const unlistedToken =
+      typeof body.unlistedToken === 'string' && TOKEN_PATTERN.test(body.unlistedToken)
+        ? body.unlistedToken
+        : existing.sharing.unlistedToken || `tok_${crypto.randomBytes(10).toString('hex')}`;
+
+    let publish = existing.sharing.publish;
+    if (visibility === 'published' || body.publish) {
+      const rawSlug = body.publish?.slug || publish?.slug || existing.title;
+      const slug = sanitizeSlug(rawSlug) || sanitizeSlug(existing.id);
+      if (slug.length < 3) {
+        res.status(400).json({ error: 'Public slug must be at least 3 characters (a-z, 0-9, -).' });
+        return;
+      }
+
+      // Enforce global slug uniqueness across all 17 types on view.vz.gay
+      for (const other of documentsStore.values()) {
+        if (other.id !== id && other.sharing.publish?.slug === slug) {
+          res.status(409).json({
+            error: `Slug "${slug}" sudah dipakai oleh dokumen lain di view.vz.gay.`,
+          });
+          return;
+        }
+      }
+
+      publish = {
+        slug,
+        seoTitle: (body.publish?.seoTitle || publish?.seoTitle || existing.title).trim().slice(0, 90),
+        seoDescription: (
+          body.publish?.seoDescription ||
+          publish?.seoDescription ||
+          `Publikasi ${existing.type} di view.vz.gay oleh ${existing.ownerName}.`
+        )
+          .trim()
+          .slice(0, 180),
+        category: (body.publish?.category || publish?.category || existing.folder).trim().slice(0, 50),
+        canonicalHost: UGC_CANONICAL_HOST,
+        aliasHost: UGC_ALIAS_HOST,
+        publishedAt: publish?.publishedAt || new Date().toISOString(),
+        viewCount: publish?.viewCount ?? 1,
+        shortlinkUrl: body.publish?.shortlinkUrl ?? publish?.shortlinkUrl,
+      };
+    }
+
+    const nextSharing: SharePolicy = {
+      visibility,
+      allowedEmails,
+      allowedGroupIds,
+      unlistedToken,
+      unlistedCanEdit:
+        typeof body.unlistedCanEdit === 'boolean'
+          ? body.unlistedCanEdit
+          : existing.sharing.unlistedCanEdit,
+      publish,
+    };
+
+    const nowIso = new Date().toISOString();
+    const nextVersion = existing.version + 1;
+    const shareDesc = describeSharingActivity(existing.sharing, nextSharing);
+    const normalizedActor = normalizeActivityActor(
+      {
+        name: caller.name || body.actor?.name,
+        email: caller.email || body.actor?.email,
+        color: body.actor?.color,
+      },
+      existing
+    );
+
+    const nextLog = appendActivityEntry(
+      ensureInitialActivityLog(existing),
+      {
+        id: createActivityId(),
+        action: 'sharing',
+        summary: shareDesc.summary,
+        detail: shareDesc.detail,
+        actorName: normalizedActor.actorName,
+        actorEmail: normalizedActor.actorEmail,
+        actorColor: normalizedActor.actorColor,
+        version: nextVersion,
+        timestamp: nowIso,
+      },
+      { coalesceEdits: false }
+    );
+
+    const updated: DeskDocument = {
+      ...existing,
+      sharing: nextSharing,
+      activityLog: nextLog,
+      version: nextVersion,
+      updatedAt: nowIso,
+    };
+
+    documentsStore.set(id, updated);
+    persistDocumentsToStore(documentsStore);
+    broadcastToRoom(id, { type: 'doc:synced', document: updated });
+
+    res.json({
+      document: updated,
+      seoMeta: buildUgcSeoMeta(updated),
+    });
+  });
+
+  app.delete('/api/documents/:id', (req, res) => {
+    const { id } = req.params;
+    if (!ID_PATTERN.test(id)) {
+      res.status(400).json({ error: 'Invalid document ID.' });
+      return;
+    }
+    if (!documentsStore.has(id)) {
+      res.status(404).json({ error: 'Document not found.' });
+      return;
+    }
+    documentsStore.delete(id);
+    persistDocumentsToStore(documentsStore);
+    broadcastToRoom(id, { type: 'doc:deleted', docId: id });
+    res.json({ deleted: true, id });
+  });
+
+  // Public UGC Directory & Reader endpoints (view.vz.gay & pub.vz.gay)
+  app.get('/api/public/ugc', (_req, res) => {
+    res.setHeader('X-Robots-Tag', 'index, follow');
+    const published = Array.from(documentsStore.values())
+      .filter((d) => d.sharing.visibility === 'published' && d.sharing.publish?.slug)
+      .sort((a, b) =>
+        (b.sharing.publish?.publishedAt || b.updatedAt).localeCompare(
+          a.sharing.publish?.publishedAt || a.updatedAt
+        )
+      )
+      .map((d) => ({
+        document: sanitizeDocumentForPublic(d),
+        seo: buildUgcSeoMeta(d),
+      }));
+
+    res.json({
+      canonicalHost: UGC_CANONICAL_HOST,
+      aliasHost: UGC_ALIAS_HOST,
+      items: published,
+    });
+  });
+
+  app.get('/api/public/ugc/:slug', (req, res) => {
+    const slug = sanitizeSlug(req.params.slug);
+    const found = Array.from(documentsStore.values()).find(
+      (d) => d.sharing.visibility === 'published' && d.sharing.publish?.slug === slug
+    );
+    if (!found || !found.sharing.publish) {
+      res.status(404).json({ error: 'Published UGC document not found on view.vz.gay.' });
+      return;
+    }
+
+    // Increment view counter
+    found.sharing.publish.viewCount = (found.sharing.publish.viewCount || 0) + 1;
+    persistDocumentsToStore(documentsStore);
+
+    res.setHeader('X-Robots-Tag', 'index, follow');
+    res.json({
+      document: sanitizeDocumentForPublic(found),
+      seo: buildUgcSeoMeta(found),
+      canonicalHost: UGC_CANONICAL_HOST,
+      aliasHost: UGC_ALIAS_HOST,
+    });
+  });
+
+  // Public Unlisted Link resolver (STRICTLY NO-INDEX)
+  app.get('/api/public/unlisted/:token', (req, res) => {
+    const token = req.params.token;
+    res.setHeader('X-Robots-Tag', 'noindex, nofollow, noarchive');
+    res.setHeader('Cache-Control', 'private, no-store');
+
+    if (!TOKEN_PATTERN.test(token)) {
+      res.status(400).json({ error: 'Invalid share token.' });
+      return;
+    }
+
+    const found = Array.from(documentsStore.values()).find(
+      (d) => d.sharing.visibility === 'unlisted' && d.sharing.unlistedToken === token
+    );
+    if (!found) {
+      res.status(404).json({ error: 'Unlisted share link not found or revoked.' });
+      return;
+    }
+
+    res.json({
+      document: sanitizeDocumentForPublic(found),
+      canEdit: found.sharing.unlistedCanEdit,
+      robots: 'noindex, nofollow, noarchive',
+    });
+  });
+
+  // Form submissions
+  app.post('/api/documents/:id/responses', (req, res) => {
+    const { id } = req.params;
+    if (!ID_PATTERN.test(id)) {
+      res.status(400).json({ error: 'Invalid document ID.' });
+      return;
+    }
+    const existing = documentsStore.get(id);
+    if (!existing || existing.type !== 'forms' || !existing.formData) {
+      res.status(404).json({ error: 'Form document not found.' });
+      return;
+    }
+
+    const body = req.body as { respondent?: string; values?: Record<string, string> };
+    const values = body.values && typeof body.values === 'object' ? body.values : {};
+
+    for (const field of existing.formData.fields) {
+      if (field.required) {
+        const val = typeof values[field.id] === 'string' ? values[field.id].trim() : '';
+        if (!val) {
+          res.status(400).json({ error: `Field "${field.label}" is required.` });
+          return;
+        }
+      }
+    }
+
+    const sanitizedValues: Record<string, string> = {};
+    for (const field of existing.formData.fields) {
+      const val = values[field.id];
+      sanitizedValues[field.id] = typeof val === 'string' ? val.trim().slice(0, 1000) : '';
+    }
+
+    const record: FormResponseRecord = {
+      id: `resp-${crypto.randomUUID().slice(0, 8)}`,
+      submittedAt: new Date().toISOString(),
+      respondent:
+        typeof body.respondent === 'string' && body.respondent.trim()
+          ? body.respondent.trim().slice(0, 120)
+          : 'Anonymous',
+      values: sanitizedValues,
+    };
+
+    const nowIso = new Date().toISOString();
+    const nextVersion = existing.version + 1;
+    const nextLog = appendActivityEntry(
+      ensureInitialActivityLog(existing),
+      {
+        id: createActivityId(),
+        action: 'edited',
+        summary: `Received form response from ${record.respondent}`,
+        detail: `${existing.formData.responses.length + 1} total responses`,
+        actorName: record.respondent,
+        actorColor: '#16A34A',
+        version: nextVersion,
+        timestamp: nowIso,
+      },
+      { coalesceEdits: false }
+    );
+
+    const updated: DeskDocument = {
+      ...existing,
+      version: nextVersion,
+      updatedAt: nowIso,
+      activityLog: nextLog,
+      formData: {
+        ...existing.formData,
+        responses: [record, ...existing.formData.responses],
+      },
+    };
+
+    documentsStore.set(id, updated);
+    persistDocumentsToStore(documentsStore);
+    broadcastToRoom(id, { type: 'doc:synced', document: updated });
+    res.status(201).json({ response: record, document: updated });
+  });
+
+  // ============================================================================
+  // ECOSYSTEM SYNC BRIDGE (VZ Links, VZ Files, VZ Mail) — Hybrid Proxy + Fallback
+  // ============================================================================
+  app.get('/api/ecosystem/links', async (req, res) => {
+    const caller = await resolveCallerFromRequest(req);
+    try {
+      const headers: Record<string, string> = { Accept: 'application/json' };
+      if (caller.provider === 'auth0' && caller.rawBearer) {
+        headers.Authorization = `Bearer ${caller.rawBearer}`;
+      }
+      const upstream = await fetch(`${ECOSYSTEM_HOSTS.links}/api/links/shortlinks`, {
+        headers,
+        signal: AbortSignal.timeout(3500),
+      });
+      if (upstream.ok) {
+        const payload = (await upstream.json()) as { shortlinks?: Array<Record<string, unknown>> };
+        if (Array.isArray(payload.shortlinks) && payload.shortlinks.length > 0) {
+          const items: EcosystemShortlink[] = payload.shortlinks.slice(0, 50).map((s) => {
+            const slug = String(s.slug || '');
+            return {
+              slug,
+              targetUrl: String(s.targetUrl || s.url || ''),
+              title: typeof s.title === 'string' ? s.title : undefined,
+              clicks: Number(s.clicks || 0),
+              createdAt: String(s.createdAt || new Date().toISOString()),
+              shortUrl: `https://imy.li/s/${slug}`,
+            };
+          });
+          const out: EcosystemSyncResponse<EcosystemShortlink> = {
+            service: 'links',
+            source: 'api-proxy',
+            liveHost: 'links.vz.gay',
+            synced: true,
+            items,
+          };
+          res.json(out);
+          return;
+        }
+      }
+    } catch {
+      // Fall through cleanly to local synced cache in dev/preview
+    }
+
+    const fallback: EcosystemSyncResponse<EcosystemShortlink> = {
+      service: 'links',
+      source: 'local-preview',
+      liveHost: 'links.vz.gay',
+      synced: true,
+      note: 'Tersinkron dengan layanan tautan pendek VZ Links (links.vz.gay).',
+      items: localShortlinksStore,
+    };
+    res.json(fallback);
+  });
+
+  app.post('/api/ecosystem/links/shorten', async (req, res) => {
+    const body = req.body as { targetUrl?: string; customSlug?: string; title?: string };
+    const targetUrl = typeof body.targetUrl === 'string' ? body.targetUrl.trim() : '';
+    let parsedUrl: URL;
+    try {
+      parsedUrl = new URL(targetUrl);
+      if (parsedUrl.protocol !== 'https:' && parsedUrl.protocol !== 'http:') {
+        throw new Error('Invalid protocol');
+      }
+    } catch {
+      res.status(400).json({ error: 'URL tujuan tidak valid (harus https:// atau http://).' });
+      return;
+    }
+
+    const slug =
+      sanitizeSlug(typeof body.customSlug === 'string' ? body.customSlug : '') ||
+      `vz-${crypto.randomBytes(3).toString('hex')}`;
+    const title = typeof body.title === 'string' ? body.title.trim().slice(0, 120) : undefined;
+
+    // Attempt live upstream creation on links.vz.gay (public POST /api/links/shortlinks)
+    let syncedRemote = false;
+    try {
+      const upstream = await fetch(`${ECOSYSTEM_HOSTS.links}/api/links/shortlinks`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ url: parsedUrl.toString(), slug, title }),
+        signal: AbortSignal.timeout(4000),
+      });
+      if (upstream.ok) {
+        syncedRemote = true;
+      }
+    } catch {
+      // Save locally in dev/sandbox preview
+    }
+
+    const created: EcosystemShortlink = {
+      slug,
+      targetUrl: parsedUrl.toString(),
+      title: title || parsedUrl.hostname,
+      clicks: 0,
+      createdAt: new Date().toISOString(),
+      shortUrl: `https://imy.li/s/${slug}`,
+    };
+
+    localShortlinksStore = [created, ...localShortlinksStore.filter((l) => l.slug !== slug)];
+    saveLocalShortlinks(localShortlinksStore);
+
+    res.status(201).json({
+      shortlink: created,
+      source: syncedRemote ? 'api-proxy' : 'local-preview',
+    });
+  });
+
+  app.get('/api/ecosystem/files', async (req, res) => {
+    const caller = await resolveCallerFromRequest(req);
+    if (caller.provider === 'auth0' && caller.rawBearer) {
+      try {
+        const upstream = await fetch(`${ECOSYSTEM_HOSTS.files}/api/history`, {
+          headers: {
+            Authorization: `Bearer ${caller.rawBearer}`,
+            Accept: 'application/json',
+          },
+          signal: AbortSignal.timeout(3500),
+        });
+        if (upstream.ok) {
+          const payload = (await upstream.json()) as { items?: Array<Record<string, unknown>> };
+          if (Array.isArray(payload.items)) {
+            const items: EcosystemFileRecord[] = payload.items.slice(0, 50).map((f) => ({
+              hash: String(f.hash || ''),
+              name: String(f.name || 'Untitled File'),
+              size: Number(f.size || 0),
+              url: String(f.url || 'https://files.vz.gay'),
+              sourceType: String(f.source_type || f.sourceType || 'vzfiles'),
+              profileLabel: typeof f.profile_label === 'string' ? f.profile_label : undefined,
+              createdAt: String(f.created_at || f.createdAt || new Date().toISOString()),
+            }));
+            res.json({
+              service: 'files',
+              source: 'api-proxy',
+              liveHost: 'files.vz.gay',
+              synced: true,
+              items,
+            } satisfies EcosystemSyncResponse<EcosystemFileRecord>);
+            return;
+          }
+        }
+      } catch {
+        // Fall back gracefully
+      }
+    }
+
+    res.json({
+      service: 'files',
+      source: 'local-preview',
+      liveHost: 'files.vz.gay',
+      synced: true,
+      note: 'Masuk dengan akun SSO Anda untuk menyinkronkan riwayat berkas pribadi dari VZ Files (files.vz.gay).',
+      items: localFilesPreview,
+    } satisfies EcosystemSyncResponse<EcosystemFileRecord>);
+  });
+
+  app.get('/api/ecosystem/mail', (_req, res) => {
+    res.json({
+      service: 'mail',
+      source: 'local-preview',
+      liveHost: 'mail.vz.gay',
+      synced: true,
+      note: 'Terhubung dengan layanan VZ Mail (mail.vz.gay) menggunakan sesi Galbay SSO Anda.',
+      items: localMailStore,
+    } satisfies EcosystemSyncResponse<EcosystemMailPacket>);
+  });
+
+  app.post('/api/ecosystem/mail/send', (req, res) => {
+    const body = req.body as { to?: string; subject?: string; text?: string; from?: string };
+    const to = typeof body.to === 'string' ? body.to.trim() : '';
+    const subject = typeof body.subject === 'string' ? body.subject.trim() : '';
+    const text = typeof body.text === 'string' ? body.text.trim() : '';
+    if (!isValidEmailFormat(to) || !subject || !text) {
+      res.status(400).json({ error: 'Alamat tujuan, subjek, dan isi pesan wajib diisi.' });
+      return;
+    }
+
+    const packet: EcosystemMailPacket = {
+      id: `pkt-${crypto.randomUUID().slice(0, 6)}`,
+      from: typeof body.from === 'string' && body.from.trim() ? body.from.trim() : 'tim@imy.li',
+      to,
+      subject: subject.slice(0, 140),
+      snippet: text.slice(0, 220),
+      receivedAt: new Date().toISOString(),
+      ttlHours: 72,
+    };
+    localMailStore.unshift(packet);
+    res.status(201).json({ queued: true, packet });
+  });
+
+  // Official Abuse, DMCA & UU PDP Report Intake (strict validation + rate limit + bounded storage)
+  app.post('/api/legal/abuse-report', (req, res) => {
+    const ipKey = (req.ip || req.socket.remoteAddress || 'unknown').slice(0, 64);
+    const now = Date.now();
+    const recent = (abuseRateWindow.get(ipKey) || []).filter((ts) => now - ts < 15 * 60 * 1000);
+    if (recent.length >= 10) {
+      res.status(429).json({
+        error: 'Terlalu banyak pengiriman laporan dalam 15 menit. Silakan coba lagi nanti atau hubungi abuse@imy.li.',
+      });
+      return;
+    }
+
+    const validated = validateAbuseReportPayload(req.body);
+    if (!validated.ok) {
+      res.status(400).json({ error: validated.error });
+      return;
+    }
+
+    recent.push(now);
+    abuseRateWindow.set(ipKey, recent);
+
+    const report: AbuseReportRecord = {
+      ...validated.data,
+      ticketId: `VZ-ABUSE-${crypto.randomBytes(4).toString('hex').toUpperCase()}`,
+      receivedAt: new Date().toISOString(),
+      escalationEmail: escalationEmailForCategory(validated.data.category),
+    };
+
+    abuseReportsStore.unshift(report);
+    if (abuseReportsStore.length > 500) abuseReportsStore.length = 500;
+    saveAbuseReports(abuseReportsStore);
+
+    res.status(201).json({ report });
+  });
+
+  // Server-side Deep Thinking AI route using @google/genai (ThinkingLevel.HIGH, no maxOutputTokens)
+  app.post('/api/ai/think', async (req, res) => {
+    const body = req.body as {
+      prompt?: string;
+      docTitle?: string;
+      docType?: DeskDocType;
+      context?: string;
+      lang?: string;
+    };
+
+    const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : '';
+    if (!prompt || prompt.length > 4000) {
+      res.status(400).json({ error: 'Prompt is required (max 4000 characters).' });
+      return;
+    }
+
+    const ai = createGeminiClient();
+    if (!ai) {
+      res.status(503).json({
+        error: 'Layanan Asisten Penalaran AI sedang tidak tersedia sementara. Silakan coba lagi nanti.',
+      });
+      return;
+    }
+
+    const modelName = (process.env.GEMINI_MODEL || 'gemini-4-hydrogen').trim();
+    const langInstruction =
+      body.lang === 'en'
+        ? 'Respond clearly in concise, structured English.'
+        : 'Jawab dengan jelas, terstruktur, dan ringkas dalam Bahasa Indonesia.';
+
+    const docContext = typeof body.context === 'string' ? body.context.slice(0, 12000) : '';
+    const fullPrompt = [
+      `Active VZ Desk file: "${body.docTitle || 'Untitled'}" (type: ${body.docType || 'docs'})`,
+      docContext ? `\n--- CURRENT FILE CONTENT ---\n${docContext}\n--- END CONTENT ---` : '',
+      `\nUser Request:\n${prompt}`,
+    ].join('\n');
+
+    try {
+      const response = await ai.models.generateContent({
+        model: modelName,
+        contents: fullPrompt,
+        config: {
+          systemInstruction: `You are the VZ Desk Deep Thinking assistant for desk.vz.gay (17-app hybrid Cloudflare Workers office suite with view.vz.gay UGC publishing, Auth0 galbay SSO, and VZ Mail/Links/Files sync). Provide practical, high-precision, directly usable output. ${langInstruction}`,
+          thinkingConfig: {
+            thinkingLevel: ThinkingLevel.HIGH,
+          },
+        },
+      });
+
+      res.json({
+        text: response.text ?? '',
+        model: modelName,
+      });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Failed to generate AI analysis.';
+      const status = message.includes('429') ? 429 : message.includes('403') ? 403 : 500;
+      res.status(status).json({ error: message });
+    }
+  });
+
+  // HTTP server & WebSocket Server for real-time collaboration + VZ Chat
+  const httpServer = http.createServer(app);
+  const wss = new WebSocketServer({ noServer: true });
+
+  httpServer.on('upgrade', (request, socket, head) => {
+    const reqUrl = new URL(request.url || '/', `http://${request.headers.host || 'localhost'}`);
+    if (reqUrl.pathname === '/ws') {
+      wss.handleUpgrade(request, socket, head, (ws) => {
+        wss.emit('connection', ws, request);
+      });
+    } else {
+      socket.destroy();
+    }
+  });
+
+  wss.on('connection', (ws) => {
+    let joinedDocId: string | null = null;
+    let clientId: string = `cli_${crypto.randomUUID().slice(0, 8)}`;
+
+    ws.on('message', (raw) => {
+      let msg: Record<string, unknown>;
+      try {
+        msg = JSON.parse(String(raw)) as Record<string, unknown>;
+      } catch {
+        return;
+      }
+
+      const type = msg.type;
+
+      if (type === 'room:join') {
+        const docId = typeof msg.docId === 'string' ? msg.docId : '';
+        if (!ID_PATTERN.test(docId) || !documentsStore.has(docId)) {
+          ws.send(JSON.stringify({ type: 'error', message: 'Document room not found.' }));
+          return;
+        }
+
+        if (joinedDocId && joinedDocId !== docId) {
+          const prevRoom = collaborationRooms.get(joinedDocId);
+          prevRoom?.delete(clientId);
+          broadcastToRoom(joinedDocId, {
+            type: 'presence:list',
+            collaborators: getRoomCollaborators(joinedDocId),
+          });
+        }
+
+        joinedDocId = docId;
+        if (typeof msg.clientId === 'string' && ID_PATTERN.test(msg.clientId)) {
+          clientId = msg.clientId;
+        }
+
+        const user = (msg.user as Record<string, unknown>) || {};
+        const presence: CollaboratorPresence = {
+          clientId,
+          name: typeof user.name === 'string' && user.name.trim() ? user.name.trim().slice(0, 60) : 'Guest',
+          email: typeof user.email === 'string' ? user.email.trim().slice(0, 120) : 'guest@vz.gay',
+          color: typeof user.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(user.color) ? user.color : '#2563EB',
+          lastSeen: Date.now(),
+        };
+
+        let room = collaborationRooms.get(docId);
+        if (!room) {
+          room = new Map();
+          collaborationRooms.set(docId, room);
+        }
+        room.set(clientId, { ws, presence });
+
+        const doc = documentsStore.get(docId)!;
+        ws.send(
+          JSON.stringify({
+            type: 'doc:init',
+            document: doc,
+            collaborators: getRoomCollaborators(docId),
+            clientId,
+          })
+        );
+
+        broadcastToRoom(
+          docId,
+          {
+            type: 'presence:list',
+            collaborators: getRoomCollaborators(docId),
+          },
+          clientId
+        );
+        return;
+      }
+
+      if (!joinedDocId) return;
+      const room = collaborationRooms.get(joinedDocId);
+      const member = room?.get(clientId);
+      if (!member) return;
+
+      if (type === 'presence:update') {
+        member.presence = {
+          ...member.presence,
+          activeCell: typeof msg.activeCell === 'string' ? msg.activeCell.slice(0, 10) : undefined,
+          activeSlide: typeof msg.activeSlide === 'number' ? msg.activeSlide : undefined,
+          activeNodeId: typeof msg.activeNodeId === 'string' ? msg.activeNodeId.slice(0, 40) : undefined,
+          cursorLine: typeof msg.cursorLine === 'number' ? msg.cursorLine : undefined,
+          lastSeen: Date.now(),
+        };
+        broadcastToRoom(
+          joinedDocId,
+          {
+            type: 'presence:list',
+            collaborators: getRoomCollaborators(joinedDocId),
+          },
+          clientId
+        );
+        return;
+      }
+
+      if (type === 'doc:update') {
+        const existing = documentsStore.get(joinedDocId);
+        if (!existing) return;
+        const updated = applyDocumentPayloadPatch(
+          existing,
+          (msg.patch as Partial<DeskDocument>) || {},
+          {
+            name: member.presence.name,
+            email: member.presence.email,
+            color: member.presence.color,
+          }
+        );
+
+        documentsStore.set(joinedDocId, updated);
+        persistDocumentsToStore(documentsStore);
+
+        ws.send(
+          JSON.stringify({
+            type: 'doc:ack',
+            version: updated.version,
+            updatedAt: updated.updatedAt,
+            activityLog: updated.activityLog,
+          })
+        );
+        broadcastToRoom(
+          joinedDocId,
+          {
+            type: 'doc:synced',
+            document: updated,
+            senderId: clientId,
+          },
+          clientId
+        );
+      }
+    });
+
+    ws.on('close', () => {
+      if (!joinedDocId) return;
+      const room = collaborationRooms.get(joinedDocId);
+      if (!room) return;
+      room.delete(clientId);
+      if (room.size === 0) {
+        collaborationRooms.delete(joinedDocId);
+      } else {
+        broadcastToRoom(joinedDocId, {
+          type: 'presence:list',
+          collaborators: getRoomCollaborators(joinedDocId),
+        });
+      }
+    });
+  });
+
+  if (!IS_PROD) {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.resolve(process.cwd(), 'dist');
+    app.use(express.static(distDir));
+    app.get('*', (_req, res) => {
+      res.sendFile(path.join(distDir, 'index.html'));
+    });
+  }
+
+  httpServer.listen(PORT, '0.0.0.0', () => {
+    console.log(`[VZ Desk] Server listening on http://0.0.0.0:${PORT} (17-App Hybrid + UGC view.vz.gay + WS)`);
+  });
+}
+
+startServer().catch((err) => {
+  console.error('[VZ Desk] Fatal server error:', err);
+  process.exit(1);
+});

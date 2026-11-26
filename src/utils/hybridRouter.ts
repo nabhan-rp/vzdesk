@@ -1,0 +1,505 @@
+import type {
+  AbuseReportCategory,
+  AbuseReportPayload,
+  DeskDocType,
+  DeskDocument,
+  HostContext,
+  LegalTab,
+  SharePolicy,
+  ShareRole,
+} from '../types/desk';
+
+export const DESK_HUB_HOST = 'desk.vz.gay';
+export const UGC_CANONICAL_HOST = 'view.vz.gay';
+export const UGC_ALIAS_HOST = 'pub.vz.gay';
+
+export const APP_SUBDOMAIN_MAP: Record<DeskDocType, string> = {
+  docs: 'docs.vz.gay',
+  sheets: 'sheets.vz.gay',
+  presentations: 'presentations.vz.gay',
+  forms: 'forms.vz.gay',
+  diary: 'diary.vz.gay',
+  press: 'press.vz.gay',
+  flowcharts: 'flowcharts.vz.gay',
+  draw: 'draw.vz.gay',
+  craft: 'craft.vz.gay',
+  design: 'design.vz.gay',
+  motion: 'motion.vz.gay',
+  math: 'math.vz.gay',
+  ekonometrics: 'ekonometrics.vz.gay',
+  metrics: 'metrics.vz.gay',
+  chat: 'chat.vz.gay',
+  groups: 'groups.vz.gay',
+  contacts: 'contacts.vz.gay',
+};
+
+const SUBDOMAIN_TO_APP: Record<string, DeskDocType> = Object.fromEntries(
+  Object.entries(APP_SUBDOMAIN_MAP).map(([docType, host]) => [host.toLowerCase(), docType as DeskDocType])
+) as Record<string, DeskDocType>;
+
+// Short subdomain aliases (e.g. slides.vz.gay -> presentations, flow.vz.gay -> flowcharts)
+const SUBDOMAIN_ALIASES: Record<string, DeskDocType> = {
+  'slides.vz.gay': 'presentations',
+  'flow.vz.gay': 'flowcharts',
+  'eco.vz.gay': 'ekonometrics',
+};
+
+export const ALL_DESK_DOC_TYPES = Object.keys(APP_SUBDOMAIN_MAP) as DeskDocType[];
+
+export function isValidDocType(value: string): value is DeskDocType {
+  return value in APP_SUBDOMAIN_MAP;
+}
+
+export function sanitizeSlug(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, '-')
+    .replace(/-{2,}/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 80);
+}
+
+export function normalizeSsoEmail(email: string): string {
+  return email.trim().toLowerCase();
+}
+
+export function isValidEmailFormat(email: string): boolean {
+  const normalized = normalizeSsoEmail(email);
+  return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(normalized) && normalized.length <= 160;
+}
+
+export function createDefaultSharePolicy(tokenSeed: string): SharePolicy {
+  return {
+    visibility: 'private',
+    allowedEmails: [],
+    allowedGroupIds: [],
+    unlistedToken: tokenSeed,
+    unlistedCanEdit: false,
+  };
+}
+
+export function resolveHostContext(
+  rawHostname: string,
+  rawPathname: string,
+  rawSearch = ''
+): HostContext {
+  const params = new URLSearchParams(rawSearch.startsWith('?') ? rawSearch.slice(1) : rawSearch);
+  const simulatedHostParam = params.get('host')?.trim().toLowerCase() || '';
+  const hostname = (simulatedHostParam || rawHostname || DESK_HUB_HOST).toLowerCase().split(':')[0];
+  const pathname = rawPathname || '/';
+
+  // 1. Dedicated unlisted share path: /s/<token>
+  const unlistedMatch = pathname.match(/^\/s\/([a-zA-Z0-9_-]{6,96})\/?$/);
+  if (unlistedMatch) {
+    return {
+      mode: 'unlisted',
+      hostname,
+      shareToken: unlistedMatch[1],
+      isAliasHost: false,
+      canonicalHost: DESK_HUB_HOST,
+      simulatedHost: simulatedHostParam || undefined,
+    };
+  }
+
+  // 2. Local preview path for UGC public publishing: /u/<slug> or ?ugc=<slug>
+  const ugcPathMatch = pathname.match(/^\/u\/([a-zA-Z0-9-]{2,80})\/?$/);
+  const ugcQuerySlug = params.get('ugc')?.trim().toLowerCase() || '';
+  if (ugcPathMatch || ugcQuerySlug) {
+    const isAlias = hostname === UGC_ALIAS_HOST;
+    return {
+      mode: 'ugc',
+      hostname: isAlias ? UGC_ALIAS_HOST : UGC_CANONICAL_HOST,
+      slug: sanitizeSlug(ugcPathMatch ? ugcPathMatch[1] : ugcQuerySlug),
+      isAliasHost: isAlias,
+      canonicalHost: UGC_CANONICAL_HOST,
+      simulatedHost: simulatedHostParam || undefined,
+    };
+  }
+
+  // 3. Production UGC hosts: view.vz.gay (canonical) or pub.vz.gay (addon alias)
+  if (hostname === UGC_CANONICAL_HOST || hostname === UGC_ALIAS_HOST) {
+    const cleanPath = pathname.replace(/^\/+|\/+$/g, '');
+    const slug = cleanPath && cleanPath !== 'index.html' ? sanitizeSlug(cleanPath.split('/')[0]) : undefined;
+    return {
+      mode: 'ugc',
+      hostname,
+      slug,
+      isAliasHost: hostname === UGC_ALIAS_HOST,
+      canonicalHost: UGC_CANONICAL_HOST,
+      simulatedHost: simulatedHostParam || undefined,
+    };
+  }
+
+  // 4. Dedicated 17 App Subdomains (e.g. docs.vz.gay, sheets.vz.gay, craft.vz.gay)
+  const matchedApp = SUBDOMAIN_TO_APP[hostname] || SUBDOMAIN_ALIASES[hostname];
+  if (matchedApp) {
+    return {
+      mode: 'app',
+      hostname,
+      appType: matchedApp,
+      isAliasHost: hostname in SUBDOMAIN_ALIASES,
+      canonicalHost: APP_SUBDOMAIN_MAP[matchedApp],
+      simulatedHost: simulatedHostParam || undefined,
+    };
+  }
+
+  // 5. Query param shortcut ?app=<docType> on desk.vz.gay
+  const appParam = params.get('app')?.trim().toLowerCase() || '';
+  if (isValidDocType(appParam)) {
+    return {
+      mode: 'app',
+      hostname: APP_SUBDOMAIN_MAP[appParam],
+      appType: appParam,
+      isAliasHost: false,
+      canonicalHost: APP_SUBDOMAIN_MAP[appParam],
+      simulatedHost: APP_SUBDOMAIN_MAP[appParam],
+    };
+  }
+
+  // 6. Default unified hub: desk.vz.gay
+  return {
+    mode: 'hub',
+    hostname: hostname === 'localhost' || hostname === '127.0.0.1' ? DESK_HUB_HOST : hostname,
+    isAliasHost: false,
+    canonicalHost: DESK_HUB_HOST,
+    simulatedHost: simulatedHostParam || undefined,
+  };
+}
+
+export interface AccessEvaluation {
+  allowed: boolean;
+  role: 'owner' | ShareRole | 'none';
+  reason:
+    | 'owner'
+    | 'sso_email_grant'
+    | 'group_grant'
+    | 'unlisted_token'
+    | 'published_ugc'
+    | 'denied';
+  robotsHeader: 'noindex, nofollow, noarchive' | 'index, follow';
+}
+
+export function evaluateDocumentAccess(
+  doc: DeskDocument,
+  caller: {
+    sub?: string;
+    email?: string;
+    shareToken?: string;
+    viaUgcSlug?: string;
+    groupMemberEmails?: Record<string, string[]>;
+  }
+): AccessEvaluation {
+  const sharing = doc.sharing;
+  const callerEmail = caller.email ? normalizeSsoEmail(caller.email) : '';
+  const ownerEmail = normalizeSsoEmail(doc.ownerEmail || '');
+
+  // 1. Owner match by Auth0 sub or verified SSO email
+  if (
+    (caller.sub && doc.ownerSub && caller.sub === doc.ownerSub) ||
+    (callerEmail && ownerEmail && callerEmail === ownerEmail)
+  ) {
+    return {
+      allowed: true,
+      role: 'owner',
+      reason: 'owner',
+      robotsHeader:
+        sharing.visibility === 'published' ? 'index, follow' : 'noindex, nofollow, noarchive',
+    };
+  }
+
+  // 2. Published UGC public access (indexable on view.vz.gay / pub.vz.gay)
+  if (
+    sharing.visibility === 'published' &&
+    sharing.publish &&
+    (!caller.viaUgcSlug || sanitizeSlug(caller.viaUgcSlug) === sanitizeSlug(sharing.publish.slug))
+  ) {
+    return {
+      allowed: true,
+      role: 'viewer',
+      reason: 'published_ugc',
+      robotsHeader: 'index, follow',
+    };
+  }
+
+  // 3. Unlisted secret share link (strictly NO-INDEX)
+  if (
+    sharing.visibility === 'unlisted' &&
+    caller.shareToken &&
+    sharing.unlistedToken &&
+    caller.shareToken === sharing.unlistedToken
+  ) {
+    return {
+      allowed: true,
+      role: sharing.unlistedCanEdit ? 'editor' : 'viewer',
+      reason: 'unlisted_token',
+      robotsHeader: 'noindex, nofollow, noarchive',
+    };
+  }
+
+  // 4. Restricted to specific Auth0 SSO emails (explicitly NOT @imy.li alias unless registered as SSO email)
+  if (sharing.visibility === 'restricted' && callerEmail) {
+    const directGrant = sharing.allowedEmails.find(
+      (g) => normalizeSsoEmail(g.email) === callerEmail
+    );
+    if (directGrant) {
+      return {
+        allowed: true,
+        role: directGrant.role,
+        reason: 'sso_email_grant',
+        robotsHeader: 'noindex, nofollow, noarchive',
+      };
+    }
+
+    if (caller.groupMemberEmails && sharing.allowedGroupIds.length > 0) {
+      for (const gid of sharing.allowedGroupIds) {
+        const members = caller.groupMemberEmails[gid] || [];
+        if (members.some((m) => normalizeSsoEmail(m) === callerEmail)) {
+          return {
+            allowed: true,
+            role: 'viewer',
+            reason: 'group_grant',
+            robotsHeader: 'noindex, nofollow, noarchive',
+          };
+        }
+      }
+    }
+  }
+
+  return {
+    allowed: false,
+    role: 'none',
+    reason: 'denied',
+    robotsHeader: 'noindex, nofollow, noarchive',
+  };
+}
+
+export interface UgcSeoMeta {
+  title: string;
+  description: string;
+  canonicalUrl: string;
+  aliasUrl: string;
+  robots: 'index, follow' | 'noindex, nofollow, noarchive';
+  jsonLd: Record<string, unknown>;
+}
+
+function schemaTypeForDocType(docType: DeskDocType): string {
+  switch (docType) {
+    case 'docs':
+    case 'diary':
+    case 'press':
+      return 'Article';
+    case 'sheets':
+    case 'ekonometrics':
+    case 'metrics':
+      return 'Dataset';
+    case 'presentations':
+      return 'PresentationDigitalDocument';
+    case 'flowcharts':
+    case 'draw':
+    case 'design':
+      return 'VisualArtwork';
+    case 'craft':
+      return '3DModel';
+    case 'motion':
+      return 'VideoObject';
+    case 'forms':
+      return 'WebPage';
+    default:
+      return 'CreativeWork';
+  }
+}
+
+export function buildUgcSeoMeta(doc: DeskDocument): UgcSeoMeta {
+  const pub = doc.sharing.publish;
+  const slug = sanitizeSlug(pub?.slug || doc.id);
+  const canonicalUrl = `https://${UGC_CANONICAL_HOST}/${slug}`;
+  const aliasUrl = `https://${UGC_ALIAS_HOST}/${slug}`;
+  const title = (pub?.seoTitle || doc.title).trim().slice(0, 90);
+  const description = (
+    pub?.seoDescription ||
+    `Publikasi ${doc.type.toUpperCase()} di ${UGC_CANONICAL_HOST} oleh ${doc.ownerName} melalui ekosistem VZ Desk.`
+  )
+    .trim()
+    .slice(0, 180);
+
+  const isPublished = doc.sharing.visibility === 'published';
+
+  return {
+    title: `${title} — VZ View`,
+    description,
+    canonicalUrl,
+    aliasUrl,
+    robots: isPublished ? 'index, follow' : 'noindex, nofollow, noarchive',
+    jsonLd: {
+      '@context': 'https://schema.org',
+      '@type': schemaTypeForDocType(doc.type),
+      headline: title,
+      name: title,
+      description,
+      url: canonicalUrl,
+      sameAs: [aliasUrl],
+      datePublished: pub?.publishedAt || doc.createdAt,
+      dateModified: doc.updatedAt,
+      author: {
+        '@type': 'Person',
+        name: doc.ownerName,
+      },
+      publisher: {
+        '@type': 'Organization',
+        name: 'VZ Desk (vz.gay)',
+        url: `https://${UGC_CANONICAL_HOST}`,
+      },
+      isAccessibleForFree: true,
+    },
+  };
+}
+
+function escapeXml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+export function buildSitemapXml(docs: DeskDocument[]): string {
+  const published = docs.filter((d) => d.sharing.visibility === 'published' && d.sharing.publish?.slug);
+  const urls = [
+    `  <url>\n    <loc>https://${UGC_CANONICAL_HOST}/</loc>\n    <changefreq>daily</changefreq>\n    <priority>0.9</priority>\n  </url>`,
+    ...published.map((d) => {
+      const slug = sanitizeSlug(d.sharing.publish!.slug);
+      const lastmod = d.updatedAt.slice(0, 10);
+      return `  <url>\n    <loc>https://${UGC_CANONICAL_HOST}/${escapeXml(slug)}</loc>\n    <lastmod>${escapeXml(lastmod)}</lastmod>\n    <changefreq>weekly</changefreq>\n    <priority>0.8</priority>\n  </url>`;
+    }),
+  ];
+
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls.join('\n')}\n</urlset>`;
+}
+
+export type SpecialRouteMatch =
+  | { view: 'legal'; legalTab: LegalTab }
+  | { view: 'changelog' }
+  | { view: 'vault' }
+  | null;
+
+const VALID_LEGAL_TABS = new Set<LegalTab>(['terms', 'privacy', 'storage', 'abuse']);
+
+export function parseLegalOrChangelogPath(rawPathname: string): SpecialRouteMatch {
+  const clean = (rawPathname || '/').trim().toLowerCase().replace(/\/+$/, '') || '/';
+  if (clean === '/vault' || clean === '/anf') {
+    return { view: 'vault' };
+  }
+  if (clean === '/changelog' || clean === '/releases') {
+    return { view: 'changelog' };
+  }
+  if (clean === '/legal' || clean === '/terms') {
+    return { view: 'legal', legalTab: 'terms' };
+  }
+  if (clean === '/privacy') {
+    return { view: 'legal', legalTab: 'privacy' };
+  }
+  if (clean === '/storage') {
+    return { view: 'legal', legalTab: 'storage' };
+  }
+  if (clean === '/abuse') {
+    return { view: 'legal', legalTab: 'abuse' };
+  }
+  if (clean.startsWith('/legal/')) {
+    const seg = clean.slice('/legal/'.length).split('/')[0] as LegalTab;
+    return {
+      view: 'legal',
+      legalTab: VALID_LEGAL_TABS.has(seg) ? seg : 'terms',
+    };
+  }
+  return null;
+}
+
+export function buildLegalOrChangelogPath(
+  view: 'legal' | 'changelog' | 'vault',
+  legalTab: LegalTab = 'terms'
+): string {
+  if (view === 'vault') return '/vault';
+  if (view === 'changelog') return '/changelog';
+  return `/legal/${VALID_LEGAL_TABS.has(legalTab) ? legalTab : 'terms'}`;
+}
+
+const VALID_ABUSE_CATEGORIES = new Set<AbuseReportCategory>([
+  'gay_rights',
+  'li_phishing_spam',
+  'dmca_copyright',
+  'uu_pdp_privacy',
+  'other',
+]);
+
+export function escalationEmailForCategory(category: AbuseReportCategory): string {
+  if (category === 'gay_rights' || category === 'li_phishing_spam') return 'abuse@imy.li';
+  if (category === 'uu_pdp_privacy') return 'privacy@vz.gay';
+  return 'legal@vz.gay';
+}
+
+export function validateAbuseReportPayload(
+  raw: unknown
+): { ok: true; data: AbuseReportPayload } | { ok: false; error: string } {
+  if (!raw || typeof raw !== 'object') {
+    return { ok: false, error: 'Payload laporan tidak valid.' };
+  }
+  const body = raw as Record<string, unknown>;
+  const category = typeof body.category === 'string' ? (body.category.trim() as AbuseReportCategory) : null;
+  if (!category || !VALID_ABUSE_CATEGORIES.has(category)) {
+    return { ok: false, error: 'Kategori laporan tidak dikenali.' };
+  }
+
+  const reporterEmail = typeof body.reporterEmail === 'string' ? normalizeSsoEmail(body.reporterEmail) : '';
+  if (!reporterEmail || !isValidEmailFormat(reporterEmail)) {
+    return { ok: false, error: 'Alamat email pelapor wajib diisi dengan format valid.' };
+  }
+
+  const details = typeof body.details === 'string' ? body.details.trim() : '';
+  if (details.length < 15 || details.length > 2000) {
+    return { ok: false, error: 'Uraian laporan harus antara 15 hingga 2000 karakter.' };
+  }
+
+  const rawTargetUrl = typeof body.targetUrl === 'string' ? body.targetUrl.trim() : '';
+  let targetUrl: string | undefined;
+  if (rawTargetUrl) {
+    if (rawTargetUrl.length > 500) {
+      return { ok: false, error: 'URL target maksimal 500 karakter.' };
+    }
+    try {
+      const parsed = new URL(rawTargetUrl);
+      if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+        return { ok: false, error: 'URL target harus menggunakan protokol http:// atau https://.' };
+      }
+      targetUrl = parsed.toString();
+    } catch {
+      return { ok: false, error: 'Format URL target tidak valid (sertakan https://).' };
+    }
+  } else if (category === 'gay_rights' || category === 'li_phishing_spam' || category === 'dmca_copyright') {
+    return { ok: false, error: 'URL target wajib dicantumkan untuk kategori pelanggaran ini.' };
+  }
+
+  const rawName = typeof body.reporterName === 'string' ? body.reporterName.trim() : '';
+  const reporterName = rawName ? rawName.slice(0, 80) : undefined;
+
+  return {
+    ok: true,
+    data: {
+      category,
+      targetUrl,
+      reporterName,
+      reporterEmail,
+      details,
+    },
+  };
+}
+
+const ADMIN_DEPLOY_PATHS = new Set(['/deploy', '/cloudflare', '/admin/deploy', '/worker']);
+
+export function isAdminDeployPath(rawPathname: string): boolean {
+  const clean = (rawPathname || '/').trim().toLowerCase().replace(/\/+$/, '') || '/';
+  return ADMIN_DEPLOY_PATHS.has(clean);
+}
+
+

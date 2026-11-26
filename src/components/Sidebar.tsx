@@ -1,0 +1,454 @@
+import { useState } from 'react';
+import {
+  ArrowLeft,
+  ChevronDown,
+  ChevronRight,
+  ExternalLink,
+  FolderArchive,
+  FolderOpen,
+  Globe,
+  History,
+  LayoutGrid,
+  Link2,
+  Lock,
+  Mail,
+  Plus,
+  Scale,
+  ShieldCheck,
+  Star,
+  X,
+} from 'lucide-react';
+import { DESK_COPY } from '../data/i18n';
+import { VZ_DESK_SUITE_APPS } from '../data/suiteApps';
+import type {
+  DeskDocType,
+  EcosystemTab,
+  HostContext,
+  Language,
+  VzDeskGroupId,
+  WorkspaceView,
+} from '../types/desk';
+import { ServiceIcon } from './ServiceIcon';
+
+interface SidebarProps {
+  lang: Language;
+  hostContext: HostContext;
+  activeView: WorkspaceView;
+  activeEcosystemTab: EcosystemTab;
+  homeFilter: 'all' | 'starred' | DeskDocType;
+  counts: Record<'all' | 'starred' | DeskDocType, number>;
+  publishedCount: number;
+  mobileOpen: boolean;
+  onCloseMobile: () => void;
+  onSelectHomeFilter: (filter: 'all' | 'starred' | DeskDocType) => void;
+  onSelectView: (view: WorkspaceView) => void;
+  onOpenEcosystem: (tab: EcosystemTab) => void;
+  onQuickCreate: (type: DeskDocType) => void;
+  onExitSubdomainMode: () => void;
+  onOpenAuthPanel: () => void;
+}
+
+const APP_GROUPS: { id: VzDeskGroupId; shortId: string; shortEn: string }[] = [
+  { id: 'documents_publishing', shortId: 'Dokumen & Publikasi', shortEn: 'Docs & Publishing' },
+  { id: 'visual_3d', shortId: 'Visual, Diagram & 3D', shortEn: 'Visual & 3D' },
+  { id: 'analytics_math', shortId: 'Analitik & Kuantitatif', shortEn: 'Analytics & Math' },
+  { id: 'communication', shortId: 'Komunikasi & Tim', shortEn: 'Comms & People' },
+];
+
+export function Sidebar({
+  lang,
+  hostContext,
+  activeView,
+  activeEcosystemTab,
+  homeFilter,
+  counts,
+  publishedCount,
+  mobileOpen,
+  onCloseMobile,
+  onSelectHomeFilter,
+  onSelectView,
+  onOpenEcosystem,
+  onQuickCreate,
+  onExitSubdomainMode,
+  onOpenAuthPanel,
+}: SidebarProps) {
+  const t = DESK_COPY[lang];
+  const [expandedGroups, setExpandedGroups] = useState<Record<VzDeskGroupId, boolean>>({
+    documents_publishing: true,
+    visual_3d: false,
+    analytics_math: false,
+    communication: false,
+  });
+
+  const isDedicatedApp = hostContext.mode === 'app' && Boolean(hostContext.appType);
+  const dedicatedAppMeta = isDedicatedApp ? t.docTypes[hostContext.appType!] : null;
+
+  const handleFilterClick = (filter: 'all' | 'starred' | DeskDocType) => {
+    onSelectHomeFilter(filter);
+    onCloseMobile();
+  };
+
+  const handleViewClick = (view: WorkspaceView) => {
+    onSelectView(view);
+    onCloseMobile();
+  };
+
+  const handleEcoClick = (tab: EcosystemTab) => {
+    onOpenEcosystem(tab);
+    onCloseMobile();
+  };
+
+  const toggleGroup = (gid: VzDeskGroupId) => {
+    setExpandedGroups((prev) => ({ ...prev, [gid]: !prev[gid] }));
+  };
+
+  const navContent = (
+    <div className="flex flex-col h-full bg-white dark:bg-[#13161C] border-r border-slate-200 dark:border-[#232732]">
+      {/* Brand Header */}
+      <div className="h-14 px-4 flex items-center justify-between border-b border-slate-200 dark:border-[#232732] shrink-0">
+        <button
+          type="button"
+          onClick={() => handleFilterClick(isDedicatedApp ? hostContext.appType! : 'all')}
+          className="flex items-center gap-2.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 rounded-md cursor-pointer min-w-0"
+        >
+          <span className="w-7 h-7 rounded-lg bg-blue-600 text-white font-display font-bold text-xs flex items-center justify-center shrink-0">
+            VZ
+          </span>
+          <div className="min-w-0">
+            <div className="font-display font-bold text-sm tracking-tight text-slate-900 dark:text-white truncate">
+              {dedicatedAppMeta ? dedicatedAppMeta.label : 'VZ Desk'}
+            </div>
+            <div className="font-mono text-[10px] text-slate-500 dark:text-slate-400 truncate">
+              {hostContext.hostname}
+            </div>
+          </div>
+        </button>
+        <button
+          type="button"
+          onClick={onCloseMobile}
+          aria-label="Close navigation menu"
+          className="lg:hidden p-1.5 rounded-lg text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-[#1C202B]"
+        >
+          <X className="w-4 h-4" />
+        </button>
+      </div>
+
+      {/* Dedicated Subdomain Focus Banner */}
+      {isDedicatedApp && (
+        <div className="px-3 py-2.5 bg-blue-50/70 dark:bg-blue-500/10 border-b border-blue-200/70 dark:border-blue-500/20 space-y-1.5">
+          <div className="text-[11px] font-mono text-blue-700 dark:text-blue-300">
+            {t.nav.hostModeLabel}: {hostContext.hostname}
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              onExitSubdomainMode();
+              onCloseMobile();
+            }}
+            className="inline-flex items-center gap-1.5 text-xs font-medium text-blue-700 dark:text-blue-300 hover:underline cursor-pointer"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            <span>{t.nav.backToHub}</span>
+          </button>
+        </div>
+      )}
+
+      {/* Primary Quick Create Action */}
+      <div className="p-3 border-b border-slate-200 dark:border-[#232732]">
+        <button
+          type="button"
+          onClick={() => {
+            onQuickCreate(isDedicatedApp ? hostContext.appType! : 'docs');
+            onCloseMobile();
+          }}
+          className="w-full py-2 px-3.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium inline-flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
+        >
+          <Plus className="w-4 h-4 shrink-0" />
+          <span className="truncate">
+            {dedicatedAppMeta
+              ? lang === 'id'
+                ? `Buat ${dedicatedAppMeta.label}`
+                : `New ${dedicatedAppMeta.label}`
+              : t.nav.newFile}
+          </span>
+        </button>
+      </div>
+
+      {/* Scrollable Navigation Sections */}
+      <nav aria-label="VZ Desk workspace navigation" className="flex-1 overflow-y-auto px-3 py-4 space-y-5">
+        <div>
+          <p className="px-2.5 mb-1.5 text-xs font-medium text-slate-500 dark:text-slate-400">
+            {t.nav.workspace}
+          </p>
+          <div className="space-y-0.5">
+            <button
+              type="button"
+              onClick={() => handleFilterClick('all')}
+              className={`w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-sm font-medium transition-colors cursor-pointer ${
+                activeView === 'home' && homeFilter === 'all'
+                  ? 'bg-blue-50 dark:bg-blue-500/10 text-blue-700 dark:text-blue-400'
+                  : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1C202B]'
+              }`}
+            >
+              <span className="inline-flex items-center gap-2.5 truncate">
+                <FolderOpen className="w-4 h-4 shrink-0" />
+                <span className="truncate">{t.nav.allFiles}</span>
+              </span>
+              <span className="font-mono text-xs tabular-nums text-slate-500 dark:text-slate-400">
+                {counts.all}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => handleFilterClick('starred')}
+              className={`w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-sm font-medium transition-colors cursor-pointer ${
+                activeView === 'home' && homeFilter === 'starred'
+                  ? 'bg-blue-50 dark:bg-blue-500/10 text-blue-700 dark:text-blue-400'
+                  : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1C202B]'
+              }`}
+            >
+              <span className="inline-flex items-center gap-2.5 truncate">
+                <Star className="w-4 h-4 shrink-0" />
+                <span className="truncate">{t.nav.starred}</span>
+              </span>
+              <span className="font-mono text-xs tabular-nums text-slate-500 dark:text-slate-400">
+                {counts.starred}
+              </span>
+            </button>
+          </div>
+        </div>
+
+        {/* All 17 VZ Desk Apps grouped cleanly */}
+        <div>
+          <p className="px-2.5 mb-1.5 text-xs font-medium text-slate-500 dark:text-slate-400">
+            {t.nav.editorsGroup}
+          </p>
+          <div className="space-y-1.5">
+            {APP_GROUPS.map((grp) => {
+              const apps = VZ_DESK_SUITE_APPS.filter((a) => a.group === grp.id);
+              const isOpen =
+                expandedGroups[grp.id] ||
+                apps.some((a) => homeFilter === a.docType || hostContext.appType === a.docType);
+              return (
+                <div key={grp.id}>
+                  <button
+                    type="button"
+                    onClick={() => toggleGroup(grp.id)}
+                    className="w-full flex items-center justify-between px-2 py-1.5 rounded-md text-xs font-semibold text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+                  >
+                    <span className="inline-flex items-center gap-1.5 truncate">
+                      {isOpen ? (
+                        <ChevronDown className="w-3.5 h-3.5 shrink-0" />
+                      ) : (
+                        <ChevronRight className="w-3.5 h-3.5 shrink-0" />
+                      )}
+                      <span className="truncate">{lang === 'id' ? grp.shortId : grp.shortEn}</span>
+                    </span>
+                    <span className="font-mono text-[11px] tabular-nums">{apps.length}</span>
+                  </button>
+
+                  {isOpen && (
+                    <div className="mt-0.5 pl-2 space-y-0.5">
+                      {apps.map((app) => {
+                        const isSelected = activeView === 'home' && homeFilter === app.docType;
+                        return (
+                          <button
+                            key={app.id}
+                            type="button"
+                            onClick={() => handleFilterClick(app.docType)}
+                            className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                              isSelected
+                                ? 'bg-blue-50 dark:bg-blue-500/10 text-blue-700 dark:text-blue-400'
+                                : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1C202B]'
+                            }`}
+                          >
+                            <span className="inline-flex items-center gap-2 truncate">
+                              <ServiceIcon name={app.iconName} className="w-3.5 h-3.5 shrink-0" />
+                              <span className="truncate">{app.name[lang]}</span>
+                            </span>
+                            <span className="font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
+                              {counts[app.docType] || 0}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Galbay SSO Sync (VZ Links, VZ Files, VZ Mail) */}
+        <div>
+          <p className="px-2.5 mb-1.5 text-xs font-medium text-slate-500 dark:text-slate-400">
+            {t.nav.ecosystemSyncGroup}
+          </p>
+          <div className="space-y-0.5">
+            {(
+              [
+                { id: 'links', label: t.nav.syncLinks, icon: Link2 },
+                { id: 'files', label: t.nav.syncFiles, icon: FolderArchive },
+                { id: 'mail', label: t.nav.syncMail, icon: Mail },
+              ] as const
+            ).map(({ id, label, icon: Icon }) => {
+              const active = activeView === 'ecosystem' && activeEcosystemTab === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => handleEcoClick(id)}
+                  className={`w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                    active
+                      ? 'bg-blue-50 dark:bg-blue-500/10 text-blue-700 dark:text-blue-400'
+                      : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1C202B]'
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">{label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Publishing & Edge Infrastructure */}
+        <div>
+          <p className="px-2.5 mb-1.5 text-xs font-medium text-slate-500 dark:text-slate-400">
+            {t.nav.ecosystemGroup}
+          </p>
+          <div className="space-y-0.5">
+            <button
+              type="button"
+              onClick={() => handleViewClick('ugc_directory')}
+              className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                activeView === 'ugc_directory'
+                  ? 'bg-blue-50 dark:bg-blue-500/10 text-blue-700 dark:text-blue-400'
+                  : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1C202B]'
+              }`}
+            >
+              <span className="inline-flex items-center gap-2 truncate">
+                <Globe className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">{t.nav.ugcDirectory}</span>
+              </span>
+              <span className="font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
+                {publishedCount}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => handleViewClick('suite')}
+              className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                activeView === 'suite'
+                  ? 'bg-blue-50 dark:bg-blue-500/10 text-blue-700 dark:text-blue-400'
+                  : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1C202B]'
+              }`}
+            >
+              <span className="inline-flex items-center gap-2 truncate">
+                <LayoutGrid className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">{t.nav.suiteHub}</span>
+              </span>
+              <span className="font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
+                17
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => handleViewClick('vault')}
+              className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                activeView === 'vault'
+                  ? 'bg-blue-50 dark:bg-blue-500/10 text-blue-700 dark:text-blue-400'
+                  : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1C202B]'
+              }`}
+            >
+              <span className="inline-flex items-center gap-2 truncate">
+                <Lock className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">{t.nav.anfVault}</span>
+              </span>
+              <span className="font-mono text-[10px] text-slate-500 dark:text-slate-400">
+                .anf
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => handleViewClick('legal')}
+              className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                activeView === 'legal'
+                  ? 'bg-blue-50 dark:bg-blue-500/10 text-blue-700 dark:text-blue-400'
+                  : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1C202B]'
+              }`}
+            >
+              <span className="inline-flex items-center gap-2 truncate">
+                <Scale className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">{t.nav.legalCenter}</span>
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => handleViewClick('changelog')}
+              className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                activeView === 'changelog'
+                  ? 'bg-blue-50 dark:bg-blue-500/10 text-blue-700 dark:text-blue-400'
+                  : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1C202B]'
+              }`}
+            >
+              <span className="inline-flex items-center gap-2 truncate">
+                <History className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">{t.nav.changelog}</span>
+              </span>
+            </button>
+          </div>
+        </div>
+      </nav>
+
+      {/* Bottom Portal & SSO Account Panel */}
+      <div className="p-3 border-t border-slate-200 dark:border-[#232732] space-y-1 text-xs">
+        <a
+          href="https://vz.gay"
+          target="_blank"
+          rel="noopener noreferrer"
+          className="flex items-center justify-between px-2.5 py-1.5 rounded-md text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-[#1C202B] transition-colors"
+        >
+          <span>{t.nav.backToPortal}</span>
+          <ExternalLink className="w-3.5 h-3.5" />
+        </a>
+        <button
+          type="button"
+          onClick={() => {
+            onOpenAuthPanel();
+            onCloseMobile();
+          }}
+          className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-md text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-[#1C202B] transition-colors cursor-pointer"
+        >
+          <span className="truncate">{t.nav.accountDashboard}</span>
+          <ShieldCheck className="w-3.5 h-3.5 shrink-0 text-blue-600 dark:text-blue-400" />
+        </button>
+      </div>
+    </div>
+  );
+
+  return (
+    <>
+      <aside className="hidden lg:block w-64 shrink-0 h-screen sticky top-0 no-print">
+        {navContent}
+      </aside>
+
+      {mobileOpen && (
+        <div className="fixed inset-0 z-50 lg:hidden flex no-print">
+          <div
+            className="fixed inset-0 bg-slate-950/50 backdrop-blur-[1px]"
+            onClick={onCloseMobile}
+            aria-hidden="true"
+          />
+          <aside className="relative z-10 w-72 max-w-[85vw] h-full">{navContent}</aside>
+        </div>
+      )}
+    </>
+  );
+}

@@ -1,0 +1,577 @@
+import { useEffect, useState } from 'react';
+import {
+  Check,
+  Copy,
+  Eye,
+  EyeOff,
+  Globe,
+  Link2,
+  Lock,
+  Plus,
+  ShieldCheck,
+  Trash2,
+  Users,
+  X,
+} from 'lucide-react';
+import { DESK_COPY } from '../data/i18n';
+import type {
+  ContactEntry,
+  DeskDocument,
+  Language,
+  ShareEmailGrant,
+  SharePolicy,
+  ShareRole,
+  ShareVisibility,
+  TeamGroup,
+} from '../types/desk';
+import {
+  isValidEmailFormat,
+  normalizeSsoEmail,
+  sanitizeSlug,
+  UGC_ALIAS_HOST,
+  UGC_CANONICAL_HOST,
+} from '../utils/hybridRouter';
+
+interface SharePublishModalProps {
+  isOpen: boolean;
+  doc: DeskDocument | null;
+  lang: Language;
+  contacts: ContactEntry[];
+  groups: TeamGroup[];
+  onClose: () => void;
+  onSaveSharing: (docId: string, policy: SharePolicy) => Promise<DeskDocument>;
+  onShortenUrl: (targetUrl: string, title: string) => Promise<string>;
+  onPreviewUnlisted: (token: string) => void;
+  onPreviewUgc: (slug: string, asAlias?: boolean) => void;
+}
+
+export function SharePublishModal({
+  isOpen,
+  doc,
+  lang,
+  contacts,
+  groups,
+  onClose,
+  onSaveSharing,
+  onShortenUrl,
+  onPreviewUnlisted,
+  onPreviewUgc,
+}: SharePublishModalProps) {
+  const t = DESK_COPY[lang].sharing;
+
+  const [visibility, setVisibility] = useState<ShareVisibility>('private');
+  const [allowedEmails, setAllowedEmails] = useState<ShareEmailGrant[]>([]);
+  const [allowedGroupIds, setAllowedGroupIds] = useState<string[]>([]);
+  const [newEmail, setNewEmail] = useState('');
+  const [newRole, setNewRole] = useState<ShareRole>('viewer');
+  const [unlistedToken, setUnlistedToken] = useState('');
+  const [unlistedCanEdit, setUnlistedCanEdit] = useState(false);
+
+  const [slug, setSlug] = useState('');
+  const [seoTitle, setSeoTitle] = useState('');
+  const [seoDescription, setSeoDescription] = useState('');
+  const [category, setCategory] = useState('');
+  const [shortlinkUrl, setShortlinkUrl] = useState<string | undefined>(undefined);
+
+  const [saving, setSaving] = useState(false);
+  const [shortening, setShortening] = useState(false);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!doc || !isOpen) return;
+    setVisibility(doc.sharing.visibility);
+    setAllowedEmails(doc.sharing.allowedEmails || []);
+    setAllowedGroupIds(doc.sharing.allowedGroupIds || []);
+    setUnlistedToken(doc.sharing.unlistedToken || '');
+    setUnlistedCanEdit(Boolean(doc.sharing.unlistedCanEdit));
+    setSlug(doc.sharing.publish?.slug || sanitizeSlug(doc.title) || doc.id);
+    setSeoTitle(doc.sharing.publish?.seoTitle || doc.title);
+    setSeoDescription(
+      doc.sharing.publish?.seoDescription ||
+        `Publikasi ${doc.type} oleh ${doc.ownerName} melalui ekosistem VZ Desk di ${UGC_CANONICAL_HOST}.`
+    );
+    setCategory(doc.sharing.publish?.category || doc.folder);
+    setShortlinkUrl(doc.sharing.publish?.shortlinkUrl);
+    setError(null);
+    setNotice(null);
+  }, [doc, isOpen]);
+
+  if (!isOpen || !doc) return null;
+
+  const cleanSlug = sanitizeSlug(slug) || doc.id;
+  const unlistedFullUrl = `https://desk.vz.gay/s/${unlistedToken}`;
+  const canonicalUgcUrl = `https://${UGC_CANONICAL_HOST}/${cleanSlug}`;
+  const aliasUgcUrl = `https://${UGC_ALIAS_HOST}/${cleanSlug}`;
+
+  const copyText = (key: string, value: string) => {
+    navigator.clipboard.writeText(value).catch(() => {});
+    setCopiedKey(key);
+    window.setTimeout(() => setCopiedKey(null), 1800);
+  };
+
+  const handleAddEmail = (emailInput?: string) => {
+    setError(null);
+    const candidate = normalizeSsoEmail(emailInput ?? newEmail);
+    if (!isValidEmailFormat(candidate)) {
+      setError(
+        lang === 'id'
+          ? 'Masukkan alamat email SSO Auth0 yang valid.'
+          : 'Please enter a valid Auth0 SSO email address.'
+      );
+      return;
+    }
+    if (allowedEmails.some((g) => normalizeSsoEmail(g.email) === candidate)) {
+      setNewEmail('');
+      return;
+    }
+    setAllowedEmails((prev) => [
+      ...prev,
+      { email: candidate, role: newRole, addedAt: new Date().toISOString() },
+    ]);
+    setNewEmail('');
+  };
+
+  const toggleGroup = (gid: string) => {
+    setAllowedGroupIds((prev) =>
+      prev.includes(gid) ? prev.filter((x) => x !== gid) : [...prev, gid]
+    );
+  };
+
+  const buildPolicyPayload = (): SharePolicy => ({
+    visibility,
+    allowedEmails,
+    allowedGroupIds,
+    unlistedToken,
+    unlistedCanEdit,
+    publish:
+      visibility === 'published' || doc.sharing.publish
+        ? {
+            slug: cleanSlug,
+            seoTitle: seoTitle.trim() || doc.title,
+            seoDescription: seoDescription.trim(),
+            category: category.trim() || doc.folder,
+            canonicalHost: UGC_CANONICAL_HOST,
+            aliasHost: UGC_ALIAS_HOST,
+            publishedAt: doc.sharing.publish?.publishedAt || new Date().toISOString(),
+            viewCount: doc.sharing.publish?.viewCount ?? 1,
+            shortlinkUrl,
+          }
+        : undefined,
+  });
+
+  const handleSave = async () => {
+    setError(null);
+    setNotice(null);
+    setSaving(true);
+    try {
+      await onSaveSharing(doc.id, buildPolicyPayload());
+      setNotice(t.savedNotice);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to update sharing settings');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleShorten = async (target: string) => {
+    setShortening(true);
+    setError(null);
+    try {
+      const short = await onShortenUrl(target, doc.title);
+      setShortlinkUrl(short);
+      copyText('shortlink', short);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to shorten URL');
+    } finally {
+      setShortening(false);
+    }
+  };
+
+  const tiers: {
+    id: ShareVisibility;
+    title: string;
+    desc: string;
+    icon: typeof Lock;
+  }[] = [
+    { id: 'private', title: t.privateTitle, desc: t.privateDesc, icon: Lock },
+    { id: 'restricted', title: t.restrictedTitle, desc: t.restrictedDesc, icon: Users },
+    { id: 'unlisted', title: t.unlistedTitle, desc: t.unlistedDesc, icon: EyeOff },
+    { id: 'published', title: t.publishedTitle, desc: t.publishedDesc, icon: Globe },
+  ];
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-[2px] no-print">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="share-modal-title"
+        className="w-full max-w-2xl max-h-[90vh] flex flex-col rounded-2xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] shadow-2xl overflow-hidden"
+      >
+        <div className="px-5 py-4 border-b border-slate-200 dark:border-[#232732] flex items-center justify-between shrink-0">
+          <div className="min-w-0">
+            <h2 id="share-modal-title" className="font-display text-base font-semibold text-slate-900 dark:text-white truncate">
+              {t.title} — {doc.title}
+            </h2>
+            <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">{t.subtitle}</p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close share dialog"
+            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="flex-1 overflow-y-auto p-5 space-y-5">
+          {error && (
+            <div className="p-3 rounded-lg bg-rose-50 dark:bg-rose-500/15 border border-rose-200 dark:border-rose-500/30 text-xs text-rose-700 dark:text-rose-300">
+              {error}
+            </div>
+          )}
+          {notice && (
+            <div className="p-3 rounded-lg bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-200 dark:border-emerald-500/30 text-xs text-emerald-700 dark:text-emerald-300">
+              {notice}
+            </div>
+          )}
+
+          {/* 4-Tier Visibility Selector */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            {tiers.map(({ id, title, desc, icon: Icon }) => {
+              const active = visibility === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setVisibility(id)}
+                  className={`text-left p-3.5 rounded-xl border transition-colors cursor-pointer ${
+                    active
+                      ? 'bg-blue-50/70 dark:bg-blue-500/10 border-blue-600'
+                      : 'bg-[#FAFAFA] dark:bg-[#0B0D11] border-slate-200 dark:border-[#232732] hover:border-slate-300 dark:hover:border-slate-600'
+                  }`}
+                >
+                  <div className="flex items-center gap-2">
+                    <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-blue-600 dark:text-blue-400' : 'text-slate-500'}`} />
+                    <span className="text-xs font-semibold text-slate-900 dark:text-white">{title}</span>
+                  </div>
+                  <p className="mt-1.5 text-[11px] leading-relaxed text-slate-600 dark:text-slate-400">
+                    {desc}
+                  </p>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Tier 2: Restricted by Auth0 SSO Email */}
+          {visibility === 'restricted' && (
+            <div className="p-4 rounded-xl bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] space-y-4">
+              <div className="flex items-start gap-2 text-xs text-slate-600 dark:text-slate-300">
+                <ShieldCheck className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0 mt-0.5" />
+                <span>{t.ssoEmailNote}</span>
+              </div>
+
+              <div className="flex flex-col sm:flex-row gap-2">
+                <input
+                  type="email"
+                  aria-label="Collaborator SSO email"
+                  value={newEmail}
+                  onChange={(e) => setNewEmail(e.target.value)}
+                  placeholder={t.addEmailPlaceholder}
+                  className="flex-1 px-3 py-2 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] text-xs font-mono"
+                />
+                <select
+                  aria-label="Collaborator role"
+                  value={newRole}
+                  onChange={(e) => setNewRole(e.target.value as ShareRole)}
+                  className="px-3 py-2 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] text-xs"
+                >
+                  <option value="viewer">{t.roles.viewer}</option>
+                  <option value="commenter">{t.roles.commenter}</option>
+                  <option value="editor">{t.roles.editor}</option>
+                </select>
+                <button
+                  type="button"
+                  onClick={() => handleAddEmail()}
+                  className="px-3.5 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium inline-flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>{t.addEmailBtn}</span>
+                </button>
+              </div>
+
+              {/* Quick pick from VZ Contacts */}
+              {contacts.length > 0 && (
+                <div className="space-y-1.5">
+                  <div className="text-[11px] font-medium text-slate-500">{t.contactsPickLabel}</div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {contacts.slice(0, 6).map((ct) => (
+                      <button
+                        key={ct.id}
+                        type="button"
+                        onClick={() => handleAddEmail(ct.ssoEmail)}
+                        className="px-2.5 py-1 rounded-md border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] hover:border-blue-500 text-[11px] font-mono text-slate-700 dark:text-slate-300 cursor-pointer"
+                      >
+                        + {ct.name} ({ct.ssoEmail})
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Current SSO Email Grants */}
+              {allowedEmails.length > 0 && (
+                <div className="divide-y divide-slate-200/70 dark:divide-[#1E232D] border-t border-slate-200 dark:border-[#232732] pt-2">
+                  {allowedEmails.map((g) => (
+                    <div key={g.email} className="py-2 flex items-center justify-between gap-2 text-xs">
+                      <span className="font-mono text-slate-900 dark:text-white truncate">{g.email}</span>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <select
+                          aria-label={`Role for ${g.email}`}
+                          value={g.role}
+                          onChange={(e) =>
+                            setAllowedEmails((prev) =>
+                              prev.map((x) =>
+                                x.email === g.email ? { ...x, role: e.target.value as ShareRole } : x
+                              )
+                            )
+                          }
+                          className="px-2 py-1 rounded border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-[11px]"
+                        >
+                          <option value="viewer">{t.roles.viewer}</option>
+                          <option value="commenter">{t.roles.commenter}</option>
+                          <option value="editor">{t.roles.editor}</option>
+                        </select>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setAllowedEmails((prev) => prev.filter((x) => x.email !== g.email))
+                          }
+                          aria-label={`Remove ${g.email}`}
+                          className="p-1 text-slate-400 hover:text-rose-600 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {/* VZ Groups ACL Picker */}
+              {groups.length > 0 && (
+                <div className="pt-2 border-t border-slate-200 dark:border-[#232732] space-y-2">
+                  <div className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                    {t.groupsHeading}
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {groups.map((grp) => (
+                      <label
+                        key={grp.id}
+                        className="flex items-center gap-2 p-2.5 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] text-xs cursor-pointer"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={allowedGroupIds.includes(grp.id)}
+                          onChange={() => toggleGroup(grp.id)}
+                        />
+                        <div className="min-w-0">
+                          <div className="font-medium text-slate-900 dark:text-white truncate">{grp.name}</div>
+                          <div className="font-mono text-[10px] text-slate-500">
+                            {grp.members.length} SSO emails
+                          </div>
+                        </div>
+                      </label>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Tier 3: Public Unlisted Link (STRICTLY NO-INDEX) */}
+          {visibility === 'unlisted' && (
+            <div className="p-4 rounded-xl bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] space-y-3">
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="font-mono text-slate-800 dark:text-slate-200 truncate">
+                  {unlistedFullUrl}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => copyText('unlisted', unlistedFullUrl)}
+                  className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-xs font-medium inline-flex items-center gap-1 cursor-pointer shrink-0"
+                >
+                  {copiedKey === 'unlisted' ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                  <span>{t.unlistedCopyLink}</span>
+                </button>
+              </div>
+              <p className="text-[11px] font-mono text-amber-700 dark:text-amber-400">
+                {t.unlistedNoIndexNote}
+              </p>
+              <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={unlistedCanEdit}
+                  onChange={(e) => setUnlistedCanEdit(e.target.checked)}
+                />
+                <span>{t.unlistedAllowEdit}</span>
+              </label>
+              <div className="flex flex-wrap gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await handleSave();
+                    onPreviewUnlisted(unlistedToken);
+                  }}
+                  className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Eye className="w-3.5 h-3.5" />
+                  <span>{t.unlistedPreview}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={shortening}
+                  onClick={() => void handleShorten(unlistedFullUrl)}
+                  className="px-3 py-1.5 rounded-lg border border-blue-200 dark:border-blue-500/30 text-blue-600 dark:text-blue-400 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Link2 className="w-3.5 h-3.5" />
+                  <span>{t.shortenViaLinks}</span>
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Tier 4: Published UGC Indexed (view.vz.gay + pub.vz.gay alias) */}
+          {visibility === 'published' && (
+            <div className="p-4 rounded-xl bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] space-y-3.5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                <label className="space-y-1">
+                  <span className="font-medium text-slate-700 dark:text-slate-300">{t.publishSlugLabel}</span>
+                  <input
+                    type="text"
+                    value={slug}
+                    onChange={(e) => setSlug(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] font-mono"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="font-medium text-slate-700 dark:text-slate-300">{t.publishCategoryLabel}</span>
+                  <input
+                    type="text"
+                    value={category}
+                    onChange={(e) => setCategory(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732]"
+                  />
+                </label>
+              </div>
+
+              <label className="block space-y-1 text-xs">
+                <span className="font-medium text-slate-700 dark:text-slate-300">{t.publishTitleLabel}</span>
+                <input
+                  type="text"
+                  value={seoTitle}
+                  onChange={(e) => setSeoTitle(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732]"
+                />
+              </label>
+
+              <label className="block space-y-1 text-xs">
+                <span className="font-medium text-slate-700 dark:text-slate-300">{t.publishDescLabel}</span>
+                <textarea
+                  rows={2}
+                  value={seoDescription}
+                  onChange={(e) => setSeoDescription(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732]"
+                />
+              </label>
+
+              <div className="rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] divide-y divide-slate-100 dark:divide-[#1E232D] text-xs">
+                <div className="px-3 py-2 flex items-center justify-between gap-2">
+                  <span className="text-slate-500">{t.publishPrimaryUrl}</span>
+                  <button
+                    type="button"
+                    onClick={() => copyText('canonical', canonicalUgcUrl)}
+                    className="font-mono text-blue-600 dark:text-blue-400 hover:underline inline-flex items-center gap-1 cursor-pointer truncate"
+                  >
+                    <span>{canonicalUgcUrl}</span>
+                    {copiedKey === 'canonical' ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
+                  </button>
+                </div>
+                <div className="px-3 py-2 flex items-center justify-between gap-2">
+                  <span className="text-slate-500">{t.publishAliasUrl}</span>
+                  <button
+                    type="button"
+                    onClick={() => copyText('alias', aliasUgcUrl)}
+                    className="font-mono text-slate-700 dark:text-slate-300 hover:underline inline-flex items-center gap-1 cursor-pointer truncate"
+                  >
+                    <span>{aliasUgcUrl}</span>
+                    {copiedKey === 'alias' ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
+                  </button>
+                </div>
+                {shortlinkUrl && (
+                  <div className="px-3 py-2 flex items-center justify-between gap-2">
+                    <span className="text-slate-500">VZ Links Shortlink</span>
+                    <span className="font-mono text-emerald-600 dark:text-emerald-400">{shortlinkUrl}</span>
+                  </div>
+                )}
+              </div>
+
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await handleSave();
+                    onPreviewUgc(cleanSlug, false);
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Globe className="w-3.5 h-3.5" />
+                  <span>{t.publishPreviewBtn}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await handleSave();
+                    onPreviewUgc(cleanSlug, true);
+                  }}
+                  className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer"
+                >
+                  Alias pub.vz.gay
+                </button>
+                <button
+                  type="button"
+                  disabled={shortening}
+                  onClick={() => void handleShorten(canonicalUgcUrl)}
+                  className="px-3 py-1.5 rounded-lg border border-blue-200 dark:border-blue-500/30 text-blue-600 dark:text-blue-400 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Link2 className="w-3.5 h-3.5" />
+                  <span>{t.shortenViaLinks}</span>
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+
+        <div className="px-5 py-3.5 border-t border-slate-200 dark:border-[#232732] flex items-center justify-end gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-3.5 py-2 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium text-slate-700 dark:text-slate-300 cursor-pointer"
+          >
+            {lang === 'id' ? 'Tutup' : 'Close'}
+          </button>
+          <button
+            type="button"
+            disabled={saving}
+            onClick={() => void handleSave()}
+            className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-medium cursor-pointer"
+          >
+            {saving ? (lang === 'id' ? 'Menyimpan...' : 'Saving...') : t.savePolicy}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
