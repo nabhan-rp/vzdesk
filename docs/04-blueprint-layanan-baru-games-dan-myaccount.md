@@ -15,7 +15,7 @@ Setiap kali Anda membuat layanan baru (`<service>.vz.gay`):
    - Buat Application baru di Auth0 (atau gunakan SPA client masing-masing layanan) dalam tenant `galbay` yang sama.
    - Karena semua layanan login ke domain Auth0 yang sama (`accounts.vz.gay`), pengguna yang sudah login di `desk.vz.gay` akan otomatis **Silent SSO** saat membuka `games.vz.gay` atau `myaccount.vz.gay` tanpa perlu mengetik ulang kata sandi.
    - Identity key lintas layanan adalah Auth0 **`sub`** (immutable) + **`email`** (terverifikasi).
-3. **DNS Custom Domain**: Gunakan `routes = [{ pattern = "<service>.vz.gay", custom_domain = true }]` di `wrangler.toml` milik repo layanan tersebut.
+3. **Zone Route (Tanpa `custom_domain`)**: Gunakan `routes = [{ pattern = "<service>.vz.gay/*", zone_name = "vz.gay" }]` di `wrangler.toml` milik repo layanan tersebut (langsung memanfaatkan DNS wildcard `*` dan otomatis mendapat prioritas lebih tinggi dibanding catch-all `*.vz.gay/*` di `vz-wildcard-proxy`).
 4. **Komunikasi Internal (Service Binding)**: Ekspos endpoint internal (`/internal/*` atau `/api/*`) di Worker baru agar `vzdesk` (atau layanan lain) dapat memanggilnya via `[[services]]` tanpa latency internet publik.
 
 ---
@@ -35,7 +35,8 @@ compatibility_date = "2025-03-01"
 workers_dev = true
 
 routes = [
-  { pattern = "games.vz.gay", custom_domain = true }
+  { pattern = "games.vz.gay/*", zone_name = "vz.gay" },
+  { pattern = "*.game.vz.gay/*", zone_name = "vz.gay" }
 ]
 
 [[d1_databases]]
@@ -110,7 +111,7 @@ compatibility_date = "2025-03-01"
 workers_dev = true
 
 routes = [
-  { pattern = "myaccount.vz.gay", custom_domain = true }
+  { pattern = "myaccount.vz.gay/*", zone_name = "vz.gay" }
 ]
 
 [[d1_databases]]

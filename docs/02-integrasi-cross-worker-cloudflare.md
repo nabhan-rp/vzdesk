@@ -11,13 +11,15 @@ Di Cloudflare, ada **dua lapisan identitas** yang berbeda (mirip konsep **Akun L
 ```text
 [ 1 User Profile / Email Login Cloudflare ]  <-- Email yang Anda pakai login di dash.cloudflare.com
        │
-       ├──► Account / Workspace A (Account ID: 1111...aaaa)  <-- Contoh: "Galbay / vz.gay Production"
-       │       ├── Zone DNS: vz.gay, imy.li
-       │       ├── Worker: vzmail  (mail.vz.gay, links.vz.gay)
-       │       ├── Worker: vzfiles (files.vz.gay)
-       │       ├── Worker: vzdesk  (desk.vz.gay + 17 subdomain + view.vz.gay)
+       ├──► Account / Workspace A (Account ID: <ACCOUNT_ID_VZ_GAY>)  <-- "Galbay / vz.gay Production"
+       │       ├── Zone DNS: vz.gay (wildcard *), imy.li
+       │       ├── Worker: vz-wildcard-proxy (catch-all *.vz.gay/* -> redirect alias & proxy Pages)
+       │       ├── Worker: vzmail   (Zone Routes: mail.vz.gay/*, links.vz.gay/*)
+       │       ├── Worker: vzgames  (Zone Routes: *.game.vz.gay/*, games.vz.gay/*)
+       │       ├── Worker: vzdesk   (20 Zone Routes: desk.vz.gay/*, 17 <app>.vz.gay/*, view/pub.vz.gay/*)
+       │       ├── Pages:  vzfiles (files.vz.gay), vzapp (app.vz.gay, play.vz.gay) via vz-wildcard-proxy
        │       ├── D1: vzlinks-db, vzfiles_db, vz_desk_db
-       │       └── KV/R2: LINKS_KV, DESK_KV, vz-desk-assets
+       │       └── KV/R2: LINKS_KV, DESK_KV, vz-desk-assets (opsional non-brankas)
        │
        └──► Account / Workspace B (Account ID: 2222...bbbb)  <-- Contoh: Akun pribadi / eksperimen terpisah
                └── Worker lain (TIDAK bisa Service Binding langsung ke Account A!)

@@ -91,7 +91,7 @@ npx wrangler secret put ECOSYSTEM_INTERNAL_KEY
 
 ### 3.1 (Opsional) Nonaktifkan Sementara `routes = [...]` saat Staging Awal
 
-Jika DNS `*.vz.gay` belum siap atau Anda hanya ingin menguji di `workers.dev` terlebih dahulu:
+Jika Anda ingin menguji khusus di `https://vzdesk.<subdomain-akun>.workers.dev` dulu sebelum mengaktifkan 20 Zone Routes `*.vz.gay/*`:
 1. Komentari sementara blok `routes = [ ... ]` di `wrangler.toml` (pastikan `workers_dev = true` tetap aktif).
 2. Jalankan build dan audit bundle terlebih dahulu:
 
@@ -152,12 +152,15 @@ Lakukan pengujian end-to-end di `https://vzdesk.<subdomain-akun>.workers.dev`:
 
 ---
 
-## Fase 5 · Cutover ke Produksi (`*.vz.gay`)
+## Fase 5 · Cutover ke Produksi (`*.vz.gay/*` Zone Routes)
 
 Setelah semua checklist staging lulus:
 
-1. **Aktifkan `routes` di `wrangler.toml`**: Pastikan seluruh 20 custom domain (`desk.vz.gay`, 17 `<app>.vz.gay`, `view.vz.gay`, `pub.vz.gay`) aktif dengan `custom_domain = true`.
-2. **Cloudflare DNS**: Karena memakai `custom_domain = true`, Wrangler otomatis mendaftarkan Cloudflare Worker Custom Domain (SSL Edge otomatis terbit tanpa perlu bikin A/CNAME manual, pastikan tidak ada record A/AAAA/CNAME yang bentrok di zona `vz.gay`).
+1. **Aktifkan `routes` di `wrangler.toml`**: Pastikan seluruh 20 **Zone Routes** (`desk.vz.gay/*`, 17 `<app>.vz.gay/*`, `view.vz.gay/*`, `pub.vz.gay/*`) aktif dengan `zone_name = "vz.gay"` (**tanpa** `custom_domain = true`).
+2. **Kompatibilitas DNS Wildcard & `vz-wildcard-proxy`**:
+   - Tidak perlu membuat 20 DNS record baru di zona `vz.gay` selama record wildcard `*` sudah proxied (awan oranye).
+   - Route spesifik seperti `desk.vz.gay/*` dan `docs.vz.gay/*` otomatis diprioritaskan Cloudflare di atas catch-all `*.vz.gay/*` milik `vz-wildcard-proxy`.
+   - Alias redirect lama di `vz-wildcard-proxy` (`doc.vz.gay → docs.vz.gay`, `form.vz.gay → forms.vz.gay`) otomatis meneruskan pengunjung langsung ke `vzdesk`.
 3. **Verifikasi Auth0 Production URLs**:
    - **Allowed Callback URLs**: `https://desk.vz.gay/, https://*.vz.gay/`
    - **Allowed Logout URLs**: `https://desk.vz.gay/, https://*.vz.gay/`
@@ -171,6 +174,6 @@ npm run build && npx wrangler deploy
 
 5. **Smoke Test Domain Produksi**:
    - `https://desk.vz.gay/` → Workspace hub
-   - `https://docs.vz.gay/`, `https://sheets.vz.gay/`, `https://cad.vz.gay/` → Subdomain app-scoped mode
+   - `https://docs.vz.gay/`, `https://sheets.vz.gay/`, `https://craft.vz.gay/` → Subdomain app-scoped mode (dan `https://doc.vz.gay/` redirect ke `docs.vz.gay` via `vz-wildcard-proxy`)
    - `https://view.vz.gay/sitemap.xml` & `https://view.vz.gay/robots.txt` → SEO sitemap & canonical
-   - `https://pub.vz.gay/<slug>` → 301 Permanent Redirect ke `https://view.vz.gay/<slug>`
+   - `https://pub.vz.gay/<slug>` → Alias host dengan canonical tag menunjuk `https://view.vz.gay/<slug>`

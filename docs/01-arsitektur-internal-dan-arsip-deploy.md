@@ -16,7 +16,7 @@ Cloudflare Worker: vzdesk (cloudflare/worker-desk.ts)
    ├── [assets] ./dist (SPA React + Tailwind, run_worker_first untuk /api/*, /ws, /s/*, /u/*)
    ├── DESK_DB (D1 SQLite: vz_desk_db)      -> 17 tipe dokumen, revisi, ACL email SSO, UGC slugs, form
    ├── DESK_KV (Workers KV)                 -> Cache SEO view.vz.gay, tiket abuse 90 hari, cache userinfo
-   ├── DESK_R2 (R2 Bucket: vz-desk-assets)  -> Lampiran media & arsip terenkripsi .anf (0 egress)
+   ├── DESK_R2 (R2 Bucket: vz-desk-assets)  -> Opsional: objek biner & lampiran media non-brankas (0 egress)
    ├── DESK_ROOMS (Durable Object)          -> DeskRoomDO (WebSocket Hibernation: kolaborasi & VZ Chat)
    └── Ecosystem Cross-Worker Bridges (Same Cloudflare Account):
          ├── VZMAIL_SERVICE (Service Binding -> worker `vzmail`)
@@ -24,6 +24,13 @@ Cloudflare Worker: vzdesk (cloudflare/worker-desk.ts)
          ├── LINKS_KV (KV existing: `LINKS_KV`)
          └── FILES_DB (D1 existing: `vzfiles_db`)
 ```
+
+### Koeksistensi Zone Routes (`*.vz.gay/*`) dengan `vz-wildcard-proxy`
+
+- VZ Desk **tidak memakai `custom_domain = true`**, melainkan **20 Cloudflare Zone Routes** eksplisit (`{ pattern = "<sub >.vz.gay/*", zone_name = "vz.gay" }`) — pola yang identik dengan Worker `vzmail` dan `vzgames`.
+- Di Cloudflare Workers Routing, route spesifik (`desk.vz.gay/*`, `docs.vz.gay/*`, `view.vz.gay/*`, dst.) **otomatis memiliki prioritas lebih tinggi** daripada catch-all `*.vz.gay/*` milik `vz-wildcard-proxy`, tetap memanfaatkan DNS wildcard `*` yang sudah aktif (tanpa membuat 20 DNS record baru), dan menjaga WebSocket/Durable Objects berjalan langsung tanpa hop tambahan.
+- Redirect alias pada `vz-wildcard-proxy` (seperti `doc.vz.gay → docs.vz.gay` dan `form.vz.gay → forms.vz.gay`) tetap bekerja normal karena tidak bentrok dengan 20 route spesifik `vzdesk`.
+- `cloudflare/worker-desk.ts` juga mendukung header `X-Original-Host` / `X-Forwarded-Host` (dibatasi ketat hanya saat `X-Proxy-Origin: vz-wildcard-proxy` dan host valid `*.vz.gay`) sehingga aman apabila suatu subdomain diteruskan melalui `vz-wildcard-proxy`.
 
 ---
 
@@ -34,10 +41,12 @@ Cloudflare Worker: vzdesk (cloudflare/worker-desk.ts)
 | **Workers + Static Assets** | `ASSETS` (`vzdesk`) | Melayani SPA `dist/`, SSR meta OpenGraph + JSON-LD + `/sitemap.xml` untuk `view.vz.gay`/`pub.vz.gay`, serta seluruh REST & WebSocket API. | `wrangler.toml`, `cloudflare/worker-desk.ts` |
 | **Cloudflare D1 (Utama)** | `DESK_DB` (`vz_desk_db`) | Menyimpan seluruh 17 jenis dokumen, revisi, daftar ACL email SSO Auth0, token `/s/:token`, slug publikasi `view.vz.gay`, dan respons VZ Forms. | `cloudflare/schema.sql` |
 | **Cloudflare Durable Objects** | `DESK_ROOMS` (`DeskRoomDO`) | Koordinator kolaborasi real-time dan kanal VZ Chat memakai WebSocket Hibernation API (nol biaya saat idle). | `cloudflare/durable-object.ts` |
-| **Cloudflare R2** | `DESK_R2` (`vz-desk-assets`) | Penyimpanan objek biner, lampiran media, dan arsip `.anf` tanpa biaya egress. | `wrangler.toml` |
+| **Cloudflare R2** | `DESK_R2` (`vz-desk-assets`) | Opsional: penyimpanan objek biner dan lampiran media ruang kerja non-brankas tanpa biaya egress. | `wrangler.toml` |
 | **Cloudflare Workers KV** | `DESK_KV` | Cache baca cepat publikasi `view.vz.gay`, cache verifikasi token Auth0, dan penyimpanan tiket laporan abuse (TTL 90 hari). | `wrangler.toml` |
 | **Service Binding Eksisting** | `VZMAIL_SERVICE` (`vzmail`) | Jembatan langsung Worker-to-Worker ke layanan `mail.vz.gay` & `links.vz.gay` tanpa merge kode dan tanpa keluar ke internet publik. | `wrangler.toml`, `cloudflare/worker-desk.ts` |
 | **D1 & KV Eksisting** | `LINKS_DB` (`vzlinks-db`), `LINKS_KV`, `FILES_DB` (`vzfiles_db`) | Membaca shortlink & riwayat transfer berkas milik pengguna yang login SSO (dibatasi ketat berdasarkan klaim `sub` Auth0 terverifikasi). | `wrangler.toml`, `cloudflare/worker-desk.ts` |
+
+> **Batas Zero-Knowledge Brankas `.anf` (100% Client-Side):** Seluruh proses enkripsi, dekripsi (`.anf`, `.cvp`, `.enc`), frasa pemulihan 12-kata + PIN lokal, serta passphrase kustom berjalan sepenuhnya di browser pengguna melalui Web Crypto API dan diunduh langsung ke perangkat lokal. Berkas `.anf` maupun kunci enkripsinya **tidak pernah diunggah ke `DESK_R2` atau server VZ Desk**. Data hanya masuk ke penyimpanan dokumen biasa (`DESK_DB`) apabila pengguna secara sadar memilih aksi memulihkan berkas yang telah didekripsi ke editor ruang kerja VZ Desk.
 
 ---
 

@@ -17,6 +17,7 @@ import {
   evaluateDocumentAccess,
   isAdminDeployPath,
   normalizeSsoEmail,
+  resolveEffectiveRequestHostname,
   sanitizeSlug,
   UGC_ALIAS_HOST,
   UGC_CANONICAL_HOST,
@@ -154,7 +155,8 @@ async function loadPublishedDocBySlug(env: DeskWorkerEnv, slug: string): Promise
 export default {
   async fetch(request: Request, env: DeskWorkerEnv): Promise<Response> {
     const url = new URL(request.url);
-    const hostname = url.hostname.toLowerCase();
+    const hostname = resolveEffectiveRequestHostname(url.hostname, request.headers);
+    const effectiveOrigin = `${url.protocol}//${hostname}${url.port ? `:${url.port}` : ''}`;
     const pathname = url.pathname;
 
     // 1. WebSocket Collaboration & VZ Chat Upgrade -> Durable Object DeskRoomDO
@@ -332,8 +334,8 @@ export default {
         domain: env.AUTH0_DOMAIN || 'accounts.vz.gay',
         clientId: env.AUTH0_CLIENT_ID || '',
         audience: env.AUTH0_AUDIENCE || 'https://desk.vz.gay/api',
-        callbackUrl: `${url.origin}/`,
-        appUrl: url.origin,
+        callbackUrl: `${effectiveOrigin}/`,
+        appUrl: effectiveOrigin,
         ugcCanonicalHost: UGC_CANONICAL_HOST,
         ugcAliasHost: UGC_ALIAS_HOST,
         accountPortalStatus: 'local-panel',

@@ -79,6 +79,40 @@ export function createDefaultSharePolicy(tokenSeed: string): SharePolicy {
   };
 }
 
+const VALID_VZ_HOSTNAME_PATTERN = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+vz\.gay$/;
+
+export interface HeaderGetterLike {
+  get(name: string): string | null;
+}
+
+/**
+ * Resolve the effective request hostname in Cloudflare Workers.
+ * Trusts X-Original-Host / X-Forwarded-Host ONLY when forwarded by `vz-wildcard-proxy`
+ * and strictly restricted to valid `*.vz.gay` hostnames to prevent host header spoofing.
+ */
+export function resolveEffectiveRequestHostname(
+  urlHostname: string,
+  headers?: HeaderGetterLike | null
+): string {
+  const fallback = (urlHostname || DESK_HUB_HOST).trim().toLowerCase().split(':')[0];
+  if (!headers) return fallback;
+
+  const proxyOrigin = (headers.get('x-proxy-origin') || '').trim().toLowerCase();
+  if (proxyOrigin !== 'vz-wildcard-proxy') {
+    return fallback;
+  }
+
+  const forwardedRaw =
+    headers.get('x-original-host') || headers.get('x-forwarded-host') || '';
+  const candidate = forwardedRaw.split(',')[0].trim().toLowerCase().split(':')[0];
+
+  if (candidate && (candidate === 'vz.gay' || VALID_VZ_HOSTNAME_PATTERN.test(candidate))) {
+    return candidate;
+  }
+
+  return fallback;
+}
+
 export function resolveHostContext(
   rawHostname: string,
   rawPathname: string,

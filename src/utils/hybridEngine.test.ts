@@ -11,6 +11,7 @@ import {
   evaluateDocumentAccess,
   isAdminDeployPath,
   parseLegalOrChangelogPath,
+  resolveEffectiveRequestHostname,
   resolveHostContext,
   sanitizeSlug,
   validateAbuseReportPayload,
@@ -311,5 +312,50 @@ test('staging hardening: deprecated deploy paths redirect silently and public co
     );
   }
 });
+
+test('resolveEffectiveRequestHostname trusts vz-wildcard-proxy *.vz.gay headers and blocks spoofed external hosts', () => {
+  // Direct Zone Route access (no proxy headers)
+  assert.equal(resolveEffectiveRequestHostname('docs.vz.gay', new Headers()), 'docs.vz.gay');
+
+  // Proxied via vz-wildcard-proxy with X-Original-Host
+  const proxyHeaders = new Headers({
+    'x-proxy-origin': 'vz-wildcard-proxy',
+    'x-original-host': 'view.vz.gay',
+  });
+  assert.equal(
+    resolveEffectiveRequestHostname('vzdesk.nabhanrp.workers.dev', proxyHeaders),
+    'view.vz.gay'
+  );
+
+  // Fallback to X-Forwarded-Host when X-Original-Host is absent
+  const fwdHeaders = new Headers({
+    'x-proxy-origin': 'vz-wildcard-proxy',
+    'x-forwarded-host': 'pub.vz.gay, edge.internal',
+  });
+  assert.equal(
+    resolveEffectiveRequestHostname('vzdesk.nabhanrp.workers.dev', fwdHeaders),
+    'pub.vz.gay'
+  );
+
+  // Reject forwarded header without trusted X-Proxy-Origin
+  const untrustedHeaders = new Headers({
+    'x-original-host': 'view.vz.gay',
+  });
+  assert.equal(
+    resolveEffectiveRequestHostname('desk.vz.gay', untrustedHeaders),
+    'desk.vz.gay'
+  );
+
+  // Reject external spoofed host even if X-Proxy-Origin is set
+  const spoofedHeaders = new Headers({
+    'x-proxy-origin': 'vz-wildcard-proxy',
+    'x-original-host': 'evil.example.com',
+  });
+  assert.equal(
+    resolveEffectiveRequestHostname('desk.vz.gay', spoofedHeaders),
+    'desk.vz.gay'
+  );
+});
+
 
 

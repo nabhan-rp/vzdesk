@@ -4,32 +4,33 @@ main = "cloudflare/worker-desk.ts"
 compatibility_date = "2026-01-01"
 compatibility_flags = ["nodejs_compat"]
 # Single main environment: test on https://vzdesk.<account-subdomain>.workers.dev first,
-# then enable custom *.vz.gay routes for production cutover (see private /docs/03-staging-workers-dev-ke-produksi.md).
+# and serve production subdomains via Cloudflare Zone Routes on zone "vz.gay" (no custom_domain needed!).
+# Specific <app>.vz.gay/* routes automatically take precedence over catch-all *.vz.gay/* on vz-wildcard-proxy.
 workers_dev = true
 
-# Hybrid Multi-Subdomain Routes on Cloudflare Workers (comment out during initial workers.dev-only staging if DNS is not ready)
+# Hybrid Multi-Subdomain Zone Routes on Cloudflare Workers (comment out during workers.dev-only staging if desired)
 # Hub (desk.vz.gay) + 17 Dedicated App Subdomains + UGC Publishing (view.vz.gay & pub.vz.gay alias)
 routes = [
-  { pattern = "desk.vz.gay", custom_domain = true },
-  { pattern = "view.vz.gay", custom_domain = true },
-  { pattern = "pub.vz.gay", custom_domain = true },
-  { pattern = "docs.vz.gay", custom_domain = true },
-  { pattern = "sheets.vz.gay", custom_domain = true },
-  { pattern = "presentations.vz.gay", custom_domain = true },
-  { pattern = "forms.vz.gay", custom_domain = true },
-  { pattern = "diary.vz.gay", custom_domain = true },
-  { pattern = "press.vz.gay", custom_domain = true },
-  { pattern = "flowcharts.vz.gay", custom_domain = true },
-  { pattern = "draw.vz.gay", custom_domain = true },
-  { pattern = "craft.vz.gay", custom_domain = true },
-  { pattern = "design.vz.gay", custom_domain = true },
-  { pattern = "motion.vz.gay", custom_domain = true },
-  { pattern = "math.vz.gay", custom_domain = true },
-  { pattern = "ekonometrics.vz.gay", custom_domain = true },
-  { pattern = "metrics.vz.gay", custom_domain = true },
-  { pattern = "chat.vz.gay", custom_domain = true },
-  { pattern = "groups.vz.gay", custom_domain = true },
-  { pattern = "contacts.vz.gay", custom_domain = true }
+  { pattern = "desk.vz.gay/*", zone_name = "vz.gay" },
+  { pattern = "view.vz.gay/*", zone_name = "vz.gay" },
+  { pattern = "pub.vz.gay/*", zone_name = "vz.gay" },
+  { pattern = "docs.vz.gay/*", zone_name = "vz.gay" },
+  { pattern = "sheets.vz.gay/*", zone_name = "vz.gay" },
+  { pattern = "presentations.vz.gay/*", zone_name = "vz.gay" },
+  { pattern = "forms.vz.gay/*", zone_name = "vz.gay" },
+  { pattern = "diary.vz.gay/*", zone_name = "vz.gay" },
+  { pattern = "press.vz.gay/*", zone_name = "vz.gay" },
+  { pattern = "flowcharts.vz.gay/*", zone_name = "vz.gay" },
+  { pattern = "draw.vz.gay/*", zone_name = "vz.gay" },
+  { pattern = "craft.vz.gay/*", zone_name = "vz.gay" },
+  { pattern = "design.vz.gay/*", zone_name = "vz.gay" },
+  { pattern = "motion.vz.gay/*", zone_name = "vz.gay" },
+  { pattern = "math.vz.gay/*", zone_name = "vz.gay" },
+  { pattern = "ekonometrics.vz.gay/*", zone_name = "vz.gay" },
+  { pattern = "metrics.vz.gay/*", zone_name = "vz.gay" },
+  { pattern = "chat.vz.gay/*", zone_name = "vz.gay" },
+  { pattern = "groups.vz.gay/*", zone_name = "vz.gay" },
+  { pattern = "contacts.vz.gay/*", zone_name = "vz.gay" }
 ]
 
 [assets]
