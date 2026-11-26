@@ -85,28 +85,17 @@ npx wrangler secret put GEMINI_API_KEY
 npx wrangler secret put ECOSYSTEM_INTERNAL_KEY
 ```
 
-### 2.3 Checklist Pengaturan URL di Auth0 Dashboard (Wajib)
+### 2.3 Checklist Pengaturan URL di Auth0 Dashboard (Wajib — Tanpa Wildcard)
 
-Di **Auth0 Dashboard → Applications → VZ Desk (Single Page Application / React) → Settings**, isi 3 kolom berikut **tanpa trailing slash** (`window.location.origin`):
+> **Penting:** Jangan gunakan wildcard `https://*.vz.gay` di Auth0 Dashboard agar izin callback/origin aplikasi **VZ Desk** tetap terisolasi dan tidak tumpang tindih dengan aplikasi Auth0 lain di bawah `vz.gay` (seperti VZ Mail, VZ Builder/Next.js, Wonderlace PHP, dsb.).
 
-- **Allowed Callback URLs**:
-  ```text
-  https://desk.vz.gay, https://*.vz.gay, https://vzdesk.nabhanrp.workers.dev, http://localhost:3000
-  ```
-- **Allowed Logout URLs**:
-  ```text
-  https://desk.vz.gay, https://*.vz.gay, https://vzdesk.nabhanrp.workers.dev, http://localhost:3000
-  ```
-- **Allowed Web Origins**:
-  ```text
-  https://desk.vz.gay, https://*.vz.gay, https://vzdesk.nabhanrp.workers.dev, http://localhost:3000
-  ```
-
-Jika Auth0 menolak pola wildcard `https://*.vz.gay` pada kolom tertentu, gunakan daftar eksplisit 20 subdomain berikut (dipisahkan koma):
+Di **Auth0 Dashboard → Applications → VZ Desk (Single Page Application / React) → Settings**, tempelkan daftar eksplisit berikut **tanpa trailing slash** ke ketiga kolom (**Allowed Callback URLs**, **Allowed Logout URLs**, dan **Allowed Web Origins**):
 
 ```text
 https://desk.vz.gay, https://view.vz.gay, https://pub.vz.gay, https://docs.vz.gay, https://sheets.vz.gay, https://presentations.vz.gay, https://forms.vz.gay, https://diary.vz.gay, https://press.vz.gay, https://flowcharts.vz.gay, https://draw.vz.gay, https://craft.vz.gay, https://design.vz.gay, https://motion.vz.gay, https://math.vz.gay, https://ekonometrics.vz.gay, https://metrics.vz.gay, https://chat.vz.gay, https://groups.vz.gay, https://contacts.vz.gay, https://vzdesk.nabhanrp.workers.dev, http://localhost:3000
 ```
+
+*(Opsional: jika nanti sudah tidak butuh pengujian lewat `workers.dev` atau lokal, cukup hapus `https://vzdesk.nabhanrp.workers.dev` dan `http://localhost:3000` dari daftar tersebut.)*
 
 ---
 

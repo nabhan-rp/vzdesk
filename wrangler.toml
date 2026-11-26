@@ -65,10 +65,10 @@ FILES_ORIGIN = "https://files.vz.gay"
 # 1. VZ Desk Dedicated D1 SQLite Database (17-App Documents, ACLs, UGC Slugs, Forms)
 # Run: npx wrangler d1 create vz_desk_db
 # Run: npx wrangler d1 execute vz_desk_db --remote --file=cloudflare/schema.sql
-# [[d1_databases]]
-# binding = "DESK_DB"
-# database_name = "vz_desk_db"
-# database_id = "<YOUR_VZ_DESK_D1_ID>"
+ [[d1_databases]]
+ binding = "DESK_DB"
+ database_name = "vz_desk_db"
+ database_id = "3ed8d9c9-684d-4b0d-b7f7-e377a721e565"
 
 # 2. Existing Galbay Ecosystem D1 & KV Bindings (Zero code merge — preserves all existing links & files!)
 [[d1_databases]]
@@ -91,13 +91,13 @@ binding = "VZMAIL_SERVICE"
 service = "vzmail"
 
 # 4. VZ Desk Dedicated Edge Cache KV & R2 Storage (uncomment after creation)
-# [[kv_namespaces]]
-# binding = "DESK_KV"
-# id = "<YOUR_DESK_KV_ID>"
+ [[kv_namespaces]]
+ binding = "DESK_KV"
+ id = "942110ffb8cc4cd683891d080f8a41c8"
 #
-# [[r2_buckets]]
-# binding = "DESK_R2"
-# bucket_name = "vz-desk-assets"
+ [[r2_buckets]]
+ binding = "DESK_R2"
+ bucket_name = "vz-desk-assets"
 
 # 5. Built-in Durable Object for Real-time Collaboration & VZ Chat (same Worker deployment!)
 [[durable_objects.bindings]]
@@ -107,3 +107,7 @@ class_name = "DeskRoomDO"
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["DeskRoomDO"]
+
+
+
+

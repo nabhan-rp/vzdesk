@@ -83,12 +83,14 @@ npx wrangler secret put GEMINI_API_KEY
 | Parameter Auth0 Dashboard | Nilai yang Dimasukkan |
 | --- | --- |
 | **Application Name** | `VZ Desk` |
-| **Application Type** | `Single Page Application` (`@auth0/auth0-react`) |
+| **Application Type** | `Single Page Application` (`@auth0/auth0-react`, `Token Endpoint Auth Method: none`) |
+| **Client ID (Publik)** | `SD97tiMzc5D7oIrpVVWf6UN5xX0xjLBO` |
 | **Custom Domain** | `accounts.vz.gay` |
-| **Allowed Callback URLs (Staging)** | `https://vzdesk.<subdomain-cf-anda>.workers.dev/` |
-| **Allowed Callback URLs (Produksi)** | `https://desk.vz.gay/, https://*.vz.gay/` |
-| **Allowed Logout URLs** | `https://vzdesk.<subdomain-cf-anda>.workers.dev/, https://desk.vz.gay/, https://*.vz.gay/` |
-| **Allowed Web Origins** | `https://vzdesk.<subdomain-cf-anda>.workers.dev, https://desk.vz.gay, https://*.vz.gay` |
+| **Allowed Callback URLs** | Daftar eksplisit 20 subdomain VZ Desk + `https://vzdesk.nabhanrp.workers.dev` + `http://localhost:3000` (**tanpa wildcard `https://*.vz.gay`** agar tidak bentrok dengan aplikasi Auth0 lain seperti VZ Mail, VZ Builder, Wonderlace PHP, dsb.) |
+| **Allowed Logout URLs** | Daftar eksplisit yang sama persis dengan Allowed Callback URLs (tanpa trailing slash) |
+| **Allowed Web Origins** | Daftar eksplisit yang sama persis dengan Allowed Callback URLs (tanpa trailing slash) |
+
+> Daftar lengkap 20 subdomain eksplisit siap salin-tempel tersedia di [03-staging-workers-dev-ke-produksi.md](./03-staging-workers-dev-ke-produksi.md#23-checklist-pengaturan-url-di-auth0-dashboard-wajib).
 
 ---
 

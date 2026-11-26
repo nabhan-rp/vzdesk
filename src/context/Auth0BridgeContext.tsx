@@ -252,6 +252,7 @@ export function Auth0BridgeProvider({ children }: { children: ReactNode }) {
       }}
       cacheLocation="memory"
       useRefreshTokens
+      useRefreshTokensFallback
       onRedirectCallback={(appState) => {
         const target =
           typeof appState?.returnTo === 'string' &&

@@ -9,6 +9,7 @@ interface AiThinkPanelProps {
   isOpen: boolean;
   lang: Language;
   activeDoc: DeskDocument | null;
+  bearerToken?: string | null;
   onClose: () => void;
   onInsertText: (text: string) => void;
 }
@@ -40,6 +41,7 @@ export function AiThinkPanel({
   isOpen,
   lang,
   activeDoc,
+  bearerToken,
   onClose,
   onInsertText,
 }: AiThinkPanelProps) {
@@ -64,9 +66,11 @@ export function AiThinkPanel({
     setResult('');
 
     try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (bearerToken) headers.Authorization = `Bearer ${bearerToken}`;
       const res = await fetch('/api/ai/think', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({
           prompt: clean,
           docTitle: activeDoc?.title ?? 'Workspace',

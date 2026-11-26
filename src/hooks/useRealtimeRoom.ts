@@ -43,7 +43,14 @@ export function useRealtimeRoom({
       if (disposed) return;
       setStatus('connecting');
       const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const wsUrl = `${protocol}//${window.location.host}/ws`;
+      const qs = new URLSearchParams({
+        docId,
+        clientId: clientIdRef.current,
+        name: user.name,
+        email: user.email,
+        color: user.color,
+      });
+      const wsUrl = `${protocol}//${window.location.host}/ws?${qs.toString()}`;
 
       try {
         const ws = new WebSocket(wsUrl);

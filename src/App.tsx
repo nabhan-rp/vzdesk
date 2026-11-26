@@ -110,6 +110,7 @@ export default function App() {
     auth0Error,
     loginWithAuth0,
     signupWithAuth0,
+    getAuth0AccessToken,
     signOut,
   } = useAuthSession();
   const anfVault = useAnfVault();
@@ -338,8 +339,9 @@ export default function App() {
     }
     setLoading(true);
     try {
+      const token = bearerToken || (await getAuth0AccessToken());
       const headers: Record<string, string> = {};
-      if (bearerToken) headers.Authorization = `Bearer ${bearerToken}`;
+      if (token) headers.Authorization = `Bearer ${token}`;
       const res = await fetch('/api/documents', { headers });
       if (!res.ok) return;
       const data = (await res.json()) as {
@@ -355,7 +357,7 @@ export default function App() {
     } finally {
       setLoading(false);
     }
-  }, [auth0Authenticated, bearerToken]);
+  }, [auth0Authenticated, bearerToken, getAuth0AccessToken]);
 
   useEffect(() => {
     void fetchDocuments();
@@ -422,38 +424,37 @@ export default function App() {
         pendingPatchRef.current = null;
         persistTimerRef.current = null;
 
-        const sentOverWs = sendPatch(mergedPatch);
-        if (!sentOverWs) {
-          try {
-            const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-            if (bearerToken) headers.Authorization = `Bearer ${bearerToken}`;
-            const res = await fetch(`/api/documents/${activeDocId}`, {
-              method: 'PUT',
-              headers,
-              body: JSON.stringify({
-                ...mergedPatch,
-                actor: user
-                  ? {
-                      name: user.name,
-                      email: user.email,
-                      color: user.color,
-                    }
-                  : undefined,
-              }),
-            });
-            if (res.ok) {
-              const data = (await res.json()) as { document: DeskDocument };
-              setDocuments((prev) =>
-                prev.map((d) => (d.id === data.document.id ? data.document : d))
-              );
-            }
-          } finally {
-            setSaveState('saved');
+        sendPatch(mergedPatch);
+        try {
+          const token = bearerToken || (await getAuth0AccessToken());
+          const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+          if (token) headers.Authorization = `Bearer ${token}`;
+          const res = await fetch(`/api/documents/${activeDocId}`, {
+            method: 'PUT',
+            headers,
+            body: JSON.stringify({
+              ...mergedPatch,
+              actor: user
+                ? {
+                    name: user.name,
+                    email: user.email,
+                    color: user.color,
+                  }
+                : undefined,
+            }),
+          });
+          if (res.ok) {
+            const data = (await res.json()) as { document: DeskDocument };
+            setDocuments((prev) =>
+              prev.map((d) => (d.id === data.document.id ? data.document : d))
+            );
           }
+        } finally {
+          setSaveState('saved');
         }
       }, 220);
     },
-    [activeDocId, bearerToken, sendPatch, user]
+    [activeDocId, bearerToken, getAuth0AccessToken, sendPatch, user]
   );
 
   const handleSaveSnapshot = useCallback(
@@ -473,8 +474,9 @@ export default function App() {
       }
 
       try {
+        const token = bearerToken || (await getAuth0AccessToken());
         const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-        if (bearerToken) headers.Authorization = `Bearer ${bearerToken}`;
+        if (token) headers.Authorization = `Bearer ${token}`;
         const res = await fetch(`/api/documents/${activeDocId}/snapshot`, {
           method: 'POST',
           headers,
@@ -508,7 +510,7 @@ export default function App() {
         setSaveState('saved');
       }
     },
-    [activeDocId, bearerToken, savingSnapshot, user]
+    [activeDocId, bearerToken, getAuth0AccessToken, savingSnapshot, user]
   );
 
   const handleCreateDocument = useCallback(
@@ -517,8 +519,9 @@ export default function App() {
       const label = DESK_COPY[lang].docTypes[type].label;
       const defaultTitle = lang === 'id' ? `Berkas Baru ${label}` : `Untitled ${label}`;
 
+      const token = bearerToken || (await getAuth0AccessToken());
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-      if (bearerToken) headers.Authorization = `Bearer ${bearerToken}`;
+      if (token) headers.Authorization = `Bearer ${token}`;
 
       const res = await fetch('/api/documents', {
         method: 'POST',
@@ -538,7 +541,7 @@ export default function App() {
       setActiveDocId(data.document.id);
       setActiveView('editor');
     },
-    [bearerToken, lang, user]
+    [bearerToken, getAuth0AccessToken, lang, user]
   );
 
   const handleRestoreDecryptedDocument = useCallback(
@@ -562,9 +565,12 @@ export default function App() {
     setDocuments((prev) =>
       prev.map((d) => (d.id === doc.id ? { ...d, starred: nextStarred } : d))
     );
+    const token = bearerToken || (await getAuth0AccessToken());
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (token) headers.Authorization = `Bearer ${token}`;
     await fetch(`/api/documents/${doc.id}`, {
       method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify({ starred: nextStarred }),
     });
   };
@@ -598,12 +604,16 @@ export default function App() {
       setActiveDocId(null);
       setActiveView('home');
     }
-    await fetch(`/api/documents/${doc.id}`, { method: 'DELETE' });
+    const token = bearerToken || (await getAuth0AccessToken());
+    const headers: Record<string, string> = {};
+    if (token) headers.Authorization = `Bearer ${token}`;
+    await fetch(`/api/documents/${doc.id}`, { method: 'DELETE', headers });
   };
 
   const handleSaveSharing = async (docId: string, policy: SharePolicy): Promise<DeskDocument> => {
+    const token = bearerToken || (await getAuth0AccessToken());
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-    if (bearerToken) headers.Authorization = `Bearer ${bearerToken}`;
+    if (token) headers.Authorization = `Bearer ${token}`;
     const res = await fetch(`/api/documents/${docId}/sharing`, {
       method: 'PUT',
       headers,
@@ -629,8 +639,9 @@ export default function App() {
   };
 
   const handleShortenViaLinks = async (targetUrl: string, title: string): Promise<string> => {
+    const token = bearerToken || (await getAuth0AccessToken());
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-    if (bearerToken) headers.Authorization = `Bearer ${bearerToken}`;
+    if (token) headers.Authorization = `Bearer ${token}`;
     const res = await fetch('/api/ecosystem/links/shorten', {
       method: 'POST',
       headers,
@@ -656,9 +667,12 @@ export default function App() {
     values: Record<string, string>
   ) => {
     if (!activeDoc || activeDoc.type !== 'forms') return;
+    const token = bearerToken || (await getAuth0AccessToken());
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (token) headers.Authorization = `Bearer ${token}`;
     const res = await fetch(`/api/documents/${activeDoc.id}/responses`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify({ respondent, values }),
     });
     const data = (await res.json()) as { document?: DeskDocument; error?: string };
@@ -1253,6 +1267,7 @@ export default function App() {
         isOpen={aiOpen}
         lang={lang}
         activeDoc={activeDoc}
+        bearerToken={bearerToken}
         onClose={() => setAiOpen(false)}
         onInsertText={handleInsertAiText}
       />
