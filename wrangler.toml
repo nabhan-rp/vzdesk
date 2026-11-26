@@ -38,12 +38,6 @@ directory = "./dist"
 binding = "ASSETS"
 not_found_handling = "single-page-application"
 run_worker_first = [
-  "/api/*",
-  "/ws",
-  "/s/*",
-  "/u/*",
-  "/robots.txt",
-  "/sitemap.xml",
   "/*",
   "!/assets/*",
   "!/favicon.svg"
