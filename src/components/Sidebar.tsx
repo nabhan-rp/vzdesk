@@ -8,6 +8,7 @@ import {
   FolderOpen,
   Globe,
   History,
+  Inbox,
   LayoutGrid,
   Link2,
   Lock,
@@ -46,6 +47,7 @@ interface SidebarProps {
   onQuickCreate: (type: DeskDocType) => void;
   onExitSubdomainMode: () => void;
   onOpenAuthPanel: () => void;
+  isOwner?: boolean;
 }
 
 const APP_GROUPS: { id: VzDeskGroupId; shortId: string; shortEn: string }[] = [
@@ -71,6 +73,7 @@ export function Sidebar({
   onQuickCreate,
   onExitSubdomainMode,
   onOpenAuthPanel,
+  isOwner = false,
 }: SidebarProps) {
   const t = DESK_COPY[lang];
   const [expandedGroups, setExpandedGroups] = useState<Record<VzDeskGroupId, boolean>>({
@@ -403,6 +406,26 @@ export function Sidebar({
                 <span className="truncate">{t.nav.changelog}</span>
               </span>
             </button>
+
+            {isOwner && (
+              <button
+                type="button"
+                onClick={() => handleViewClick('moderation')}
+                className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                  activeView === 'moderation'
+                    ? 'bg-blue-50 dark:bg-blue-500/10 text-blue-700 dark:text-blue-400'
+                    : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1C202B]'
+                }`}
+              >
+                <span className="inline-flex items-center gap-2 truncate">
+                  <Inbox className="w-3.5 h-3.5 shrink-0 text-blue-600 dark:text-blue-400" />
+                  <span className="truncate">{t.nav.abuseInbox}</span>
+                </span>
+                <span className="font-mono text-[10px] text-blue-600 dark:text-blue-400">
+                  Owner
+                </span>
+              </button>
+            )}
           </div>
         </div>
       </nav>

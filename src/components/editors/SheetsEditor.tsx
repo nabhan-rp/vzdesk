@@ -3,6 +3,8 @@ import { Download, FileSpreadsheet, Plus, Upload } from 'lucide-react';
 import { DESK_COPY } from '../../data/i18n';
 import type { CollaboratorPresence, DeskDocument, Language, SheetData } from '../../types/desk';
 import { downloadTextFile, slugifyFilename } from '../../utils/download';
+import { sheetToOdsXml } from '../../utils/exportFormats';
+import { getTemplatesForDocType } from '../../data/templatesGallery';
 import {
   colIndexToLetter,
   evaluateSheet,
@@ -33,6 +35,7 @@ export function SheetsEditor({
   const sheet: SheetData = doc.sheetData ?? { columns: 6, rows: 14, cells: {} };
   const [selectedRef, setSelectedRef] = useState<string>('A1');
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const templates = getTemplatesForDocType('sheets');
 
   const evaluated = useMemo(() => evaluateSheet(sheet), [sheet]);
 
@@ -96,6 +99,23 @@ export function SheetsEditor({
     );
   };
 
+  const handleExportOds = () => {
+    const rows2d: string[][] = [];
+    for (let r = 0; r < sheet.rows; r++) {
+      const row: string[] = [];
+      for (let c = 0; c < sheet.columns; c++) {
+        const ref = formatCellRef(c, r);
+        row.push(evaluated[ref]?.display ?? sheet.cells[ref] ?? '');
+      }
+      rows2d.push(row);
+    }
+    downloadTextFile(
+      slugifyFilename(doc.title, 'ods'),
+      sheetToOdsXml(doc.title, rows2d),
+      'application/vnd.oasis.opendocument.spreadsheet;charset=utf-8'
+    );
+  };
+
   const activeRaw = sheet.cells[selectedRef] ?? '';
   const activeEval = evaluated[selectedRef];
 
@@ -120,12 +140,27 @@ export function SheetsEditor({
             <Plus className="w-3.5 h-3.5" />
             <span>{t.addCol.replace(/^\+\s*/, '')}</span>
           </button>
-          <span className="hidden lg:inline text-xs text-slate-500 dark:text-slate-400 pl-2">
+          {templates.map((tpl) => (
+            <button
+              key={tpl.id}
+              type="button"
+              onClick={() => {
+                if (tpl.payload.sheetData) {
+                  onChangeSheet(tpl.payload.sheetData);
+                  setSelectedRef('A1');
+                }
+              }}
+              className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium text-slate-600 dark:text-slate-300 hover:border-blue-500 cursor-pointer whitespace-nowrap"
+            >
+              Template: {tpl.name[lang]}
+            </button>
+          ))}
+          <span className="hidden xl:inline text-xs text-slate-500 dark:text-slate-400 pl-1">
             {t.formulaHint}
           </span>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5 flex-wrap">
           <input
             ref={fileInputRef}
             type="file"
@@ -152,6 +187,15 @@ export function SheetsEditor({
           >
             <Download className="w-3.5 h-3.5" />
             <span>{t.exportCsv}</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleExportOds}
+            title="LibreOffice Calc (.ods)"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50/70 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-xs font-medium hover:bg-emerald-100 cursor-pointer whitespace-nowrap"
+          >
+            <FileSpreadsheet className="w-3.5 h-3.5" />
+            <span>.ods (Calc)</span>
           </button>
           <button
             type="button"

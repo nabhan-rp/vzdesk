@@ -50,6 +50,20 @@ export function isValidDocType(value: string): value is DeskDocType {
   return value in APP_SUBDOMAIN_MAP;
 }
 
+export function getAppSubdomainHost(docType: DeskDocType): string {
+  return APP_SUBDOMAIN_MAP[docType] || DESK_HUB_HOST;
+}
+
+/**
+ * Generates an unlisted secret share link (/s/<token>) scoped to the document's dedicated
+ * application subdomain (e.g. https://forms.vz.gay/s/tok_... for VZ Forms,
+ * https://docs.vz.gay/s/tok_... for VZ Docs) rather than the editing hub desk.vz.gay.
+ */
+export function buildUnlistedShareUrl(docType: DeskDocType, unlistedToken: string): string {
+  const host = getAppSubdomainHost(docType);
+  return `https://${host}/s/${encodeURIComponent(unlistedToken.trim())}`;
+}
+
 export function sanitizeSlug(raw: string): string {
   return raw
     .trim()
@@ -86,7 +100,7 @@ export interface HeaderGetterLike {
 }
 
 /**
- * Resolve the effective request hostname in Cloudflare Workers.
+ * Resolve the effective request hostname.
  * Trusts X-Original-Host / X-Forwarded-Host ONLY when forwarded by `vz-wildcard-proxy`
  * and strictly restricted to valid `*.vz.gay` hostnames to prevent host header spoofing.
  */
@@ -123,15 +137,18 @@ export function resolveHostContext(
   const hostname = (simulatedHostParam || rawHostname || DESK_HUB_HOST).toLowerCase().split(':')[0];
   const pathname = rawPathname || '/';
 
-  // 1. Dedicated unlisted share path: /s/<token>
+  // 1. Dedicated unlisted share path: /s/<token> on per-app subdomain (e.g. forms.vz.gay/s/tok_...) or hub
   const unlistedMatch = pathname.match(/^\/s\/([a-zA-Z0-9_-]{6,96})\/?$/);
   if (unlistedMatch) {
+    const matchedApp = SUBDOMAIN_TO_APP[hostname] || SUBDOMAIN_ALIASES[hostname];
+    const canonicalHost = matchedApp ? APP_SUBDOMAIN_MAP[matchedApp] : DESK_HUB_HOST;
     return {
       mode: 'unlisted',
-      hostname,
+      hostname: matchedApp ? canonicalHost : hostname,
+      appType: matchedApp,
       shareToken: unlistedMatch[1],
-      isAliasHost: false,
-      canonicalHost: DESK_HUB_HOST,
+      isAliasHost: hostname in SUBDOMAIN_ALIASES,
+      canonicalHost,
       simulatedHost: simulatedHostParam || undefined,
     };
   }
@@ -400,8 +417,14 @@ function escapeXml(value: string): string {
 
 export function buildSitemapXml(docs: DeskDocument[]): string {
   const published = docs.filter((d) => d.sharing.visibility === 'published' && d.sharing.publish?.slug);
+  const appSubdomainUrls = Object.values(APP_SUBDOMAIN_MAP).map(
+    (domain) =>
+      `  <url>\n    <loc>https://${escapeXml(domain)}/</loc>\n    <changefreq>weekly</changefreq>\n    <priority>0.85</priority>\n  </url>`
+  );
   const urls = [
-    `  <url>\n    <loc>https://${UGC_CANONICAL_HOST}/</loc>\n    <changefreq>daily</changefreq>\n    <priority>0.9</priority>\n  </url>`,
+    `  <url>\n    <loc>https://${DESK_HUB_HOST}/</loc>\n    <changefreq>daily</changefreq>\n    <priority>1.0</priority>\n  </url>`,
+    `  <url>\n    <loc>https://${UGC_CANONICAL_HOST}/</loc>\n    <changefreq>daily</changefreq>\n    <priority>0.95</priority>\n  </url>`,
+    ...appSubdomainUrls,
     ...published.map((d) => {
       const slug = sanitizeSlug(d.sharing.publish!.slug);
       const lastmod = d.updatedAt.slice(0, 10);
@@ -416,6 +439,7 @@ export type SpecialRouteMatch =
   | { view: 'legal'; legalTab: LegalTab }
   | { view: 'changelog' }
   | { view: 'vault' }
+  | { view: 'moderation' }
   | null;
 
 const VALID_LEGAL_TABS = new Set<LegalTab>(['terms', 'privacy', 'storage', 'abuse']);
@@ -424,6 +448,9 @@ export function parseLegalOrChangelogPath(rawPathname: string): SpecialRouteMatc
   const clean = (rawPathname || '/').trim().toLowerCase().replace(/\/+$/, '') || '/';
   if (clean === '/vault' || clean === '/anf') {
     return { view: 'vault' };
+  }
+  if (clean === '/moderation' || clean === '/abuse-inbox') {
+    return { view: 'moderation' };
   }
   if (clean === '/changelog' || clean === '/releases') {
     return { view: 'changelog' };
@@ -451,10 +478,11 @@ export function parseLegalOrChangelogPath(rawPathname: string): SpecialRouteMatc
 }
 
 export function buildLegalOrChangelogPath(
-  view: 'legal' | 'changelog' | 'vault',
+  view: 'legal' | 'changelog' | 'vault' | 'moderation',
   legalTab: LegalTab = 'terms'
 ): string {
   if (view === 'vault') return '/vault';
+  if (view === 'moderation') return '/moderation';
   if (view === 'changelog') return '/changelog';
   return `/legal/${VALID_LEGAL_TABS.has(legalTab) ? legalTab : 'terms'}`;
 }

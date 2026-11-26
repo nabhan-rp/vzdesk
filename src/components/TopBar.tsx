@@ -113,6 +113,8 @@ export function TopBar({
       ? t.nav.changelog
       : activeView === 'vault'
       ? t.nav.anfVault
+      : activeView === 'moderation'
+      ? t.nav.abuseInbox
       : t.nav.allFiles;
 
   return (

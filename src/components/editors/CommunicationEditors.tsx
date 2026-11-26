@@ -12,12 +12,13 @@ import type {
   ShareRole,
   TeamGroup,
 } from '../../types/desk';
-import { downloadTextFile } from '../../utils/download';
+import { downloadTextFile, slugifyFilename } from '../../utils/download';
+import { markdownToOdtXml, sanitizeCsvCell, sheetToOdsXml } from '../../utils/exportFormats';
 import { isValidEmailFormat, normalizeSsoEmail } from '../../utils/hybridRouter';
 import { exportContactsToVcf, parseVcfContacts } from '../../utils/quantEngine';
 
 // ============================================================================
-// 1. VZ CHAT (chat.vz.gay) — Real-Time Team Channels (Durable Objects / WS)
+// 1. VZ CHAT (chat.vz.gay) — Real-Time Team Channels
 // ============================================================================
 export function ChatEditor({
   doc,
@@ -70,11 +71,36 @@ export function ChatEditor({
     setNewChannelName('');
   };
 
+  const handleExportTranscriptOdt = () => {
+    const md = data.channels
+      .map(
+        (ch) =>
+          `## ${ch.name} — ${ch.topic}\n\n` +
+          ch.messages.map((m) => `- **${m.senderName}** (${m.senderEmail}): ${m.text}`).join('\n')
+      )
+      .join('\n\n---\n\n');
+    downloadTextFile(
+      slugifyFilename(`${doc.title}-chat`, 'odt'),
+      markdownToOdtXml(doc.title, md),
+      'application/vnd.oasis.opendocument.text;charset=utf-8'
+    );
+  };
+
   return (
     <div className="grid grid-cols-1 md:grid-cols-[250px_1fr] h-[calc(100vh-3.5rem)]">
       <aside className="border-r border-slate-200 dark:border-[#232732] bg-[#FAFAFA] dark:bg-[#0E1117] p-3 flex flex-col gap-3">
-        <div className="font-mono text-xs text-blue-600 dark:text-blue-400 px-2">
-          chat.vz.gay · Durable Objects WS
+        <div className="flex items-center justify-between px-2">
+          <span className="font-mono text-xs text-blue-600 dark:text-blue-400">
+            chat.vz.gay · Live Team Channels
+          </span>
+          <button
+            type="button"
+            onClick={handleExportTranscriptOdt}
+            title="Unduh Transkrip (.odt)"
+            className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400 hover:underline cursor-pointer"
+          >
+            .odt
+          </button>
         </div>
         <div className="space-y-1 flex-1 overflow-y-auto">
           {data.channels.map((ch) => (
@@ -229,34 +255,58 @@ export function GroupsEditor({
     setMemberEmailByGroup((prev) => ({ ...prev, [groupId]: '' }));
   };
 
+  const handleExportGroupsOds = () => {
+    const rows2d: string[][] = [['Group', 'Handle', 'Member Name', 'Email', 'Role']];
+    for (const g of data.groups) {
+      for (const m of g.members) {
+        rows2d.push([g.name, g.handle, m.name, m.email, m.role]);
+      }
+    }
+    downloadTextFile(
+      slugifyFilename(`${doc.title}-groups`, 'ods'),
+      sheetToOdsXml(doc.title, rows2d),
+      'application/vnd.oasis.opendocument.spreadsheet;charset=utf-8'
+    );
+  };
+
   return (
     <div className="max-w-5xl mx-auto px-4 sm:px-6 py-6 space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <p className="font-mono text-xs text-blue-600 dark:text-blue-400">
-            groups.vz.gay · Auth0 SSO Email ACL Groups
+            groups.vz.gay · {lang === 'id' ? 'Manajemen Grup Tim & Kolaborator' : 'Team & Collaborator Groups'}
           </p>
           <h2 className="font-display text-lg font-bold text-slate-900 dark:text-white">
-            {lang === 'id' ? 'Grup Tim & Kebijakan Berbagi SSO' : 'Team Groups & SSO Sharing Policies'}
+            {lang === 'id' ? 'Grup Tim & Kebijakan Berbagi' : 'Team Groups & Sharing Policies'}
           </h2>
         </div>
 
-        <form onSubmit={createGroup} className="flex items-center gap-2">
-          <input
-            type="text"
-            value={groupName}
-            onChange={(e) => setGroupName(e.target.value)}
-            placeholder={lang === 'id' ? 'Nama grup baru...' : 'New group name...'}
-            className="px-3 py-1.5 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] text-xs"
-          />
+        <div className="flex items-center gap-2 flex-wrap">
           <button
-            type="submit"
-            className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium inline-flex items-center gap-1 cursor-pointer"
+            type="button"
+            onClick={handleExportGroupsOds}
+            className="px-2.5 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50/70 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-xs font-medium inline-flex items-center gap-1 cursor-pointer"
           >
-            <Plus className="w-3.5 h-3.5" />
-            <span>{lang === 'id' ? 'Buat Grup' : 'Create Group'}</span>
+            <Download className="w-3.5 h-3.5" />
+            <span>.ods</span>
           </button>
-        </form>
+          <form onSubmit={createGroup} className="flex items-center gap-2">
+            <input
+              type="text"
+              value={groupName}
+              onChange={(e) => setGroupName(e.target.value)}
+              placeholder={lang === 'id' ? 'Nama grup baru...' : 'New group name...'}
+              className="px-3 py-1.5 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] text-xs"
+            />
+            <button
+              type="submit"
+              className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium inline-flex items-center gap-1 cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>{lang === 'id' ? 'Buat Grup' : 'Create Group'}</span>
+            </button>
+          </form>
+        </div>
       </div>
 
       {error && (
@@ -428,19 +478,47 @@ export function ContactsEditor({
     }
   };
 
+  const handleExportContactsOds = () => {
+    const rows2d: string[][] = [
+      ['Name', 'Role', 'Email', 'VZ Mail (@imy.li)', 'Organization'],
+      ...data.contacts.map((c) => [c.name, c.role, c.ssoEmail, c.imyMail || '', c.org]),
+    ];
+    downloadTextFile(
+      slugifyFilename(`${doc.title}-contacts`, 'ods'),
+      sheetToOdsXml(doc.title, rows2d),
+      'application/vnd.oasis.opendocument.spreadsheet;charset=utf-8'
+    );
+  };
+
+  const handleExportContactsCsv = () => {
+    const header = 'Name,Role,Email,VZ_Mail,Organization';
+    const rows = data.contacts
+      .map((c) =>
+        [c.name, c.role, c.ssoEmail, c.imyMail || '', c.org]
+          .map((cell) => `"${sanitizeCsvCell(cell).replace(/"/g, '""')}"`)
+          .join(',')
+      )
+      .join('\n');
+    downloadTextFile(
+      slugifyFilename(`${doc.title}-contacts`, 'csv'),
+      `${header}\n${rows}`,
+      'text/csv;charset=utf-8'
+    );
+  };
+
   return (
     <div className="max-w-6xl mx-auto px-4 sm:px-6 py-6 space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <p className="font-mono text-xs text-blue-600 dark:text-blue-400">
-            contacts.vz.gay · vCard 3.0 (.vcf) · Autocomplete Berbagi SSO
+            contacts.vz.gay · vCard 3.0 (.vcf) · Autocomplete Berbagi
           </p>
           <h2 className="font-display text-lg font-bold text-slate-900 dark:text-white">
-            {lang === 'id' ? 'Buku Alamat & Direktori Email SSO' : 'Address Book & SSO Email Directory'}
+            {lang === 'id' ? 'Buku Alamat & Direktori Kontak' : 'Address Book & Contact Directory'}
           </h2>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
           <label className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer hover:bg-slate-100 dark:hover:bg-[#1C202B]">
             <Upload className="w-3.5 h-3.5" />
             <span>{lang === 'id' ? 'Impor .vcf' : 'Import .vcf'}</span>
@@ -448,9 +526,25 @@ export function ContactsEditor({
           </label>
           <button
             type="button"
+            onClick={handleExportContactsOds}
+            className="px-2.5 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50/70 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>.ods</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleExportContactsCsv}
+            className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>.csv</span>
+          </button>
+          <button
+            type="button"
             onClick={() =>
               downloadTextFile(
-                `${doc.title}.vcf`,
+                slugifyFilename(doc.title, 'vcf'),
                 exportContactsToVcf(data.contacts),
                 'text/vcard;charset=utf-8'
               )
@@ -515,7 +609,7 @@ export function ContactsEditor({
           <thead>
             <tr className="border-b border-slate-200 dark:border-[#232732] bg-slate-50 dark:bg-[#161A23] text-slate-500">
               <th className="py-2.5 px-4">Nama & Peran</th>
-              <th className="py-2.5 px-3">Email SSO Auth0 (ACL Berbagi)</th>
+              <th className="py-2.5 px-3">Email Akun (Berbagi)</th>
               <th className="py-2.5 px-3">VZ Mail (@imy.li)</th>
               <th className="py-2.5 px-3">Organisasi</th>
               <th className="py-2.5 px-3 text-right">Aksi</th>

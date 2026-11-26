@@ -10,16 +10,16 @@ export const VZ_DESK_SUITE_APPS: VzDeskSuiteApp[] = [
     iconName: 'file-text',
     name: { id: 'VZ Docs', en: 'VZ Docs' },
     reference: {
-      id: 'Pengolah Kata & Dokumen (Ekspor DOC, PDF, MD)',
-      en: 'Word Processor & Documents (Export DOC, PDF, MD)',
+      id: 'Pengolah Kata & Dokumen (Ekspor ODT, DOC, RTF, PDF, MD)',
+      en: 'Word Processor & Documents (Export ODT, DOC, RTF, PDF, MD)',
     },
     description: {
-      id: 'Pengolah kata kolaboratif real-time berbasis Markdown ringan dengan pratinjau langsung, ekspor DOC/HTML/PDF, publikasi artikel view.vz.gay, dan arsip terenkripsi AES-256 .enc.',
-      en: 'Real-time collaborative Markdown word processor with live preview, DOC/HTML/PDF export, view.vz.gay article publishing, and AES-256 .enc vaults.',
+      id: 'Pengolah kata kolaboratif real-time dengan template siap pakai, pratinjau langsung, ekspor OpenDocument (.odt), Word (.doc), RTF, HTML, dan PDF, publikasi artikel view.vz.gay, serta brankas terenkripsi .anf.',
+      en: 'Real-time collaborative word processor with built-in templates, live preview, OpenDocument (.odt), Word (.doc), RTF, HTML, and PDF export, view.vz.gay article publishing, and .anf encrypted vaults.',
     },
     formatNote: {
-      id: 'docs.vz.gay · Sumber .md · Ekspor DOC/PDF & publikasi view.vz.gay',
-      en: 'docs.vz.gay · .md source · DOC/PDF export & view.vz.gay publishing',
+      id: 'docs.vz.gay · Sumber .md · Ekspor .odt / .doc / .rtf / PDF',
+      en: 'docs.vz.gay · .md source · .odt / .doc / .rtf / PDF export',
     },
   },
   {
@@ -30,16 +30,16 @@ export const VZ_DESK_SUITE_APPS: VzDeskSuiteApp[] = [
     iconName: 'table-2',
     name: { id: 'VZ Sheets', en: 'VZ Sheets' },
     reference: {
-      id: 'Lembar Kerja & Spreadsheet (Formula, CSV, XLS)',
-      en: 'Spreadsheet & Tabular Data (Formulas, CSV, XLS)',
+      id: 'Lembar Kerja & Spreadsheet (Formula, ODS, XLS, CSV)',
+      en: 'Spreadsheet & Tabular Data (Formulas, ODS, XLS, CSV)',
     },
     description: {
-      id: 'Lembar kerja data tabular dengan mesin formula langsung (=SUM, =AVG, =MIN, =MAX, =COUNT), sinkronisasi sel real-time, serta impor/ekspor CSV dan Excel .xls.',
-      en: 'High-speed tabular spreadsheet with live formula engine (=SUM, =AVG, =MIN, =MAX, =COUNT), real-time cell sync, and CSV / Excel .xls export.',
+      id: 'Lembar kerja data tabular dengan mesin formula langsung (=SUM, =AVG, =MIN, =MAX, =COUNT), template anggaran & inventaris, sinkronisasi sel real-time, serta impor/ekspor CSV, LibreOffice Calc (.ods), dan Excel (.xls).',
+      en: 'High-speed tabular spreadsheet with live formula engine (=SUM, =AVG, =MIN, =MAX, =COUNT), budget & inventory templates, real-time cell sync, and CSV, LibreOffice Calc (.ods), and Excel (.xls) export.',
     },
     formatNote: {
-      id: 'sheets.vz.gay · Formula aman · Ekspor CSV & Excel .xls',
-      en: 'sheets.vz.gay · Safe formulas · CSV & Excel .xls export',
+      id: 'sheets.vz.gay · Formula aman · Ekspor .ods / .xls / .csv',
+      en: 'sheets.vz.gay · Safe formulas · .ods / .xls / .csv export',
     },
   },
   {
@@ -50,16 +50,16 @@ export const VZ_DESK_SUITE_APPS: VzDeskSuiteApp[] = [
     iconName: 'presentation',
     name: { id: 'VZ Presentations', en: 'VZ Presentations' },
     reference: {
-      id: 'Slide Presentasi (Mode Presenter, HTML Deck, PDF)',
-      en: 'Slide Decks & Presentations (Presenter Mode, HTML, PDF)',
+      id: 'Slide Presentasi (Mode Presenter, ODP, HTML Deck, PDF)',
+      en: 'Slide Decks & Presentations (Presenter Mode, ODP, HTML, PDF)',
     },
     description: {
-      id: 'Pembuat slide presentasi berbasis teks polos (---) dengan mode presenter layar penuh, 3 tema editorial, dan ekspor ke dek HTML mandiri maupun PDF.',
-      en: 'Plain-text (---) slide deck studio with fullscreen presenter mode, 3 editorial themes, and standalone HTML deck & PDF export.',
+      id: 'Pembuat slide presentasi dengan mode presenter layar penuh, 3 tema editorial, template pitch deck & kuliah, serta ekspor ke LibreOffice Impress (.odp), dek HTML mandiri, maupun PDF.',
+      en: 'Slide deck studio with fullscreen presenter mode, 3 editorial themes, pitch deck & lecture templates, and LibreOffice Impress (.odp), standalone HTML deck, and PDF export.',
     },
     formatNote: {
-      id: 'presentations.vz.gay · Slide (---) · Mode Presenter & HTML/PDF',
-      en: 'presentations.vz.gay · (---) decks · Presenter Mode & HTML/PDF',
+      id: 'presentations.vz.gay · Slide (---) · Ekspor .odp / HTML / PDF',
+      en: 'presentations.vz.gay · (---) decks · .odp / HTML / PDF export',
     },
   },
   {
@@ -70,16 +70,16 @@ export const VZ_DESK_SUITE_APPS: VzDeskSuiteApp[] = [
     iconName: 'clipboard-list',
     name: { id: 'VZ Forms', en: 'VZ Forms' },
     reference: {
-      id: 'Formulir & Survei Online (Respons Live, CSV & VZ Sheets)',
-      en: 'Online Forms & Surveys (Live Responses, CSV & VZ Sheets)',
+      id: 'Formulir & Survei Online (Tautan forms.vz.gay, CSV & VZ Sheets)',
+      en: 'Online Forms & Surveys (forms.vz.gay Links, CSV & VZ Sheets)',
     },
     description: {
-      id: 'Pembuat formulir survei dan kuesioner dengan validasi otomatis yang mengalirkan respons real-time ke tabel hasil, CSV, serta konversi instan ke VZ Sheets.',
-      en: 'Survey and registration builder with validation streaming real-time submissions to tabular results, CSV, and one-click VZ Sheets conversion.',
+      id: 'Pembuat formulir survei, pendaftaran acara, dan kuesioner dengan tautan responden khusus di forms.vz.gay, validasi otomatis, ekspor CSV/ODS, serta konversi instan ke VZ Sheets.',
+      en: 'Survey, event registration, and questionnaire builder with dedicated forms.vz.gay respondent links, validation, CSV/ODS export, and one-click VZ Sheets conversion.',
     },
     formatNote: {
-      id: 'forms.vz.gay · Validasi server · Ekspor CSV & VZ Sheets',
-      en: 'forms.vz.gay · Server validation · CSV & VZ Sheets export',
+      id: 'forms.vz.gay · Tautan responden langsung · CSV, .ods & VZ Sheets',
+      en: 'forms.vz.gay · Direct respondent links · CSV, .ods & VZ Sheets',
     },
   },
   {
@@ -90,16 +90,16 @@ export const VZ_DESK_SUITE_APPS: VzDeskSuiteApp[] = [
     iconName: 'notebook-pen',
     name: { id: 'VZ Diary', en: 'VZ Diary' },
     reference: {
-      id: 'Buku Catatan & Jurnal Digital (Timeline, Tag & .anf)',
-      en: 'Digital Notebooks & Journals (Timeline, Tags & .anf)',
+      id: 'Buku Catatan & Jurnal Digital (Ekspor PDF, MS OneNote & ODT)',
+      en: 'Digital Notebooks & Journals (Export PDF, MS OneNote & ODT)',
     },
     description: {
-      id: 'Ruang buku catatan multi-entri berjanggal dengan indeks suasana, tag frontmatter, ekspor Markdown, serta kunci enkripsi lokal AES-256 .anf.',
-      en: 'Multi-entry dated journal and notebook with mood indexing, frontmatter tags, Markdown export, and local AES-256 .anf vault locking.',
+      id: 'Ruang buku catatan multi-entri bertanggal dengan indeks suasana, tag topik, pencarian entri, serta unduhan dalam bentuk PDF, paket Microsoft OneNote (.one.html / .mht), LibreOffice (.odt), Markdown, dan brankas .anf.',
+      en: 'Multi-entry dated journal and notebook with mood indexing, tags, entry search, and exports to PDF, Microsoft OneNote (.one.html / .mht), LibreOffice (.odt), Markdown, and .anf vaults.',
     },
     formatNote: {
-      id: 'diary.vz.gay · Jurnal berjanggal · Kunci brankas .anf',
-      en: 'diary.vz.gay · Dated entries · Local .anf vault lock',
+      id: 'diary.vz.gay · Ekspor PDF, MS OneNote (.one.html), .odt & .md',
+      en: 'diary.vz.gay · Export PDF, MS OneNote (.one.html), .odt & .md',
     },
   },
   {
@@ -110,16 +110,16 @@ export const VZ_DESK_SUITE_APPS: VzDeskSuiteApp[] = [
     iconName: 'newspaper',
     name: { id: 'VZ Press', en: 'VZ Press' },
     reference: {
-      id: 'Tata Letak Cetak & Buletin (Multi-Kolom, A4, Cetak PDF)',
-      en: 'Desktop Publishing & Newsletters (Multi-Column, A4, Print PDF)',
+      id: 'Tata Letak Cetak & Buletin (Multi-Kolom, A4, PDF & ODT)',
+      en: 'Desktop Publishing & Newsletters (Multi-Column, A4, PDF & ODT)',
     },
     description: {
-      id: 'Studio tata letak publikasi desktop untuk brosur, buletin, dan edisi cetak multi-kolom dengan pratinjau halaman A4 siap cetak PDF dan publikasi view.vz.gay.',
-      en: 'Desktop publishing studio for multi-column newsletters, brochures, and print editions with print-ready A4 PDF preview and view.vz.gay publishing.',
+      id: 'Studio tata letak publikasi desktop untuk brosur, buletin, dan edisi cetak multi-kolom dengan pratinjau halaman A4 siap cetak PDF, ekspor OpenDocument (.odt), dan publikasi view.vz.gay.',
+      en: 'Desktop publishing studio for multi-column newsletters, brochures, and print editions with print-ready A4 PDF preview, OpenDocument (.odt) export, and view.vz.gay publishing.',
     },
     formatNote: {
-      id: 'press.vz.gay · Grid 1–3 kolom · Pratinjau cetak A4 & PDF',
-      en: 'press.vz.gay · 1–3 column grids · Print-ready A4 & PDF',
+      id: 'press.vz.gay · Grid 1–3 kolom · Cetak A4 PDF & .odt',
+      en: 'press.vz.gay · 1–3 column grids · Print A4 PDF & .odt',
     },
   },
 
@@ -132,16 +132,16 @@ export const VZ_DESK_SUITE_APPS: VzDeskSuiteApp[] = [
     iconName: 'git-branch',
     name: { id: 'VZ Flowcharts', en: 'VZ Flowcharts' },
     reference: {
-      id: 'Diagram Alur & Arsitektur Sistem (SVG, PNG)',
-      en: 'Flowcharts & System Architecture Diagrams (SVG, PNG)',
+      id: 'Diagram Alur & Arsitektur Sistem (SVG, PNG, ODG)',
+      en: 'Flowcharts & Process Architecture Diagrams (SVG, PNG, ODG)',
     },
     description: {
-      id: 'Kanvas node dan relasi interaktif untuk topologi Cloudflare Edge, ERD basis data, dan alur kerja sistem dengan ekspor SVG & PNG presisi.',
-      en: 'Interactive node-and-edge canvas for Cloudflare Edge topologies, ERDs, and workflows with crisp SVG & PNG export.',
+      id: 'Kanvas node dan relasi interaktif untuk diagram alur proses, struktur organisasi, ERD basis data, dan alur kerja sistem dengan ekspor SVG, PNG, serta LibreOffice Draw (.odg).',
+      en: 'Interactive node-and-edge canvas for process flowcharts, org charts, ERDs, and workflows with crisp SVG, PNG, and LibreOffice Draw (.odg) export.',
     },
     formatNote: {
-      id: 'flowcharts.vz.gay · Kanvas SVG · Kolaborasi real-time',
-      en: 'flowcharts.vz.gay · SVG canvas · Real-time sync',
+      id: 'flowcharts.vz.gay · Diagram interaktif · Ekspor .svg, .png & .odg',
+      en: 'flowcharts.vz.gay · Interactive diagrams · .svg, .png & .odg export',
     },
   },
   {
@@ -152,16 +152,16 @@ export const VZ_DESK_SUITE_APPS: VzDeskSuiteApp[] = [
     iconName: 'pen-tool',
     name: { id: 'VZ Draw', en: 'VZ Draw' },
     reference: {
-      id: 'Kanvas Gambar & Ilustrasi Vektor (SVG Murni)',
-      en: 'Vector Drawing & Illustration Canvas (Pure SVG)',
+      id: 'Studio Gambar Vektor & Kuas Bebas (SVG, PNG, LibreOffice ODG)',
+      en: 'Vector Illustration & Freehand Brush Studio (SVG, PNG, ODG)',
     },
     description: {
-      id: 'Kanvas vektor bebas berbasis SVG ringan untuk menyusun kotak, elips, garis, anotasi teks, palet warna kustom, serta ekspor langsung .svg.',
-      en: 'Lightweight pure-SVG vector drawing studio with rectangles, ellipses, lines, text labels, color controls, and direct .svg export.',
+      id: 'Studio menggambar vektor dan ilustrasi dengan kuas bebas (freehand brush), konektor panah, bentuk geometris, palet warna lengkap, geser-dan-ubah-ukuran langsung di kanvas, serta ekspor .svg, .png, dan LibreOffice Draw (.odg).',
+      en: 'Vector drawing and illustration studio with freehand brush, connectors, geometric shapes, rich color palettes, canvas drag-and-resize, and .svg, .png, and LibreOffice Draw (.odg) export.',
     },
     formatNote: {
-      id: 'draw.vz.gay · Vektor .svg murni · Siap publikasi view.vz.gay',
-      en: 'draw.vz.gay · Pure .svg vectors · Ready for view.vz.gay',
+      id: 'draw.vz.gay · Kuas & vektor interaktif · Ekspor .svg, .png & .odg',
+      en: 'draw.vz.gay · Freehand & vector tools · .svg, .png & .odg export',
     },
   },
   {
@@ -172,16 +172,16 @@ export const VZ_DESK_SUITE_APPS: VzDeskSuiteApp[] = [
     iconName: 'box',
     name: { id: 'VZ Craft', en: 'VZ Craft' },
     reference: {
-      id: 'Studio Pemodelan Objek 3D (Orbit 3D & Ekspor .obj)',
-      en: '3D Object Modeling Studio (3D Orbit & .obj Export)',
+      id: 'Studio Objek 3D Interaktif (Geser Orbit 3D, OBJ, STL, PLY)',
+      en: 'Interactive 3D Objects Studio (Drag Orbit, OBJ, STL, PLY)',
     },
     description: {
-      id: 'Studio pemodelan 3D parametrik berbasis browser untuk menyusun objek primitif, mengatur orbit kamera/wireframe, dan mengekspor mesh Wavefront .obj.',
-      en: 'Browser-native parametric 3D studio to compose primitives, inspect orbit/wireframe projections, and export Wavefront .obj meshes.',
+      id: 'Studio pemodelan 3D interaktif bergaya Windows 3D Objects / MS Office 3D: putar orbit, geser kamera (pan), dan zoom langsung memakai mouse/sentuhan, lengkap dengan preset model 3D serta ekspor Wavefront .obj, .stl (3D print), .ply, dan .svg.',
+      en: 'Interactive 3D modeling studio inspired by Windows 3D Objects / MS Office 3D: drag to orbit, pan, and zoom directly with mouse or touch, complete with 3D model presets and Wavefront .obj, .stl (3D print), .ply, and .svg exports.',
     },
     formatNote: {
-      id: 'craft.vz.gay · Proyeksi 3D interaktif · Ekspor Wavefront .obj',
-      en: 'craft.vz.gay · Interactive 3D projection · Wavefront .obj export',
+      id: 'craft.vz.gay · Orbit/Pan/Zoom 3D interaktif · Ekspor .obj, .stl & .ply',
+      en: 'craft.vz.gay · Interactive 3D Orbit/Pan/Zoom · .obj, .stl & .ply export',
     },
   },
   {
@@ -192,16 +192,16 @@ export const VZ_DESK_SUITE_APPS: VzDeskSuiteApp[] = [
     iconName: 'palette',
     name: { id: 'VZ Design', en: 'VZ Design' },
     reference: {
-      id: 'Studio Desain Grafis & Poster (Layer, Preset 16:9 / 1:1 / A4)',
-      en: 'Graphic Design & Poster Studio (Layers, 16:9 / 1:1 / A4)',
+      id: 'Studio Desain Grafis & Edit Foto (Template, Filter, PNG/JPG/WebP/SVG)',
+      en: 'Graphic Design & Photo Studio (Templates, Filters, PNG/JPG/WebP/SVG)',
     },
     description: {
-      id: 'Editor grafis berbasis layer untuk poster, kartu media sosial, dan banner OpenGraph dengan kontrol opasitas, radius, dan ekspor SVG siap Cloudflare Images.',
-      en: 'Layer-based graphic editor for posters, social cards, and OpenGraph banners with opacity/radius controls and Cloudflare Images-ready SVG export.',
+      id: 'Studio desain grafis dan penyuntingan foto bergaya Canva & Adobe Online dengan koleksi template poster/sosial media, layer foto dengan filter kecerahan/kontras/saturasi/blur, tipografi, serta ekspor PNG, JPG, WebP, SVG, ODG, dan PDF.',
+      en: 'Canva & Adobe Online style graphic design and photo studio with poster/social templates, photo layers with brightness/contrast/saturation/blur filters, typography controls, and PNG, JPG, WebP, SVG, ODG, and PDF export.',
     },
     formatNote: {
-      id: 'design.vz.gay · Kanvas multi-layer · Ekspor SVG & R2/Images',
-      en: 'design.vz.gay · Multi-layer canvas · SVG & R2/Images export',
+      id: 'design.vz.gay · Template & filter foto · Ekspor PNG, JPG, WebP, SVG & PDF',
+      en: 'design.vz.gay · Templates & photo filters · PNG, JPG, WebP, SVG & PDF',
     },
   },
   {
@@ -212,16 +212,16 @@ export const VZ_DESK_SUITE_APPS: VzDeskSuiteApp[] = [
     iconName: 'clapperboard',
     name: { id: 'VZ Motion', en: 'VZ Motion' },
     reference: {
-      id: 'Studio Animasi Timeline Keyframe (Play/Scrub & SVG Animasi)',
-      en: 'Keyframe Timeline Animation Studio (Play/Scrub & Animated SVG)',
+      id: 'Studio Animasi Keyframe (Ekspor GIF, MP4, MPEG, 3GP, WebM, SVG)',
+      en: 'Keyframe Animation Studio (Export GIF, MP4, MPEG, 3GP, WebM, SVG)',
     },
     description: {
-      id: 'Pembuat motion graphics berbasis keyframe awal-akhir dengan pratinjau putar real-time, scrubbing timeline, dan ekspor SVG animasi mandiri.',
-      en: 'Start-to-end keyframe motion studio with live playback, timeline scrubbing, and standalone animated SVG export.',
+      id: 'Pembuat motion graphics berbasis keyframe dengan kurva easing, jalur gerak visual, template animasi siap pakai, serta ekspor multi-format ke animasi .gif, video .mp4, .mpeg, .3gp, .webm, dan .svg animasi.',
+      en: 'Keyframe motion graphics studio with easing curves, visual motion paths, starter templates, and multi-format export to animated .gif, .mp4, .mpeg, .3gp, .webm video, and animated .svg.',
     },
     formatNote: {
-      id: 'motion.vz.gay · Keyframe real-time · Ekspor SVG animasi',
-      en: 'motion.vz.gay · Real-time keyframes · Animated SVG export',
+      id: 'motion.vz.gay · Keyframe & easing · Ekspor .gif, .mp4, .mpeg, .3gp & .svg',
+      en: 'motion.vz.gay · Keyframes & easing · .gif, .mp4, .mpeg, .3gp & .svg export',
     },
   },
 
@@ -234,16 +234,16 @@ export const VZ_DESK_SUITE_APPS: VzDeskSuiteApp[] = [
     iconName: 'calculator',
     name: { id: 'VZ Math', en: 'VZ Math' },
     reference: {
-      id: 'Kalkulator Ilmiah & Plotter Fungsi (Zero-Eval Engine)',
-      en: 'Scientific Calculator & Function Plotter (Zero-Eval Engine)',
+      id: 'Kalkulator Ilmiah & Plotter Fungsi (Ekspor ODF MathML, SVG & CSV)',
+      en: 'Scientific Calculator & Function Plotter (Export ODF MathML, SVG & CSV)',
     },
     description: {
-      id: 'Lembar perhitungan ilmiah aman tanpa eval dengan dukungan trigonometri, logaritma, konstanta pi/e, serta grafik kurva fungsi f(x) SVG interaktif.',
-      en: 'Safe zero-eval scientific notebook supporting trigonometry, logarithms, pi/e constants, and live interactive SVG f(x) curve plotting.',
+      id: 'Lembar perhitungan ilmiah aman dengan dukungan trigonometri, logaritma, konstanta pi/e, grafik kurva fungsi f(x) interaktif, serta ekspor OpenDocument Formula (.odf / MathML) dan CSV.',
+      en: 'Scientific notebook supporting trigonometry, logarithms, pi/e constants, interactive f(x) curve plotting, and OpenDocument Formula (.odf / MathML) and CSV export.',
     },
     formatNote: {
-      id: 'math.vz.gay · Parser aman & grafik f(x) · Ekspor CSV',
-      en: 'math.vz.gay · Safe parser & f(x) plot · CSV export',
+      id: 'math.vz.gay · Grafik fungsi f(x) · Ekspor .odf (MathML) & .csv',
+      en: 'math.vz.gay · Interactive f(x) plot · .odf (MathML) & .csv export',
     },
   },
   {
@@ -254,16 +254,16 @@ export const VZ_DESK_SUITE_APPS: VzDeskSuiteApp[] = [
     iconName: 'trending-up',
     name: { id: 'VZ Ekonometrics', en: 'VZ Ekonometrics' },
     reference: {
-      id: 'Analisis Ekonometrika & Regresi OLS (R², Scatter, CSV)',
-      en: 'Econometrics & OLS Regression (R², Scatter Plot, CSV)',
+      id: 'Analisis Ekonometrika & Regresi OLS (R², Scatter, ODS & CSV)',
+      en: 'Econometrics & OLS Regression (R², Scatter Plot, ODS & CSV)',
     },
     description: {
-      id: 'Ruang kerja statistik untuk regresi linier OLS, koefisien korelasi Pearson r, R², galat baku, tabel residual, dan plot sebaran interaktif.',
-      en: 'Statistical workbench computing OLS linear regression, Pearson r, R², standard error, residual tables, and live scatter charts.',
+      id: 'Ruang kerja statistik untuk regresi linier OLS, koefisien korelasi Pearson r, R², galat baku, tabel residual, plot sebaran interaktif, serta ekspor ke LibreOffice Calc (.ods) dan CSV.',
+      en: 'Statistical workbench computing OLS linear regression, Pearson r, R², standard error, residual tables, live scatter charts, and LibreOffice Calc (.ods) and CSV export.',
     },
     formatNote: {
-      id: 'ekonometrics.vz.gay · Regresi OLS live · Ekspor dataset CSV',
-      en: 'ekonometrics.vz.gay · Live OLS regression · CSV dataset export',
+      id: 'ekonometrics.vz.gay · Regresi OLS live · Ekspor .ods & .csv',
+      en: 'ekonometrics.vz.gay · Live OLS regression · .ods & .csv export',
     },
   },
   {
@@ -274,16 +274,16 @@ export const VZ_DESK_SUITE_APPS: VzDeskSuiteApp[] = [
     iconName: 'bar-chart-3',
     name: { id: 'VZ Metrics', en: 'VZ Metrics' },
     reference: {
-      id: 'Analitik Trafik Web & Publikasi view.vz.gay (Analytics Engine)',
-      en: 'Web Traffic & view.vz.gay Publication Analytics',
+      id: 'Analitik Trafik Web & Publikasi view.vz.gay (Ekspor ODS & CSV)',
+      en: 'Web Traffic & view.vz.gay Publication Analytics (ODS & CSV Export)',
     },
     description: {
-      id: 'Dasbor analitik kunjungan halaman publik view.vz.gay & pub.vz.gay, tren pembaca harian, sumber rujukan, dan ekspor laporan CSV.',
-      en: 'Privacy-first analytics dashboard tracking view.vz.gay & pub.vz.gay readership trends, top UGC pages, referrers, and CSV reports.',
+      id: 'Dasbor analitik kunjungan halaman publik view.vz.gay & pub.vz.gay, tren pembaca harian, sumber rujukan, serta ekspor laporan ke CSV dan LibreOffice Calc (.ods).',
+      en: 'Privacy-first analytics dashboard tracking view.vz.gay & pub.vz.gay readership trends, top UGC pages, referrers, and CSV / LibreOffice Calc (.ods) reports.',
     },
     formatNote: {
-      id: 'metrics.vz.gay · Cloudflare Analytics Engine · Ekspor CSV',
-      en: 'metrics.vz.gay · Cloudflare Analytics Engine · CSV export',
+      id: 'metrics.vz.gay · Analitik pembaca publikasi · Ekspor .ods & .csv',
+      en: 'metrics.vz.gay · Publication readership analytics · .ods & .csv export',
     },
   },
 
@@ -296,16 +296,16 @@ export const VZ_DESK_SUITE_APPS: VzDeskSuiteApp[] = [
     iconName: 'message-square',
     name: { id: 'VZ Chat', en: 'VZ Chat' },
     reference: {
-      id: 'Pesan Instan & Kanal Kolaborasi Tim (Durable Objects WS)',
-      en: 'Instant Messaging & Team Channels (Durable Objects WS)',
+      id: 'Pesan Instan & Kanal Kolaborasi Tim Real-Time',
+      en: 'Real-Time Instant Messaging & Team Channels',
     },
     description: {
-      id: 'Kanal diskusi proyek dan pesan real-time berbasis WebSocket / Durable Objects dengan kemampuan menautkan dokumen VZ Desk secara langsung.',
-      en: 'Real-time project channels powered by WebSockets / Durable Objects with direct VZ Desk document links.',
+      id: 'Kanal diskusi proyek dan pesan kolaborasi real-time dengan kemampuan menautkan dokumen VZ Desk serta mengekspor transkrip diskusi (.txt / .md / .odt).',
+      en: 'Real-time project discussion channels with direct VZ Desk document links and chat transcript export (.txt / .md / .odt).',
     },
     formatNote: {
-      id: 'chat.vz.gay · WebSocket real-time · Terhubung ke mail.vz.gay',
-      en: 'chat.vz.gay · Real-time WebSocket · Bridged with mail.vz.gay',
+      id: 'chat.vz.gay · Diskusi tim real-time · Ekspor transkrip .txt / .odt',
+      en: 'chat.vz.gay · Real-time team channels · Transcript .txt / .odt export',
     },
   },
   {
@@ -316,16 +316,16 @@ export const VZ_DESK_SUITE_APPS: VzDeskSuiteApp[] = [
     iconName: 'users',
     name: { id: 'VZ Groups', en: 'VZ Groups' },
     reference: {
-      id: 'Milis, Grup Tim & Kebijakan ACL Email SSO (D1 + Auth0)',
-      en: 'Team Groups & Auth0 SSO Email ACL Policies (D1 + Auth0)',
+      id: 'Manajemen Grup Tim & Hak Akses Berbagi Dokumen',
+      en: 'Team Group Management & Document Sharing Permissions',
     },
     description: {
-      id: 'Pengelolaan grup anggota berbasis email login SSO Auth0 yang langsung terintegrasi dengan modal berbagi dokumen di seluruh 17 aplikasi.',
-      en: 'Auth0 SSO email-based team groups directly selectable inside the sharing modal across all 17 applications.',
+      id: 'Pengelolaan grup anggota tim berbasis email akun SSO yang langsung terintegrasi dengan pengaturan berbagi dokumen di seluruh 17 aplikasi serta ekspor daftar anggota (.csv / .ods).',
+      en: 'SSO email-based team groups directly selectable inside the sharing modal across all 17 applications with member list export (.csv / .ods).',
     },
     formatNote: {
-      id: 'groups.vz.gay · Grup ACL SSO · Sinkron ke modal berbagi',
-      en: 'groups.vz.gay · SSO ACL groups · Synced to Share modal',
+      id: 'groups.vz.gay · Grup kolaborasi tim · Sinkron ke modal berbagi',
+      en: 'groups.vz.gay · Team sharing groups · Synced to Share modal',
     },
   },
   {
@@ -336,17 +336,16 @@ export const VZ_DESK_SUITE_APPS: VzDeskSuiteApp[] = [
     iconName: 'contact',
     name: { id: 'VZ Contacts', en: 'VZ Contacts' },
     reference: {
-      id: 'Buku Alamat & Direktori Email SSO (.vcf vCard 3.0 & CSV)',
-      en: 'Address Book & SSO Email Directory (.vcf vCard 3.0 & CSV)',
+      id: 'Buku Alamat & Direktori Kontak (.vcf vCard 3.0, CSV & ODS)',
+      en: 'Address Book & Contact Directory (.vcf vCard 3.0, CSV & ODS)',
     },
     description: {
-      id: 'Buku alamat organisasi yang memisahkan email SSO login (untuk berbagi dokumen) dan alamat @imy.li, mendukung impor/ekspor standar terbuka vCard (.vcf).',
-      en: 'Directory separating Auth0 SSO login emails (for document sharing) from @imy.li addresses with standard vCard (.vcf) import/export.',
+      id: 'Buku alamat organisasi yang memisahkan email akun SSO (untuk berbagi dokumen) dan alamat @imy.li, mendukung impor/ekspor standar terbuka vCard (.vcf), CSV, serta LibreOffice Calc (.ods).',
+      en: 'Directory separating SSO login emails (for document sharing) from @imy.li addresses with standard vCard (.vcf), CSV, and LibreOffice Calc (.ods) import/export.',
     },
     formatNote: {
-      id: 'contacts.vz.gay · vCard 3.0 (.vcf) · Autocomplete berbagi SSO',
-      en: 'contacts.vz.gay · vCard 3.0 (.vcf) · SSO sharing autocomplete',
+      id: 'contacts.vz.gay · vCard 3.0 (.vcf), .csv & .ods · Autocomplete berbagi',
+      en: 'contacts.vz.gay · vCard 3.0 (.vcf), .csv & .ods · Sharing autocomplete',
     },
   },
 ];
-

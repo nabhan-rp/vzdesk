@@ -1,10 +1,18 @@
 import { useEffect, useState } from 'react';
-import { ArrowLeft, EyeOff, Globe, ShieldCheck } from 'lucide-react';
+import { ArrowLeft, CheckCircle2, EyeOff, Globe, Send, ShieldCheck } from 'lucide-react';
 import { DESK_COPY } from '../data/i18n';
 import type { DeskDocument, HostContext, Language, LegalTab } from '../types/desk';
-import { buildUgcSeoMeta, UGC_ALIAS_HOST, UGC_CANONICAL_HOST, type UgcSeoMeta } from '../utils/hybridRouter';
+import {
+  APP_SUBDOMAIN_MAP,
+  buildUgcSeoMeta,
+  buildUnlistedShareUrl,
+  UGC_ALIAS_HOST,
+  UGC_CANONICAL_HOST,
+  type UgcSeoMeta,
+} from '../utils/hybridRouter';
 import { splitSlides } from '../utils/markdownEngine';
 import { computeOlsRegression, evaluateScientificExpr } from '../utils/quantEngine';
+import { applyClientSeoMeta, buildSubdomainSeoMeta } from '../utils/seoManager';
 import { evaluateSheet, formatCellRef } from '../utils/sheetEngine';
 import { BrandFooter } from './BrandFooter';
 import { MarkdownRenderer } from './editors/MarkdownRenderer';
@@ -33,11 +41,21 @@ export function PublicViewerPage({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
+  // Interactive VZ Forms respondent state on forms.vz.gay/s/<token> or view.vz.gay/<slug>
+  const [formValues, setFormValues] = useState<Record<string, string>>({});
+  const [formRespondent, setFormRespondent] = useState('');
+  const [formSubmitting, setFormSubmitting] = useState(false);
+  const [formSubmitted, setFormSubmitted] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
+
   useEffect(() => {
     let active = true;
     setLoading(true);
     setError(null);
     setDoc(null);
+    setFormValues({});
+    setFormSubmitted(false);
+    setFormError(null);
 
     const load = async () => {
       try {
@@ -83,50 +101,51 @@ export function PublicViewerPage({
 
   // Synchronize document <head> SEO & Robots tags dynamically
   useEffect(() => {
-    const robotsValue =
-      hostContext.mode === 'unlisted' ? 'noindex, nofollow, noarchive' : 'index, follow';
+    const computedSeo = buildSubdomainSeoMeta({
+      hostContext,
+      lang,
+      activeDoc: doc,
+    });
+    applyClientSeoMeta(computedSeo);
+  }, [doc, seo, hostContext, lang]);
 
-    let robotsEl = document.querySelector('meta[name="robots"]');
-    if (!robotsEl) {
-      robotsEl = document.createElement('meta');
-      robotsEl.setAttribute('name', 'robots');
-      document.head.appendChild(robotsEl);
-    }
-    robotsEl.setAttribute('content', robotsValue);
-
-    let canonicalEl = document.querySelector('link[rel="canonical"]');
-    if (!canonicalEl) {
-      canonicalEl = document.createElement('link');
-      canonicalEl.setAttribute('rel', 'canonical');
-      document.head.appendChild(canonicalEl);
-    }
-
-    let ldEl = document.getElementById('vz-ugc-jsonld');
-    if (doc && seo && hostContext.mode === 'ugc') {
-      document.title = seo.title;
-      canonicalEl.setAttribute('href', seo.canonicalUrl);
-      if (!ldEl) {
-        ldEl = document.createElement('script');
-        ldEl.id = 'vz-ugc-jsonld';
-        ldEl.setAttribute('type', 'application/ld+json');
-        document.head.appendChild(ldEl);
+  const handlePublicFormSubmit = async (e: React.FormEvent, item: DeskDocument) => {
+    e.preventDefault();
+    if (!item.formData) return;
+    setFormError(null);
+    for (const field of item.formData.fields) {
+      if (field.required && !(formValues[field.id] || '').trim()) {
+        setFormError(
+          lang === 'id'
+            ? `Kolom wajib "${field.label}" belum diisi.`
+            : `Required field "${field.label}" is missing.`
+        );
+        return;
       }
-      ldEl.textContent = JSON.stringify(seo.jsonLd);
-    } else if (doc && hostContext.mode === 'unlisted') {
-      document.title = `${doc.title} — Unlisted Share (No-Index)`;
-      canonicalEl.setAttribute('href', `https://desk.vz.gay/s/${hostContext.shareToken || ''}`);
-      if (ldEl) ldEl.remove();
-    } else {
-      document.title = 'VZ View (view.vz.gay) — Direktori Publikasi UGC 17 Tipe Berkas';
-      canonicalEl.setAttribute('href', `https://${UGC_CANONICAL_HOST}/`);
-      if (ldEl) ldEl.remove();
     }
-
-    return () => {
-      const existingLd = document.getElementById('vz-ugc-jsonld');
-      if (existingLd) existingLd.remove();
-    };
-  }, [doc, seo, hostContext.mode, hostContext.shareToken]);
+    setFormSubmitting(true);
+    try {
+      const res = await fetch(`/api/documents/${encodeURIComponent(item.id)}/responses`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          respondent: formRespondent.trim() || 'Responden forms.vz.gay',
+          values: formValues,
+        }),
+      });
+      if (!res.ok) {
+        throw new Error(
+          lang === 'id' ? 'Gagal mengirim respons formulir.' : 'Failed to submit form response.'
+        );
+      }
+      setFormSubmitted(true);
+      setFormValues({});
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : 'Error');
+    } finally {
+      setFormSubmitting(false);
+    }
+  };
 
   const renderDocumentBody = (item: DeskDocument) => {
     if (item.type === 'docs') {
@@ -402,18 +421,134 @@ export function PublicViewerPage({
     }
     if (item.type === 'forms' && item.formData) {
       return (
-        <div className="p-6 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] space-y-4">
-          <p className="text-sm text-slate-600 dark:text-slate-300">{item.formData.description}</p>
-          <div className="space-y-3">
-            {item.formData.fields.map((f) => (
-              <div key={f.id} className="p-3 rounded-lg bg-slate-50 dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732]">
-                <div className="text-xs font-semibold text-slate-900 dark:text-white">
-                  {f.label} {f.required ? '*' : ''}
-                </div>
-                <div className="font-mono text-[11px] text-slate-500 mt-0.5">{f.type}</div>
-              </div>
-            ))}
+        <div className="p-6 sm:p-8 rounded-2xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] space-y-5">
+          <div className="flex items-center justify-between gap-2 text-xs font-mono text-blue-600 dark:text-blue-400">
+            <span>forms.vz.gay · {lang === 'id' ? 'Formulir Responden Aktif' : 'Live Respondent Form'}</span>
           </div>
+          {item.formData.description && (
+            <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+              {item.formData.description}
+            </p>
+          )}
+
+          {formSubmitted ? (
+            <div className="p-6 rounded-xl bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-200 dark:border-emerald-500/30 text-center space-y-3">
+              <CheckCircle2 className="w-8 h-8 text-emerald-600 dark:text-emerald-400 mx-auto" />
+              <div className="font-display text-base font-bold text-emerald-900 dark:text-emerald-200">
+                {lang === 'id'
+                  ? 'Terima kasih! Respons Anda telah berhasil dikirim.'
+                  : 'Thank you! Your response has been recorded.'}
+              </div>
+              <button
+                type="button"
+                onClick={() => setFormSubmitted(false)}
+                className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-medium cursor-pointer"
+              >
+                {lang === 'id' ? 'Kirim Respons Lain' : 'Submit Another Response'}
+              </button>
+            </div>
+          ) : (
+            <form onSubmit={(e) => handlePublicFormSubmit(e, item)} className="space-y-4">
+              {formError && (
+                <div className="p-3 rounded-lg bg-rose-50 dark:bg-rose-500/15 border border-rose-200 dark:border-rose-500/30 text-xs text-rose-700 dark:text-rose-300">
+                  {formError}
+                </div>
+              )}
+
+              <div>
+                <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                  {lang === 'id' ? 'Identitas / Email Responden (Opsional)' : 'Respondent Name / Email (Optional)'}
+                </label>
+                <input
+                  type="text"
+                  value={formRespondent}
+                  onChange={(e) => setFormRespondent(e.target.value)}
+                  placeholder="nama@domain.com"
+                  className="w-full px-3.5 py-2 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600/40"
+                />
+              </div>
+
+              {item.formData.fields.map((f) => (
+                <div key={f.id}>
+                  <label className="block text-xs font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
+                    <span>{f.label}</span>
+                    {f.required && <span className="text-rose-500 ml-1">*</span>}
+                  </label>
+
+                  {f.type === 'textarea' ? (
+                    <textarea
+                      required={f.required}
+                      rows={3}
+                      value={formValues[f.id] ?? ''}
+                      onChange={(e) =>
+                        setFormValues((prev) => ({ ...prev, [f.id]: e.target.value }))
+                      }
+                      placeholder={f.placeholder}
+                      className="w-full px-3.5 py-2 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600/40"
+                    />
+                  ) : f.type === 'select' ? (
+                    <select
+                      required={f.required}
+                      value={formValues[f.id] ?? ''}
+                      onChange={(e) =>
+                        setFormValues((prev) => ({ ...prev, [f.id]: e.target.value }))
+                      }
+                      className="w-full px-3.5 py-2 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600/40"
+                    >
+                      <option value="">-- {lang === 'id' ? 'Pilih' : 'Select'} --</option>
+                      {(f.options ?? []).map((opt) => (
+                        <option key={opt} value={opt}>
+                          {opt}
+                        </option>
+                      ))}
+                    </select>
+                  ) : f.type === 'rating' ? (
+                    <div className="flex items-center gap-2">
+                      {[1, 2, 3, 4, 5].map((n) => {
+                        const active = formValues[f.id] === String(n);
+                        return (
+                          <button
+                            key={n}
+                            type="button"
+                            onClick={() =>
+                              setFormValues((prev) => ({ ...prev, [f.id]: String(n) }))
+                            }
+                            className={`w-10 h-10 rounded-lg border font-mono text-sm font-semibold cursor-pointer ${
+                              active
+                                ? 'bg-blue-600 border-blue-600 text-white'
+                                : 'bg-[#FAFAFA] dark:bg-[#0B0D11] border-slate-200 dark:border-[#232732] text-slate-700 dark:text-slate-300'
+                            }`}
+                          >
+                            {n}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <input
+                      type={f.type === 'email' ? 'email' : f.type === 'number' ? 'number' : 'text'}
+                      required={f.required}
+                      value={formValues[f.id] ?? ''}
+                      onChange={(e) =>
+                        setFormValues((prev) => ({ ...prev, [f.id]: e.target.value }))
+                      }
+                      placeholder={f.placeholder}
+                      className="w-full px-3.5 py-2 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600/40"
+                    />
+                  )}
+                </div>
+              ))}
+
+              <button
+                type="submit"
+                disabled={formSubmitting}
+                className="px-5 py-2.5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white text-sm font-medium inline-flex items-center gap-2 cursor-pointer"
+              >
+                <Send className="w-4 h-4" />
+                <span>{item.formData.submitLabel || (lang === 'id' ? 'Kirim Respons' : 'Submit')}</span>
+              </button>
+            </form>
+          )}
         </div>
       );
     }
@@ -450,12 +585,15 @@ export function PublicViewerPage({
       return (
         <div className="p-5 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] space-y-3">
           <div className="font-mono text-xs text-blue-600 dark:text-blue-400">
-            VZ Craft 3D Scene · {item.craftData.primitives.length} primitives (Wavefront .OBJ ready)
+            craft.vz.gay · {item.craftData.primitives.length} objek 3D
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs font-mono">
             {item.craftData.primitives.map((p) => (
               <div key={p.id} className="p-3 rounded-lg bg-slate-50 dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] flex items-center justify-between">
-                <span>{p.name} ({p.kind})</span>
+                <span className="inline-flex items-center gap-2">
+                  <span className="w-3 h-3 rounded-full inline-block" style={{ backgroundColor: p.color }} />
+                  <span>{p.name} ({p.kind})</span>
+                </span>
                 <span className="text-slate-500">[{p.x}, {p.y}, {p.z}]</span>
               </div>
             ))}
@@ -467,7 +605,7 @@ export function PublicViewerPage({
       return (
         <div className="p-5 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] space-y-3">
           <div className="font-mono text-xs text-blue-600 dark:text-blue-400">
-            VZ Motion · {item.motionData.durationSec}s · {item.motionData.fps} FPS · {item.motionData.tracks.length} tracks
+            motion.vz.gay · {item.motionData.durationSec}s · {item.motionData.fps} FPS · {item.motionData.tracks.length} layer animasi
           </div>
           <div className="space-y-2 text-xs font-mono">
             {item.motionData.tracks.map((tr) => (
@@ -559,7 +697,11 @@ export function PublicViewerPage({
           </span>
           <span className="font-mono text-sm font-semibold text-slate-900 dark:text-white truncate">
             {hostContext.mode === 'unlisted'
-              ? 'desk.vz.gay / Unlisted (No-Index)'
+              ? `${
+                  (doc && APP_SUBDOMAIN_MAP[doc.type]) ||
+                  (hostContext.appType && APP_SUBDOMAIN_MAP[hostContext.appType]) ||
+                  hostContext.canonicalHost
+                } / Tautan Berbagi`
               : hostContext.isAliasHost
               ? `${UGC_ALIAS_HOST} (Alias -> ${UGC_CANONICAL_HOST})`
               : UGC_CANONICAL_HOST}
@@ -613,12 +755,18 @@ export function PublicViewerPage({
             <div className="space-y-2 border-b border-slate-200 dark:border-[#232732] pb-6">
               <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
                 <span className="font-mono text-blue-600 dark:text-blue-400">
-                  {t.docTypes[doc.type].label}
+                  {t.docTypes[doc.type].label} ({APP_SUBDOMAIN_MAP[doc.type]})
                 </span>
                 <span aria-hidden="true">·</span>
                 <span>{doc.ownerName}</span>
                 <span aria-hidden="true">·</span>
                 <span className="font-mono tabular-nums">v{doc.version}</span>
+                {hostContext.mode === 'unlisted' && hostContext.shareToken && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="font-mono">{buildUnlistedShareUrl(doc.type, hostContext.shareToken)}</span>
+                  </>
+                )}
                 {hostContext.mode === 'ugc' && seo && (
                   <>
                     <span aria-hidden="true">·</span>

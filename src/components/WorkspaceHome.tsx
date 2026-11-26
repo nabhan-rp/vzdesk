@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { DESK_COPY } from '../data/i18n';
 import { VZ_DESK_SUITE_APPS } from '../data/suiteApps';
+import { BUILT_IN_TEMPLATES, type BuiltInTemplate } from '../data/templatesGallery';
 import type {
   DeskDocType,
   DeskDocument,
@@ -33,6 +34,7 @@ interface WorkspaceHomeProps {
   onFilterChange: (next: 'all' | 'starred' | DeskDocType) => void;
   onSearchChange: (q: string) => void;
   onCreateDocument: (type: DeskDocType) => void;
+  onCreateFromTemplate?: (type: DeskDocType, title: string, payload: Partial<DeskDocument>) => void;
   onOpenDocument: (doc: DeskDocument) => void;
   onOpenShareModal: (doc: DeskDocument) => void;
   onToggleStar: (doc: DeskDocument) => void;
@@ -65,6 +67,7 @@ export function WorkspaceHome({
   onFilterChange,
   onSearchChange,
   onCreateDocument,
+  onCreateFromTemplate,
   onOpenDocument,
   onOpenShareModal,
   onToggleStar,
@@ -101,6 +104,13 @@ export function WorkspaceHome({
 
   const publishedCount = documents.filter((d) => d.sharing.visibility === 'published').length;
   const launchApps = VZ_DESK_SUITE_APPS.filter((a) => a.group === launchCategory);
+  const visibleTemplates: BuiltInTemplate[] = isDedicatedApp && dedicatedType
+    ? BUILT_IN_TEMPLATES.filter((tpl) => tpl.docType === dedicatedType)
+    : BUILT_IN_TEMPLATES.filter((tpl) =>
+        effectiveFilter !== 'all' && effectiveFilter !== 'starred'
+          ? tpl.docType === effectiveFilter
+          : true
+      ).slice(0, 6);
 
   const formatUpdated = (iso: string) => {
     try {
@@ -292,6 +302,62 @@ export function WorkspaceHome({
                     {app.domain}
                   </button>
                 </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
+      {/* Built-in Templates Gallery (Google Workspace / MS Office / LibreOffice Style) */}
+      {visibleTemplates.length > 0 && onCreateFromTemplate && (
+        <section aria-label="Templates Gallery" className="space-y-3">
+          <div className="flex items-center justify-between">
+            <div>
+              <h2 className="font-display text-sm font-semibold text-slate-900 dark:text-white">
+                {lang === 'id'
+                  ? 'Galeri Template Bawaan (Workspace · Office · LibreOffice)'
+                  : 'Built-In Templates Gallery (Workspace · Office · LibreOffice)'}
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                {lang === 'id'
+                  ? 'Mulai dokumen instan dengan format standar industri & dukungan unduhan OpenDocument (.odt, .ods, .odp, .odg).'
+                  : 'Start instantly with industry templates and OpenDocument (.odt, .ods, .odp, .odg) export support.'}
+              </p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+            {visibleTemplates.map((tpl) => {
+              const meta = t.docTypes[tpl.docType];
+              return (
+                <button
+                  key={tpl.id}
+                  type="button"
+                  onClick={() =>
+                    onCreateFromTemplate(
+                      tpl.docType,
+                      tpl.name[lang],
+                      tpl.payload
+                    )
+                  }
+                  className="group text-left p-3.5 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] hover:border-blue-500 transition-colors flex items-start justify-between gap-3 cursor-pointer"
+                >
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex items-center gap-2">
+                      <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300 font-semibold">
+                        {tpl.badge}
+                      </span>
+                      <span className="font-mono text-[11px] text-slate-400">{meta.domain}</span>
+                    </div>
+                    <div className="font-display text-xs sm:text-sm font-semibold text-slate-900 dark:text-white group-hover:text-blue-600 dark:group-hover:text-blue-400 truncate">
+                      {tpl.name[lang]}
+                    </div>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 line-clamp-1">
+                      {tpl.description[lang]}
+                    </p>
+                  </div>
+                  <Plus className="w-4 h-4 text-slate-400 group-hover:text-blue-600 shrink-0 mt-1" />
+                </button>
               );
             })}
           </div>

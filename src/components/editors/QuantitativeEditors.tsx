@@ -9,7 +9,9 @@ import type {
   MathData,
   MetricsData,
 } from '../../types/desk';
-import { downloadTextFile } from '../../utils/download';
+import { downloadTextFile, slugifyFilename } from '../../utils/download';
+import { mathToOdfMathMl, sanitizeCsvCell, sheetToOdsXml } from '../../utils/exportFormats';
+import { getTemplatesForDocType } from '../../data/templatesGallery';
 import { computeOlsRegression, evaluateScientificExpr } from '../../utils/quantEngine';
 
 // ============================================================================
@@ -30,6 +32,7 @@ export function MathEditor({
     xMax: 6,
     blocks: [],
   };
+  const templates = getTemplatesForDocType('math');
 
   const addBlock = () => {
     const b: MathBlock = {
@@ -46,6 +49,36 @@ export function MathEditor({
       ...data,
       blocks: data.blocks.map((b) => (b.id === id ? { ...b, ...patch } : b)),
     });
+  };
+
+  const handleExportOdf = () => {
+    const evaluatedBlocks = data.blocks.map((b) => {
+      const ev = evaluateScientificExpr(b.expression);
+      return {
+        label: b.label,
+        expression: b.expression,
+        result: ev.ok ? String(Number(ev.value.toFixed(6))) : ev.error,
+      };
+    });
+    downloadTextFile(
+      slugifyFilename(doc.title, 'odf'),
+      mathToOdfMathMl(doc.title, evaluatedBlocks, data.plotExpression),
+      'application/vnd.oasis.opendocument.formula;charset=utf-8'
+    );
+  };
+
+  const handleExportCsv = () => {
+    const header = 'Label,Expression,Result';
+    const rows = data.blocks
+      .map((b) => {
+        const ev = evaluateScientificExpr(b.expression);
+        const res = ev.ok ? String(Number(ev.value.toFixed(6))) : ev.error;
+        return [b.label, b.expression, res]
+          .map((c) => `"${sanitizeCsvCell(c).replace(/"/g, '""')}"`)
+          .join(',');
+      })
+      .join('\n');
+    downloadTextFile(slugifyFilename(doc.title, 'csv'), `${header}\n${rows}`, 'text/csv;charset=utf-8');
   };
 
   const plotPath = useMemo(() => {
@@ -79,17 +112,48 @@ export function MathEditor({
             {lang === 'id' ? 'Lembar Persamaan Ilmiah & Grafik f(x)' : 'Scientific Equation & f(x) Plotter'}
           </h2>
           <p className="text-xs text-slate-500">
-            sin, cos, tan, sqrt, abs, log, ln, exp, pow, pi, e · Zero-eval safe parser
+            sin, cos, tan, sqrt, abs, log, ln, exp, pow, pi, e · math.vz.gay
           </p>
         </div>
-        <button
-          type="button"
-          onClick={addBlock}
-          className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
-        >
-          <Plus className="w-3.5 h-3.5" />
-          <span>{lang === 'id' ? 'Tambah Persamaan' : 'Add Expression'}</span>
-        </button>
+        <div className="flex items-center gap-1.5 flex-wrap">
+          {templates.map((tpl) => (
+            <button
+              key={tpl.id}
+              type="button"
+              onClick={() => {
+                if (tpl.payload.mathData) onChangeMath(tpl.payload.mathData);
+              }}
+              className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium text-slate-600 dark:text-slate-300 hover:border-blue-500 cursor-pointer"
+            >
+              Template: {tpl.name[lang]}
+            </button>
+          ))}
+          <button
+            type="button"
+            onClick={handleExportOdf}
+            title="LibreOffice Math (.odf / MathML)"
+            className="px-2.5 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50/70 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>.odf (MathML)</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleExportCsv}
+            className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>.csv</span>
+          </button>
+          <button
+            type="button"
+            onClick={addBlock}
+            className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>{lang === 'id' ? 'Tambah Persamaan' : 'Add Expression'}</span>
+          </button>
+        </div>
       </div>
 
       {/* Live Equation Cards */}
@@ -218,12 +282,35 @@ export function EkonometricsEditor({
     });
   };
 
+  const templates = getTemplatesForDocType('ekonometrics');
+
   const handleExportCsv = () => {
-    const header = `Label,${data.xLabel},${data.yLabel},Y_Hat,Residual`;
+    const header = `Label,${sanitizeCsvCell(data.xLabel)},${sanitizeCsvCell(data.yLabel)},Y_Hat,Residual`;
     const body = ols.points
-      .map((p) => `${p.label},${p.x},${p.y},${p.yHat.toFixed(4)},${p.residual.toFixed(4)}`)
+      .map(
+        (p) =>
+          `"${sanitizeCsvCell(p.label).replace(/"/g, '""')}",${p.x},${p.y},${p.yHat.toFixed(4)},${p.residual.toFixed(4)}`
+      )
       .join('\n');
-    downloadTextFile(`${doc.title}-ols.csv`, `${header}\n${body}`, 'text/csv;charset=utf-8');
+    downloadTextFile(slugifyFilename(`${doc.title}-ols`, 'csv'), `${header}\n${body}`, 'text/csv;charset=utf-8');
+  };
+
+  const handleExportOds = () => {
+    const rows2d: string[][] = [
+      ['Label', data.xLabel, data.yLabel, 'Y_Hat', 'Residual'],
+      ...ols.points.map((p) => [
+        p.label,
+        String(p.x),
+        String(p.y),
+        p.yHat.toFixed(4),
+        p.residual.toFixed(4),
+      ]),
+    ];
+    downloadTextFile(
+      slugifyFilename(`${doc.title}-ols`, 'ods'),
+      sheetToOdsXml(doc.title, rows2d),
+      'application/vnd.oasis.opendocument.spreadsheet;charset=utf-8'
+    );
   };
 
   // Scatter & trendline coordinates
@@ -245,7 +332,19 @@ export function EkonometricsEditor({
             Ŷ = {ols.intercept.toFixed(3)} + {ols.slope.toFixed(3)}·X
           </h2>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5 flex-wrap">
+          {templates.map((tpl) => (
+            <button
+              key={tpl.id}
+              type="button"
+              onClick={() => {
+                if (tpl.payload.ekonometricsData) onChangeEkonometrics(tpl.payload.ekonometricsData);
+              }}
+              className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium text-slate-600 dark:text-slate-300 hover:border-blue-500 cursor-pointer"
+            >
+              Template: {tpl.name[lang]}
+            </button>
+          ))}
           <button
             type="button"
             onClick={addRow}
@@ -256,11 +355,19 @@ export function EkonometricsEditor({
           </button>
           <button
             type="button"
+            onClick={handleExportOds}
+            className="px-2.5 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50/70 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>.ods (Calc)</span>
+          </button>
+          <button
+            type="button"
             onClick={handleExportCsv}
             className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
           >
             <Download className="w-3.5 h-3.5" />
-            <span>CSV</span>
+            <span>.csv</span>
           </button>
         </div>
       </div>
@@ -429,19 +536,31 @@ export function MetricsEditor({
     });
   };
 
+  const handleExportMetricsOds = () => {
+    const rows2d: string[][] = [
+      ['Date', 'Views', 'Unique Visitors', 'UGC Reads'],
+      ...data.series.map((s) => [s.date, String(s.views), String(s.visitors), String(s.ugcReads)]),
+    ];
+    downloadTextFile(
+      slugifyFilename(`${doc.title}-metrics`, 'ods'),
+      sheetToOdsXml(doc.title, rows2d),
+      'application/vnd.oasis.opendocument.spreadsheet;charset=utf-8'
+    );
+  };
+
   return (
     <div className="max-w-6xl mx-auto px-4 sm:px-6 py-6 space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <p className="font-mono text-xs text-blue-600 dark:text-blue-400">
-            metrics.vz.gay · Cloudflare Workers Analytics Engine
+            metrics.vz.gay · {lang === 'id' ? 'Analitik Pembaca & Trafik Publikasi' : 'Publication & Readership Analytics'}
           </p>
           <h2 className="font-display text-lg font-bold text-slate-900 dark:text-white">
             {lang === 'id' ? 'Analitik Publikasi view.vz.gay & pub.vz.gay' : 'view.vz.gay & pub.vz.gay Analytics'}
           </h2>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
           <input
             type="number"
             aria-label="Log daily views"
@@ -455,6 +574,14 @@ export function MetricsEditor({
             className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium cursor-pointer"
           >
             + {lang === 'id' ? 'Catat Hari Ini' : 'Log Today'}
+          </button>
+          <button
+            type="button"
+            onClick={handleExportMetricsOds}
+            className="px-2.5 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50/70 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>.ods</span>
           </button>
         </div>
       </div>

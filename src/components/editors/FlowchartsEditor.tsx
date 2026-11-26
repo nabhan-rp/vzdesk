@@ -9,6 +9,8 @@ import type {
   Language,
 } from '../../types/desk';
 import { downloadTextFile, slugifyFilename } from '../../utils/download';
+import { svgToOdgXml } from '../../utils/exportFormats';
+import { getTemplatesForDocType } from '../../data/templatesGallery';
 
 interface FlowchartsEditorProps {
   doc: DeskDocument;
@@ -21,11 +23,11 @@ const NODE_W = 190;
 const NODE_H = 68;
 
 const NODE_COLORS: Record<FlowNodeKind, { fill: string; stroke: string; badge: string }> = {
-  start: { fill: '#EFF6FF', stroke: '#2563EB', badge: 'ENTRY' },
+  start: { fill: '#EFF6FF', stroke: '#2563EB', badge: 'START / ENTRY' },
   process: { fill: '#F8FAFC', stroke: '#475569', badge: 'PROCESS' },
-  decision: { fill: '#FFFBEB', stroke: '#D97706', badge: 'AUTH / RULE' },
-  storage: { fill: '#ECFDF5', stroke: '#059669', badge: 'STORAGE' },
-  edge: { fill: '#F5F3FF', stroke: '#7C3AED', badge: 'EDGE WORKER' },
+  decision: { fill: '#FFFBEB', stroke: '#D97706', badge: 'DECISION' },
+  storage: { fill: '#ECFDF5', stroke: '#059669', badge: 'DATA / ARCHIVE' },
+  edge: { fill: '#F5F3FF', stroke: '#7C3AED', badge: 'SERVICE / END' },
 };
 
 export function FlowchartsEditor({
@@ -43,6 +45,7 @@ export function FlowchartsEditor({
     null
   );
   const svgRef = useRef<SVGSVGElement | null>(null);
+  const templates = getTemplatesForDocType('flowcharts');
 
   const selectedNode = data.nodes.find((n) => n.id === selectedId) ?? null;
 
@@ -50,17 +53,17 @@ export function FlowchartsEditor({
     const id = `n-${Date.now().toString(36).slice(-5)}`;
     const count = data.nodes.length;
     const labelMap: Record<FlowNodeKind, string> = {
-      start: 'Client / Entry',
-      process: 'Process Step',
-      decision: 'Policy Check',
-      storage: 'Cloudflare D1 / R2',
-      edge: 'Pages Function',
+      start: lang === 'id' ? 'Mulai / Masukan' : 'Start / Entry',
+      process: lang === 'id' ? 'Langkah Proses' : 'Process Step',
+      decision: lang === 'id' ? 'Evaluasi Keputusan' : 'Decision Check',
+      storage: lang === 'id' ? 'Basis Data / Arsip' : 'Database / Archive',
+      edge: lang === 'id' ? 'Layanan / Selesai' : 'Service / Output',
     };
     const nextNode: FlowNode = {
       id,
       kind,
       label: labelMap[kind],
-      sublabel: 'desk.vz.gay',
+      sublabel: 'flowcharts.vz.gay',
       x: 100 + ((count * 44) % 420),
       y: 80 + ((count * 52) % 260),
     };
@@ -164,6 +167,17 @@ export function FlowchartsEditor({
     downloadTextFile(slugifyFilename(doc.title, 'svg'), xml, 'image/svg+xml;charset=utf-8');
   };
 
+  const handleExportOdg = () => {
+    const svgEl = svgRef.current;
+    if (!svgEl) return;
+    const xml = new XMLSerializer().serializeToString(svgEl);
+    downloadTextFile(
+      slugifyFilename(doc.title, 'odg'),
+      svgToOdgXml(doc.title, xml, 900, 520),
+      'application/vnd.oasis.opendocument.graphics;charset=utf-8'
+    );
+  };
+
   const handleExportPng = () => {
     const svgEl = svgRef.current;
     if (!svgEl) return;
@@ -230,9 +244,34 @@ export function FlowchartsEditor({
             <Link2 className="w-3.5 h-3.5" />
             <span>{t.connectMode}</span>
           </button>
+
+          {templates.map((tpl) => (
+            <button
+              key={tpl.id}
+              type="button"
+              onClick={() => {
+                if (tpl.payload.flowchartData) {
+                  onChangeFlowchart(tpl.payload.flowchartData);
+                  setSelectedId(tpl.payload.flowchartData.nodes[0]?.id ?? null);
+                }
+              }}
+              className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium text-slate-600 dark:text-slate-300 hover:border-blue-500 cursor-pointer whitespace-nowrap"
+            >
+              Template: {tpl.name[lang]}
+            </button>
+          ))}
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5 flex-wrap">
+          <button
+            type="button"
+            onClick={handleExportOdg}
+            title="LibreOffice Draw (.odg)"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50/70 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-xs font-medium hover:bg-emerald-100 cursor-pointer whitespace-nowrap"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>.odg (Draw)</span>
+          </button>
           <button
             type="button"
             onClick={handleExportSvg}
@@ -426,11 +465,11 @@ export function FlowchartsEditor({
                   onChange={(e) => updateSelectedNode({ kind: e.target.value as FlowNodeKind })}
                   className="w-full px-3 py-1.5 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600/40"
                 >
-                  <option value="start">Start / Client</option>
-                  <option value="edge">Edge Worker / Pages</option>
-                  <option value="process">Process / Durable Object</option>
-                  <option value="decision">Auth / Policy Check</option>
-                  <option value="storage">Storage (D1 / R2 / KV)</option>
+                  <option value="start">Start / Entry</option>
+                  <option value="edge">Service / Output</option>
+                  <option value="process">Process Step</option>
+                  <option value="decision">Decision / Policy Check</option>
+                  <option value="storage">Database / Archive</option>
                 </select>
               </div>
 

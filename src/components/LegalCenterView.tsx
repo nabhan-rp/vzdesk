@@ -20,6 +20,8 @@ interface LegalCenterViewProps {
   activeTab: LegalTab;
   onChangeTab: (tab: LegalTab) => void;
   onBackWorkspace: () => void;
+  isOwner?: boolean;
+  onOpenModeration?: () => void;
 }
 
 export function LegalCenterView({
@@ -27,6 +29,8 @@ export function LegalCenterView({
   activeTab,
   onChangeTab,
   onBackWorkspace,
+  isOwner = false,
+  onOpenModeration,
 }: LegalCenterViewProps) {
   const t = DESK_COPY[lang].legal;
   const content = LEGAL_CONTENT[lang];
@@ -345,7 +349,7 @@ export function LegalCenterView({
               <div className="p-5 rounded-xl bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-500/30 space-y-4">
                 <div className="flex items-start gap-3">
                   <CheckCircle2 className="w-5 h-5 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
-                  <div className="space-y-1">
+                  <div className="space-y-1.5">
                     <h3 className="font-display text-sm font-bold text-emerald-900 dark:text-emerald-200">
                       {t.abuseForm.successTitle}
                     </h3>
@@ -358,15 +362,32 @@ export function LegalCenterView({
                         {t.abuseForm.successEscalationLabel}: {submittedTicket.escalationEmail}
                       </div>
                     </div>
+                    <p className="text-xs text-emerald-800/90 dark:text-emerald-200/90 leading-relaxed pt-1">
+                      {submittedTicket.emailDelivery?.moderationSent ||
+                      submittedTicket.emailDelivery?.receiptSent
+                        ? t.abuseForm.successEmailSentNote
+                        : t.abuseForm.successEmailQueuedNote}
+                    </p>
                   </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setSubmittedTicket(null)}
-                  className="px-3.5 py-2 rounded-lg bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-medium cursor-pointer whitespace-nowrap"
-                >
-                  {t.abuseForm.submitAnother}
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setSubmittedTicket(null)}
+                    className="px-3.5 py-2 rounded-lg bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-medium cursor-pointer whitespace-nowrap"
+                  >
+                    {t.abuseForm.submitAnother}
+                  </button>
+                  {isOwner && onOpenModeration && (
+                    <button
+                      type="button"
+                      onClick={onOpenModeration}
+                      className="px-3.5 py-2 rounded-lg border border-emerald-600/40 dark:border-emerald-400/40 text-emerald-900 dark:text-emerald-200 text-xs font-medium hover:bg-emerald-100/60 dark:hover:bg-emerald-500/20 cursor-pointer whitespace-nowrap"
+                    >
+                      {t.abuseForm.openOwnerInboxBtn}
+                    </button>
+                  )}
+                </div>
               </div>
             ) : (
               <form onSubmit={handleSubmitAbuse} className="space-y-4">

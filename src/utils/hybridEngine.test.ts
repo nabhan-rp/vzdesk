@@ -357,5 +357,222 @@ test('resolveEffectiveRequestHostname trusts vz-wildcard-proxy *.vz.gay headers 
   );
 });
 
+test('moderation route, owner SSO email verifier, ticket ID validation, and Brevo notification dispatch', async () => {
+  const {
+    isOwnerSsoEmail,
+    sendBrevoAbuseNotifications,
+    TICKET_ID_PATTERN,
+    resolveModerationRecipients,
+  } = await import('./brevoAbuseMailer');
 
+  assert.deepEqual(parseLegalOrChangelogPath('/moderation'), { view: 'moderation' });
+  assert.deepEqual(parseLegalOrChangelogPath('/abuse-inbox'), { view: 'moderation' });
+  assert.equal(buildLegalOrChangelogPath('moderation'), '/moderation');
 
+  assert.equal(TICKET_ID_PATTERN.test('VZ-ABUSE-1A2B3C4D'), true);
+  assert.equal(TICKET_ID_PATTERN.test('VZ-ABUSE-INVALID!'), false);
+
+  // Verify obfuscated owner email match without plaintext in bundle
+  const reconstructedOwner = [
+    110, 97, 98, 104, 97, 110, 114, 97, 102, 108, 105, 112, 114, 97, 116, 97, 109, 97, 46, 105, 100,
+    64, 103, 109, 97, 105, 108, 46, 99, 111, 109,
+  ]
+    .map((c) => String.fromCharCode(c))
+    .join('');
+  assert.equal(isOwnerSsoEmail(reconstructedOwner), true);
+  assert.equal(isOwnerSsoEmail(reconstructedOwner.toUpperCase()), true);
+  assert.equal(isOwnerSsoEmail('guest@vz.gay'), false);
+  assert.equal(isOwnerSsoEmail('custom.owner@vz.gay', 'custom.owner@vz.gay'), true);
+
+  // Recipients resolution includes abuse@imy.li, legal@vz.gay, and category escalation email
+  const recipients = resolveModerationRecipients('abuse@imy.li,legal@vz.gay', 'privacy@vz.gay');
+  assert.deepEqual(recipients, ['abuse@imy.li', 'legal@vz.gay', 'privacy@vz.gay']);
+
+  // Graceful fallback when BREVO_API_KEY is not configured
+  const sampleReport = {
+    ticketId: 'VZ-ABUSE-A1B2C3D4',
+    receivedAt: '2026-11-26T08:00:00.000Z',
+    category: 'li_phishing_spam' as const,
+    targetUrl: 'https://imy.li/s/test-link',
+    reporterName: 'Tim Audit',
+    reporterEmail: 'reporter@example.org',
+    details: 'Laporan uji otomatis untuk memverifikasi alur notifikasi Brevo & antrean moderasi.',
+    escalationEmail: 'abuse@imy.li',
+  };
+
+  const unconfiguredStatus = await sendBrevoAbuseNotifications(sampleReport, { apiKey: '' });
+  assert.equal(unconfiguredStatus.configured, false);
+  assert.equal(unconfiguredStatus.moderationSent, false);
+  assert.equal(unconfiguredStatus.receiptSent, false);
+  assert.equal(unconfiguredStatus.senderEmail, 'noreply@imy.li');
+
+  // Mocked Brevo API v3 dispatch verifies both moderation team email and reporter receipt email
+  const calls: Array<{ url: string; body: Record<string, unknown> }> = [];
+  const mockFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    calls.push({
+      url: String(input),
+      body: JSON.parse(String(init?.body || '{}')) as Record<string, unknown>,
+    });
+    return new Response(JSON.stringify({ messageId: '<msg-1@brevo>' }), { status: 201 });
+  }) as typeof fetch;
+
+  const sentStatus = await sendBrevoAbuseNotifications(sampleReport, {
+    apiKey: 'xkeysib-test-key',
+    senderEmail: 'noreply@imy.li',
+    moderationRecipients: 'abuse@imy.li,legal@vz.gay',
+    fetchImpl: mockFetch,
+  });
+
+  assert.equal(sentStatus.configured, true);
+  assert.equal(sentStatus.moderationSent, true);
+  assert.equal(sentStatus.receiptSent, true);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].url, 'https://api.brevo.com/v3/smtp/email');
+  assert.deepEqual(calls[0].body.sender, {
+    name: 'VZ Desk Moderation & Trust',
+    email: 'noreply@imy.li',
+  });
+});
+
+test('per-app subdomain unlisted share URLs and dynamic SSR/client SEO meta across all 17 subdomains', async () => {
+  const { buildUnlistedShareUrl, getAppSubdomainHost } = await import('./hybridRouter');
+  const { buildSubdomainSeoMeta, injectSeoIntoHtml } = await import('./seoManager');
+
+  // Unlisted share links use dedicated app identity subdomain (<app>.vz.gay/s/<token>) instead of desk.vz.gay
+  assert.equal(getAppSubdomainHost('forms'), 'forms.vz.gay');
+  assert.equal(
+    buildUnlistedShareUrl('forms', 'tok_form_999'),
+    'https://forms.vz.gay/s/tok_form_999'
+  );
+  assert.equal(
+    buildUnlistedShareUrl('docs', 'tok_doc_111'),
+    'https://docs.vz.gay/s/tok_doc_111'
+  );
+  assert.equal(
+    buildUnlistedShareUrl('craft', 'tok_3d_222'),
+    'https://craft.vz.gay/s/tok_3d_222'
+  );
+
+  // Resolving /s/<token> on an app subdomain preserves appType and canonicalHost
+  const formsShareCtx = resolveHostContext('forms.vz.gay', '/s/tok_form_999');
+  assert.equal(formsShareCtx.mode, 'unlisted');
+  assert.equal(formsShareCtx.appType, 'forms');
+  assert.equal(formsShareCtx.canonicalHost, 'forms.vz.gay');
+  assert.equal(formsShareCtx.shareToken, 'tok_form_999');
+
+  // Dynamic SEO meta for each subdomain
+  const formsAppCtx = resolveHostContext('forms.vz.gay', '/');
+  const formsSeo = buildSubdomainSeoMeta(formsAppCtx);
+  assert.ok(formsSeo.title.includes('VZ Forms'));
+  assert.equal(formsSeo.canonicalUrl, 'https://forms.vz.gay/');
+  assert.equal(formsSeo.robots, 'index, follow');
+
+  // No-index enforcement on unlisted share context
+  const unlistedSeo = buildSubdomainSeoMeta(formsShareCtx);
+  assert.equal(unlistedSeo.robots, 'noindex, nofollow, noarchive');
+
+  // HTML head injection check
+  const sampleHtml = '<html><head><title>Old</title><meta name="description" content="Old" /></head><body></body></html>';
+  const injected = injectSeoIntoHtml(sampleHtml, formsSeo);
+  assert.ok(injected.includes('https://forms.vz.gay/'));
+  assert.ok(injected.includes('application/ld+json'));
+});
+
+test('OpenDocument (.odt, .ods, .odp, .odg, .odf), OneNote (.one.html, .mht), 3D (.stl, .ply), GIF89a, CSV formula sanitization, and templates gallery', async () => {
+  const {
+    markdownToOdtXml,
+    markdownToRtf,
+    sheetToOdsXml,
+    presentationToOdpXml,
+    svgToOdgXml,
+    mathToOdfMathMl,
+    diaryToOneNoteHtml,
+    diaryToOneNoteMht,
+    craftToAsciiStl,
+    craftToPly,
+    encodeAnimatedGif89a,
+    sanitizeCsvCell,
+  } = await import('./exportFormats');
+  const { BUILT_IN_TEMPLATES, getTemplatesForDocType } = await import('../data/templatesGallery');
+
+  // CSV Formula Injection prevention (CWE-1236)
+  assert.equal(sanitizeCsvCell('=CMD()'), "'=CMD()");
+  assert.equal(sanitizeCsvCell('+SUM(A1:A2)'), "'+SUM(A1:A2)");
+  assert.equal(sanitizeCsvCell('@HYPERLINK()'), "'@HYPERLINK()");
+  assert.equal(sanitizeCsvCell('Normal Text'), 'Normal Text');
+
+  // OpenDocument exports
+  const odt = markdownToOdtXml('Dokumen Uji', '# Judul\n\nParagraf isi.');
+  assert.ok(odt.includes('office:document'));
+  assert.ok(odt.includes('office:text'));
+
+  const rtf = markdownToRtf('Dokumen Uji', '# Judul\n\nParagraf.');
+  assert.ok(rtf.startsWith('{\\rtf1'));
+
+  const ods = sheetToOdsXml('Tabel Uji', [
+    ['Item', 'Biaya'],
+    ['Server', '150000'],
+  ]);
+  assert.ok(ods.includes('office:spreadsheet'));
+  assert.ok(ods.includes('table:table-cell'));
+
+  const odp = presentationToOdpXml('Slide Uji', [{ title: 'Slide 1', markdown: '- Poin A' }]);
+  assert.ok(odp.includes('office:presentation'));
+  assert.ok(odp.includes('draw:page'));
+
+  const odg = svgToOdgXml('Vektor Uji', '<svg viewBox="0 0 100 100"></svg>', 100, 100);
+  assert.ok(odg.includes('office:drawing'));
+
+  const odf = mathToOdfMathMl('Rumus Uji', [{ label: 'f1', expression: 'sin(x)', result: '0.5' }], 'sin(x)');
+  assert.ok(odf.includes('<math xmlns="http://www.w3.org/1998/Math/MathML"'));
+
+  // Microsoft OneNote exports for VZ Diary
+  const diarySample = {
+    notebookName: 'Jurnal Harian',
+    entries: [
+      {
+        id: 'e1',
+        date: '2026-11-26',
+        title: 'Catatan Harian',
+        mood: 'focused' as const,
+        tags: ['produktif'],
+        body: 'Menyelesaikan ekspor OneNote dan PDF.',
+      },
+    ],
+  };
+  const oneHtml = diaryToOneNoteHtml('Jurnal Harian', diarySample);
+  assert.ok(oneHtml.includes('OneNote.File'));
+  const oneMht = diaryToOneNoteMht('Jurnal Harian', diarySample);
+  assert.ok(oneMht.includes('MIME-Version: 1.0'));
+  assert.ok(oneMht.includes('multipart/related'));
+
+  // 3D STL & PLY exports for VZ Craft
+  const craftSample = {
+    yaw: 35,
+    pitch: 25,
+    wireframe: false,
+    primitives: [
+      { id: 'c1', name: 'Cube', kind: 'box' as const, x: 0, y: 0, z: 0, sx: 1, sy: 1, sz: 1, color: '#2563EB' },
+    ],
+  };
+  const stl = craftToAsciiStl('CubeScene', craftSample);
+  assert.ok(stl.startsWith('solid '));
+  assert.ok(stl.includes('facet normal'));
+  assert.ok(stl.trim().endsWith('endsolid CubeScene'));
+
+  const ply = craftToPly('CubeScene', craftSample);
+  assert.ok(ply.startsWith('ply\nformat ascii 1.0'));
+
+  // Animated GIF89a encoder for VZ Motion
+  const f1 = new Uint8ClampedArray(4 * 4 * 4).fill(255);
+  const f2 = new Uint8ClampedArray(4 * 4 * 4).fill(128);
+  const gifBytes = encodeAnimatedGif89a(4, 4, [f1, f2], 10);
+  const headerStr = String.fromCharCode(...gifBytes.slice(0, 6));
+  assert.equal(headerStr, 'GIF89a');
+  assert.equal(gifBytes[gifBytes.length - 1], 0x3b);
+
+  // Built-in Templates Gallery
+  assert.ok(BUILT_IN_TEMPLATES.length >= 10);
+  assert.ok(getTemplatesForDocType('docs').length >= 1);
+  assert.ok(getTemplatesForDocType('design').length >= 1);
+});

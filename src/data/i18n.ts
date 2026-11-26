@@ -21,6 +21,7 @@ export interface DeskCopy {
     legalCenter: string;
     changelog: string;
     anfVault: string;
+    abuseInbox: string;
   };
   docTypes: Record<DeskDocType, { label: string; short: string; domain: string; ext: string }>;
   topBar: {
@@ -262,7 +263,46 @@ export interface DeskCopy {
       successTitle: string;
       successTicketLabel: string;
       successEscalationLabel: string;
+      successEmailSentNote: string;
+      successEmailQueuedNote: string;
+      openOwnerInboxBtn: string;
       submitAnother: string;
+    };
+  };
+  moderation: {
+    pageTitle: string;
+    pageSubtitle: string;
+    ownerOnlyBadge: string;
+    brevoActiveLabel: string;
+    brevoQueueOnlyLabel: string;
+    backToWorkspace: string;
+    openAbuseForm: string;
+    refreshBtn: string;
+    searchPlaceholder: string;
+    statTotal: string;
+    filterAll: string;
+    emptyTitle: string;
+    emptySubtitle: string;
+    deleteBtn: string;
+    confirmDeleteBtn: string;
+    cancelDeleteBtn: string;
+    deletingBtn: string;
+    reporterLabel: string;
+    targetUrlLabel: string;
+    escalationLabel: string;
+    receivedAtLabel: string;
+    emailSentLabel: string;
+    emailQueuedLabel: string;
+    copyBtn: string;
+    copiedBtn: string;
+    accessDeniedTitle: string;
+    accessDeniedBody: string;
+    categories: {
+      gay_rights: string;
+      li_phishing_spam: string;
+      dmca_copyright: string;
+      uu_pdp_privacy: string;
+      other: string;
     };
   };
   changelog: {
@@ -393,27 +433,28 @@ export const DESK_COPY: Record<Language, DeskCopy> = {
       hostModeLabel: 'Mode Subdomain',
       backToHub: 'Kembali ke desk.vz.gay',
       legalCenter: 'Pusat Legal & Privasi',
-      changelog: 'Changelog (Dev)',
+      changelog: 'Catatan Rilis',
       anfVault: 'Brankas .anf',
+      abuseInbox: 'Kotak Masuk Abuse',
     },
     docTypes: {
-      docs: { label: 'VZ Docs', short: 'Docs', domain: 'docs.vz.gay', ext: '.md / .doc' },
-      sheets: { label: 'VZ Sheets', short: 'Sheets', domain: 'sheets.vz.gay', ext: '.csv / .xls' },
-      presentations: { label: 'VZ Presentations', short: 'Slides', domain: 'presentations.vz.gay', ext: '.md / .html' },
-      forms: { label: 'VZ Forms', short: 'Forms', domain: 'forms.vz.gay', ext: '.csv / Sheets' },
-      diary: { label: 'VZ Diary', short: 'Diary', domain: 'diary.vz.gay', ext: '.md / .anf' },
-      press: { label: 'VZ Press', short: 'Press', domain: 'press.vz.gay', ext: 'A4 / PDF' },
-      flowcharts: { label: 'VZ Flowcharts', short: 'Flowcharts', domain: 'flowcharts.vz.gay', ext: '.svg / .png' },
-      draw: { label: 'VZ Draw', short: 'Draw', domain: 'draw.vz.gay', ext: '.svg' },
-      craft: { label: 'VZ Craft', short: 'Craft 3D', domain: 'craft.vz.gay', ext: '.obj / 3D' },
-      design: { label: 'VZ Design', short: 'Design', domain: 'design.vz.gay', ext: '.svg / WebP' },
-      motion: { label: 'VZ Motion', short: 'Motion', domain: 'motion.vz.gay', ext: 'SVG Anim' },
-      math: { label: 'VZ Math', short: 'Math', domain: 'math.vz.gay', ext: 'f(x) / CSV' },
-      ekonometrics: { label: 'VZ Ekonometrics', short: 'Ekonometrics', domain: 'ekonometrics.vz.gay', ext: 'OLS / CSV' },
-      metrics: { label: 'VZ Metrics', short: 'Metrics', domain: 'metrics.vz.gay', ext: 'Analytics' },
-      chat: { label: 'VZ Chat', short: 'Chat', domain: 'chat.vz.gay', ext: 'WS / DO' },
-      groups: { label: 'VZ Groups', short: 'Groups', domain: 'groups.vz.gay', ext: 'SSO ACL' },
-      contacts: { label: 'VZ Contacts', short: 'Contacts', domain: 'contacts.vz.gay', ext: '.vcf / CSV' },
+      docs: { label: 'VZ Docs', short: 'Docs', domain: 'docs.vz.gay', ext: '.odt / .doc / .md' },
+      sheets: { label: 'VZ Sheets', short: 'Sheets', domain: 'sheets.vz.gay', ext: '.ods / .xls / .csv' },
+      presentations: { label: 'VZ Presentations', short: 'Slides', domain: 'presentations.vz.gay', ext: '.odp / .html / PDF' },
+      forms: { label: 'VZ Forms', short: 'Forms', domain: 'forms.vz.gay', ext: '.csv / .ods' },
+      diary: { label: 'VZ Diary', short: 'Diary', domain: 'diary.vz.gay', ext: 'PDF / OneNote / .odt' },
+      press: { label: 'VZ Press', short: 'Press', domain: 'press.vz.gay', ext: 'A4 PDF / .odt' },
+      flowcharts: { label: 'VZ Flowcharts', short: 'Flowcharts', domain: 'flowcharts.vz.gay', ext: '.svg / .png / .odg' },
+      draw: { label: 'VZ Draw', short: 'Draw', domain: 'draw.vz.gay', ext: '.svg / .png / .odg' },
+      craft: { label: 'VZ Craft', short: 'Craft 3D', domain: 'craft.vz.gay', ext: '.obj / .stl / .ply' },
+      design: { label: 'VZ Design', short: 'Design', domain: 'design.vz.gay', ext: 'PNG / JPG / .svg' },
+      motion: { label: 'VZ Motion', short: 'Motion', domain: 'motion.vz.gay', ext: '.gif / .mp4 / .3gp' },
+      math: { label: 'VZ Math', short: 'Math', domain: 'math.vz.gay', ext: '.odf / f(x) / .csv' },
+      ekonometrics: { label: 'VZ Ekonometrics', short: 'Ekonometrics', domain: 'ekonometrics.vz.gay', ext: 'OLS / .ods / .csv' },
+      metrics: { label: 'VZ Metrics', short: 'Metrics', domain: 'metrics.vz.gay', ext: '.ods / .csv' },
+      chat: { label: 'VZ Chat', short: 'Chat', domain: 'chat.vz.gay', ext: '.txt / .odt' },
+      groups: { label: 'VZ Groups', short: 'Groups', domain: 'groups.vz.gay', ext: '.csv / .ods' },
+      contacts: { label: 'VZ Contacts', short: 'Contacts', domain: 'contacts.vz.gay', ext: '.vcf / .csv / .ods' },
     },
     topBar: {
       searchPlaceholder: 'Cari berkas, subdomain, atau slug view.vz.gay...',
@@ -715,7 +756,51 @@ export const DESK_COPY: Record<Language, DeskCopy> = {
         successTitle: 'Laporan Anda telah tercatat di sistem kepatuhan VZ Desk.',
         successTicketLabel: 'Nomor Tiket Referensi',
         successEscalationLabel: 'Jalur Eskalasi Terkait',
+        successEmailSentNote:
+          'Notifikasi email otomatis via Brevo (noreply@imy.li) telah dikirim ke tim moderasi dan tanda terima resmi telah dikirim ke email Anda.',
+        successEmailQueuedNote:
+          'Tiket Anda telah tersimpan aman di antrean moderasi edge VZ Desk untuk segera ditinjau oleh tim kepatuhan.',
+        openOwnerInboxBtn: 'Buka Kotak Masuk Moderasi (/moderation)',
         submitAnother: 'Buat Laporan Lain',
+      },
+    },
+    moderation: {
+      pageTitle: 'Kotak Masuk Moderasi & Kepatuhan (Abuse Inbox)',
+      pageSubtitle:
+        'Panel khusus Owner Galbay SSO untuk meninjau, menindaklanjuti, dan menghapus tiket laporan pelanggaran TLD .gay, ccTLD .li, DMCA view.vz.gay, serta hak subjek data UU PDP.',
+      ownerOnlyBadge: 'Akses Terverifikasi Owner SSO',
+      brevoActiveLabel: 'Notifikasi Email Brevo Aktif (noreply@imy.li)',
+      brevoQueueOnlyLabel: 'Antrean Edge Aktif (Siap Brevo API)',
+      backToWorkspace: 'Kembali ke Ruang Kerja',
+      openAbuseForm: 'Buka Formulir Lapor Abuse',
+      refreshBtn: 'Muat Ulang',
+      searchPlaceholder: 'Cari ID tiket, email pelapor, URL target, atau isi laporan...',
+      statTotal: 'Total Tiket',
+      filterAll: 'Semua Kategori',
+      emptyTitle: 'Tidak ada tiket laporan pada antrean ini',
+      emptySubtitle:
+        'Tiket pelaporan abuse, DMCA, atau permintaan privasi UU PDP yang masuk dari Pusat Legal akan tampil secara real-time di sini.',
+      deleteBtn: 'Selesai / Hapus Tiket',
+      confirmDeleteBtn: 'Ya, Hapus Permanen',
+      cancelDeleteBtn: 'Batal',
+      deletingBtn: 'Menghapus...',
+      reporterLabel: 'Pelapor',
+      targetUrlLabel: 'URL Target',
+      escalationLabel: 'Jalur Eskalasi',
+      receivedAtLabel: 'Waktu Masuk',
+      emailSentLabel: 'Email Brevo Terkirim',
+      emailQueuedLabel: 'Tersimpan di Antrean',
+      copyBtn: 'Salin',
+      copiedBtn: 'Disalin',
+      accessDeniedTitle: 'Halaman Khusus Owner Ekosistem vz.gay',
+      accessDeniedBody:
+        'Kotak Masuk Moderasi hanya dapat diakses oleh akun SSO Owner utama yang terverifikasi melalui accounts.vz.gay.',
+      categories: {
+        gay_rights: 'Kebijakan .gay',
+        li_phishing_spam: 'Phishing / .li',
+        dmca_copyright: 'DMCA / Hak Cipta',
+        uu_pdp_privacy: 'Privasi UU PDP',
+        other: 'Lainnya',
       },
     },
     changelog: {
@@ -863,27 +948,28 @@ export const DESK_COPY: Record<Language, DeskCopy> = {
       hostModeLabel: 'Subdomain Mode',
       backToHub: 'Back to desk.vz.gay',
       legalCenter: 'Legal & Privacy Center',
-      changelog: 'Changelog (Dev)',
+      changelog: 'Release Notes',
       anfVault: '.anf Vault',
+      abuseInbox: 'Abuse Inbox',
     },
     docTypes: {
-      docs: { label: 'VZ Docs', short: 'Docs', domain: 'docs.vz.gay', ext: '.md / .doc' },
-      sheets: { label: 'VZ Sheets', short: 'Sheets', domain: 'sheets.vz.gay', ext: '.csv / .xls' },
-      presentations: { label: 'VZ Presentations', short: 'Slides', domain: 'presentations.vz.gay', ext: '.md / .html' },
-      forms: { label: 'VZ Forms', short: 'Forms', domain: 'forms.vz.gay', ext: '.csv / Sheets' },
-      diary: { label: 'VZ Diary', short: 'Diary', domain: 'diary.vz.gay', ext: '.md / .anf' },
-      press: { label: 'VZ Press', short: 'Press', domain: 'press.vz.gay', ext: 'A4 / PDF' },
-      flowcharts: { label: 'VZ Flowcharts', short: 'Flowcharts', domain: 'flowcharts.vz.gay', ext: '.svg / .png' },
-      draw: { label: 'VZ Draw', short: 'Draw', domain: 'draw.vz.gay', ext: '.svg' },
-      craft: { label: 'VZ Craft', short: 'Craft 3D', domain: 'craft.vz.gay', ext: '.obj / 3D' },
-      design: { label: 'VZ Design', short: 'Design', domain: 'design.vz.gay', ext: '.svg / WebP' },
-      motion: { label: 'VZ Motion', short: 'Motion', domain: 'motion.vz.gay', ext: 'Anim SVG' },
-      math: { label: 'VZ Math', short: 'Math', domain: 'math.vz.gay', ext: 'f(x) / CSV' },
-      ekonometrics: { label: 'VZ Ekonometrics', short: 'Ekonometrics', domain: 'ekonometrics.vz.gay', ext: 'OLS / CSV' },
-      metrics: { label: 'VZ Metrics', short: 'Metrics', domain: 'metrics.vz.gay', ext: 'Analytics' },
-      chat: { label: 'VZ Chat', short: 'Chat', domain: 'chat.vz.gay', ext: 'WS / DO' },
-      groups: { label: 'VZ Groups', short: 'Groups', domain: 'groups.vz.gay', ext: 'SSO ACL' },
-      contacts: { label: 'VZ Contacts', short: 'Contacts', domain: 'contacts.vz.gay', ext: '.vcf / CSV' },
+      docs: { label: 'VZ Docs', short: 'Docs', domain: 'docs.vz.gay', ext: '.odt / .doc / .md' },
+      sheets: { label: 'VZ Sheets', short: 'Sheets', domain: 'sheets.vz.gay', ext: '.ods / .xls / .csv' },
+      presentations: { label: 'VZ Presentations', short: 'Slides', domain: 'presentations.vz.gay', ext: '.odp / .html / PDF' },
+      forms: { label: 'VZ Forms', short: 'Forms', domain: 'forms.vz.gay', ext: '.csv / .ods' },
+      diary: { label: 'VZ Diary', short: 'Diary', domain: 'diary.vz.gay', ext: 'PDF / OneNote / .odt' },
+      press: { label: 'VZ Press', short: 'Press', domain: 'press.vz.gay', ext: 'A4 PDF / .odt' },
+      flowcharts: { label: 'VZ Flowcharts', short: 'Flowcharts', domain: 'flowcharts.vz.gay', ext: '.svg / .png / .odg' },
+      draw: { label: 'VZ Draw', short: 'Draw', domain: 'draw.vz.gay', ext: '.svg / .png / .odg' },
+      craft: { label: 'VZ Craft', short: 'Craft 3D', domain: 'craft.vz.gay', ext: '.obj / .stl / .ply' },
+      design: { label: 'VZ Design', short: 'Design', domain: 'design.vz.gay', ext: 'PNG / JPG / .svg' },
+      motion: { label: 'VZ Motion', short: 'Motion', domain: 'motion.vz.gay', ext: '.gif / .mp4 / .3gp' },
+      math: { label: 'VZ Math', short: 'Math', domain: 'math.vz.gay', ext: '.odf / f(x) / .csv' },
+      ekonometrics: { label: 'VZ Ekonometrics', short: 'Ekonometrics', domain: 'ekonometrics.vz.gay', ext: 'OLS / .ods / .csv' },
+      metrics: { label: 'VZ Metrics', short: 'Metrics', domain: 'metrics.vz.gay', ext: '.ods / .csv' },
+      chat: { label: 'VZ Chat', short: 'Chat', domain: 'chat.vz.gay', ext: '.txt / .odt' },
+      groups: { label: 'VZ Groups', short: 'Groups', domain: 'groups.vz.gay', ext: '.csv / .ods' },
+      contacts: { label: 'VZ Contacts', short: 'Contacts', domain: 'contacts.vz.gay', ext: '.vcf / .csv / .ods' },
     },
     topBar: {
       searchPlaceholder: 'Search files, subdomains, or view.vz.gay slugs...',
@@ -1181,7 +1267,51 @@ export const DESK_COPY: Record<Language, DeskCopy> = {
         successTitle: 'Your report has been logged in the VZ Desk compliance queue.',
         successTicketLabel: 'Reference Ticket ID',
         successEscalationLabel: 'Escalation Channel',
+        successEmailSentNote:
+          'Automated Brevo email notifications (noreply@imy.li) have been dispatched to the moderation team along with an official receipt to your email.',
+        successEmailQueuedNote:
+          'Your ticket is securely stored in the VZ Desk edge moderation queue for immediate compliance review.',
+        openOwnerInboxBtn: 'Open Owner Abuse Inbox (/moderation)',
         submitAnother: 'Submit Another Report',
+      },
+    },
+    moderation: {
+      pageTitle: 'Moderation & Compliance Abuse Inbox',
+      pageSubtitle:
+        'Owner-only Galbay SSO console to review, triage, and delete .gay TLD policy reports, .li ccTLD phishing tickets, view.vz.gay DMCA notices, and UU PDP data privacy requests.',
+      ownerOnlyBadge: 'Verified Owner SSO Access',
+      brevoActiveLabel: 'Brevo Email Dispatch Active (noreply@imy.li)',
+      brevoQueueOnlyLabel: 'Edge Queue Active (Brevo API Ready)',
+      backToWorkspace: 'Back to Workspace',
+      openAbuseForm: 'Open Abuse Report Form',
+      refreshBtn: 'Refresh',
+      searchPlaceholder: 'Search ticket ID, reporter email, target URL, or details...',
+      statTotal: 'Total Tickets',
+      filterAll: 'All Categories',
+      emptyTitle: 'No abuse or compliance tickets in this view',
+      emptySubtitle:
+        'Incoming abuse reports, DMCA notices, and UU PDP privacy requests submitted from the Legal Center appear here in real time.',
+      deleteBtn: 'Resolve / Delete Ticket',
+      confirmDeleteBtn: 'Confirm Delete',
+      cancelDeleteBtn: 'Cancel',
+      deletingBtn: 'Deleting...',
+      reporterLabel: 'Reporter',
+      targetUrlLabel: 'Target URL',
+      escalationLabel: 'Escalation',
+      receivedAtLabel: 'Received',
+      emailSentLabel: 'Brevo Email Dispatched',
+      emailQueuedLabel: 'Stored in Edge Queue',
+      copyBtn: 'Copy',
+      copiedBtn: 'Copied',
+      accessDeniedTitle: 'Owner-Only Moderation Console',
+      accessDeniedBody:
+        'The Abuse Inbox is restricted exclusively to the verified primary platform owner signed in via accounts.vz.gay.',
+      categories: {
+        gay_rights: '.gay Policy',
+        li_phishing_spam: 'Phishing / .li',
+        dmca_copyright: 'DMCA / Copyright',
+        uu_pdp_privacy: 'UU PDP Privacy',
+        other: 'Other',
       },
     },
     changelog: {

@@ -1,6 +1,6 @@
 {
   "name": "VZ Desk — desk.vz.gay",
-  "description": "Serverless collaborative office suite for the vz.gay ecosystem (Docs, Sheets, Presentations, Flowcharts, Forms) engineered for Cloudflare Pages, Workers, D1, R2, KV, and Durable Objects with Auth0 SSO.",
+  "description": "Ruang kerja kolaboratif 17 aplikasi dalam ekosistem vz.gay (Docs, Sheets, Presentations, Forms, Diary, Press, Flowcharts, Draw, Craft 3D, Design, Motion, Math, Ekonometrics) dengan dukungan OpenDocument/Office, publikasi view.vz.gay, dan enkripsi Brankas .anf.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

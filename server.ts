@@ -32,6 +32,11 @@ import {
   stripPrivateActivityForPublic,
   type ActivityActor,
 } from './src/utils/activityLog';
+import {
+  isOwnerSsoEmail,
+  sendBrevoAbuseNotifications,
+  TICKET_ID_PATTERN,
+} from './src/utils/brevoAbuseMailer';
 import type {
   AbuseReportRecord,
   Auth0PublicConfig,
@@ -323,6 +328,30 @@ function collectGroupMemberEmails(): Record<string, string[]> {
   return map;
 }
 
+function isStarterSeedDocument(doc: DeskDocument): boolean {
+  const ownerEmail = normalizeSsoEmail(doc.ownerEmail || '');
+  return (
+    ownerEmail === 'tim@vz.gay' ||
+    doc.ownerSub === 'auth0|workspace' ||
+    doc.ownerSub === 'auth0|seed-owner'
+  );
+}
+
+function canCallerWriteDoc(
+  doc: DeskDocument,
+  caller: { sub?: string; email?: string; provider?: 'auth0' }
+): boolean {
+  // When verified via real Auth0 SSO token, enforce ACL write checks
+  if (caller.provider !== 'auth0' || (!caller.sub && !caller.email)) return true;
+  if (isStarterSeedDocument(doc) || isOwnerSsoEmail(caller.email)) return true;
+  const access = evaluateDocumentAccess(doc, {
+    sub: caller.sub,
+    email: caller.email,
+    groupMemberEmails: collectGroupMemberEmails(),
+  });
+  return access.allowed && (access.role === 'owner' || access.role === 'editor');
+}
+
 function sanitizeDocumentForPublic(doc: DeskDocument): DeskDocument {
   return stripPrivateActivityForPublic(doc);
 }
@@ -434,8 +463,14 @@ async function startServer() {
   app.use((req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
-    // Strictly block search engine indexing on unlisted /s/*, /api/*, and admin deploy routes
-    if (req.path.startsWith('/s/') || req.path.startsWith('/api/') || isAdminDeployPath(req.path)) {
+    // Strictly block search engine indexing on unlisted /s/*, /api/*, moderation, and admin deploy routes
+    if (
+      req.path.startsWith('/s/') ||
+      req.path.startsWith('/api/') ||
+      req.path === '/moderation' ||
+      req.path === '/abuse-inbox' ||
+      isAdminDeployPath(req.path)
+    ) {
       res.setHeader('X-Robots-Tag', 'noindex, nofollow, noarchive');
     }
     next();
@@ -467,6 +502,8 @@ async function startServer() {
         'Disallow: /ws',
         'Disallow: /deploy',
         'Disallow: /cloudflare',
+        'Disallow: /moderation',
+        'Disallow: /abuse-inbox',
         `Sitemap: https://${UGC_CANONICAL_HOST}/sitemap.xml`,
       ].join('\n')
     );
@@ -652,6 +689,10 @@ async function startServer() {
     }
 
     const caller = await resolveCallerFromRequest(req);
+    if (!canCallerWriteDoc(existing, caller)) {
+      res.status(403).json({ error: 'Forbidden — insufficient permission to edit this document.' });
+      return;
+    }
     const body = (req.body || {}) as Partial<DeskDocument> & { actor?: ActivityActor };
     const actor: ActivityActor = {
       name: caller.name || body.actor?.name,
@@ -685,6 +726,10 @@ async function startServer() {
     }
 
     const caller = await resolveCallerFromRequest(req);
+    if (!canCallerWriteDoc(existing, caller)) {
+      res.status(403).json({ error: 'Forbidden — insufficient permission to snapshot this document.' });
+      return;
+    }
     const body = (req.body || {}) as {
       note?: string;
       patch?: Partial<DeskDocument>;
@@ -750,6 +795,10 @@ async function startServer() {
     }
 
     const caller = await resolveCallerFromRequest(req);
+    if (!canCallerWriteDoc(existing, caller)) {
+      res.status(403).json({ error: 'Forbidden — insufficient permission to update sharing settings.' });
+      return;
+    }
     const body = req.body as Partial<SharePolicy> & { actor?: ActivityActor };
     const validVis = new Set<ShareVisibility>(['private', 'restricted', 'unlisted', 'published']);
     const visibility: ShareVisibility =
@@ -876,14 +925,20 @@ async function startServer() {
     });
   });
 
-  app.delete('/api/documents/:id', (req, res) => {
+  app.delete('/api/documents/:id', async (req, res) => {
     const { id } = req.params;
     if (!ID_PATTERN.test(id)) {
       res.status(400).json({ error: 'Invalid document ID.' });
       return;
     }
-    if (!documentsStore.has(id)) {
+    const existing = documentsStore.get(id);
+    if (!existing) {
       res.status(404).json({ error: 'Document not found.' });
+      return;
+    }
+    const caller = await resolveCallerFromRequest(req);
+    if (!canCallerWriteDoc(existing, caller)) {
+      res.status(403).json({ error: 'Forbidden — insufficient permission to delete this document.' });
       return;
     }
     documentsStore.delete(id);
@@ -1228,8 +1283,8 @@ async function startServer() {
     res.status(201).json({ queued: true, packet });
   });
 
-  // Official Abuse, DMCA & UU PDP Report Intake (strict validation + rate limit + bounded storage)
-  app.post('/api/legal/abuse-report', (req, res) => {
+  // Official Abuse, DMCA & UU PDP Report Intake (strict validation + rate limit + Brevo API v3 + bounded storage)
+  app.post('/api/legal/abuse-report', async (req, res) => {
     const ipKey = (req.ip || req.socket.remoteAddress || 'unknown').slice(0, 64);
     const now = Date.now();
     const recent = (abuseRateWindow.get(ipKey) || []).filter((ts) => now - ts < 15 * 60 * 1000);
@@ -1256,11 +1311,67 @@ async function startServer() {
       escalationEmail: escalationEmailForCategory(validated.data.category),
     };
 
+    const emailStatus = await sendBrevoAbuseNotifications(report, {
+      apiKey: process.env.BREVO_API_KEY,
+      senderEmail: process.env.BREVO_SENDER_EMAIL,
+      senderName: process.env.BREVO_SENDER_NAME,
+      moderationRecipients: process.env.BREVO_MODERATION_RECIPIENTS,
+    });
+
+    report.emailDelivery = {
+      configured: emailStatus.configured,
+      moderationSent: emailStatus.moderationSent,
+      receiptSent: emailStatus.receiptSent,
+    };
+
     abuseReportsStore.unshift(report);
     if (abuseReportsStore.length > 500) abuseReportsStore.length = 500;
     saveAbuseReports(abuseReportsStore);
 
     res.status(201).json({ report });
+  });
+
+  // Owner-only Abuse Inbox management endpoints (requires verified Auth0 SSO owner token)
+  app.get('/api/admin/abuse-reports', async (req, res) => {
+    const caller = await resolveCallerFromRequest(req);
+    if (caller.provider !== 'auth0' || !caller.sub) {
+      res.status(401).json({ error: 'Auth0 SSO sign-in required.' });
+      return;
+    }
+    if (!isOwnerSsoEmail(caller.email, process.env.ADMIN_OWNER_EMAIL)) {
+      res.status(403).json({ error: 'Forbidden — Owner SSO access required.' });
+      return;
+    }
+    res.json({
+      reports: abuseReportsStore,
+      brevoConfigured: Boolean((process.env.BREVO_API_KEY || '').trim()),
+    });
+  });
+
+  app.delete('/api/admin/abuse-reports/:ticketId', async (req, res) => {
+    const caller = await resolveCallerFromRequest(req);
+    if (caller.provider !== 'auth0' || !caller.sub) {
+      res.status(401).json({ error: 'Auth0 SSO sign-in required.' });
+      return;
+    }
+    if (!isOwnerSsoEmail(caller.email, process.env.ADMIN_OWNER_EMAIL)) {
+      res.status(403).json({ error: 'Forbidden — Owner SSO access required.' });
+      return;
+    }
+
+    const ticketId = String(req.params.ticketId || '').toUpperCase();
+    if (!TICKET_ID_PATTERN.test(ticketId)) {
+      res.status(400).json({ error: 'Invalid ticket ID format.' });
+      return;
+    }
+
+    const idx = abuseReportsStore.findIndex((r) => r.ticketId === ticketId);
+    if (idx !== -1) {
+      abuseReportsStore.splice(idx, 1);
+      saveAbuseReports(abuseReportsStore);
+    }
+
+    res.json({ deleted: true, ticketId });
   });
 
   // Server-side Deep Thinking AI route using @google/genai (ThinkingLevel.HIGH, no maxOutputTokens)

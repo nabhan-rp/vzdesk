@@ -25,6 +25,8 @@ import type {
   TeamGroup,
 } from '../types/desk';
 import {
+  APP_SUBDOMAIN_MAP,
+  buildUnlistedShareUrl,
   isValidEmailFormat,
   normalizeSsoEmail,
   sanitizeSlug,
@@ -101,7 +103,8 @@ export function SharePublishModal({
   if (!isOpen || !doc) return null;
 
   const cleanSlug = sanitizeSlug(slug) || doc.id;
-  const unlistedFullUrl = `https://desk.vz.gay/s/${unlistedToken}`;
+  const appSubdomain = APP_SUBDOMAIN_MAP[doc.type] || 'desk.vz.gay';
+  const unlistedFullUrl = buildUnlistedShareUrl(doc.type, unlistedToken);
   const canonicalUgcUrl = `https://${UGC_CANONICAL_HOST}/${cleanSlug}`;
   const aliasUgcUrl = `https://${UGC_ALIAS_HOST}/${cleanSlug}`;
 
@@ -391,9 +394,16 @@ export function SharePublishModal({
             </div>
           )}
 
-          {/* Tier 3: Public Unlisted Link (STRICTLY NO-INDEX) */}
+          {/* Tier 3: Public Unlisted Link (STRICTLY NO-INDEX, PER-APP SUBDOMAIN) */}
           {visibility === 'unlisted' && (
             <div className="p-4 rounded-xl bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] space-y-3">
+              <div className="flex items-center justify-between gap-2 text-[11px]">
+                <span className="font-mono text-blue-600 dark:text-blue-400 font-medium">
+                  {lang === 'id'
+                    ? `Subdomain Identitas Layanan: ${appSubdomain} (desk.vz.gay khusus portal penyuntingan)`
+                    : `Service Identity Subdomain: ${appSubdomain} (desk.vz.gay reserved for workspace editing)`}
+                </span>
+              </div>
               <div className="flex items-center justify-between gap-2 text-xs">
                 <span className="font-mono text-slate-800 dark:text-slate-200 truncate">
                   {unlistedFullUrl}

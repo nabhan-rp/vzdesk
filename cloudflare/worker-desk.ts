@@ -24,11 +24,13 @@ import {
   isValidEmailFormat,
   normalizeSsoEmail,
   resolveEffectiveRequestHostname,
+  resolveHostContext,
   sanitizeSlug,
   UGC_ALIAS_HOST,
   UGC_CANONICAL_HOST,
   validateAbuseReportPayload,
 } from '../src/utils/hybridRouter';
+import { buildSubdomainSeoMeta, injectSeoIntoHtml } from '../src/utils/seoManager';
 import {
   appendActivityEntry,
   createActivityId,
@@ -39,6 +41,11 @@ import {
   stripPrivateActivityForPublic,
   type ActivityActor,
 } from '../src/utils/activityLog';
+import {
+  isOwnerSsoEmail,
+  sendBrevoAbuseNotifications,
+  TICKET_ID_PATTERN,
+} from '../src/utils/brevoAbuseMailer';
 import { createDefaultPayloadForType, createSeedDocuments } from '../src/data/seedDocuments';
 import type {
   AbuseReportRecord,
@@ -66,6 +73,11 @@ interface D1Database {
 interface KVNamespace {
   get(key: string, type?: 'text' | 'json'): Promise<unknown>;
   put(key: string, value: string, options?: { expirationTtl?: number }): Promise<void>;
+  delete(key: string): Promise<void>;
+  list(options?: {
+    prefix?: string;
+    limit?: number;
+  }): Promise<{ keys: Array<{ name: string; expiration?: number; metadata?: unknown }> }>;
 }
 
 interface Fetcher {
@@ -91,11 +103,16 @@ export interface DeskWorkerEnv {
   AUTH0_DOMAIN?: string;
   AUTH0_CLIENT_ID?: string;
   AUTH0_AUDIENCE?: string;
+  ADMIN_OWNER_EMAIL?: string;
   MAIL_ORIGIN?: string;
   LINKS_ORIGIN?: string;
   FILES_ORIGIN?: string;
   GEMINI_API_KEY?: string;
   GEMINI_MODEL?: string;
+  BREVO_API_KEY?: string;
+  BREVO_SENDER_EMAIL?: string;
+  BREVO_SENDER_NAME?: string;
+  BREVO_MODERATION_RECIPIENTS?: string;
 }
 
 interface VerifiedAuth0User {
@@ -267,13 +284,6 @@ async function verifyAuth0Bearer(
   }
 }
 
-function escapeHtml(value: string): string {
-  return value
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
-}
 
 // ============================================================================
 // PERSISTENT DOCUMENT STORAGE LAYER
@@ -557,6 +567,30 @@ function collectGroupMemberEmails(docs: DeskDocument[]): Record<string, string[]
   return map;
 }
 
+function isStarterSeedDocument(doc: DeskDocument): boolean {
+  const ownerEmail = normalizeSsoEmail(doc.ownerEmail || '');
+  return (
+    ownerEmail === 'tim@vz.gay' ||
+    doc.ownerSub === 'auth0|workspace' ||
+    doc.ownerSub === 'auth0|seed-owner'
+  );
+}
+
+function canUserWriteDoc(
+  doc: DeskDocument,
+  user: VerifiedAuth0User | null,
+  allDocs: DeskDocument[]
+): boolean {
+  if (!user) return true;
+  if (isStarterSeedDocument(doc) || isOwnerSsoEmail(user.email)) return true;
+  const access = evaluateDocumentAccess(doc, {
+    sub: user.sub,
+    email: user.email,
+    groupMemberEmails: collectGroupMemberEmails(allDocs),
+  });
+  return access.allowed && (access.role === 'owner' || access.role === 'editor');
+}
+
 export default {
   async fetch(request: Request, env: DeskWorkerEnv): Promise<Response> {
     const url = new URL(request.url);
@@ -584,6 +618,8 @@ export default {
         'Disallow: /ws',
         'Disallow: /deploy',
         'Disallow: /cloudflare',
+        'Disallow: /moderation',
+        'Disallow: /abuse-inbox',
         `Sitemap: https://${UGC_CANONICAL_HOST}/sitemap.xml`,
       ].join('\n');
       return new Response(body, { headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
@@ -867,6 +903,12 @@ export default {
       if (!subAction && request.method === 'PUT') {
         const existing = await loadDocumentById(env, docId);
         if (!existing) return jsonRes({ error: 'Document not found.' }, 404);
+        if (env.AUTH0_CLIENT_ID && user) {
+          const allDocs = await loadAllDocuments(env);
+          if (!canUserWriteDoc(existing, user, allDocs)) {
+            return jsonRes({ error: 'Forbidden — insufficient permission to edit this document.' }, 403);
+          }
+        }
 
         let body: Partial<DeskDocument> & { actor?: ActivityActor };
         try {
@@ -887,6 +929,14 @@ export default {
 
       // DELETE /api/documents/:id
       if (!subAction && request.method === 'DELETE') {
+        const existing = await loadDocumentById(env, docId);
+        if (!existing) return jsonRes({ error: 'Document not found.' }, 404);
+        if (env.AUTH0_CLIENT_ID && user) {
+          const allDocs = await loadAllDocuments(env);
+          if (!canUserWriteDoc(existing, user, allDocs)) {
+            return jsonRes({ error: 'Forbidden — insufficient permission to delete this document.' }, 403);
+          }
+        }
         const deleted = await deleteDocumentById(env, docId);
         if (!deleted) return jsonRes({ error: 'Document not found.' }, 404);
         return jsonRes({ deleted: true, id: docId });
@@ -896,6 +946,12 @@ export default {
       if (subAction === 'snapshot' && request.method === 'POST') {
         const existing = await loadDocumentById(env, docId);
         if (!existing) return jsonRes({ error: 'Document not found.' }, 404);
+        if (env.AUTH0_CLIENT_ID && user) {
+          const allDocs = await loadAllDocuments(env);
+          if (!canUserWriteDoc(existing, user, allDocs)) {
+            return jsonRes({ error: 'Forbidden — insufficient permission to snapshot this document.' }, 403);
+          }
+        }
 
         let body: { note?: string; patch?: Partial<DeskDocument>; actor?: ActivityActor };
         try {
@@ -955,6 +1011,12 @@ export default {
       if (subAction === 'sharing' && request.method === 'PUT') {
         const existing = await loadDocumentById(env, docId);
         if (!existing) return jsonRes({ error: 'Document not found.' }, 404);
+        if (env.AUTH0_CLIENT_ID && user) {
+          const allDocs = await loadAllDocuments(env);
+          if (!canUserWriteDoc(existing, user, allDocs)) {
+            return jsonRes({ error: 'Forbidden — insufficient permission to update sharing settings.' }, 403);
+          }
+        }
 
         let body: Partial<SharePolicy> & { actor?: ActivityActor };
         try {
@@ -1353,7 +1415,7 @@ export default {
       return jsonRes({ error: 'VZ Mail service temporarily unavailable.' }, 503);
     }
 
-    // 7. Legal Abuse, DMCA & UU PDP Report Intake
+    // 7. Legal Abuse, DMCA & UU PDP Report Intake + Brevo API v3 Dispatch + Owner DESK_KV Moderation Queue
     if (pathname === '/api/legal/abuse-report' && request.method === 'POST') {
       let body: unknown;
       try {
@@ -1373,6 +1435,19 @@ export default {
         escalationEmail: escalationEmailForCategory(validated.data.category),
       };
 
+      const emailStatus = await sendBrevoAbuseNotifications(report, {
+        apiKey: env.BREVO_API_KEY,
+        senderEmail: env.BREVO_SENDER_EMAIL,
+        senderName: env.BREVO_SENDER_NAME,
+        moderationRecipients: env.BREVO_MODERATION_RECIPIENTS,
+      });
+
+      report.emailDelivery = {
+        configured: emailStatus.configured,
+        moderationSent: emailStatus.moderationSent,
+        receiptSent: emailStatus.receiptSent,
+      };
+
       if (env.DESK_KV) {
         await env.DESK_KV.put(`abuse:${report.ticketId}`, JSON.stringify(report), {
           expirationTtl: 60 * 60 * 24 * 90,
@@ -1380,6 +1455,86 @@ export default {
       }
 
       return jsonRes({ report }, 201, { 'X-Robots-Tag': 'noindex, nofollow, noarchive' });
+    }
+
+    if (pathname === '/api/admin/abuse-reports' && request.method === 'GET') {
+      const { user } = await verifyAuth0Bearer(request, env);
+      if (!user) {
+        return jsonRes({ error: 'Auth0 SSO sign-in required.' }, 401, {
+          'X-Robots-Tag': 'noindex, nofollow, noarchive',
+        });
+      }
+      if (!isOwnerSsoEmail(user.email, env.ADMIN_OWNER_EMAIL)) {
+        return jsonRes({ error: 'Forbidden — Owner SSO access required.' }, 403, {
+          'X-Robots-Tag': 'noindex, nofollow, noarchive',
+        });
+      }
+
+      const reports: AbuseReportRecord[] = [];
+      if (env.DESK_KV) {
+        try {
+          const listed = await env.DESK_KV.list({ prefix: 'abuse:', limit: 200 });
+          const rawValues = await Promise.all(
+            listed.keys.map((k) => env.DESK_KV!.get(k.name, 'text'))
+          );
+          for (const raw of rawValues) {
+            if (typeof raw === 'string' && raw) {
+              try {
+                const parsed = JSON.parse(raw) as AbuseReportRecord;
+                if (parsed && typeof parsed.ticketId === 'string') {
+                  reports.push(parsed);
+                }
+              } catch {
+                // Skip malformed KV entry
+              }
+            }
+          }
+        } catch {
+          // Return empty list if KV list fails
+        }
+      }
+
+      reports.sort((a, b) => b.receivedAt.localeCompare(a.receivedAt));
+      return jsonRes(
+        {
+          reports,
+          brevoConfigured: Boolean((env.BREVO_API_KEY || '').trim()),
+        },
+        200,
+        { 'X-Robots-Tag': 'noindex, nofollow, noarchive' }
+      );
+    }
+
+    const adminAbuseDeleteMatch = pathname.match(/^\/api\/admin\/abuse-reports\/([A-Za-z0-9-]+)$/);
+    if (adminAbuseDeleteMatch && request.method === 'DELETE') {
+      const { user } = await verifyAuth0Bearer(request, env);
+      if (!user) {
+        return jsonRes({ error: 'Auth0 SSO sign-in required.' }, 401, {
+          'X-Robots-Tag': 'noindex, nofollow, noarchive',
+        });
+      }
+      if (!isOwnerSsoEmail(user.email, env.ADMIN_OWNER_EMAIL)) {
+        return jsonRes({ error: 'Forbidden — Owner SSO access required.' }, 403, {
+          'X-Robots-Tag': 'noindex, nofollow, noarchive',
+        });
+      }
+
+      const ticketId = adminAbuseDeleteMatch[1].toUpperCase();
+      if (!TICKET_ID_PATTERN.test(ticketId)) {
+        return jsonRes({ error: 'Invalid ticket ID format.' }, 400, {
+          'X-Robots-Tag': 'noindex, nofollow, noarchive',
+        });
+      }
+
+      if (env.DESK_KV) {
+        await env.DESK_KV.delete(`abuse:${ticketId}`);
+      }
+
+      return jsonRes(
+        { deleted: true, ticketId },
+        200,
+        { 'X-Robots-Tag': 'noindex, nofollow, noarchive' }
+      );
     }
 
     // 8. Server-side Deep Thinking AI Assistant (Gemini REST API via GEMINI_API_KEY secret)
@@ -1480,47 +1635,57 @@ export default {
       return jsonRes({ error: 'API endpoint not found.' }, 404);
     }
 
-    // 9. Serve Static SPA Assets + Edge SEO Meta Injection for view.vz.gay / pub.vz.gay & No-Index for /s/*
+    // 9. Serve Static SPA Assets + Edge SEO Meta Injection for desk.vz.gay, all 17 <app>.vz.gay subdomains, view.vz.gay / pub.vz.gay & No-Index for /s/*
     const assetResponse = await env.ASSETS.fetch(request);
     const contentType = assetResponse.headers.get('content-type') || '';
 
-    if (pathname.startsWith('/s/') || isAdminDeployPath(pathname)) {
+    if (
+      pathname.startsWith('/s/') ||
+      pathname === '/moderation' ||
+      pathname === '/abuse-inbox' ||
+      isAdminDeployPath(pathname)
+    ) {
       const nextHeaders = new Headers(assetResponse.headers);
       nextHeaders.set('X-Robots-Tag', 'noindex, nofollow, noarchive');
+      if (contentType.includes('text/html')) {
+        const hostCtx = resolveHostContext(hostname, pathname, url.search);
+        const seo = buildSubdomainSeoMeta(hostCtx);
+        const html = await assetResponse.text();
+        return new Response(injectSeoIntoHtml(html, seo), {
+          status: assetResponse.status,
+          headers: nextHeaders,
+        });
+      }
       return new Response(assetResponse.body, { status: assetResponse.status, headers: nextHeaders });
     }
 
-    if (
-      (hostname === UGC_CANONICAL_HOST || hostname === UGC_ALIAS_HOST) &&
-      contentType.includes('text/html')
-    ) {
-      const slug = sanitizeSlug(pathname.replace(/^\/+|\/+$/g, '').split('/')[0] || '');
-      if (slug) {
-        const doc = await loadPublishedDocBySlug(env, slug);
-        if (doc) {
-          const seo = buildUgcSeoMeta(doc);
-          const html = await assetResponse.text();
-          const injectedHead = [
-            `<title>${escapeHtml(seo.title)}</title>`,
-            `<meta name="description" content="${escapeHtml(seo.description)}" />`,
-            `<meta name="robots" content="index, follow" />`,
-            `<link rel="canonical" href="${escapeHtml(seo.canonicalUrl)}" />`,
-            `<meta property="og:type" content="article" />`,
-            `<meta property="og:title" content="${escapeHtml(seo.title)}" />`,
-            `<meta property="og:description" content="${escapeHtml(seo.description)}" />`,
-            `<meta property="og:url" content="${escapeHtml(seo.canonicalUrl)}" />`,
-            `<script type="application/ld+json">${JSON.stringify(seo.jsonLd)}</script>`,
-          ].join('\n    ');
+    if (contentType.includes('text/html')) {
+      const hostCtx = resolveHostContext(hostname, pathname, url.search);
 
-          const rewritten = html
-            .replace(/<title>[\s\S]*?<\/title>/i, injectedHead)
-            .replace(/<meta name="description"[^>]*>/i, '');
-
-          const nextHeaders = new Headers(assetResponse.headers);
-          nextHeaders.set('X-Robots-Tag', 'index, follow');
-          return new Response(rewritten, { status: 200, headers: nextHeaders });
+      // Published UGC article/document on view.vz.gay or pub.vz.gay
+      if (hostname === UGC_CANONICAL_HOST || hostname === UGC_ALIAS_HOST) {
+        const slug = sanitizeSlug(pathname.replace(/^\/+|\/+$/g, '').split('/')[0] || '');
+        if (slug) {
+          const doc = await loadPublishedDocBySlug(env, slug);
+          if (doc) {
+            const seo = buildSubdomainSeoMeta(hostCtx, { publishedDoc: doc });
+            const html = await assetResponse.text();
+            const nextHeaders = new Headers(assetResponse.headers);
+            nextHeaders.set('X-Robots-Tag', 'index, follow');
+            return new Response(injectSeoIntoHtml(html, seo), { status: 200, headers: nextHeaders });
+          }
         }
       }
+
+      // Dynamic SSR SEO for desk.vz.gay, all 17 <app>.vz.gay subdomains, and view.vz.gay directory root
+      const seo = buildSubdomainSeoMeta(hostCtx);
+      const html = await assetResponse.text();
+      const nextHeaders = new Headers(assetResponse.headers);
+      nextHeaders.set('X-Robots-Tag', seo.robots);
+      return new Response(injectSeoIntoHtml(html, seo), {
+        status: assetResponse.status,
+        headers: nextHeaders,
+      });
     }
 
     return assetResponse;

@@ -28,7 +28,8 @@ export type WorkspaceView =
   | 'ugc_directory'
   | 'vault'
   | 'legal'
-  | 'changelog';
+  | 'changelog'
+  | 'moderation';
 
 export type LegalTab = 'terms' | 'privacy' | 'storage' | 'abuse';
 
@@ -51,6 +52,11 @@ export interface AbuseReportRecord extends AbuseReportPayload {
   ticketId: string;
   receivedAt: string;
   escalationEmail: string;
+  emailDelivery?: {
+    configured: boolean;
+    moderationSent: boolean;
+    receiptSent: boolean;
+  };
 }
 
 export type EcosystemTab = 'mail' | 'links' | 'files';
@@ -181,7 +187,18 @@ export interface PressData {
 }
 
 // 8. VZ Draw
-export type DrawShapeKind = 'rect' | 'ellipse' | 'line' | 'text';
+export type DrawShapeKind =
+  | 'rect'
+  | 'ellipse'
+  | 'line'
+  | 'arrow'
+  | 'diamond'
+  | 'triangle'
+  | 'star'
+  | 'callout'
+  | 'cylinder'
+  | 'path'
+  | 'text';
 
 export interface DrawShape {
   id: string;
@@ -193,18 +210,33 @@ export interface DrawShape {
   stroke: string;
   fill: string;
   strokeWidth: number;
+  opacity?: number;
+  dash?: 'solid' | 'dashed' | 'dotted';
+  rotation?: number;
   text?: string;
+  fontSize?: number;
+  points?: { x: number; y: number }[];
 }
 
 export interface DrawData {
   width: number;
   height: number;
   background: string;
+  showGrid?: boolean;
+  snapToGrid?: boolean;
   shapes: DrawShape[];
 }
 
 // 9. VZ Craft (3D parametric scene)
-export type CraftPrimitiveKind = 'box' | 'sphere' | 'cylinder' | 'cone' | 'pyramid';
+export type CraftPrimitiveKind =
+  | 'box'
+  | 'sphere'
+  | 'cylinder'
+  | 'cone'
+  | 'pyramid'
+  | 'torus'
+  | 'capsule'
+  | 'plane';
 
 export interface CraftPrimitive {
   id: string;
@@ -216,48 +248,81 @@ export interface CraftPrimitive {
   sx: number;
   sy: number;
   sz: number;
+  rx?: number;
+  ry?: number;
+  rz?: number;
   color: string;
+  opacity?: number;
 }
 
 export interface CraftData {
   yaw: number;
   pitch: number;
+  zoom?: number;
+  panX?: number;
+  panY?: number;
   wireframe: boolean;
+  shading?: 'solid' | 'smooth' | 'wireframe' | 'xray';
+  autoRotate?: boolean;
+  showAxes?: boolean;
   primitives: CraftPrimitive[];
 }
 
-// 10. VZ Design (layer-based graphic studio)
+// 10. VZ Design (layer-based graphic & photo studio)
+export interface DesignPhotoFilters {
+  brightness: number; // 50 - 150 (%)
+  contrast: number; // 50 - 150 (%)
+  saturate: number; // 0 - 200 (%)
+  grayscale: number; // 0 - 100 (%)
+  sepia: number; // 0 - 100 (%)
+  blur: number; // 0 - 20 (px)
+  hueRotate: number; // 0 - 360 (deg)
+}
+
 export interface DesignLayer {
   id: string;
   name: string;
-  kind: 'text' | 'rect' | 'circle';
+  kind: 'text' | 'rect' | 'circle' | 'badge' | 'line' | 'image';
   x: number;
   y: number;
   w: number;
   h: number;
   fill: string;
+  stroke?: string;
+  strokeWidth?: number;
   textColor?: string;
   text?: string;
   fontSize?: number;
+  fontFamily?: 'sans' | 'display' | 'serif' | 'mono';
+  fontWeight?: 'normal' | 'semibold' | 'bold';
+  textAlign?: 'left' | 'center' | 'right';
   radius?: number;
+  rotation?: number;
   opacity: number;
+  imageUrl?: string;
+  filters?: DesignPhotoFilters;
 }
 
 export interface DesignData {
-  preset: '16:9' | '1:1' | 'a4';
+  preset: '16:9' | '1:1' | 'a4' | 'story' | 'card';
   width: number;
   height: number;
   background: string;
+  backgroundGradient?: string;
   layers: DesignLayer[];
 }
 
 // 11. VZ Motion (keyframe timeline animation)
+export type MotionEasing = 'linear' | 'easeIn' | 'easeOut' | 'easeInOut' | 'bounce';
+
 export interface MotionTrack {
   id: string;
   name: string;
-  shape: 'rect' | 'circle' | 'pill';
+  shape: 'rect' | 'circle' | 'pill' | 'star' | 'text';
+  text?: string;
   color: string;
   size: number;
+  easing?: MotionEasing;
   startX: number;
   startY: number;
   endX: number;
@@ -274,6 +339,7 @@ export interface MotionData {
   durationSec: number;
   fps: number;
   background: string;
+  showMotionPath?: boolean;
   tracks: MotionTrack[];
 }
 

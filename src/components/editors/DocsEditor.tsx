@@ -18,7 +18,9 @@ import {
 import { DESK_COPY } from '../../data/i18n';
 import type { DeskDocument, Language } from '../../types/desk';
 import { downloadTextFile, slugifyFilename } from '../../utils/download';
+import { markdownToOdtXml, markdownToRtf } from '../../utils/exportFormats';
 import { computeDocumentStats, markdownToWordHtml } from '../../utils/markdownEngine';
+import { getTemplatesForDocType } from '../../data/templatesGallery';
 import { MarkdownRenderer } from './MarkdownRenderer';
 
 interface DocsEditorProps {
@@ -35,6 +37,7 @@ export function DocsEditor({ doc, lang, onChangeContent }: DocsEditorProps) {
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const content = doc.docContent ?? '';
   const stats = computeDocumentStats(content);
+  const templates = getTemplatesForDocType('docs');
 
   const insertSnippet = (before: string, after = '', placeholder = '') => {
     const el = textareaRef.current;
@@ -61,6 +64,20 @@ export function DocsEditor({ doc, lang, onChangeContent }: DocsEditorProps) {
   const handleExportDoc = () => {
     const html = markdownToWordHtml(doc.title, content);
     downloadTextFile(slugifyFilename(doc.title, 'doc'), html, 'application/msword;charset=utf-8');
+  };
+
+  const handleExportOdt = () => {
+    const odt = markdownToOdtXml(doc.title, content);
+    downloadTextFile(
+      slugifyFilename(doc.title, 'odt'),
+      odt,
+      'application/vnd.oasis.opendocument.text;charset=utf-8'
+    );
+  };
+
+  const handleExportRtf = () => {
+    const rtf = markdownToRtf(doc.title, content);
+    downloadTextFile(slugifyFilename(doc.title, 'rtf'), rtf, 'application/rtf;charset=utf-8');
   };
 
   return (
@@ -175,11 +192,44 @@ export function DocsEditor({ doc, lang, onChangeContent }: DocsEditorProps) {
         </div>
 
         <div className="flex items-center gap-1.5 flex-wrap">
-          <div className="hidden 2xl:flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400 tabular-nums mr-1.5">
+          {templates.map((tpl) => (
+            <button
+              key={tpl.id}
+              type="button"
+              onClick={() => {
+                if (tpl.payload.docContent) onChangeContent(tpl.payload.docContent);
+              }}
+              className="px-2 py-1 rounded-lg border border-slate-200 dark:border-[#232732] text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:border-blue-500 cursor-pointer whitespace-nowrap"
+            >
+              Template: {tpl.name[lang]}
+            </button>
+          ))}
+
+          <div className="hidden 2xl:flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400 tabular-nums mx-1">
             <span>{stats.words} {t.words}</span>
             <span aria-hidden="true">·</span>
             <span>{stats.readingMinutes} {t.minRead}</span>
           </div>
+
+          <button
+            type="button"
+            onClick={handleExportOdt}
+            title="LibreOffice Writer (.odt)"
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50/70 dark:bg-emerald-500/10 text-xs font-medium text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 cursor-pointer whitespace-nowrap"
+          >
+            <FileDown className="w-3.5 h-3.5" />
+            <span>.odt</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleExportRtf}
+            title="Rich Text Format (.rtf)"
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer whitespace-nowrap"
+          >
+            <FileDown className="w-3.5 h-3.5" />
+            <span>.rtf</span>
+          </button>
 
           <button
             type="button"

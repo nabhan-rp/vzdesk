@@ -1,6 +1,7 @@
 import { useState } from 'react';
-import { CheckCircle2, Download, Plus, Table2, Trash2 } from 'lucide-react';
+import { Check, CheckCircle2, Copy, Download, FileSpreadsheet, LayoutTemplate, Link2, Plus, Table2, Trash2 } from 'lucide-react';
 import { DESK_COPY } from '../../data/i18n';
+import { getTemplatesForDocType } from '../../data/templatesGallery';
 import type {
   DeskDocument,
   FormDataModel,
@@ -9,6 +10,8 @@ import type {
   Language,
 } from '../../types/desk';
 import { downloadTextFile, slugifyFilename } from '../../utils/download';
+import { downloadRowsOds, sanitizeCsvCell } from '../../utils/exportFormats';
+import { buildUnlistedShareUrl } from '../../utils/hybridRouter';
 
 interface FormsEditorProps {
   doc: DeskDocument;
@@ -41,6 +44,29 @@ export function FormsEditor({
   const [submitMessage, setSubmitMessage] = useState<string | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [copiedFormLink, setCopiedFormLink] = useState(false);
+
+  const formSubdomainShareUrl = buildUnlistedShareUrl(
+    'forms',
+    doc.sharing.unlistedToken || `tok_${doc.id}`
+  );
+  const templates = getTemplatesForDocType('forms');
+
+  const copyFormSubdomainUrl = () => {
+    navigator.clipboard.writeText(formSubdomainShareUrl).catch(() => {});
+    setCopiedFormLink(true);
+    window.setTimeout(() => setCopiedFormLink(false), 1800);
+  };
+
+  const applyTemplate = (tplId: string) => {
+    const found = templates.find((item) => item.id === tplId);
+    if (found?.payload.formData) {
+      onChangeForm({
+        ...found.payload.formData,
+        responses: form.responses,
+      });
+    }
+  };
 
   const addField = () => {
     const next: FormField = {
@@ -86,55 +112,102 @@ export function FormsEditor({
 
   const exportResponsesCsv = () => {
     const headers = ['Submitted At', 'Respondent', ...form.fields.map((f) => f.label)];
-    const escape = (v: string) => (/[",\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v);
     const lines = [
-      headers.map(escape).join(','),
+      headers.map(sanitizeCsvCell).join(','),
       ...form.responses.map((r) =>
         [r.submittedAt, r.respondent, ...form.fields.map((f) => r.values[f.id] ?? '')]
-          .map(escape)
+          .map(sanitizeCsvCell)
           .join(',')
       ),
     ];
-    downloadTextFile(slugifyFilename(`${doc.title}-responses`, 'csv'), lines.join('\n'), 'text/csv;charset=utf-8');
+    downloadTextFile(
+      slugifyFilename(`${doc.title}-responses`, 'csv'),
+      lines.join('\n'),
+      'text/csv;charset=utf-8'
+    );
+  };
+
+  const exportResponsesOds = () => {
+    const headers = ['Submitted At', 'Respondent', ...form.fields.map((f) => f.label)];
+    const rows = form.responses.map((r) => [
+      r.submittedAt,
+      r.respondent,
+      ...form.fields.map((f) => r.values[f.id] ?? ''),
+    ]);
+    downloadRowsOds(`${doc.title}-responses`, headers, rows);
   };
 
   return (
     <div className="flex flex-col h-[calc(100vh-3.5rem)] bg-[#FAFAFA] dark:bg-[#0B0D11]">
       {/* Mode Tabs & Actions */}
       <div className="px-4 sm:px-6 py-2.5 bg-white dark:bg-[#13161C] border-b border-slate-200 dark:border-[#232732] flex flex-wrap items-center justify-between gap-2">
-        <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-[#1C202B]">
-          {(
-            [
-              { id: 'builder', label: t.builderTab },
-              { id: 'preview', label: t.previewTab },
-              { id: 'responses', label: `${t.responsesTab} (${form.responses.length})` },
-            ] as const
-          ).map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => setTab(item.id)}
-              className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
-                tab === item.id
-                  ? 'bg-white dark:bg-[#262C3B] text-slate-900 dark:text-white shadow-xs'
-                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-              }`}
-            >
-              {item.label}
-            </button>
-          ))}
+        <div className="flex items-center gap-2 flex-wrap">
+          <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-[#1C202B]">
+            {(
+              [
+                { id: 'builder', label: t.builderTab },
+                { id: 'preview', label: t.previewTab },
+                { id: 'responses', label: `${t.responsesTab} (${form.responses.length})` },
+              ] as const
+            ).map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setTab(item.id)}
+                className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                  tab === item.id
+                    ? 'bg-white dark:bg-[#262C3B] text-slate-900 dark:text-white shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                }`}
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
+
+          <button
+            type="button"
+            onClick={copyFormSubdomainUrl}
+            title={formSubdomainShareUrl}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-blue-200 dark:border-blue-500/30 bg-blue-50/70 dark:bg-blue-500/10 text-xs font-mono font-medium text-blue-700 dark:text-blue-300 hover:bg-blue-100/70 dark:hover:bg-blue-500/20 cursor-pointer whitespace-nowrap"
+          >
+            {copiedFormLink ? (
+              <Check className="w-3.5 h-3.5 text-emerald-600" />
+            ) : (
+              <Link2 className="w-3.5 h-3.5" />
+            )}
+            <span>
+              {copiedFormLink
+                ? lang === 'id'
+                  ? 'Tautan forms.vz.gay Disalin!'
+                  : 'forms.vz.gay Link Copied!'
+                : 'forms.vz.gay/s/...'}
+            </span>
+          </button>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
           {tab === 'builder' && (
-            <button
-              type="button"
-              onClick={addField}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium cursor-pointer whitespace-nowrap"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span>{t.addField.replace(/^\+\s*/, '')}</span>
-            </button>
+            <>
+              {templates.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => applyTemplate(templates[0].id)}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer whitespace-nowrap"
+                >
+                  <LayoutTemplate className="w-3.5 h-3.5" />
+                  <span>{lang === 'id' ? 'Template Pendaftaran' : 'Registration Template'}</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={addField}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium cursor-pointer whitespace-nowrap"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>{t.addField.replace(/^\+\s*/, '')}</span>
+              </button>
+            </>
           )}
           {tab === 'responses' && (
             <>
@@ -144,7 +217,15 @@ export function FormsEditor({
                 className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer whitespace-nowrap"
               >
                 <Download className="w-3.5 h-3.5" />
-                <span>{t.exportCsv}</span>
+                <span>.csv</span>
+              </button>
+              <button
+                type="button"
+                onClick={exportResponsesOds}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer whitespace-nowrap"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5" />
+                <span>.ods (LibreOffice)</span>
               </button>
               <button
                 type="button"
@@ -163,6 +244,27 @@ export function FormsEditor({
       <div className="flex-1 overflow-y-auto p-4 sm:p-8">
         {tab === 'builder' && (
           <div className="max-w-3xl mx-auto space-y-4">
+            <div className="p-4 rounded-xl bg-blue-50/70 dark:bg-blue-500/10 border border-blue-200 dark:border-blue-500/30 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="space-y-0.5 min-w-0">
+                <div className="font-semibold text-blue-900 dark:text-blue-200">
+                  {lang === 'id'
+                    ? 'Tautan Responden Subdomain Khusus VZ Forms'
+                    : 'Dedicated VZ Forms Subdomain Respondent Link'}
+                </div>
+                <div className="font-mono text-blue-700 dark:text-blue-300 truncate">
+                  {formSubdomainShareUrl}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={copyFormSubdomainUrl}
+                className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-medium inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+              >
+                <Copy className="w-3.5 h-3.5" />
+                <span>{lang === 'id' ? 'Salin Tautan forms.vz.gay' : 'Copy forms.vz.gay Link'}</span>
+              </button>
+            </div>
+
             <div className="p-5 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] space-y-3">
               <label className="block text-xs font-medium text-slate-500 dark:text-slate-400">
                 Form Description

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AbuseInboxView } from './components/AbuseInboxView';
 import { AiThinkPanel } from './components/AiThinkPanel';
 import { AnfVaultView } from './components/AnfVaultView';
 import { Auth0Gate } from './components/Auth0Gate';
@@ -85,6 +86,8 @@ import {
   UGC_ALIAS_HOST,
   UGC_CANONICAL_HOST,
 } from './utils/hybridRouter';
+import { isOwnerSsoEmail } from './utils/brevoAbuseMailer';
+import { applyClientSeoMeta, buildSubdomainSeoMeta } from './utils/seoManager';
 import { formatCellRef } from './utils/sheetEngine';
 import { formatComboInline } from './utils/shortcuts';
 import type { RestoredDeskDocument } from './utils/vaultCrypto';
@@ -164,6 +167,11 @@ export default function App() {
     [documents, shareDocId]
   );
 
+  const isOwner = useMemo(
+    () => Boolean(auth0Authenticated && user?.email && isOwnerSsoEmail(user.email)),
+    [auth0Authenticated, user?.email]
+  );
+
   // Silently normalize deprecated /deploy or /cloudflare paths back to Home
   useEffect(() => {
     if (isAdminDeployPath(window.location.pathname)) {
@@ -172,6 +180,15 @@ export default function App() {
       window.history.replaceState({}, '', `${url.pathname}${url.search}`);
     }
   }, []);
+
+  // Dynamically update client-side SEO meta tags, OpenGraph, canonical URL, and JSON-LD per active subdomain
+  useEffect(() => {
+    if (hostContext.mode === 'ugc' || hostContext.mode === 'unlisted') return;
+    const seo = buildSubdomainSeoMeta(hostContext, {
+      docTitle: activeView === 'editor' && activeDoc ? activeDoc.title : undefined,
+    });
+    applyClientSeoMeta(seo);
+  }, [hostContext, activeView, activeDoc]);
 
   // Sync browser back/forward navigation with Hybrid Host Context & Legal/Changelog paths
   useEffect(() => {
@@ -199,7 +216,9 @@ export default function App() {
       } else if (next.mode === 'hub') {
         setHomeFilter('all');
         setActiveView((prev) =>
-          prev === 'legal' || prev === 'changelog' || prev === 'vault' ? 'home' : prev
+          prev === 'legal' || prev === 'changelog' || prev === 'vault' || prev === 'moderation'
+            ? 'home'
+            : prev
         );
       }
     };
@@ -327,6 +346,23 @@ export default function App() {
     window.history.pushState({}, '', `${url.pathname}${url.search}`);
     setHostContext(resolveHostContext(window.location.hostname, url.pathname, url.search));
     setActiveView('vault');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }, []);
+
+  const navigateToModeration = useCallback(() => {
+    const nextPath = buildLegalOrChangelogPath('moderation');
+    const url = new URL(window.location.href);
+    url.pathname = nextPath;
+    if (
+      url.searchParams.get('host') === UGC_CANONICAL_HOST ||
+      url.searchParams.get('host') === UGC_ALIAS_HOST
+    ) {
+      url.searchParams.delete('host');
+    }
+    url.searchParams.delete('ugc');
+    window.history.pushState({}, '', `${url.pathname}${url.search}`);
+    setHostContext(resolveHostContext(window.location.hostname, url.pathname, url.search));
+    setActiveView('moderation');
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }, []);
 
@@ -785,7 +821,8 @@ export default function App() {
     (hostContext.mode === 'ugc' || hostContext.mode === 'unlisted') &&
     activeView !== 'legal' &&
     activeView !== 'changelog' &&
-    activeView !== 'vault';
+    activeView !== 'vault' &&
+    activeView !== 'moderation';
 
   const {
     bindings: shortcutBindings,
@@ -888,7 +925,8 @@ export default function App() {
     (hostContext.mode === 'ugc' || hostContext.mode === 'unlisted') &&
     activeView !== 'legal' &&
     activeView !== 'changelog' &&
-    activeView !== 'vault'
+    activeView !== 'vault' &&
+    activeView !== 'moderation'
   ) {
     return (
       <PublicViewerPage
@@ -952,6 +990,10 @@ export default function App() {
             navigateToVault();
             return;
           }
+          if (view === 'moderation') {
+            navigateToModeration();
+            return;
+          }
           clearSpecialPathIfNeeded();
           setActiveView(view);
         }}
@@ -966,6 +1008,7 @@ export default function App() {
         }}
         onExitSubdomainMode={() => navigateToHost(DESK_HUB_HOST)}
         onOpenAuthPanel={() => setAuthModalOpen(true)}
+        isOwner={isOwner}
       />
 
       <div className="flex-1 min-w-0 flex flex-col">
@@ -1020,6 +1063,9 @@ export default function App() {
               onFilterChange={setHomeFilter}
               onSearchChange={setSearchQuery}
               onCreateDocument={(type) => void handleCreateDocument(type)}
+              onCreateFromTemplate={(type, title, payload) =>
+                void handleCreateDocument(type, title, payload)
+              }
               onOpenDocument={handleOpenDocument}
               onOpenShareModal={(doc) => setShareDocId(doc.id)}
               onToggleStar={(doc) => void handleToggleStar(doc)}
@@ -1068,6 +1114,22 @@ export default function App() {
                 clearSpecialPathIfNeeded();
                 setActiveView('home');
               }}
+              isOwner={isOwner}
+              onOpenModeration={navigateToModeration}
+            />
+          )}
+
+          {activeView === 'moderation' && (
+            <AbuseInboxView
+              lang={lang}
+              isOwner={isOwner}
+              bearerToken={bearerToken}
+              getAuth0AccessToken={getAuth0AccessToken}
+              onBackWorkspace={() => {
+                clearSpecialPathIfNeeded();
+                setActiveView('home');
+              }}
+              onOpenAbuseForm={() => navigateToLegal('abuse')}
             />
           )}
 

@@ -11,6 +11,8 @@ import {
 import { DESK_COPY } from '../../data/i18n';
 import type { DeskDocument, Language, PresentationData, SlideTheme } from '../../types/desk';
 import { downloadTextFile, slugifyFilename } from '../../utils/download';
+import { presentationToOdpXml } from '../../utils/exportFormats';
+import { getTemplatesForDocType } from '../../data/templatesGallery';
 import { markdownToWordHtml, splitSlides } from '../../utils/markdownEngine';
 import { MarkdownRenderer } from './MarkdownRenderer';
 
@@ -53,6 +55,7 @@ export function PresentationsEditor({
   const slides = useMemo(() => splitSlides(data.markdown), [data.markdown]);
   const [activeIndex, setActiveIndex] = useState(0);
   const [presenting, setPresenting] = useState(false);
+  const templates = getTemplatesForDocType('presentations');
 
   const safeIndex = Math.min(activeIndex, slides.length - 1);
   const currentSlide = slides[safeIndex];
@@ -98,11 +101,23 @@ export function PresentationsEditor({
     downloadTextFile(slugifyFilename(doc.title, 'html'), html, 'text/html;charset=utf-8');
   };
 
+  const handleExportOdp = () => {
+    const odp = presentationToOdpXml(
+      doc.title,
+      slides.map((s) => ({ title: s.title, markdown: s.markdown }))
+    );
+    downloadTextFile(
+      slugifyFilename(doc.title, 'odp'),
+      odp,
+      'application/vnd.oasis.opendocument.presentation;charset=utf-8'
+    );
+  };
+
   if (presenting) {
     return (
       <div className="fixed inset-0 z-50 bg-[#0B0D11] flex flex-col justify-between p-6 sm:p-12">
         <div className="flex items-center justify-between text-xs text-slate-400">
-          <span className="font-mono">{doc.title} · desk.vz.gay</span>
+          <span className="font-mono">{doc.title} · presentations.vz.gay</span>
           <button
             type="button"
             onClick={() => setPresenting(false)}
@@ -121,7 +136,7 @@ export function PresentationsEditor({
               <MarkdownRenderer markdown={currentSlide.markdown} inverted={themeStyle.inverted} />
             </div>
             <div className={`flex items-center justify-between text-xs font-mono tabular-nums ${themeStyle.footer}`}>
-              <span>VZ Presentations · desk.vz.gay</span>
+              <span>VZ Presentations · presentations.vz.gay</span>
               <span>
                 {safeIndex + 1} / {slides.length}
               </span>
@@ -192,9 +207,34 @@ export function PresentationsEditor({
               </button>
             ))}
           </div>
+
+          {templates.map((tpl) => (
+            <button
+              key={tpl.id}
+              type="button"
+              onClick={() => {
+                if (tpl.payload.presentationData) {
+                  onChangePresentation(tpl.payload.presentationData);
+                  setActiveIndex(0);
+                }
+              }}
+              className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium text-slate-600 dark:text-slate-300 hover:border-blue-500 cursor-pointer whitespace-nowrap"
+            >
+              Template: {tpl.name[lang]}
+            </button>
+          ))}
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5 flex-wrap">
+          <button
+            type="button"
+            onClick={handleExportOdp}
+            title="LibreOffice Impress (.odp)"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50/70 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-xs font-medium hover:bg-emerald-100 cursor-pointer whitespace-nowrap"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>.odp (Impress)</span>
+          </button>
           <button
             type="button"
             onClick={handleExportHtml}
