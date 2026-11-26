@@ -54,11 +54,13 @@ PORTAL_URL = "https://vz.gay"
 UGC_CANONICAL_HOST = "view.vz.gay"
 UGC_ALIAS_HOST = "pub.vz.gay"
 AUTH0_DOMAIN = "accounts.vz.gay"
-AUTH0_AUDIENCE = "https://desk.vz.gay/api"
+AUTH0_CLIENT_ID = "SD97tiMzc5D7oIrpVVWf6UN5xX0xjLBO"
+AUTH0_AUDIENCE = ""
 MAIL_ORIGIN = "https://mail.vz.gay"
 LINKS_ORIGIN = "https://links.vz.gay"
 FILES_ORIGIN = "https://files.vz.gay"
-# Set AUTH0_CLIENT_ID and GEMINI_API_KEY via `npx wrangler secret put ...` or Cloudflare Workers Dashboard
+# Note: AUTH0_CLIENT_ID is a public Auth0 SPA identifier (Token Endpoint Auth Method = none).
+# Keep private secrets like GEMINI_API_KEY exclusively in Cloudflare Secrets (`npx wrangler secret put GEMINI_API_KEY`).
 
 # 1. VZ Desk Dedicated D1 SQLite Database (17-App Documents, ACLs, UGC Slugs, Forms)
 # Run: npx wrangler d1 create vz_desk_db

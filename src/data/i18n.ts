@@ -199,12 +199,13 @@ export interface DeskCopy {
   auth: {
     title: string;
     subtitle: string;
-    nameLabel: string;
-    emailLabel: string;
-    saveProfile: string;
     signOut: string;
     auth0LoginCta: string;
+    auth0SignupCta: string;
     localAccountNote: string;
+    gateTitle: string;
+    gateSubtitle: string;
+    checkingSession: string;
   };
   footer: {
     platformTagline: string;
@@ -642,16 +643,18 @@ export const DESK_COPY: Record<Language, DeskCopy> = {
       decryptAndOpen: 'Dekripsi & Pulihkan Berkas',
     },
     auth: {
-      title: 'Panel Akun Galbay SSO (accounts.vz.gay)',
+      title: 'Akun Galbay SSO (accounts.vz.gay)',
       subtitle:
-        'Kelola identitas SSO Anda lintas desk.vz.gay, 17 subdomain aplikasi, mail.vz.gay, links.vz.gay, dan files.vz.gay.',
-      nameLabel: 'Nama Tampilan',
-      emailLabel: 'Email SSO (dipakai untuk akses berbagi)',
-      saveProfile: 'Simpan Profil Kolaborator',
+        'Identitas SSO terpadu lintas desk.vz.gay, 17 subdomain aplikasi, mail.vz.gay, links.vz.gay, dan files.vz.gay.',
       signOut: 'Keluar Sesi',
-      auth0LoginCta: 'Masuk / Daftar via accounts.vz.gay',
+      auth0LoginCta: 'Masuk dengan Galbay SSO',
+      auth0SignupCta: 'Daftar Akun Baru',
       localAccountNote:
-        'Kelola sesi masuk Galbay SSO, profil kolaborator ruang kerja, serta status layanan ekosistem vz.gay langsung dari panel ini.',
+        'Satu akun Galbay SSO berlaku otomatis di seluruh layanan ekosistem vz.gay.',
+      gateTitle: 'Masuk ke Ruang Kerja VZ Desk',
+      gateSubtitle:
+        'Gunakan akun Galbay SSO Anda untuk mengakses dokumen, kolaborasi real-time, dan sinkronisasi ekosistem vz.gay.',
+      checkingSession: 'Memeriksa sesi Galbay SSO...',
     },
     footer: {
       platformTagline:
@@ -1106,16 +1109,18 @@ export const DESK_COPY: Record<Language, DeskCopy> = {
       decryptAndOpen: 'Decrypt & Restore File',
     },
     auth: {
-      title: 'Galbay SSO Account Panel (accounts.vz.gay)',
+      title: 'Galbay SSO Account (accounts.vz.gay)',
       subtitle:
-        'Manage your unified SSO identity across desk.vz.gay, 17 app subdomains, mail.vz.gay, links.vz.gay, and files.vz.gay.',
-      nameLabel: 'Display Name',
-      emailLabel: 'SSO Email (used for sharing access)',
-      saveProfile: 'Save Collaborator Profile',
+        'Unified SSO identity across desk.vz.gay, 17 app subdomains, mail.vz.gay, links.vz.gay, and files.vz.gay.',
       signOut: 'Sign Out',
-      auth0LoginCta: 'Sign In / Sign Up via accounts.vz.gay',
+      auth0LoginCta: 'Sign In with Galbay SSO',
+      auth0SignupCta: 'Create Account',
       localAccountNote:
-        'Manage your Galbay SSO session, workspace collaborator profile, and connected vz.gay ecosystem services directly in this panel.',
+        'One Galbay SSO account works seamlessly across all vz.gay ecosystem services.',
+      gateTitle: 'Sign in to VZ Desk Workspace',
+      gateSubtitle:
+        'Use your Galbay SSO account to access your documents, real-time collaboration, and vz.gay ecosystem sync.',
+      checkingSession: 'Checking Galbay SSO session...',
     },
     footer: {
       platformTagline:

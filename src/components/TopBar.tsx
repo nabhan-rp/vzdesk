@@ -45,7 +45,7 @@ interface TopBarProps {
   snapshotSavedFlash: boolean;
   realtimeStatus: RealtimeStatus;
   collaborators: CollaboratorPresence[];
-  user: AuthUser;
+  user: AuthUser | null;
   isSignedIn: boolean;
   aiOpen: boolean;
   onToggleAi: () => void;
@@ -334,7 +334,7 @@ export function TopBar({
         >
           <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
           <span className="max-w-[140px] truncate">
-            {isSignedIn ? user.name : t.topBar.authSignIn}
+            {isSignedIn && user ? user.name : t.topBar.authSignIn}
           </span>
         </button>
       </div>

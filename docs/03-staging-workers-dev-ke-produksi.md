@@ -56,18 +56,21 @@ Pastikan ID berikut di `wrangler.toml` cocok dengan dashboard Cloudflare Account
 
 ---
 
-## Fase 2 · Konfigurasi Secrets & Variables
+## Fase 2 · Konfigurasi Auth0 React SPA (`accounts.vz.gay`) & Secrets
 
-### 2.1 Build-Time Client Variables (Vite)
+VZ Desk memuat konfigurasi publik Auth0 SPA secara dinamis saat runtime dari endpoint `/api/auth/config` milik Worker `vzdesk` (dengan opsi override variabel build-time `VITE_AUTH0_*`), memakai **OIDC standar** (`openid profile email` tanpa custom `AUTH0_AUDIENCE`) dan custom domain **`accounts.vz.gay`**.
 
-Sebelum `npm run build`, siapkan variabel publik Auth0 (bukan secret) di `.env.production.local` (file ini di-ignore oleh git):
+### 2.1 Variabel Publik Auth0 di `wrangler.toml`
 
-```env
-VITE_AUTH0_DOMAIN=accounts.vz.gay
-VITE_AUTH0_CLIENT_ID=<auth0_spa_client_id_vzdesk>
+`wrangler.toml` sudah memasang konfigurasi produksi berikut di `[vars]`:
+
+```toml
+AUTH0_DOMAIN = "accounts.vz.gay"
+AUTH0_CLIENT_ID = "SD97tiMzc5D7oIrpVVWf6UN5xX0xjLBO"
+AUTH0_AUDIENCE = ""
 ```
 
-> Catatan: `VITE_AUTH0_CLIENT_ID` adalah identifier aplikasi SPA Auth0 yang bersifat publik secara desain OAuth2 PKCE (tidak pernah menyimpan client secret).
+> Catatan: `AUTH0_CLIENT_ID` adalah identifier aplikasi **Single Page Application** (`Token Endpoint Auth Method = none`) yang memang bersifat publik secara desain OAuth2 PKCE (bukan secret).
 
 ### 2.2 Runtime Worker Secrets (Cloudflare)
 
@@ -75,7 +78,6 @@ Pasang secret server-side menggunakan Wrangler CLI (tidak pernah ditulis di `wra
 
 ```bash
 npx wrangler secret put GEMINI_API_KEY
-npx wrangler secret put AUTH0_CLIENT_ID
 ```
 
 (Opsional, hanya jika memakai fallback HTTPS ke API internal atau endpoint webhook):
@@ -83,56 +85,61 @@ npx wrangler secret put AUTH0_CLIENT_ID
 npx wrangler secret put ECOSYSTEM_INTERNAL_KEY
 ```
 
+### 2.3 Checklist Pengaturan URL di Auth0 Dashboard (Wajib)
+
+Di **Auth0 Dashboard → Applications → VZ Desk (Single Page Application / React) → Settings**, isi 3 kolom berikut **tanpa trailing slash** (`window.location.origin`):
+
+- **Allowed Callback URLs**:
+  ```text
+  https://desk.vz.gay, https://*.vz.gay, https://vzdesk.nabhanrp.workers.dev, http://localhost:3000
+  ```
+- **Allowed Logout URLs**:
+  ```text
+  https://desk.vz.gay, https://*.vz.gay, https://vzdesk.nabhanrp.workers.dev, http://localhost:3000
+  ```
+- **Allowed Web Origins**:
+  ```text
+  https://desk.vz.gay, https://*.vz.gay, https://vzdesk.nabhanrp.workers.dev, http://localhost:3000
+  ```
+
+Jika Auth0 menolak pola wildcard `https://*.vz.gay` pada kolom tertentu, gunakan daftar eksplisit 20 subdomain berikut (dipisahkan koma):
+
+```text
+https://desk.vz.gay, https://view.vz.gay, https://pub.vz.gay, https://docs.vz.gay, https://sheets.vz.gay, https://presentations.vz.gay, https://forms.vz.gay, https://diary.vz.gay, https://press.vz.gay, https://flowcharts.vz.gay, https://draw.vz.gay, https://craft.vz.gay, https://design.vz.gay, https://motion.vz.gay, https://math.vz.gay, https://ekonometrics.vz.gay, https://metrics.vz.gay, https://chat.vz.gay, https://groups.vz.gay, https://contacts.vz.gay, https://vzdesk.nabhanrp.workers.dev, http://localhost:3000
+```
+
 ---
 
-## Fase 3 · Deploy Staging ke `*.workers.dev`
+## Fase 3 · Build, Audit Bundle & Deploy Produksi Langsung (`*.vz.gay/*`)
 
-`wrangler.toml` sudah mengatur `workers_dev = true`. Untuk tahap staging pertama sebelum memasang domain `*.vz.gay`:
+`wrangler.toml` menggunakan satu konfigurasi produksi langsung (`workers_dev = true` + 20 Zone Routes `*.vz.gay/*`).
 
-### 3.1 (Opsional) Nonaktifkan Sementara `routes = [...]` saat Staging Awal
-
-Jika Anda ingin menguji khusus di `https://vzdesk.<subdomain-akun>.workers.dev` dulu sebelum mengaktifkan 20 Zone Routes `*.vz.gay/*`:
-1. Komentari sementara blok `routes = [ ... ]` di `wrangler.toml` (pastikan `workers_dev = true` tetap aktif).
-2. Jalankan build dan audit bundle terlebih dahulu:
+### 3.1 Build & Audit Isi `./dist`
 
 ```bash
 npm run build
-```
-
-3. Audit isi `./dist` agar tidak ada file `/docs/` atau string internal yang ikut ter-bundle:
-
-```bash
 ls -la dist/
 grep -rnE "DESK_DB|DESK_R2|DESK_KV|DESK_ROOMS|VZMAIL_SERVICE|vzlinks-db|vzfiles_db|LINKS_KV|DeskRoomDO|myaccount\.vz\.gay.*404|nabhanraflipratama" dist/ || echo "CLEAN"
 ```
 
 Pastikan output perintah `grep` adalah **`CLEAN`** dan tidak ada folder `docs/` di dalam `dist/`.
 
-4. Deploy ke `workers.dev`:
+### 3.2 Deploy ke Cloudflare Workers
 
 ```bash
 npx wrangler deploy
 ```
 
-Wrangler akan menampilkan URL staging seperti:
-`https://vzdesk.<subdomain-akun>.workers.dev`
-
-### 3.2 Tambahkan URL Staging ke Auth0 Dashboard (Tenant `galbay`)
-
-Di **Auth0 Dashboard → Applications → VZ Desk SPA → Settings**, tambahkan sementara URL `workers.dev` ke:
-
-- **Allowed Callback URLs**: `https://vzdesk.<subdomain-akun>.workers.dev/`
-- **Allowed Logout URLs**: `https://vzdesk.<subdomain-akun>.workers.dev/`
-- **Allowed Web Origins**: `https://vzdesk.<subdomain-akun>.workers.dev`
-
 ---
 
-## Fase 4 · Checklist Pengujian Staging (`workers.dev`)
+## Fase 4 · Checklist Pengujian Produksi (`desk.vz.gay` & `*.vz.gay`)
 
-Lakukan pengujian end-to-end di `https://vzdesk.<subdomain-akun>.workers.dev`:
+Lakukan pengujian end-to-end langsung di `https://desk.vz.gay` (dan `https://vzdesk.nabhanrp.workers.dev`):
 
-- [ ] **Beranda & 17 Aplikasi**: Muat halaman utama, buka katalog 17 aplikasi, buat dokumen baru, edit, dan simpan (verifikasi `GET/POST/PUT /api/documents` tersimpan di D1 `vz_desk_db`).
-- [ ] **Auth0 SSO Login**: Klik tombol **Masuk SSO**, login via `accounts.vz.gay`, pastikan profil & email muncul di modal Akun tanpa 404.
+- [ ] **Gerbang Wajib Auth0 SSO**: Saat belum masuk, membuka `https://desk.vz.gay` menampilkan gerbang **Masuk dengan Galbay SSO** & **Daftar Akun Baru** (tanpa form profil lokal).
+- [ ] **Auth0 SSO Login & Logout**: Klik **Masuk dengan Galbay SSO**, login via `accounts.vz.gay`, pastikan kembali ke ruang kerja dengan profil & email terverifikasi, lalu uji **Keluar Sesi**.
+- [ ] **Akses Publik Terjaga**: Buka `https://view.vz.gay/<slug>`, `/s/:token`, `/legal/terms`, dan `/changelog` tanpa login — harus tetap dapat dibaca publik.
+- [ ] **Beranda & 17 Aplikasi**: Buat dokumen baru, edit, dan simpan (verifikasi tersimpan di D1 `vz_desk_db`).
 - [ ] **Publikasi & 4-Tier ACL**:
   - Ubah visibilitas dokumen ke `Publik (Indeks SEO)`, verifikasi `GET /api/pub/:slug` dan rendering HTML SSR.
   - Uji tautan `Unlisted` (`/s/:token`) memiliki header `X-Robots-Tag: noindex, nofollow`.
@@ -152,27 +159,14 @@ Lakukan pengujian end-to-end di `https://vzdesk.<subdomain-akun>.workers.dev`:
 
 ---
 
-## Fase 5 · Cutover ke Produksi (`*.vz.gay/*` Zone Routes)
+## Fase 5 · Verifikasi Zone Routes `*.vz.gay/*` & `vz-wildcard-proxy`
 
-Setelah semua checklist staging lulus:
-
-1. **Aktifkan `routes` di `wrangler.toml`**: Pastikan seluruh 20 **Zone Routes** (`desk.vz.gay/*`, 17 `<app>.vz.gay/*`, `view.vz.gay/*`, `pub.vz.gay/*`) aktif dengan `zone_name = "vz.gay"` (**tanpa** `custom_domain = true`).
+1. **Zone Routes di `wrangler.toml`**: Seluruh 20 **Zone Routes** (`desk.vz.gay/*`, 17 `<app>.vz.gay/*`, `view.vz.gay/*`, `pub.vz.gay/*`) aktif dengan `zone_name = "vz.gay"` (**tanpa** `custom_domain = true`).
 2. **Kompatibilitas DNS Wildcard & `vz-wildcard-proxy`**:
    - Tidak perlu membuat 20 DNS record baru di zona `vz.gay` selama record wildcard `*` sudah proxied (awan oranye).
    - Route spesifik seperti `desk.vz.gay/*` dan `docs.vz.gay/*` otomatis diprioritaskan Cloudflare di atas catch-all `*.vz.gay/*` milik `vz-wildcard-proxy`.
    - Alias redirect lama di `vz-wildcard-proxy` (`doc.vz.gay → docs.vz.gay`, `form.vz.gay → forms.vz.gay`) otomatis meneruskan pengunjung langsung ke `vzdesk`.
-3. **Verifikasi Auth0 Production URLs**:
-   - **Allowed Callback URLs**: `https://desk.vz.gay/, https://*.vz.gay/`
-   - **Allowed Logout URLs**: `https://desk.vz.gay/, https://*.vz.gay/`
-   - **Allowed Web Origins**: `https://desk.vz.gay, https://*.vz.gay`
-   - *(Opsional)* Hapus URL `*.workers.dev` dari Auth0 dan ubah `workers_dev = false` di `wrangler.toml` setelah domain produksi stabil agar publik tidak mengakses lewat URL `workers.dev`.
-4. **Deploy Produksi**:
-
-```bash
-npm run build && npx wrangler deploy
-```
-
-5. **Smoke Test Domain Produksi**:
+3. **Smoke Test Domain Produksi**:
    - `https://desk.vz.gay/` → Workspace hub
    - `https://docs.vz.gay/`, `https://sheets.vz.gay/`, `https://craft.vz.gay/` → Subdomain app-scoped mode (dan `https://doc.vz.gay/` redirect ke `docs.vz.gay` via `vz-wildcard-proxy`)
    - `https://view.vz.gay/sitemap.xml` & `https://view.vz.gay/robots.txt` → SEO sitemap & canonical

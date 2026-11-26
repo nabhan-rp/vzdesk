@@ -10,7 +10,7 @@ export type RealtimeStatus = 'connected' | 'connecting' | 'offline';
 
 interface UseRealtimeRoomOptions {
   docId: string | null;
-  user: AuthUser;
+  user: AuthUser | null;
   onRemoteSync: (doc: DeskDocument) => void;
   onAck?: (version: number, updatedAt: string, activityLog?: DocumentActivityEntry[]) => void;
 }
@@ -31,7 +31,7 @@ export function useRealtimeRoom({
   callbacksRef.current = { onRemoteSync, onAck };
 
   useEffect(() => {
-    if (!docId) {
+    if (!docId || !user) {
       setStatus('offline');
       setCollaborators([]);
       return;
@@ -130,7 +130,7 @@ export function useRealtimeRoom({
         wsRef.current = null;
       }
     };
-  }, [docId, user.name, user.email, user.color]);
+  }, [docId, user?.name, user?.email, user?.color]);
 
   const sendPatch = useCallback((patch: Partial<DeskDocument>): boolean => {
     const ws = wsRef.current;

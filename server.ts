@@ -50,12 +50,7 @@ import type {
 
 const PORT = Number(process.env.PORT) || 3000;
 const IS_PROD = process.env.NODE_ENV === 'production';
-
-// Ephemeral HMAC key fallback when SESSION_SECRET is unset in dev
-const SESSION_SECRET =
-  process.env.SESSION_SECRET && process.env.SESSION_SECRET.trim().length >= 16
-    ? process.env.SESSION_SECRET.trim()
-    : crypto.randomBytes(32).toString('hex');
+const PUBLIC_AUTH0_SPA_CLIENT_ID = 'SD97tiMzc5D7oIrpVVWf6UN5xX0xjLBO';
 
 const ID_PATTERN = /^[a-zA-Z0-9_-]{1,64}$/;
 const TOKEN_PATTERN = /^[a-zA-Z0-9_-]{6,96}$/;
@@ -270,49 +265,13 @@ const localFilesPreview: EcosystemFileRecord[] = [
   },
 ];
 
-// Session token signing & verification (HMAC-SHA256)
-interface SignedSessionPayload {
-  id: string;
-  sub?: string;
-  name: string;
-  email: string;
-  color: string;
-  provider: 'workspace' | 'auth0';
-  exp: number;
-}
-
-function signSessionToken(payload: SignedSessionPayload): string {
-  const data = Buffer.from(JSON.stringify(payload)).toString('base64url');
-  const sig = crypto.createHmac('sha256', SESSION_SECRET).update(data).digest('base64url');
-  return `${data}.${sig}`;
-}
-
-function verifySessionToken(token: string): SignedSessionPayload | null {
-  const parts = token.split('.');
-  if (parts.length !== 2) return null;
-  const [data, sig] = parts;
-  const expected = crypto.createHmac('sha256', SESSION_SECRET).update(data).digest('base64url');
-  const sigBuf = Buffer.from(sig);
-  const expBuf = Buffer.from(expected);
-  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
-    return null;
-  }
-  try {
-    const parsed = JSON.parse(Buffer.from(data, 'base64url').toString('utf8')) as SignedSessionPayload;
-    if (typeof parsed.exp !== 'number' || parsed.exp < Date.now()) return null;
-    return parsed;
-  } catch {
-    return null;
-  }
-}
-
 async function resolveCallerFromRequest(req: express.Request): Promise<{
   sub?: string;
   email?: string;
   emailVerified?: boolean;
   name?: string;
   rawBearer?: string;
-  provider?: 'workspace' | 'auth0';
+  provider?: 'auth0';
 }> {
   const authHeader = req.headers.authorization;
   if (typeof authHeader !== 'string' || !authHeader.toLowerCase().startsWith('bearer ')) {
@@ -321,21 +280,8 @@ async function resolveCallerFromRequest(req: express.Request): Promise<{
   const token = authHeader.slice(7).trim();
   if (!token) return {};
 
-  const localSession = verifySessionToken(token);
-  if (localSession) {
-    // Local HMAC tokens are ALWAYS workspace sessions — never elevated to Auth0 SSO
-    return {
-      sub: localSession.sub || localSession.id,
-      email: localSession.email,
-      emailVerified: false,
-      name: localSession.name,
-      rawBearer: token,
-      provider: 'workspace',
-    };
-  }
-
   // Verify real Auth0 Bearer token via accounts.vz.gay/userinfo (matches nabhan-rp/vzfiles)
-  const auth0Domain = (process.env.AUTH0_DOMAIN || 'accounts.vz.gay').trim();
+  const auth0Domain = (process.env.AUTH0_DOMAIN || process.env.VITE_AUTH0_DOMAIN || 'accounts.vz.gay').trim();
   try {
     const res = await fetch(`https://${auth0Domain}/userinfo`, {
       headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
@@ -531,12 +477,19 @@ async function startServer() {
     res.send(buildSitemapXml(Array.from(documentsStore.values())));
   });
 
-  app.get('/api/auth/config', (_req, res) => {
-    const domain = (process.env.AUTH0_DOMAIN || 'accounts.vz.gay').trim();
-    const clientId = (process.env.AUTH0_CLIENT_ID || process.env.VITE_AUTH0_CLIENT_ID || '').trim();
-    const audience = (process.env.AUTH0_AUDIENCE || 'https://desk.vz.gay/api').trim();
-    const appUrl = (process.env.DESK_APP_URL || 'https://desk.vz.gay').trim();
-    const callbackUrl = (process.env.AUTH0_CALLBACK_URL || `${appUrl.replace(/\/$/, '')}/`).trim();
+  app.get('/api/auth/config', (req, res) => {
+    const domain = (process.env.AUTH0_DOMAIN || process.env.VITE_AUTH0_DOMAIN || 'accounts.vz.gay').trim();
+    const clientId = (
+      process.env.AUTH0_CLIENT_ID ||
+      process.env.VITE_AUTH0_CLIENT_ID ||
+      PUBLIC_AUTH0_SPA_CLIENT_ID
+    ).trim();
+    const audience = (process.env.AUTH0_AUDIENCE || process.env.VITE_AUTH0_AUDIENCE || '').trim();
+    const proto = (req.headers['x-forwarded-proto'] as string | undefined)?.split(',')[0]?.trim() || req.protocol;
+    const host = (req.headers['x-forwarded-host'] as string | undefined)?.split(',')[0]?.trim() || req.get('host');
+    const runtimeOrigin = host ? `${proto}://${host}` : (process.env.DESK_APP_URL || 'https://desk.vz.gay').trim();
+    const appUrl = runtimeOrigin.replace(/\/$/, '');
+    const callbackUrl = (process.env.AUTH0_CALLBACK_URL || appUrl).trim();
 
     const config: Auth0PublicConfig = {
       configured: Boolean(domain && clientId),
@@ -552,47 +505,9 @@ async function startServer() {
     res.json(config);
   });
 
-  app.post('/api/auth/session', (req, res) => {
-    const body = req.body as Record<string, unknown>;
-    const rawName = typeof body.name === 'string' ? body.name.trim() : '';
-    const rawEmail = typeof body.email === 'string' ? body.email.trim() : '';
-    const rawColor = typeof body.color === 'string' ? body.color.trim() : '#2563EB';
-
-    if (!rawName || rawName.length > 60) {
-      res.status(400).json({ error: 'Display name is required (max 60 characters).' });
-      return;
-    }
-    if (!rawEmail || !isValidEmailFormat(rawEmail)) {
-      res.status(400).json({ error: 'A valid Auth0 SSO email address is required.' });
-      return;
-    }
-
-    const email = normalizeSsoEmail(rawEmail);
-    const color = /^#[0-9a-fA-F]{6}$/.test(rawColor) ? rawColor : '#2563EB';
-    const id = `usr_${crypto.randomUUID().slice(0, 8)}`;
-
-    // Local profile sessions are ALWAYS 'workspace' — never accepted for Auth0 admin routes
-    const payload: SignedSessionPayload = {
-      id,
-      sub: `workspace|${id}`,
-      name: rawName,
-      email,
-      color,
-      provider: 'workspace',
-      exp: Date.now() + 1000 * 60 * 60 * 24 * 7,
-    };
-
-    const token = signSessionToken(payload);
-    res.json({
-      token,
-      user: {
-        id: payload.id,
-        sub: payload.sub,
-        name: payload.name,
-        email: payload.email,
-        color: payload.color,
-        provider: payload.provider,
-      },
+  app.post('/api/auth/session', (_req, res) => {
+    res.status(410).json({
+      error: 'Local collaborator sessions are disabled. Please sign in with Auth0 SSO (accounts.vz.gay).',
     });
   });
 

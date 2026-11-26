@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AiThinkPanel } from './components/AiThinkPanel';
 import { AnfVaultView } from './components/AnfVaultView';
+import { Auth0Gate } from './components/Auth0Gate';
 import { Auth0Modal } from './components/Auth0Modal';
 import { BrandFooter } from './components/BrandFooter';
 import { ChangelogView } from './components/ChangelogView';
@@ -107,8 +108,8 @@ export default function App() {
     auth0Authenticated,
     authLoading,
     auth0Error,
-    activateWorkspaceSession,
     loginWithAuth0,
+    signupWithAuth0,
     signOut,
   } = useAuthSession();
   const anfVault = useAnfVault();
@@ -328,10 +329,18 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }, []);
 
-  // Load workspace documents from server
+  // Load workspace documents from server only after Auth0 SSO authentication
   const fetchDocuments = useCallback(async () => {
+    if (!auth0Authenticated) {
+      setDocuments([]);
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
     try {
-      const res = await fetch('/api/documents');
+      const headers: Record<string, string> = {};
+      if (bearerToken) headers.Authorization = `Bearer ${bearerToken}`;
+      const res = await fetch('/api/documents', { headers });
       if (!res.ok) return;
       const data = (await res.json()) as {
         documents: DeskDocument[];
@@ -346,7 +355,7 @@ export default function App() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [auth0Authenticated, bearerToken]);
 
   useEffect(() => {
     void fetchDocuments();
@@ -423,11 +432,13 @@ export default function App() {
               headers,
               body: JSON.stringify({
                 ...mergedPatch,
-                actor: {
-                  name: user.name,
-                  email: user.email,
-                  color: user.color,
-                },
+                actor: user
+                  ? {
+                      name: user.name,
+                      email: user.email,
+                      color: user.color,
+                    }
+                  : undefined,
               }),
             });
             if (res.ok) {
@@ -442,7 +453,7 @@ export default function App() {
         }
       }, 220);
     },
-    [activeDocId, bearerToken, sendPatch, user.color, user.email, user.name]
+    [activeDocId, bearerToken, sendPatch, user]
   );
 
   const handleSaveSnapshot = useCallback(
@@ -470,11 +481,13 @@ export default function App() {
           body: JSON.stringify({
             note,
             patch: flushedPatch,
-            actor: {
-              name: user.name,
-              email: user.email,
-              color: user.color,
-            },
+            actor: user
+              ? {
+                  name: user.name,
+                  email: user.email,
+                  color: user.color,
+                }
+              : undefined,
           }),
         });
         if (res.ok) {
@@ -495,11 +508,12 @@ export default function App() {
         setSaveState('saved');
       }
     },
-    [activeDocId, bearerToken, savingSnapshot, user.color, user.email, user.name]
+    [activeDocId, bearerToken, savingSnapshot, user]
   );
 
   const handleCreateDocument = useCallback(
     async (type: DeskDocType, customTitle?: string, extraPayload?: Partial<DeskDocument>) => {
+      if (!user) return;
       const label = DESK_COPY[lang].docTypes[type].label;
       const defaultTitle = lang === 'id' ? `Berkas Baru ${label}` : `Untitled ${label}`;
 
@@ -524,7 +538,7 @@ export default function App() {
       setActiveDocId(data.document.id);
       setActiveView('editor');
     },
-    [bearerToken, lang, user.color, user.email, user.name]
+    [bearerToken, lang, user]
   );
 
   const handleRestoreDecryptedDocument = useCallback(
@@ -595,11 +609,13 @@ export default function App() {
       headers,
       body: JSON.stringify({
         ...policy,
-        actor: {
-          name: user.name,
-          email: user.email,
-          color: user.color,
-        },
+        actor: user
+          ? {
+              name: user.name,
+              email: user.email,
+              color: user.color,
+            }
+          : undefined,
       }),
     });
     const data = (await res.json()) as { document?: DeskDocument; error?: string };
@@ -866,6 +882,26 @@ export default function App() {
         lang={lang}
         onExitToDesk={exitPublicViewerToDesk}
         onSwitchUgcSlug={(slug, asAlias) => navigateToUgcPreview(slug, asAlias)}
+        onOpenLegal={navigateToLegal}
+        onOpenChangelog={navigateToChangelog}
+      />
+    );
+  }
+
+  // Enforce Auth0 SSO for all private workspace views (Legal & Changelog remain publicly readable)
+  if (!auth0Authenticated && activeView !== 'legal' && activeView !== 'changelog') {
+    return (
+      <Auth0Gate
+        lang={lang}
+        onChangeLang={setLang}
+        theme={theme}
+        onChangeTheme={setTheme}
+        hostContext={hostContext}
+        auth0Config={auth0Config}
+        authLoading={authLoading}
+        auth0Error={auth0Error}
+        onLogin={loginWithAuth0}
+        onSignup={signupWithAuth0}
         onOpenLegal={navigateToLegal}
         onOpenChangelog={navigateToChangelog}
       />
@@ -1174,7 +1210,7 @@ export default function App() {
                 />
               )}
 
-              {activeDoc.type === 'chat' && (
+              {activeDoc.type === 'chat' && user && (
                 <ChatEditor
                   doc={activeDoc}
                   lang={lang}
@@ -1275,14 +1311,13 @@ export default function App() {
         isOpen={authModalOpen}
         lang={lang}
         user={user}
-        isSignedIn={isSignedIn}
         auth0Authenticated={auth0Authenticated}
         authLoading={authLoading}
         auth0Error={auth0Error}
         auth0Config={auth0Config}
         onClose={() => setAuthModalOpen(false)}
-        onActivateWorkspaceSession={activateWorkspaceSession}
         onLoginWithAuth0={loginWithAuth0}
+        onSignupWithAuth0={signupWithAuth0}
         onSignOut={signOut}
       />
     </div>

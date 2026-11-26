@@ -103,26 +103,30 @@ async function verifyAuth0Bearer(
   if (!token) return { user: null, rawToken: null };
 
   const domain = (env.AUTH0_DOMAIN || 'accounts.vz.gay').trim();
-  const res = await fetch(`https://${domain}/userinfo`, {
-    headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
-  });
-  if (!res.ok) return { user: null, rawToken: token };
-  const info = (await res.json()) as {
-    sub?: string;
-    email?: string;
-    email_verified?: boolean;
-    name?: string;
-  };
-  if (!info.sub) return { user: null, rawToken: token };
-  return {
-    user: {
-      sub: info.sub,
-      email: info.email ? normalizeSsoEmail(info.email) : undefined,
-      emailVerified: info.email_verified,
-      name: info.name,
-    },
-    rawToken: token,
-  };
+  try {
+    const res = await fetch(`https://${domain}/userinfo`, {
+      headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
+    });
+    if (!res.ok) return { user: null, rawToken: token };
+    const info = (await res.json()) as {
+      sub?: string;
+      email?: string;
+      email_verified?: boolean;
+      name?: string;
+    };
+    if (!info.sub) return { user: null, rawToken: token };
+    return {
+      user: {
+        sub: info.sub,
+        email: info.email ? normalizeSsoEmail(info.email) : undefined,
+        emailVerified: info.email_verified,
+        name: info.name,
+      },
+      rawToken: token,
+    };
+  } catch {
+    return { user: null, rawToken: token };
+  }
 }
 
 function escapeHtml(value: string): string {
@@ -327,14 +331,17 @@ export default {
       );
     }
 
-    // 5. Auth0 Public Config
+    // 5. Auth0 Public Config (runtime bootstrap for @auth0/auth0-react)
     if (pathname === '/api/auth/config') {
+      const domain = (env.AUTH0_DOMAIN || 'accounts.vz.gay').trim();
+      const clientId = (env.AUTH0_CLIENT_ID || '').trim();
+      const audience = (env.AUTH0_AUDIENCE || '').trim();
       return jsonRes({
-        configured: Boolean(env.AUTH0_CLIENT_ID),
-        domain: env.AUTH0_DOMAIN || 'accounts.vz.gay',
-        clientId: env.AUTH0_CLIENT_ID || '',
-        audience: env.AUTH0_AUDIENCE || 'https://desk.vz.gay/api',
-        callbackUrl: `${effectiveOrigin}/`,
+        configured: Boolean(domain && clientId),
+        domain,
+        clientId,
+        audience,
+        callbackUrl: effectiveOrigin,
         appUrl: effectiveOrigin,
         ugcCanonicalHost: UGC_CANONICAL_HOST,
         ugcAliasHost: UGC_ALIAS_HOST,
