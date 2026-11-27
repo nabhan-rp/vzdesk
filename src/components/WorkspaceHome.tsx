@@ -1,20 +1,28 @@
 import { useMemo, useRef, useState, type RefObject } from 'react';
 import {
+  AlertTriangle,
   BookMarked,
+  ChevronDown,
+  ChevronRight,
   Copy,
   EyeOff,
   FileUp,
+  Folder,
+  FolderPlus,
+  FolderTree,
   Globe,
   HardDrive,
   LayoutTemplate,
+  Link2,
+  List,
   Lock,
   Plus,
   Search,
   Share2,
-  Sparkles,
   Star,
   Trash2,
   Users,
+  X,
 } from 'lucide-react';
 import { DESK_COPY } from '../data/i18n';
 import { VZ_DESK_SUITE_APPS } from '../data/suiteApps';
@@ -38,13 +46,15 @@ import {
   convertOfficeOrLibreFileToVzDesk,
   OFFICE_AUTO_CONVERT_ACCEPT,
 } from '../utils/officeConverter';
-import { computeUserStorageSummary } from '../utils/storageMeter';
+import { evaluateSharePermissionsMatrix } from '../utils/securityPolicy';
+import { computeUserStorageSummary, formatBytesHuman } from '../utils/storageMeter';
 import { CitationManagerModal } from './CitationManagerModal';
 import { ServiceIcon } from './ServiceIcon';
 import { TemplatesModal } from './TemplatesModal';
 
 interface WorkspaceHomeProps {
   lang: Language;
+  mode?: 'all' | 'shared_with_me';
   user?: AuthUser | null;
   hostContext: HostContext;
   documents: DeskDocument[];
@@ -52,6 +62,11 @@ interface WorkspaceHomeProps {
   filter: 'all' | 'starred' | DeskDocType;
   searchQuery: string;
   activeCollaborators: Record<string, number>;
+  customFolders?: string[];
+  onCreateFolder?: (name: string) => void;
+  onMoveDocToFolder?: (doc: DeskDocument, folder: string) => void;
+  onCopySharedDocument?: (doc: DeskDocument) => void;
+  onAddShortcutSharedDocument?: (doc: DeskDocument) => void;
   onFilterChange: (next: 'all' | 'starred' | DeskDocType) => void;
   onSearchChange: (q: string) => void;
   onCreateDocument: (type: DeskDocType) => void;
@@ -79,6 +94,7 @@ const LAUNCH_CATEGORIES: { id: VzDeskGroupId; labelId: string; labelEn: string }
 
 export function WorkspaceHome({
   lang,
+  mode = 'all',
   user,
   hostContext,
   documents,
@@ -86,6 +102,11 @@ export function WorkspaceHome({
   filter,
   searchQuery,
   activeCollaborators,
+  customFolders = [],
+  onCreateFolder,
+  onMoveDocToFolder,
+  onCopySharedDocument,
+  onAddShortcutSharedDocument,
   onFilterChange,
   onSearchChange,
   onCreateDocument,
@@ -114,6 +135,13 @@ export function WorkspaceHome({
   } | null>(null);
   const officeFileInputRef = useRef<HTMLInputElement | null>(null);
 
+  // View mode (List vs Folder Tree) + Custom Folder creation + Delete confirmation modal
+  const [viewMode, setViewMode] = useState<'list' | 'tree'>('list');
+  const [expandedFolders, setExpandedFolders] = useState<Record<string, boolean>>({});
+  const [creatingFolder, setCreatingFolder] = useState(false);
+  const [newFolderName, setNewFolderName] = useState('');
+  const [pendingDeleteDoc, setPendingDeleteDoc] = useState<DeskDocument | null>(null);
+
   const isDedicatedApp = hostContext.mode === 'app' && Boolean(hostContext.appType);
   const dedicatedType = hostContext.appType;
   const dedicatedMeta = dedicatedType ? t.docTypes[dedicatedType] : null;
@@ -128,18 +156,51 @@ export function WorkspaceHome({
     [documents, user]
   );
 
+  const userEmailLower = (user?.email || '').trim().toLowerCase();
+
   const normalizedQuery = searchQuery.trim().toLowerCase();
-  const visibleDocs = documents.filter((doc) => {
-    if (effectiveFilter === 'starred' && !doc.starred) return false;
-    if (effectiveFilter !== 'all' && effectiveFilter !== 'starred' && doc.type !== effectiveFilter) {
-      return false;
+  const visibleDocs = useMemo(() => {
+    return documents.filter((doc) => {
+      if (mode === 'shared_with_me') {
+        const ownerEmail = (doc.ownerEmail || '').trim().toLowerCase();
+        if (!ownerEmail || ownerEmail === userEmailLower) return false;
+      }
+      if (effectiveFilter === 'starred' && !doc.starred) return false;
+      if (
+        effectiveFilter !== 'all' &&
+        effectiveFilter !== 'starred' &&
+        doc.type !== effectiveFilter
+      ) {
+        return false;
+      }
+      if (!normalizedQuery) return true;
+      const hay = `${doc.title} ${doc.folder} ${doc.type} ${t.docTypes[doc.type].domain} ${
+        doc.sharing.publish?.slug ?? ''
+      }`.toLowerCase();
+      return hay.includes(normalizedQuery);
+    });
+  }, [documents, mode, userEmailLower, effectiveFilter, normalizedQuery, t.docTypes]);
+
+  const allFolderNames = useMemo(() => {
+    const set = new Set<string>(customFolders);
+    for (const d of visibleDocs) {
+      set.add((d.folder || 'Umum').trim() || 'Umum');
     }
-    if (!normalizedQuery) return true;
-    const hay = `${doc.title} ${doc.folder} ${doc.type} ${t.docTypes[doc.type].domain} ${
-      doc.sharing.publish?.slug ?? ''
-    }`.toLowerCase();
-    return hay.includes(normalizedQuery);
-  });
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [customFolders, visibleDocs]);
+
+  const groupedByFolder = useMemo(() => {
+    const map = new Map<string, DeskDocument[]>();
+    for (const f of allFolderNames) {
+      map.set(f, []);
+    }
+    for (const doc of visibleDocs) {
+      const folder = (doc.folder || 'Umum').trim() || 'Umum';
+      if (!map.has(folder)) map.set(folder, []);
+      map.get(folder)!.push(doc);
+    }
+    return Array.from(map.entries());
+  }, [allFolderNames, visibleDocs]);
 
   const publishedCount = documents.filter((d) => d.sharing.visibility === 'published').length;
   const launchApps = VZ_DESK_SUITE_APPS.filter((a) => a.group === launchCategory);
@@ -163,6 +224,16 @@ export function WorkspaceHome({
     } finally {
       setConvertingOffice(false);
     }
+  };
+
+  const handleConfirmCreateFolder = () => {
+    const clean = newFolderName.trim();
+    if (!clean) return;
+    onCreateFolder?.(clean);
+    setExpandedFolders((prev) => ({ ...prev, [clean]: true }));
+    setNewFolderName('');
+    setCreatingFolder(false);
+    setViewMode('tree');
   };
 
   const formatUpdated = (iso: string) => {
@@ -218,21 +289,220 @@ export function WorkspaceHome({
     );
   };
 
+  const renderDocRow = (doc: DeskDocument) => {
+    const peers = activeCollaborators[doc.id] || 0;
+    const meta = t.docTypes[doc.type];
+    const fileStorage = storageSummary.perDocBytes[doc.id];
+    const isMine =
+      (doc.ownerEmail || '').trim().toLowerCase() === userEmailLower && Boolean(userEmailLower);
+    const shareEval = evaluateSharePermissionsMatrix(doc, isMine ? 'owner' : 'viewer');
+
+    return (
+      <tr
+        key={doc.id}
+        className="hover:bg-slate-50/80 dark:hover:bg-[#181C25] transition-colors"
+      >
+        <td className="py-2.5 pl-3 sm:pl-4 pr-2 min-w-0 max-w-[240px] lg:max-w-[290px]">
+          <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={() => onToggleStar(doc)}
+              aria-label={`${t.home.starAction} ${doc.title}`}
+              className={`p-1 rounded hover:bg-slate-200/60 dark:hover:bg-[#242A37] cursor-pointer shrink-0 ${
+                doc.starred
+                  ? 'text-amber-500'
+                  : 'text-slate-300 dark:text-slate-600 hover:text-amber-500'
+              }`}
+            >
+              <Star className={`w-3.5 h-3.5 ${doc.starred ? 'fill-current' : ''}`} />
+            </button>
+            <div className="w-7 h-7 rounded-md bg-slate-100 dark:bg-[#1C202B] text-slate-700 dark:text-slate-200 flex items-center justify-center shrink-0">
+              <ServiceIcon name={APP_ICON_MAP[doc.type]} className="w-3.5 h-3.5" />
+            </div>
+            <button
+              type="button"
+              onClick={() => onOpenDocument(doc)}
+              className="text-left min-w-0 flex-1 group cursor-pointer focus-visible:outline-none focus-visible:underline"
+            >
+              <div className="font-medium text-slate-900 dark:text-white group-hover:text-blue-600 dark:group-hover:text-blue-400 truncate flex items-center gap-1.5">
+                <span className="truncate">{doc.title}</span>
+                {doc.isShortcutToDocId && (
+                  <span className="px-1.5 py-0.5 rounded bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 font-mono text-[10px] shrink-0">
+                    {lang === 'id' ? 'Pintasan' : 'Shortcut'}
+                  </span>
+                )}
+              </div>
+              <div className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 flex items-center gap-1.5 truncate">
+                <span className="truncate">{doc.ownerName}</span>
+                <span aria-hidden="true">·</span>
+                <span className="truncate max-w-[110px]">{doc.folder || 'Umum'}</span>
+                <span aria-hidden="true">·</span>
+                <span className="font-mono tabular-nums shrink-0">v{doc.version}</span>
+                {fileStorage && (
+                  <>
+                    <span aria-hidden="true" className="sm:hidden">
+                      ·
+                    </span>
+                    <span className="sm:hidden font-mono tabular-nums text-blue-600 dark:text-blue-400 shrink-0">
+                      {fileStorage.formattedSize}
+                    </span>
+                  </>
+                )}
+                {peers > 0 && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="text-emerald-600 dark:text-emerald-400 font-mono tabular-nums shrink-0">
+                      {peers} live
+                    </span>
+                  </>
+                )}
+              </div>
+            </button>
+          </div>
+        </td>
+        <td className="py-2.5 px-2.5 hidden sm:table-cell whitespace-nowrap">
+          <div className="text-xs font-medium text-slate-800 dark:text-slate-200">
+            {meta.label}
+          </div>
+          <button
+            type="button"
+            onClick={() => onSwitchHost(meta.domain)}
+            className="font-mono text-[11px] text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+          >
+            {meta.domain}
+          </button>
+        </td>
+        <td className="py-2.5 px-2.5 hidden md:table-cell whitespace-nowrap">
+          <button
+            type="button"
+            onClick={() => onOpenShareModal(doc)}
+            className="hover:underline cursor-pointer"
+          >
+            {renderAccessCell(doc)}
+          </button>
+        </td>
+        <td className="py-2.5 px-2.5 hidden sm:table-cell text-right font-mono text-xs tabular-nums text-slate-700 dark:text-slate-300 whitespace-nowrap">
+          <div>{fileStorage?.formattedSize ?? '1.0 KB'}</div>
+          {fileStorage && fileStorage.embeddedMediaCount > 0 && (
+            <div className="text-[10px] text-emerald-600 dark:text-emerald-400">
+              {fileStorage.embeddedMediaCount} media R2
+            </div>
+          )}
+        </td>
+        <td className="py-2.5 px-2.5 hidden lg:table-cell text-right font-mono text-xs tabular-nums text-slate-500 dark:text-slate-400 whitespace-nowrap">
+          {formatUpdated(doc.updatedAt)}
+        </td>
+        <td className="py-2.5 pl-1 sm:pl-2 pr-2.5 sm:pr-3.5 text-right whitespace-nowrap">
+          <div className="inline-flex items-center gap-0.5 sm:gap-1">
+            <button
+              type="button"
+              onClick={() => onOpenDocument(doc)}
+              className="hidden sm:inline-flex px-2.5 py-1 rounded-md text-xs font-medium text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-500/10 cursor-pointer"
+            >
+              {t.home.openAction}
+            </button>
+            {mode === 'shared_with_me' ? (
+              <>
+                {shareEval.canCopyToPrivate && onCopySharedDocument && (
+                  <button
+                    type="button"
+                    onClick={() => onCopySharedDocument(doc)}
+                    title={lang === 'id' ? 'Salin ke Berkas Pribadi' : 'Copy to Private Files'}
+                    className="p-1.5 rounded-md text-slate-500 hover:text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-500/10 cursor-pointer"
+                  >
+                    <Copy className="w-3.5 h-3.5" />
+                  </button>
+                )}
+                {shareEval.canAddShortcut && onAddShortcutSharedDocument && (
+                  <button
+                    type="button"
+                    onClick={() => onAddShortcutSharedDocument(doc)}
+                    title={lang === 'id' ? 'Tambahkan Pintasan' : 'Add Shortcut'}
+                    className="p-1.5 rounded-md text-slate-500 hover:text-indigo-600 hover:bg-indigo-50 dark:hover:bg-indigo-500/10 cursor-pointer"
+                  >
+                    <Link2 className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </>
+            ) : (
+              <>
+                {onMoveDocToFolder && allFolderNames.length > 1 && (
+                  <select
+                    aria-label={lang === 'id' ? 'Pindah folder' : 'Move folder'}
+                    value={doc.folder || 'Umum'}
+                    onChange={(e) => onMoveDocToFolder(doc, e.target.value)}
+                    className="hidden 2xl:inline-block max-w-[92px] px-1.5 py-1 rounded border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-[11px] text-slate-600 dark:text-slate-300"
+                  >
+                    {allFolderNames.map((fn) => (
+                      <option key={fn} value={fn}>
+                        {fn}
+                      </option>
+                    ))}
+                  </select>
+                )}
+                <button
+                  type="button"
+                  onClick={() => onOpenShareModal(doc)}
+                  aria-label={`${t.home.shareAction} ${doc.title}`}
+                  title={t.home.shareAction}
+                  className="p-1.5 rounded-md text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer"
+                >
+                  <Share2 className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onDuplicateDocument(doc)}
+                  aria-label={`${t.home.duplicateAction} ${doc.title}`}
+                  title={t.home.duplicateAction}
+                  className="p-1.5 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer"
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  data-testid={`delete-doc-btn-${doc.id}`}
+                  onClick={() => setPendingDeleteDoc(doc)}
+                  aria-label={`${t.home.deleteAction} ${doc.title}`}
+                  title={t.home.deleteAction}
+                  className="p-1.5 rounded-md text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-500/10 cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              </>
+            )}
+          </div>
+        </td>
+      </tr>
+    );
+  };
+
   return (
     <div className="w-full max-w-[1200px] mx-auto px-3.5 sm:px-6 pt-5 sm:pt-10 pb-24 lg:pb-10 space-y-6 sm:space-y-8 overflow-x-hidden">
       {/* Header & Summary Metrics */}
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
         <div className="max-w-2xl min-w-0">
           <p className="font-mono text-[11px] sm:text-xs text-blue-600 dark:text-blue-400 truncate">
-            {isDedicatedApp && dedicatedMeta
+            {mode === 'shared_with_me'
+              ? 'desk.vz.gay · Kolaborasi & Berkas Dibagikan'
+              : isDedicatedApp && dedicatedMeta
               ? `${dedicatedMeta.domain} · Dedicated Subdomain · Hybrid VZ Desk`
               : 'desk.vz.gay · 17 Hybrid Subdomains · cite.vz.gay · view.vz.gay'}
           </p>
           <h1 className="mt-1.5 font-display text-xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white text-balance">
-            {isDedicatedApp && dedicatedMeta ? dedicatedMeta.label : t.home.title}
+            {mode === 'shared_with_me'
+              ? lang === 'id'
+                ? 'Dibagikan kepada Saya'
+                : 'Shared with Me'
+              : isDedicatedApp && dedicatedMeta
+              ? dedicatedMeta.label
+              : t.home.title}
           </h1>
           <p className="mt-1.5 text-xs sm:text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
-            {isDedicatedApp && dedicatedAppSpec
+            {mode === 'shared_with_me'
+              ? lang === 'id'
+                ? 'Dokumen dari rekan tim atau grup VZ Groups yang dibagikan kepada akun SSO Anda. Izin unduh, salin, dan pintasan mengikuti matriks pemilik.'
+                : 'Documents shared with your SSO account by teammates or VZ Groups. Download, copy, and shortcut actions follow owner permissions.'
+              : isDedicatedApp && dedicatedAppSpec
               ? dedicatedAppSpec.description[lang]
               : t.home.subtitle}
           </p>
@@ -242,7 +512,7 @@ export function WorkspaceHome({
           <div>
             <div className="truncate">{t.home.statTotalFiles}</div>
             <div className="mt-0.5 font-mono text-sm sm:text-base font-semibold text-slate-900 dark:text-white tabular-nums">
-              {documents.length}
+              {visibleDocs.length}
             </div>
           </div>
           <div>
@@ -262,299 +532,302 @@ export function WorkspaceHome({
         </div>
       </div>
 
-      {/* Dedicated Action Strip: Popup Template Tab + Auto-Convert MS Office / LibreOffice + VZ Cite (cite.vz.gay) */}
-      <section
-        aria-label={lang === 'id' ? 'Tab Template, Konversi Otomatis & Sitasi' : 'Templates Tab, Auto-Convert & Citations'}
-        className="grid grid-cols-1 md:grid-cols-3 gap-3"
-      >
-        {/* 1. Dedicated Tab Template -> Opens Popup Modal */}
-        <button
-          type="button"
-          onClick={() => setTemplatesModalOpen(true)}
-          data-testid="open-templates-modal-btn"
-          className="group text-left p-4 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] hover:border-blue-500 transition-colors flex items-start justify-between gap-3 cursor-pointer"
-        >
-          <div className="space-y-1 min-w-0">
-            <div className="inline-flex items-center gap-1.5 font-mono text-[11px] text-blue-600 dark:text-blue-400 font-semibold">
-              <LayoutTemplate className="w-3.5 h-3.5" />
-              <span>
-                {lang === 'id'
-                  ? `Tab Galeri Template (${BUILT_IN_TEMPLATES.length} Template)`
-                  : `Templates Gallery Tab (${BUILT_IN_TEMPLATES.length} Templates)`}
-              </span>
-            </div>
-            <div className="font-display text-sm font-bold text-slate-900 dark:text-white group-hover:text-blue-600 dark:group-hover:text-blue-400">
-              {lang === 'id'
-                ? 'Buka Pop-Up Galeri Template (17 Aplikasi)'
-                : 'Open Templates Gallery Pop-Up (17 Apps)'}
-            </div>
-            <p className="text-xs text-slate-500 dark:text-slate-400 line-clamp-2">
-              {lang === 'id'
-                ? 'Skripsi & Sitasi Mendeley, Surat Massal, Faktur Pajak, Jurnal OJS, Mindmap, 3D & Canva.'
-                : 'Academic Thesis, Mail Merge, Tax Invoice, OJS Journal, Mindmap, 3D & Canva.'}
-            </p>
-          </div>
-          <span className="px-2 py-1 rounded-md bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300 font-mono text-[10px] font-semibold shrink-0">
-            Pop-Up
-          </span>
-        </button>
-
-        {/* 2. Open & Auto-Convert MS Office / LibreOffice File */}
-        <div className="p-4 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] hover:border-emerald-500 transition-colors flex flex-col justify-between gap-2">
-          <input
-            ref={officeFileInputRef}
-            type="file"
-            accept={OFFICE_AUTO_CONVERT_ACCEPT}
-            className="hidden"
-            onChange={(e) => {
-              const file = e.target.files?.[0];
-              if (file) void handleOpenAndConvertOfficeFile(file);
-              e.target.value = '';
-            }}
-          />
-          <button
-            type="button"
-            disabled={convertingOffice}
-            onClick={() => officeFileInputRef.current?.click()}
-            data-testid="open-office-convert-btn"
-            className="text-left flex items-start justify-between gap-3 cursor-pointer disabled:opacity-60"
+      {mode === 'all' && (
+        <>
+          {/* Dedicated Action Strip */}
+          <section
+            aria-label={lang === 'id' ? 'Tab Template, Konversi Otomatis & Sitasi' : 'Templates Tab, Auto-Convert & Citations'}
+            className="grid grid-cols-1 md:grid-cols-3 gap-3"
           >
-            <div className="space-y-1 min-w-0">
-              <div className="inline-flex items-center gap-1.5 font-mono text-[11px] text-emerald-600 dark:text-emerald-400 font-semibold">
-                <FileUp className="w-3.5 h-3.5" />
-                <span>
-                  {lang === 'id'
-                    ? 'Buka & Konversi Otomatis File Office / LibreOffice'
-                    : 'Open & Auto-Convert MS Office / LibreOffice File'}
-                </span>
-              </div>
-              <div className="font-display text-sm font-bold text-slate-900 dark:text-white">
-                {convertingOffice
-                  ? lang === 'id'
-                    ? 'Mengonversi ke Ekosistem VZ Desk...'
-                    : 'Converting to VZ Desk Ecosystem...'
-                  : lang === 'id'
-                  ? 'Buka Berkas .docx, .odt, .xlsx, .ods, .pptx, .odp'
-                  : 'Open .docx, .odt, .xlsx, .ods, .pptx, .odp File'}
-              </div>
-              <p className="text-xs text-slate-500 dark:text-slate-400 line-clamp-2">
-                {lang === 'id'
-                  ? 'Otomatis dikonversi ke format native VZ Desk (Docs, Sheets, Presentations, Draw, Contacts) seperti Google Workspace.'
-                  : 'Automatically converted into native VZ Desk format and opened directly in the editor.'}
-              </p>
-            </div>
-            <span className="px-2 py-1 rounded-md bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 font-mono text-[10px] font-semibold shrink-0">
-              Auto
-            </span>
-          </button>
-        </div>
-
-        {/* 3. VZ Cite (cite.vz.gay) + Mendeley API + journal.vz.gay (OJS Coming Soon) */}
-        <button
-          type="button"
-          onClick={() => setCitationModalOpen(true)}
-          data-testid="open-citation-manager-btn"
-          className="group text-left p-4 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] hover:border-purple-500 transition-colors flex items-start justify-between gap-3 cursor-pointer"
-        >
-          <div className="space-y-1 min-w-0">
-            <div className="inline-flex items-center gap-1.5 font-mono text-[11px] text-purple-600 dark:text-purple-400 font-semibold">
-              <BookMarked className="w-3.5 h-3.5" />
-              <span>cite.vz.gay · Mendeley API · Crossref DOI</span>
-            </div>
-            <div className="font-display text-sm font-bold text-slate-900 dark:text-white group-hover:text-purple-600 dark:group-hover:text-purple-400">
-              {lang === 'id'
-                ? 'Manajer Sitasi VZ Cite & Integrasi Mendeley'
-                : 'VZ Cite Reference Manager & Mendeley Sync'}
-            </div>
-            <p className="text-xs text-slate-500 dark:text-slate-400 line-clamp-2">
-              {lang === 'id'
-                ? 'Alternatif gratis & legal untuk mahasiswa tanpa Office bajakan. Terhubung dengan portal OJS journal.vz.gay (Coming Soon).'
-                : 'Free legal academic reference manager synced with Mendeley & journal.vz.gay (OJS Coming Soon).'}
-            </p>
-          </div>
-          <span className="px-2 py-1 rounded-md bg-purple-50 dark:bg-purple-500/15 text-purple-700 dark:text-purple-300 font-mono text-[10px] font-semibold shrink-0">
-            OJS
-          </span>
-        </button>
-      </section>
-
-      {conversionFeedback && (
-        <div
-          role="status"
-          className={`p-3.5 rounded-xl border text-xs flex items-center justify-between gap-3 ${
-            conversionFeedback.ok
-              ? 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-500/30 text-emerald-800 dark:text-emerald-200'
-              : 'bg-rose-50 dark:bg-rose-950/30 border-rose-200 dark:border-rose-500/30 text-rose-800 dark:text-rose-200'
-          }`}
-        >
-          <span className="font-medium">{conversionFeedback.message}</span>
-          <button
-            type="button"
-            onClick={() => setConversionFeedback(null)}
-            className="underline font-mono cursor-pointer shrink-0"
-          >
-            {lang === 'id' ? 'Tutup' : 'Dismiss'}
-          </button>
-        </div>
-      )}
-
-      {/* Quick Create Strip */}
-      {isDedicatedApp && dedicatedType && dedicatedMeta ? (
-        <section className="p-4 sm:p-5 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] flex flex-wrap items-center justify-between gap-4">
-          <div className="flex items-center gap-3 min-w-0">
-            <div className="w-10 h-10 rounded-lg bg-blue-600 text-white flex items-center justify-center shrink-0">
-              <ServiceIcon name={APP_ICON_MAP[dedicatedType]} className="w-5 h-5" />
-            </div>
-            <div className="min-w-0">
-              <div className="font-display text-sm font-semibold text-slate-900 dark:text-white truncate">
-                {dedicatedMeta.label} ({dedicatedMeta.ext})
-              </div>
-              <div className="text-xs text-slate-500 dark:text-slate-400">
-                {lang === 'id'
-                  ? `Berkas yang dibuat di ${dedicatedMeta.domain} otomatis sinkron dengan desk.vz.gay.`
-                  : `Files created on ${dedicatedMeta.domain} stay synced with desk.vz.gay.`}
-              </div>
-            </div>
-          </div>
-          <div className="flex items-center gap-2 w-full sm:w-auto">
             <button
               type="button"
               onClick={() => setTemplatesModalOpen(true)}
-              className="flex-1 sm:flex-initial justify-center px-3.5 py-2 rounded-lg border border-blue-200 dark:border-blue-500/30 bg-blue-50/70 dark:bg-blue-500/10 text-blue-700 dark:text-blue-300 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+              data-testid="open-templates-modal-btn"
+              className="group text-left p-4 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] hover:border-blue-500 transition-colors flex items-start justify-between gap-3 cursor-pointer"
             >
-              <LayoutTemplate className="w-3.5 h-3.5" />
-              <span>{lang === 'id' ? 'Galeri Template' : 'Templates'}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => onCreateDocument(dedicatedType)}
-              className="flex-1 sm:flex-initial justify-center px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-            >
-              <Plus className="w-4 h-4" />
-              <span>
-                {lang === 'id' ? `Buat Berkas ${dedicatedMeta.short}` : `New ${dedicatedMeta.short} File`}
+              <div className="space-y-1 min-w-0">
+                <div className="inline-flex items-center gap-1.5 font-mono text-[11px] text-blue-600 dark:text-blue-400 font-semibold">
+                  <LayoutTemplate className="w-3.5 h-3.5" />
+                  <span>
+                    {lang === 'id'
+                      ? `Tab Galeri Template (${BUILT_IN_TEMPLATES.length} Template)`
+                      : `Templates Gallery Tab (${BUILT_IN_TEMPLATES.length} Templates)`}
+                  </span>
+                </div>
+                <div className="font-display text-sm font-bold text-slate-900 dark:text-white group-hover:text-blue-600 dark:group-hover:text-blue-400">
+                  {lang === 'id'
+                    ? 'Buka Pop-Up Galeri Template (17 Aplikasi)'
+                    : 'Open Templates Gallery Pop-Up (17 Apps)'}
+                </div>
+                <p className="text-xs text-slate-500 dark:text-slate-400 line-clamp-2">
+                  {lang === 'id'
+                    ? 'Skripsi & Sitasi Mendeley, Surat Massal, Faktur Pajak, Jurnal OJS, Mindmap, 3D & Canva.'
+                    : 'Academic Thesis, Mail Merge, Tax Invoice, OJS Journal, Mindmap, 3D & Canva.'}
+                </p>
+              </div>
+              <span className="px-2 py-1 rounded-md bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300 font-mono text-[10px] font-semibold shrink-0">
+                Pop-Up
               </span>
             </button>
-          </div>
-        </section>
-      ) : (
-        <section aria-label={t.home.quickCreate} className="space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-1 p-1 rounded-lg bg-slate-100 dark:bg-[#161A23] overflow-x-auto no-scrollbar max-w-full">
-              {LAUNCH_CATEGORIES.map((cat) => (
-                <button
-                  key={cat.id}
-                  type="button"
-                  onClick={() => setLaunchCategory(cat.id)}
-                  className={`px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                    launchCategory === cat.id
-                      ? 'bg-white dark:bg-[#242A37] text-slate-900 dark:text-white shadow-xs'
-                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                  }`}
-                >
-                  {lang === 'id' ? cat.labelId : cat.labelEn}
-                </button>
-              ))}
+
+            <div className="p-4 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] hover:border-emerald-500 transition-colors flex flex-col justify-between gap-2">
+              <input
+                ref={officeFileInputRef}
+                type="file"
+                accept={OFFICE_AUTO_CONVERT_ACCEPT}
+                className="hidden"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (file) void handleOpenAndConvertOfficeFile(file);
+                  e.target.value = '';
+                }}
+              />
+              <button
+                type="button"
+                disabled={convertingOffice}
+                onClick={() => officeFileInputRef.current?.click()}
+                data-testid="open-office-convert-btn"
+                className="text-left flex items-start justify-between gap-3 cursor-pointer disabled:opacity-60"
+              >
+                <div className="space-y-1 min-w-0">
+                  <div className="inline-flex items-center gap-1.5 font-mono text-[11px] text-emerald-600 dark:text-emerald-400 font-semibold">
+                    <FileUp className="w-3.5 h-3.5" />
+                    <span>
+                      {lang === 'id'
+                        ? 'Buka & Konversi Otomatis File Office / LibreOffice'
+                        : 'Open & Auto-Convert MS Office / LibreOffice File'}
+                    </span>
+                  </div>
+                  <div className="font-display text-sm font-bold text-slate-900 dark:text-white">
+                    {convertingOffice
+                      ? lang === 'id'
+                        ? 'Mengonversi ke Ekosistem VZ Desk...'
+                        : 'Converting to VZ Desk Ecosystem...'
+                      : lang === 'id'
+                      ? 'Buka Berkas .docx, .odt, .xlsx, .ods, .pptx, .odp'
+                      : 'Open .docx, .odt, .xlsx, .ods, .pptx, .odp File'}
+                  </div>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 line-clamp-2">
+                    {lang === 'id'
+                      ? 'Otomatis dikonversi ke format native VZ Desk (Docs, Sheets, Presentations, Draw, Contacts) seperti Google Workspace.'
+                      : 'Automatically converted into native VZ Desk format and opened directly in the editor.'}
+                  </p>
+                </div>
+                <span className="px-2 py-1 rounded-md bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 font-mono text-[10px] font-semibold shrink-0">
+                  Auto
+                </span>
+              </button>
             </div>
 
             <button
               type="button"
-              onClick={onOpenVaultDecrypt}
-              className="inline-flex items-center gap-1.5 text-xs font-medium text-blue-600 dark:text-blue-400 hover:underline cursor-pointer whitespace-nowrap"
+              onClick={() => setCitationModalOpen(true)}
+              data-testid="open-citation-manager-btn"
+              className="group text-left p-4 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] hover:border-purple-500 transition-colors flex items-start justify-between gap-3 cursor-pointer"
             >
-              <Lock className="w-3.5 h-3.5" />
-              <span>{t.home.importEnc}</span>
-            </button>
-          </div>
-
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 sm:gap-3">
-            {launchApps.map((app) => {
-              const meta = t.docTypes[app.docType];
-              return (
-                <div
-                  key={app.id}
-                  className="group p-3 sm:p-3.5 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] hover:border-blue-500 dark:hover:border-blue-500/70 transition-colors flex flex-col justify-between gap-2.5 min-w-0"
-                >
-                  <button
-                    type="button"
-                    onClick={() => onCreateDocument(app.docType)}
-                    className="text-left cursor-pointer min-w-0"
-                  >
-                    <div className="flex items-center justify-between">
-                      <div className="w-8 h-8 rounded-lg bg-slate-100 dark:bg-[#1C202B] text-slate-700 dark:text-slate-200 group-hover:bg-blue-600 group-hover:text-white transition-colors flex items-center justify-center">
-                        <ServiceIcon name={app.iconName} className="w-4 h-4" />
-                      </div>
-                      <Plus className="w-4 h-4 text-slate-400 group-hover:text-blue-600 dark:group-hover:text-blue-400 transition-colors" />
-                    </div>
-                    <div className="mt-2 font-display text-xs sm:text-sm font-semibold text-slate-900 dark:text-white truncate">
-                      {meta.label}
-                    </div>
-                    <div className="mt-0.5 font-mono text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                      {meta.ext}
-                    </div>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => onSwitchHost(app.domain)}
-                    className="pt-2 border-t border-slate-100 dark:border-[#1E232D] text-left font-mono text-[10px] text-blue-600 dark:text-blue-400 hover:underline truncate cursor-pointer"
-                    title={`Buka mode subdomain ${app.domain}`}
-                  >
-                    {app.domain}
-                  </button>
+              <div className="space-y-1 min-w-0">
+                <div className="inline-flex items-center gap-1.5 font-mono text-[11px] text-purple-600 dark:text-purple-400 font-semibold">
+                  <BookMarked className="w-3.5 h-3.5" />
+                  <span>cite.vz.gay · Mendeley API · Crossref DOI</span>
                 </div>
-              );
-            })}
-          </div>
-        </section>
+                <div className="font-display text-sm font-bold text-slate-900 dark:text-white group-hover:text-purple-600 dark:group-hover:text-purple-400">
+                  {lang === 'id'
+                    ? 'Manajer Sitasi VZ Cite & Integrasi Mendeley'
+                    : 'VZ Cite Reference Manager & Mendeley Sync'}
+                </div>
+                <p className="text-xs text-slate-500 dark:text-slate-400 line-clamp-2">
+                  {lang === 'id'
+                    ? 'Alternatif gratis & legal untuk mahasiswa tanpa Office bajakan. Terhubung dengan portal OJS journal.vz.gay (Coming Soon).'
+                    : 'Free legal academic reference manager synced with Mendeley & journal.vz.gay (OJS Coming Soon).'}
+                </p>
+              </div>
+              <span className="px-2 py-1 rounded-md bg-purple-50 dark:bg-purple-500/15 text-purple-700 dark:text-purple-300 font-mono text-[10px] font-semibold shrink-0">
+                OJS
+              </span>
+            </button>
+          </section>
+
+          {conversionFeedback && (
+            <div
+              role="status"
+              className={`p-3.5 rounded-xl border text-xs flex items-center justify-between gap-3 ${
+                conversionFeedback.ok
+                  ? 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-500/30 text-emerald-800 dark:text-emerald-200'
+                  : 'bg-rose-50 dark:bg-rose-950/30 border-rose-200 dark:border-rose-500/30 text-rose-800 dark:text-rose-200'
+              }`}
+            >
+              <span className="font-medium">{conversionFeedback.message}</span>
+              <button
+                type="button"
+                onClick={() => setConversionFeedback(null)}
+                className="underline font-mono cursor-pointer shrink-0"
+              >
+                {lang === 'id' ? 'Tutup' : 'Dismiss'}
+              </button>
+            </div>
+          )}
+
+          {/* Quick Create Strip */}
+          {isDedicatedApp && dedicatedType && dedicatedMeta ? (
+            <section className="p-4 sm:p-5 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] flex flex-wrap items-center justify-between gap-4">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-10 h-10 rounded-lg bg-blue-600 text-white flex items-center justify-center shrink-0">
+                  <ServiceIcon name={APP_ICON_MAP[dedicatedType]} className="w-5 h-5" />
+                </div>
+                <div className="min-w-0">
+                  <div className="font-display text-sm font-semibold text-slate-900 dark:text-white truncate">
+                    {dedicatedMeta.label} ({dedicatedMeta.ext})
+                  </div>
+                  <div className="text-xs text-slate-500 dark:text-slate-400">
+                    {lang === 'id'
+                      ? `Berkas yang dibuat di ${dedicatedMeta.domain} otomatis sinkron dengan desk.vz.gay.`
+                      : `Files created on ${dedicatedMeta.domain} stay synced with desk.vz.gay.`}
+                  </div>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 w-full sm:w-auto">
+                <button
+                  type="button"
+                  onClick={() => setTemplatesModalOpen(true)}
+                  className="flex-1 sm:flex-initial justify-center px-3.5 py-2 rounded-lg border border-blue-200 dark:border-blue-500/30 bg-blue-50/70 dark:bg-blue-500/10 text-blue-700 dark:text-blue-300 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                >
+                  <LayoutTemplate className="w-3.5 h-3.5" />
+                  <span>{lang === 'id' ? 'Galeri Template' : 'Templates'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onCreateDocument(dedicatedType)}
+                  className="flex-1 sm:flex-initial justify-center px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>
+                    {lang === 'id'
+                      ? `Buat Berkas ${dedicatedMeta.short}`
+                      : `New ${dedicatedMeta.short} File`}
+                  </span>
+                </button>
+              </div>
+            </section>
+          ) : (
+            <section aria-label={t.home.quickCreate} className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-1 p-1 rounded-lg bg-slate-100 dark:bg-[#161A23] overflow-x-auto no-scrollbar max-w-full">
+                  {LAUNCH_CATEGORIES.map((cat) => (
+                    <button
+                      key={cat.id}
+                      type="button"
+                      onClick={() => setLaunchCategory(cat.id)}
+                      className={`px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                        launchCategory === cat.id
+                          ? 'bg-white dark:bg-[#242A37] text-slate-900 dark:text-white shadow-xs'
+                          : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                      }`}
+                    >
+                      {lang === 'id' ? cat.labelId : cat.labelEn}
+                    </button>
+                  ))}
+                </div>
+
+                <button
+                  type="button"
+                  onClick={onOpenVaultDecrypt}
+                  className="inline-flex items-center gap-1.5 text-xs font-medium text-blue-600 dark:text-blue-400 hover:underline cursor-pointer whitespace-nowrap"
+                >
+                  <Lock className="w-3.5 h-3.5" />
+                  <span>{t.home.importEnc}</span>
+                </button>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 sm:gap-3">
+                {launchApps.map((app) => {
+                  const meta = t.docTypes[app.docType];
+                  return (
+                    <div
+                      key={app.id}
+                      className="group p-3 sm:p-3.5 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] hover:border-blue-500 dark:hover:border-blue-500/70 transition-colors flex flex-col justify-between gap-2.5 min-w-0"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => onCreateDocument(app.docType)}
+                        className="text-left cursor-pointer min-w-0"
+                      >
+                        <div className="flex items-center justify-between">
+                          <div className="w-8 h-8 rounded-lg bg-slate-100 dark:bg-[#1C202B] text-slate-700 dark:text-slate-200 group-hover:bg-blue-600 group-hover:text-white transition-colors flex items-center justify-center">
+                            <ServiceIcon name={app.iconName} className="w-4 h-4" />
+                          </div>
+                          <Plus className="w-4 h-4 text-slate-400 group-hover:text-blue-600 dark:group-hover:text-blue-400 transition-colors" />
+                        </div>
+                        <div className="mt-2 font-display text-xs sm:text-sm font-semibold text-slate-900 dark:text-white truncate">
+                          {meta.label}
+                        </div>
+                        <div className="mt-0.5 font-mono text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                          {meta.ext}
+                        </div>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => onSwitchHost(app.domain)}
+                        className="pt-2 border-t border-slate-100 dark:border-[#1E232D] text-left font-mono text-[10px] text-blue-600 dark:text-blue-400 hover:underline truncate cursor-pointer"
+                        title={`Buka mode subdomain ${app.domain}`}
+                      >
+                        {app.domain}
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+
+          {/* Per-User & Per-File Storage Summary Meter */}
+          <section
+            aria-label={lang === 'id' ? 'Keterangan Penyimpanan Pengguna' : 'User Storage Summary'}
+            data-testid="user-storage-summary-card"
+            className="p-4 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] space-y-2.5"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex items-center gap-2 min-w-0">
+                <HardDrive className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
+                <span className="font-semibold text-slate-900 dark:text-white">
+                  {lang === 'id'
+                    ? `Penyimpanan Akun Pengguna (${user?.email || 'SSO User'})`
+                    : `Per-User Storage Usage (${user?.email || 'SSO User'})`}
+                </span>
+                <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                  · {storageSummary.userOwnedDocCount}{' '}
+                  {lang === 'id' ? 'berkas milik Anda' : 'owned files'}
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-3 font-mono text-xs tabular-nums">
+                <span className="text-slate-900 dark:text-white font-semibold">
+                  {storageSummary.userOwnedFormatted} / {storageSummary.quotaFormatted} (
+                  {storageSummary.quotaPercent}%)
+                </span>
+                <span className="text-slate-500 dark:text-slate-400">
+                  {lang === 'id' ? 'Total Ruang Kerja:' : 'Workspace Total:'}{' '}
+                  {storageSummary.allVisibleFormatted}
+                </span>
+                <span className="px-2 py-0.5 rounded bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[10px]">
+                  R2 Next-Gen (AVIF · WebP · JXL ≤450 KB · Input ≤10 MB)
+                </span>
+              </div>
+            </div>
+
+            <div className="w-full h-2 rounded-full bg-slate-100 dark:bg-[#1C202B] overflow-hidden">
+              <div
+                className="h-full bg-blue-600 transition-all"
+                style={{ width: `${Math.max(1.5, Math.min(100, storageSummary.quotaPercent))}%` }}
+              />
+            </div>
+          </section>
+        </>
       )}
 
-      {/* Per-User & Per-File Storage Summary Meter (Semua Berkas) */}
-      <section
-        aria-label={lang === 'id' ? 'Keterangan Penyimpanan Pengguna' : 'User Storage Summary'}
-        data-testid="user-storage-summary-card"
-        className="p-4 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] space-y-2.5"
-      >
-        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-          <div className="flex items-center gap-2 min-w-0">
-            <HardDrive className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
-            <span className="font-semibold text-slate-900 dark:text-white">
-              {lang === 'id'
-                ? `Penyimpanan Akun Pengguna (${user?.email || 'SSO User'})`
-                : `Per-User Storage Usage (${user?.email || 'SSO User'})`}
-            </span>
-            <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
-              · {storageSummary.userOwnedDocCount}{' '}
-              {lang === 'id' ? 'berkas milik Anda' : 'owned files'}
-            </span>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-3 font-mono text-xs tabular-nums">
-            <span className="text-slate-900 dark:text-white font-semibold">
-              {storageSummary.userOwnedFormatted} / {storageSummary.quotaFormatted} (
-              {storageSummary.quotaPercent}%)
-            </span>
-            <span className="text-slate-500 dark:text-slate-400">
-              {lang === 'id' ? 'Total Ruang Kerja:' : 'Workspace Total:'}{' '}
-              {storageSummary.allVisibleFormatted}
-            </span>
-            <span className="px-2 py-0.5 rounded bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[10px]">
-              R2 Next-Gen (AVIF · WebP · JXL ≤450 KB)
-            </span>
-          </div>
-        </div>
-
-        <div className="w-full h-2 rounded-full bg-slate-100 dark:bg-[#1C202B] overflow-hidden">
-          <div
-            className="h-full bg-blue-600 transition-all"
-            style={{ width: `${Math.max(1.5, Math.min(100, storageSummary.quotaPercent))}%` }}
-          />
-        </div>
-      </section>
-
-      {/* Filter Tabs & Live Search */}
+      {/* Filter Tabs, View Mode (List vs Folder Tree), Create Custom Folder & Live Search */}
       <section aria-label={t.home.recentFiles} className="space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           <div className="flex items-center gap-1 p-1 rounded-lg bg-slate-100 dark:bg-[#161A23] overflow-x-auto no-scrollbar max-w-full">
             {(
               [
@@ -583,21 +856,101 @@ export function WorkspaceHome({
             ))}
           </div>
 
-          <div className="relative w-full sm:w-72">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              ref={searchInputRef}
-              type="search"
-              aria-label={t.topBar.searchPlaceholder}
-              value={searchQuery}
-              onChange={(e) => onSearchChange(e.target.value)}
-              placeholder={t.topBar.searchPlaceholder}
-              className="w-full pl-9 pr-3 py-2 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] text-xs sm:text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-600/40"
-            />
+          <div className="flex flex-wrap items-center gap-2">
+            {/* List vs Folder Tree Toggle */}
+            <div className="inline-flex rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] overflow-hidden">
+              <button
+                type="button"
+                data-testid="view-mode-list-btn"
+                onClick={() => setViewMode('list')}
+                className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium cursor-pointer ${
+                  viewMode === 'list'
+                    ? 'bg-blue-600 text-white'
+                    : 'text-slate-600 dark:text-slate-300'
+                }`}
+              >
+                <List className="w-3.5 h-3.5" />
+                <span>{lang === 'id' ? 'Daftar' : 'List'}</span>
+              </button>
+              <button
+                type="button"
+                data-testid="view-mode-tree-btn"
+                onClick={() => setViewMode('tree')}
+                className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium border-l border-slate-200 dark:border-[#232732] cursor-pointer ${
+                  viewMode === 'tree'
+                    ? 'bg-blue-600 text-white'
+                    : 'text-slate-600 dark:text-slate-300'
+                }`}
+              >
+                <FolderTree className="w-3.5 h-3.5" />
+                <span>{lang === 'id' ? 'Pohon Folder' : 'Folder Tree'}</span>
+              </button>
+            </div>
+
+            {mode === 'all' && onCreateFolder && (
+              <button
+                type="button"
+                data-testid="new-folder-btn"
+                onClick={() => setCreatingFolder((prev) => !prev)}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#1C202B] cursor-pointer"
+              >
+                <FolderPlus className="w-3.5 h-3.5 text-blue-600" />
+                <span>{lang === 'id' ? 'Folder Baru' : 'New Folder'}</span>
+              </button>
+            )}
+
+            <div className="relative flex-1 sm:w-64">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                ref={searchInputRef}
+                type="search"
+                aria-label={t.topBar.searchPlaceholder}
+                value={searchQuery}
+                onChange={(e) => onSearchChange(e.target.value)}
+                placeholder={t.topBar.searchPlaceholder}
+                className="w-full pl-9 pr-3 py-1.5 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] text-xs sm:text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-600/40"
+              />
+            </div>
           </div>
         </div>
 
-        {/* High-Density Workspace Table with Per-File Storage Column */}
+        {/* Inline Custom Folder Creator */}
+        {creatingFolder && (
+          <div className="p-3 rounded-xl bg-white dark:bg-[#13161C] border border-blue-200 dark:border-blue-500/30 flex flex-wrap items-center gap-2">
+            <Folder className="w-4 h-4 text-blue-600 shrink-0" />
+            <input
+              type="text"
+              data-testid="new-folder-name-input"
+              value={newFolderName}
+              onChange={(e) => setNewFolderName(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') handleConfirmCreateFolder();
+              }}
+              placeholder={
+                lang === 'id'
+                  ? 'Nama folder baru (mis. Skripsi 2026, Proyek Klien)...'
+                  : 'New folder name...'
+              }
+              className="flex-1 min-w-[200px] px-3 py-1.5 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] text-xs"
+            />
+            <button
+              type="button"
+              onClick={handleConfirmCreateFolder}
+              className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium cursor-pointer"
+            >
+              {lang === 'id' ? 'Buat Folder' : 'Create Folder'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setCreatingFolder(false)}
+              className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
+
+        {/* High-Density Workspace Table OR Collapsible Folder Tree */}
         {loading ? (
           <div className="rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] divide-y divide-slate-100 dark:divide-[#1E232D]">
             {[0, 1, 2, 3, 4].map((i) => (
@@ -607,22 +960,92 @@ export function WorkspaceHome({
               </div>
             ))}
           </div>
-        ) : visibleDocs.length === 0 ? (
+        ) : visibleDocs.length === 0 && viewMode === 'list' ? (
           <div className="p-8 sm:p-10 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] text-center">
             <h3 className="font-display text-base font-semibold text-slate-900 dark:text-white">
-              {t.home.emptyTitle}
+              {mode === 'shared_with_me'
+                ? lang === 'id'
+                  ? 'Belum ada berkas yang dibagikan kepada Anda'
+                  : 'No files shared with you yet'
+                : t.home.emptyTitle}
             </h3>
             <p className="mt-1 text-sm text-slate-500 dark:text-slate-400 max-w-md mx-auto">
-              {t.home.emptySubtitle}
+              {mode === 'shared_with_me'
+                ? lang === 'id'
+                  ? 'Berkas dari pengguna lain atau Ember Bersama akan muncul di sini secara otomatis.'
+                  : 'Files shared by teammates or Shared Buckets will appear here automatically.'
+                : t.home.emptySubtitle}
             </p>
-            <button
-              type="button"
-              onClick={() => onCreateDocument(dedicatedType || 'docs')}
-              className="mt-4 inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium cursor-pointer"
-            >
-              <Plus className="w-4 h-4" />
-              <span>{t.home.emptyCta}</span>
-            </button>
+            {mode === 'all' && (
+              <button
+                type="button"
+                onClick={() => onCreateDocument(dedicatedType || 'docs')}
+                className="mt-4 inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium cursor-pointer"
+              >
+                <Plus className="w-4 h-4" />
+                <span>{t.home.emptyCta}</span>
+              </button>
+            )}
+          </div>
+        ) : viewMode === 'tree' ? (
+          <div data-testid="folder-tree-view" className="space-y-3">
+            {groupedByFolder.map(([folderName, folderDocs]) => {
+              const isExpanded = expandedFolders[folderName] ?? true;
+              const folderTotalBytes = folderDocs.reduce(
+                (acc, d) => acc + (storageSummary.perDocBytes[d.id]?.bytes || 1024),
+                0
+              );
+              return (
+                <div
+                  key={folderName}
+                  className="rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] overflow-hidden"
+                >
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setExpandedFolders((prev) => ({ ...prev, [folderName]: !isExpanded }))
+                    }
+                    className="w-full px-4 py-3 bg-slate-50/70 dark:bg-[#161A23] flex items-center justify-between gap-2 text-left cursor-pointer hover:bg-slate-100/70 dark:hover:bg-[#1C202B]"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      {isExpanded ? (
+                        <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
+                      ) : (
+                        <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+                      )}
+                      <Folder className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
+                      <span className="font-semibold text-sm text-slate-900 dark:text-white truncate">
+                        {folderName}
+                      </span>
+                      <span className="font-mono text-xs text-slate-500">
+                        ({folderDocs.length} {lang === 'id' ? 'berkas' : 'files'})
+                      </span>
+                    </div>
+                    <span className="font-mono text-xs text-slate-500 tabular-nums shrink-0">
+                      {formatBytesHuman(folderTotalBytes)}
+                    </span>
+                  </button>
+
+                  {isExpanded && (
+                    folderDocs.length === 0 ? (
+                      <div className="px-6 py-4 text-xs text-slate-400">
+                        {lang === 'id'
+                          ? 'Folder kosong. Pindahkan berkas ke folder ini lewat menu folder di sebelah kanan baris.'
+                          : 'Empty folder. Move files into this folder using the row folder selector.'}
+                      </div>
+                    ) : (
+                      <div className="overflow-x-auto">
+                        <table className="w-full table-fixed sm:table-auto text-left border-collapse text-sm">
+                          <tbody className="divide-y divide-slate-100 dark:divide-[#1E232D]">
+                            {folderDocs.map((doc) => renderDocRow(doc))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )
+                  )}
+                </div>
+              );
+            })}
           </div>
         ) : (
           <div className="overflow-x-hidden sm:overflow-x-auto rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732]">
@@ -640,144 +1063,64 @@ export function WorkspaceHome({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-[#1E232D]">
-                {visibleDocs.map((doc) => {
-                  const peers = activeCollaborators[doc.id] || 0;
-                  const meta = t.docTypes[doc.type];
-                  const fileStorage = storageSummary.perDocBytes[doc.id];
-                  return (
-                    <tr
-                      key={doc.id}
-                      className="hover:bg-slate-50/80 dark:hover:bg-[#181C25] transition-colors"
-                    >
-                      <td className="py-2.5 pl-3 sm:pl-4 pr-2 sm:pr-3 min-w-0">
-                        <div className="flex items-center gap-2 sm:gap-3 min-w-0">
-                          <button
-                            type="button"
-                            onClick={() => onToggleStar(doc)}
-                            aria-label={`${t.home.starAction} ${doc.title}`}
-                            className={`p-1 rounded hover:bg-slate-200/60 dark:hover:bg-[#242A37] cursor-pointer shrink-0 ${
-                              doc.starred
-                                ? 'text-amber-500'
-                                : 'text-slate-300 dark:text-slate-600 hover:text-amber-500'
-                            }`}
-                          >
-                            <Star className={`w-3.5 h-3.5 ${doc.starred ? 'fill-current' : ''}`} />
-                          </button>
-                          <div className="w-7 h-7 rounded-md bg-slate-100 dark:bg-[#1C202B] text-slate-700 dark:text-slate-200 flex items-center justify-center shrink-0">
-                            <ServiceIcon name={APP_ICON_MAP[doc.type]} className="w-3.5 h-3.5" />
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => onOpenDocument(doc)}
-                            className="text-left min-w-0 flex-1 group cursor-pointer focus-visible:outline-none focus-visible:underline"
-                          >
-                            <div className="font-medium text-slate-900 dark:text-white group-hover:text-blue-600 dark:group-hover:text-blue-400 truncate">
-                              {doc.title}
-                            </div>
-                            <div className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 flex items-center gap-1.5 truncate">
-                              <span className="truncate">{doc.ownerName}</span>
-                              <span aria-hidden="true">·</span>
-                              <span className="font-mono tabular-nums shrink-0">v{doc.version}</span>
-                              {fileStorage && (
-                                <>
-                                  <span aria-hidden="true" className="sm:hidden">
-                                    ·
-                                  </span>
-                                  <span className="sm:hidden font-mono tabular-nums text-blue-600 dark:text-blue-400 shrink-0">
-                                    {fileStorage.formattedSize}
-                                  </span>
-                                </>
-                              )}
-                              {peers > 0 && (
-                                <>
-                                  <span aria-hidden="true">·</span>
-                                  <span className="text-emerald-600 dark:text-emerald-400 font-mono tabular-nums shrink-0">
-                                    {peers} live
-                                  </span>
-                                </>
-                              )}
-                            </div>
-                          </button>
-                        </div>
-                      </td>
-                      <td className="py-2.5 px-3 hidden sm:table-cell whitespace-nowrap">
-                        <div className="text-xs font-medium text-slate-800 dark:text-slate-200">
-                          {meta.label}
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => onSwitchHost(meta.domain)}
-                          className="font-mono text-[11px] text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
-                        >
-                          {meta.domain}
-                        </button>
-                      </td>
-                      <td className="py-2.5 px-3 hidden md:table-cell">
-                        <button
-                          type="button"
-                          onClick={() => onOpenShareModal(doc)}
-                          className="hover:underline cursor-pointer"
-                        >
-                          {renderAccessCell(doc)}
-                        </button>
-                      </td>
-                      <td className="py-2.5 px-3 hidden sm:table-cell text-right font-mono text-xs tabular-nums text-slate-700 dark:text-slate-300 whitespace-nowrap">
-                        <div>{fileStorage?.formattedSize ?? '1.0 KB'}</div>
-                        {fileStorage && fileStorage.embeddedMediaCount > 0 && (
-                          <div className="text-[10px] text-emerald-600 dark:text-emerald-400">
-                            {fileStorage.embeddedMediaCount} media R2
-                          </div>
-                        )}
-                      </td>
-                      <td className="py-2.5 px-3 hidden lg:table-cell text-right font-mono text-xs tabular-nums text-slate-500 dark:text-slate-400 whitespace-nowrap">
-                        {formatUpdated(doc.updatedAt)}
-                      </td>
-                      <td className="py-2.5 pl-1 sm:pl-3 pr-2.5 sm:pr-4 text-right whitespace-nowrap">
-                        <div className="inline-flex items-center gap-0.5 sm:gap-1">
-                          <button
-                            type="button"
-                            onClick={() => onOpenDocument(doc)}
-                            className="hidden sm:inline-flex px-2.5 py-1 rounded-md text-xs font-medium text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-500/10 cursor-pointer"
-                          >
-                            {t.home.openAction}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => onOpenShareModal(doc)}
-                            aria-label={`${t.home.shareAction} ${doc.title}`}
-                            title={t.home.shareAction}
-                            className="p-1.5 rounded-md text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer"
-                          >
-                            <Share2 className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => onDuplicateDocument(doc)}
-                            aria-label={`${t.home.duplicateAction} ${doc.title}`}
-                            title={t.home.duplicateAction}
-                            className="p-1.5 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer"
-                          >
-                            <Copy className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => onDeleteDocument(doc)}
-                            aria-label={`${t.home.deleteAction} ${doc.title}`}
-                            title={t.home.deleteAction}
-                            className="p-1.5 rounded-md text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-500/10 cursor-pointer"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
+                {visibleDocs.map((doc) => renderDocRow(doc))}
               </tbody>
             </table>
           </div>
         )}
       </section>
+
+      {/* Delete Confirmation Modal (Moves to 14-day Recycle Bin) */}
+      {pendingDeleteDoc && (
+        <div
+          data-testid="delete-confirmation-modal"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-[2px] no-print"
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            className="w-full max-w-md rounded-2xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] shadow-2xl p-5 space-y-4"
+          >
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-amber-50 dark:bg-amber-500/15 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
+                <AlertTriangle className="w-5 h-5" />
+              </div>
+              <div className="min-w-0">
+                <h2 className="font-display text-base font-bold text-slate-900 dark:text-white">
+                  {lang === 'id' ? 'Pindahkan ke Recycle Bin?' : 'Move to Recycle Bin?'}
+                </h2>
+                <p className="mt-1 text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                  {lang === 'id'
+                    ? `Berkas "${pendingDeleteDoc.title}" akan dipindahkan ke Recycle Bin dan masih dapat dipulihkan hingga 14 hari sebelum terhapus permanen.`
+                    : `"${pendingDeleteDoc.title}" will be moved to the Recycle Bin and can be restored for up to 14 days before permanent deletion.`}
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setPendingDeleteDoc(null)}
+                className="px-3.5 py-2 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium text-slate-700 dark:text-slate-300 cursor-pointer"
+              >
+                {lang === 'id' ? 'Batal' : 'Cancel'}
+              </button>
+              <button
+                type="button"
+                data-testid="confirm-move-to-trash-btn"
+                onClick={() => {
+                  const docToDelete = pendingDeleteDoc;
+                  setPendingDeleteDoc(null);
+                  onDeleteDocument(docToDelete);
+                }}
+                className="px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>{lang === 'id' ? 'Ya, Pindahkan ke Sampah' : 'Yes, Move to Bin'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Dedicated Popup Templates Modal */}
       <TemplatesModal

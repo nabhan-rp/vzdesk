@@ -1,20 +1,35 @@
-import { useState } from 'react';
-import { Check, CheckCircle2, Copy, Download, FileSpreadsheet, LayoutTemplate, Link2, Plus, Table2, Trash2 } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { Check, CheckCircle2, Copy, Download, FileSpreadsheet, LayoutTemplate, Link2, Palette, Plus, Table2, Trash2 } from 'lucide-react';
 import { DESK_COPY } from '../../data/i18n';
 import type {
   DeskDocument,
   FormDataModel,
   FormField,
   FormFieldType,
+  FormRegexPreset,
+  FormThemeConfig,
   Language,
+  UserCustomFont,
 } from '../../types/desk';
 import { copyTextToClipboard } from '../../utils/browserCompat';
+import {
+  BUILTIN_DESK_FONTS,
+  loadUserCustomFonts,
+  resolveFontFamilyCss,
+} from '../../utils/customFonts';
 import { downloadTextFile, slugifyFilename } from '../../utils/download';
 import { downloadRowsOds, sanitizeCsvCell } from '../../utils/exportFormats';
 import { buildUnlistedShareUrl } from '../../utils/hybridRouter';
+import type { PrintExportOptions } from '../../utils/pdfPrintEngine';
+import { isSafeDesignImageHref } from '../../utils/quantEngine';
+import {
+  resolveFormFieldRegex,
+  validateFormFileUpload,
+  validateFormResponseFields,
+} from '../../utils/securityPolicy';
+import { ColorPickerPopover } from '../ColorPickerPopover';
 import { PrintExportButtons } from '../PrintExportButtons';
 import { TemplatesModal } from '../TemplatesModal';
-import type { PrintExportOptions } from '../../utils/pdfPrintEngine';
 
 interface FormsEditorProps {
   doc: DeskDocument;
@@ -54,6 +69,26 @@ export function FormsEditor({
   const [copiedFormLink, setCopiedFormLink] = useState(false);
   const [activatingLink, setActivatingLink] = useState(false);
   const [templatesModalOpen, setTemplatesModalOpen] = useState(false);
+  const [themeDrawerOpen, setThemeDrawerOpen] = useState(false);
+  const [customFonts, setCustomFonts] = useState<UserCustomFont[]>(() => loadUserCustomFonts());
+
+  useEffect(() => {
+    const sync = () => setCustomFonts(loadUserCustomFonts());
+    window.addEventListener('vz:custom-fonts-updated', sync);
+    return () => window.removeEventListener('vz:custom-fonts-updated', sync);
+  }, []);
+
+  const formTheme: FormThemeConfig = form.theme || {
+    accentColor: '#2563eb',
+    bgColor: '',
+    cardColor: '',
+    textColor: '',
+    fontFamily: 'sans',
+  };
+
+  const updateTheme = (patch: Partial<FormThemeConfig>) => {
+    onChangeForm({ ...form, theme: { ...formTheme, ...patch } });
+  };
 
   const isPublicFormActive =
     doc.sharing.visibility === 'unlisted' || doc.sharing.visibility === 'published';
@@ -113,6 +148,11 @@ export function FormsEditor({
     e.preventDefault();
     setSubmitError(null);
     setSubmitMessage(null);
+    const check = validateFormResponseFields(form.fields, draftValues);
+    if (!check.ok) {
+      setSubmitError(check.error);
+      return;
+    }
     setSubmitting(true);
     try {
       await onSubmitResponse(respondent, draftValues);
@@ -226,6 +266,18 @@ export function FormsEditor({
             <>
               <button
                 type="button"
+                onClick={() => setThemeDrawerOpen((v) => !v)}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium cursor-pointer whitespace-nowrap ${
+                  themeDrawerOpen
+                    ? 'border-blue-500 bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300'
+                    : 'border-slate-200 dark:border-[#232732] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B]'
+                }`}
+              >
+                <Palette className="w-3.5 h-3.5" />
+                <span>{lang === 'id' ? 'Tema Formulir' : 'Form Theme'}</span>
+              </button>
+              <button
+                type="button"
                 onClick={() => setTemplatesModalOpen(true)}
                 className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-blue-200 dark:border-blue-500/30 bg-blue-50/70 dark:bg-blue-500/10 text-blue-700 dark:text-blue-300 text-xs font-medium hover:bg-blue-100 dark:hover:bg-blue-500/20 cursor-pointer whitespace-nowrap"
               >
@@ -303,6 +355,39 @@ export function FormsEditor({
               </button>
             </div>
 
+            {themeDrawerOpen && (
+              <div className="p-4 rounded-xl bg-white dark:bg-[#13161C] border border-blue-200 dark:border-blue-500/30 space-y-3">
+                <div className="text-xs font-semibold text-slate-900 dark:text-white">
+                  {lang === 'id' ? 'Kustomisasi Tema, Warna & Font Formulir' : 'Form Theme, Color & Font Customizer'}
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <ColorPickerPopover label="Aksen" value={formTheme.accentColor || '#2563eb'} onChange={(accentColor) => updateTheme({ accentColor })} compact />
+                  <ColorPickerPopover label="Latar" value={formTheme.bgColor || '#f8fafc'} onChange={(bgColor) => updateTheme({ bgColor })} compact />
+                  <ColorPickerPopover label="Kartu" value={formTheme.cardColor || '#ffffff'} onChange={(cardColor) => updateTheme({ cardColor })} compact />
+                  <ColorPickerPopover label="Teks" value={formTheme.textColor || '#0f172a'} onChange={(textColor) => updateTheme({ textColor })} compact />
+                  <select
+                    value={formTheme.fontFamily || 'sans'}
+                    onChange={(e) => updateTheme({ fontFamily: e.target.value })}
+                    className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-[#232732] bg-[#FAFAFA] dark:bg-[#0B0D11] text-xs"
+                  >
+                    {BUILTIN_DESK_FONTS.map((f) => (
+                      <option key={f.id} value={f.id}>{f.label}</option>
+                    ))}
+                    {customFonts.map((f) => (
+                      <option key={f.id} value={f.familyName}>{f.familyName}</option>
+                    ))}
+                  </select>
+                </div>
+                <input
+                  type="url"
+                  value={formTheme.bannerImageUrl || ''}
+                  onChange={(e) => updateTheme({ bannerImageUrl: e.target.value })}
+                  placeholder={lang === 'id' ? 'URL Gambar Banner Header (opsional, https://...)' : 'Header Banner Image URL (optional)'}
+                  className="w-full px-3 py-1.5 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] text-xs"
+                />
+              </div>
+            )}
+
             <div className="p-5 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] space-y-3">
               <label className="block text-xs font-medium text-slate-500 dark:text-slate-400">
                 Form Description
@@ -338,23 +423,30 @@ export function FormsEditor({
                       updateField(field.id, {
                         type: e.target.value as FormFieldType,
                         options:
-                          e.target.value === 'select' && !field.options?.length
+                          (e.target.value === 'select' || e.target.value === 'checkbox') && !field.options?.length
                             ? ['Option A', 'Option B']
                             : field.options,
                       })
                     }
                     className="px-3 py-1.5 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] text-xs font-medium text-slate-800 dark:text-slate-200"
                   >
-                    <option value="text">Short Text</option>
-                    <option value="textarea">Long Text</option>
+                    <option value="text">Teks Singkat (Short Text)</option>
+                    <option value="textarea">Paragraf (Long Text)</option>
                     <option value="email">Email</option>
-                    <option value="number">Number</option>
-                    <option value="select">Select Dropdown</option>
-                    <option value="rating">Rating (1-5)</option>
+                    <option value="number">Angka (Number)</option>
+                    <option value="date">Tanggal (Date)</option>
+                    <option value="time">Waktu (Time)</option>
+                    <option value="url">Tautan (URL)</option>
+                    <option value="phone">Telepon (Phone)</option>
+                    <option value="select">Pilihan Dropdown</option>
+                    <option value="checkbox">Kotak Centang (Checkbox)</option>
+                    <option value="rating">Skala Rating (1-5)</option>
+                    <option value="file">Unggah Berkas Aman (≤5 MB)</option>
+                    <option value="image">Blok Gambar (Image)</option>
                   </select>
                 </div>
 
-                {field.type === 'select' && (
+                {(field.type === 'select' || field.type === 'checkbox') && (
                   <div>
                     <label className="block text-xs text-slate-500 dark:text-slate-400 mb-1">
                       Options (comma-separated)
@@ -372,6 +464,77 @@ export function FormsEditor({
                       }
                       className="w-full px-3 py-1.5 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] text-xs text-slate-800 dark:text-slate-200"
                     />
+                  </div>
+                )}
+
+                {field.type === 'image' && (
+                  <input
+                    type="url"
+                    value={field.imageUrl || ''}
+                    onChange={(e) => updateField(field.id, { imageUrl: e.target.value })}
+                    placeholder="URL Gambar untuk ditampilkan di formulir (https://...)"
+                    className="w-full px-3 py-1.5 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] text-xs"
+                  />
+                )}
+
+                {field.type === 'file' && (
+                  <div className="grid grid-cols-2 gap-2 text-xs">
+                    <input
+                      type="text"
+                      value={(field.allowedFileExts || ['.pdf', '.png', '.jpg', '.docx']).join(', ')}
+                      onChange={(e) =>
+                        updateField(field.id, {
+                          allowedFileExts: e.target.value.split(',').map((s) => s.trim()).filter(Boolean),
+                        })
+                      }
+                      placeholder="Ekstensi diizinkan: .pdf, .png, .jpg"
+                      className="px-2.5 py-1.5 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] font-mono"
+                    />
+                    <input
+                      type="number"
+                      min={1}
+                      max={5}
+                      value={field.maxFileSizeMb || 5}
+                      onChange={(e) => updateField(field.id, { maxFileSizeMb: Math.min(5, Math.max(1, Number(e.target.value) || 5)) })}
+                      placeholder="Maks MB (≤5)"
+                      className="px-2.5 py-1.5 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] font-mono"
+                    />
+                  </div>
+                )}
+
+                {['text', 'textarea', 'email', 'phone', 'url', 'number'].includes(field.type) && (
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
+                    <select
+                      value={field.regexPreset || 'none'}
+                      onChange={(e) => updateField(field.id, { regexPreset: e.target.value as FormRegexPreset })}
+                      className="px-2.5 py-1.5 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732]"
+                    >
+                      <option value="none">Validasi Regex: Tanpa</option>
+                      <option value="email">Preset: Email Valid</option>
+                      <option value="phone_id">Preset: Nomor HP Indonesia (+62/08)</option>
+                      <option value="url">Preset: URL (https://)</option>
+                      <option value="alphanumeric">Preset: Alfanumerik</option>
+                      <option value="numeric">Preset: Angka Murni</option>
+                      <option value="custom">Regex Kustom...</option>
+                    </select>
+                    {field.regexPreset === 'custom' && (
+                      <input
+                        type="text"
+                        value={field.regexPattern || ''}
+                        onChange={(e) => updateField(field.id, { regexPattern: e.target.value })}
+                        placeholder="Pola Regex, mis. ^[A-Z]{2}\\d{4}$"
+                        className="px-2.5 py-1.5 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] font-mono"
+                      />
+                    )}
+                    {field.regexPreset && field.regexPreset !== 'none' && (
+                      <input
+                        type="text"
+                        value={field.regexErrorMessage || ''}
+                        onChange={(e) => updateField(field.id, { regexErrorMessage: e.target.value })}
+                        placeholder="Pesan galat kustom..."
+                        className="px-2.5 py-1.5 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732]"
+                      />
+                    )}
                   </div>
                 )}
 
@@ -400,134 +563,203 @@ export function FormsEditor({
         )}
 
         {tab === 'preview' && (
-          <form
-            onSubmit={handlePreviewSubmit}
-            className="max-w-2xl mx-auto p-6 sm:p-8 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] space-y-5"
+          <div
+            style={{
+              backgroundColor: formTheme.bgColor || undefined,
+              fontFamily: resolveFontFamilyCss(formTheme.fontFamily || 'sans'),
+            }}
+            className="rounded-2xl p-2 sm:p-4"
           >
-            <div className="border-b border-slate-200 dark:border-[#232732] pb-4">
-              <p className="font-mono text-xs text-blue-600 dark:text-blue-400">forms.vz.gay</p>
-              <h2 className="mt-1 font-display text-xl font-bold text-slate-900 dark:text-white">
-                {doc.title}
-              </h2>
-              {form.description && (
-                <p className="mt-1.5 text-sm text-slate-600 dark:text-slate-300">
-                  {form.description}
-                </p>
-              )}
-            </div>
-
-            {submitMessage && (
-              <div className="p-3 rounded-lg bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-200 dark:border-emerald-500/30 text-xs text-emerald-700 dark:text-emerald-300 flex items-center gap-2">
-                <CheckCircle2 className="w-4 h-4 shrink-0" />
-                <span>{submitMessage}</span>
-              </div>
-            )}
-
-            {submitError && (
-              <div className="p-3 rounded-lg bg-rose-50 dark:bg-rose-500/15 border border-rose-200 dark:border-rose-500/30 text-xs text-rose-700 dark:text-rose-300">
-                {submitError}
-              </div>
-            )}
-
-            <div>
-              <label
-                htmlFor="form-respondent"
-                className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5"
-              >
-                Respondent
-              </label>
-              <input
-                id="form-respondent"
-                type="text"
-                value={respondent}
-                onChange={(e) => setRespondent(e.target.value)}
-                placeholder={t.respondentPlaceholder}
-                className="w-full px-3 py-2 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600/40"
-              />
-            </div>
-
-            {form.fields.map((field) => (
-              <div key={field.id}>
-                <label
-                  htmlFor={`preview-${field.id}`}
-                  className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5"
-                >
-                  {field.label}
-                  {field.required && <span className="text-rose-600 ml-1">*</span>}
-                </label>
-
-                {field.type === 'textarea' ? (
-                  <textarea
-                    id={`preview-${field.id}`}
-                    required={field.required}
-                    value={draftValues[field.id] ?? ''}
-                    onChange={(e) =>
-                      setDraftValues((prev) => ({ ...prev, [field.id]: e.target.value }))
-                    }
-                    placeholder={field.placeholder}
-                    rows={3}
-                    className="w-full px-3 py-2 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600/40"
-                  />
-                ) : field.type === 'select' ? (
-                  <select
-                    id={`preview-${field.id}`}
-                    required={field.required}
-                    value={draftValues[field.id] ?? ''}
-                    onChange={(e) =>
-                      setDraftValues((prev) => ({ ...prev, [field.id]: e.target.value }))
-                    }
-                    className="w-full px-3 py-2 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600/40"
-                  >
-                    <option value="">-- Select --</option>
-                    {(field.options ?? []).map((opt) => (
-                      <option key={opt} value={opt}>
-                        {opt}
-                      </option>
-                    ))}
-                  </select>
-                ) : field.type === 'rating' ? (
-                  <div className="flex items-center gap-2">
-                    {['1', '2', '3', '4', '5'].map((num) => (
-                      <button
-                        key={num}
-                        type="button"
-                        onClick={() =>
-                          setDraftValues((prev) => ({ ...prev, [field.id]: num }))
-                        }
-                        className={`w-10 h-10 rounded-lg border font-mono text-sm font-semibold cursor-pointer transition-colors ${
-                          draftValues[field.id] === num
-                            ? 'bg-blue-600 border-blue-600 text-white'
-                            : 'bg-[#FAFAFA] dark:bg-[#0B0D11] border-slate-200 dark:border-[#232732] text-slate-700 dark:text-slate-300 hover:border-blue-500'
-                        }`}
-                      >
-                        {num}
-                      </button>
-                    ))}
-                  </div>
-                ) : (
-                  <input
-                    id={`preview-${field.id}`}
-                    type={field.type === 'email' ? 'email' : field.type === 'number' ? 'number' : 'text'}
-                    required={field.required}
-                    value={draftValues[field.id] ?? ''}
-                    onChange={(e) =>
-                      setDraftValues((prev) => ({ ...prev, [field.id]: e.target.value }))
-                    }
-                    placeholder={field.placeholder}
-                    className="w-full px-3 py-2 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600/40"
-                  />
-                )}
-              </div>
-            ))}
-
-            <button
-              type="submit"
-              disabled={submitting}
-              className="px-5 py-2.5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-sm font-medium transition-colors cursor-pointer"
+            <form
+              onSubmit={handlePreviewSubmit}
+              style={{
+                backgroundColor: formTheme.cardColor || undefined,
+                color: formTheme.textColor || undefined,
+              }}
+              className="max-w-2xl mx-auto p-6 sm:p-8 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] space-y-5"
             >
-              {submitting ? '...' : form.submitLabel}
-            </button>
-          </form>
+              {formTheme.bannerImageUrl && isSafeDesignImageHref(formTheme.bannerImageUrl) && (
+                <img
+                  src={formTheme.bannerImageUrl}
+                  alt={doc.title}
+                  className="w-full h-40 object-cover rounded-lg border border-slate-200 dark:border-[#232732]"
+                />
+              )}
+              <div className="border-b border-slate-200 dark:border-[#232732] pb-4">
+                <p className="font-mono text-xs" style={{ color: formTheme.accentColor || '#2563eb' }}>
+                  forms.vz.gay
+                </p>
+                <h2 className="mt-1 font-display text-xl font-bold">{doc.title}</h2>
+                {form.description && <p className="mt-1.5 text-sm opacity-80">{form.description}</p>}
+              </div>
+
+              {submitMessage && (
+                <div className="p-3 rounded-lg bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-200 dark:border-emerald-500/30 text-xs text-emerald-700 dark:text-emerald-300 flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                  <span>{submitMessage}</span>
+                </div>
+              )}
+
+              {submitError && (
+                <div className="p-3 rounded-lg bg-rose-50 dark:bg-rose-500/15 border border-rose-200 dark:border-rose-500/30 text-xs text-rose-700 dark:text-rose-300">
+                  {submitError}
+                </div>
+              )}
+
+              <div>
+                <label htmlFor="form-respondent" className="block text-xs font-medium mb-1.5">
+                  Respondent
+                </label>
+                <input
+                  id="form-respondent"
+                  type="text"
+                  value={respondent}
+                  onChange={(e) => setRespondent(e.target.value)}
+                  placeholder={t.respondentPlaceholder}
+                  className="w-full px-3 py-2 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600/40"
+                />
+              </div>
+
+              {form.fields.map((field) => (
+                <div key={field.id}>
+                  <label htmlFor={`preview-${field.id}`} className="block text-xs font-medium mb-1.5">
+                    {field.label}
+                    {field.required && <span className="text-rose-600 ml-1">*</span>}
+                  </label>
+
+                  {field.type === 'image' ? (
+                    field.imageUrl && isSafeDesignImageHref(field.imageUrl) ? (
+                      <img src={field.imageUrl} alt={field.label} className="max-h-64 rounded-lg border border-slate-200" />
+                    ) : (
+                      <p className="text-xs text-slate-400 italic">Tambahkan URL gambar (https://) pada tab Builder.</p>
+                    )
+                  ) : field.type === 'textarea' ? (
+                    <textarea
+                      id={`preview-${field.id}`}
+                      required={field.required}
+                      value={draftValues[field.id] ?? ''}
+                      onChange={(e) => setDraftValues((prev) => ({ ...prev, [field.id]: e.target.value }))}
+                      placeholder={field.placeholder}
+                      rows={3}
+                      className="w-full px-3 py-2 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] text-sm text-slate-900 dark:text-white"
+                    />
+                  ) : field.type === 'select' ? (
+                    <select
+                      id={`preview-${field.id}`}
+                      required={field.required}
+                      value={draftValues[field.id] ?? ''}
+                      onChange={(e) => setDraftValues((prev) => ({ ...prev, [field.id]: e.target.value }))}
+                      className="w-full px-3 py-2 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] text-sm text-slate-900 dark:text-white"
+                    >
+                      <option value="">-- Select --</option>
+                      {(field.options ?? []).map((opt) => (
+                        <option key={opt} value={opt}>{opt}</option>
+                      ))}
+                    </select>
+                  ) : field.type === 'checkbox' ? (
+                    <div className="space-y-1.5">
+                      {(field.options || ['Ya']).map((opt) => {
+                        const selectedList = (draftValues[field.id] || '').split(',').map((s) => s.trim()).filter(Boolean);
+                        const checked = selectedList.includes(opt);
+                        return (
+                          <label key={opt} className="flex items-center gap-2 text-xs cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={(e) => {
+                                const next = e.target.checked
+                                  ? [...selectedList, opt]
+                                  : selectedList.filter((x) => x !== opt);
+                                setDraftValues((prev) => ({ ...prev, [field.id]: next.join(', ') }));
+                              }}
+                              className="rounded border-slate-300 text-blue-600"
+                            />
+                            <span>{opt}</span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  ) : field.type === 'file' ? (
+                    <input
+                      id={`preview-${field.id}`}
+                      type="file"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        if (!f) return;
+                        const check = validateFormFileUpload({
+                          fileName: f.name,
+                          sizeBytes: f.size,
+                          mimeType: f.type,
+                          maxSizeMb: field.maxFileSizeMb ?? field.maxFileMb ?? 5,
+                        });
+                        if (!check.allowed) {
+                          setSubmitError(check.reason || 'Berkas ditolak.');
+                          e.target.value = '';
+                          return;
+                        }
+                        setSubmitError(null);
+                        setDraftValues((prev) => ({ ...prev, [field.id]: `${f.name} (${Math.round(f.size / 1024)} KB)` }));
+                      }}
+                      className="w-full text-xs text-slate-600 file:mr-2 file:px-3 file:py-1.5 file:rounded-lg file:border-0 file:bg-blue-600 file:text-white"
+                    />
+                  ) : field.type === 'rating' ? (
+                    <div className="flex items-center gap-2">
+                      {['1', '2', '3', '4', '5'].map((num) => (
+                        <button
+                          key={num}
+                          type="button"
+                          onClick={() => setDraftValues((prev) => ({ ...prev, [field.id]: num }))}
+                          style={draftValues[field.id] === num ? { backgroundColor: formTheme.accentColor || '#2563eb', borderColor: formTheme.accentColor || '#2563eb' } : undefined}
+                          className={`w-10 h-10 rounded-lg border font-mono text-sm font-semibold cursor-pointer transition-colors ${
+                            draftValues[field.id] === num
+                              ? 'text-white'
+                              : 'bg-[#FAFAFA] dark:bg-[#0B0D11] border-slate-200 dark:border-[#232732] text-slate-700 dark:text-slate-300'
+                          }`}
+                        >
+                          {num}
+                        </button>
+                      ))}
+                    </div>
+                  ) : (
+                    <input
+                      id={`preview-${field.id}`}
+                      type={
+                        field.type === 'email'
+                          ? 'email'
+                          : field.type === 'number'
+                          ? 'number'
+                          : field.type === 'date'
+                          ? 'date'
+                          : field.type === 'time'
+                          ? 'time'
+                          : field.type === 'url'
+                          ? 'url'
+                          : field.type === 'phone'
+                          ? 'tel'
+                          : 'text'
+                      }
+                      required={field.required}
+                      pattern={resolveFormFieldRegex(field).pattern || undefined}
+                      title={resolveFormFieldRegex(field).message || undefined}
+                      value={draftValues[field.id] ?? ''}
+                      onChange={(e) => setDraftValues((prev) => ({ ...prev, [field.id]: e.target.value }))}
+                      placeholder={field.placeholder}
+                      className="w-full px-3 py-2 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] text-sm text-slate-900 dark:text-white"
+                    />
+                  )}
+                </div>
+              ))}
+
+              <button
+                type="submit"
+                disabled={submitting}
+                style={{ backgroundColor: formTheme.accentColor || '#2563eb' }}
+                className="px-5 py-2.5 rounded-lg disabled:opacity-50 text-white text-sm font-medium transition-opacity hover:opacity-90 cursor-pointer"
+              >
+                {submitting ? '...' : form.submitLabel}
+              </button>
+            </form>
+          </div>
         )}
 
         {tab === 'responses' && (

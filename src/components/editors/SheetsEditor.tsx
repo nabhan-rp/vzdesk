@@ -1,32 +1,48 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDownZA,
   ArrowUpAZ,
+  BookOpen,
   Download,
   FileSpreadsheet,
   LayoutTemplate,
   Lock,
   Plus,
-  Printer,
   Upload,
+  X,
 } from 'lucide-react';
 import { DESK_COPY } from '../../data/i18n';
 import type { BuiltInTemplate } from '../../data/templatesGallery';
-import type { CollaboratorPresence, DeskDocument, Language, SheetData } from '../../types/desk';
+import type {
+  CollaboratorPresence,
+  DeskDocument,
+  Language,
+  SheetCellStyle,
+  SheetData,
+  SheetFormulaDialect,
+  UserCustomFont,
+} from '../../types/desk';
+import {
+  BUILTIN_DESK_FONTS,
+  loadUserCustomFonts,
+  resolveFontFamilyCss,
+} from '../../utils/customFonts';
 import { downloadTextFile, slugifyFilename } from '../../utils/download';
 import { sheetToOdsXml } from '../../utils/exportFormats';
 import { convertOfficeOrLibreFileToVzDesk } from '../../utils/officeConverter';
+import type { PrintExportOptions } from '../../utils/pdfPrintEngine';
 import {
   colIndexToLetter,
   evaluateSheet,
   formatCellRef,
   parseCsvToSheet,
+  SHEET_FORMULA_CATALOG,
   sheetToCsv,
   sheetToExcelXml,
 } from '../../utils/sheetEngine';
+import { ColorPickerPopover } from '../ColorPickerPopover';
 import { PrintExportButtons } from '../PrintExportButtons';
 import { TemplatesModal } from '../TemplatesModal';
-import type { PrintExportOptions } from '../../utils/pdfPrintEngine';
 
 interface SheetsEditorProps {
   doc: DeskDocument;
@@ -51,11 +67,43 @@ export function SheetsEditor({
   const sheet: SheetData = doc.sheetData ?? { columns: 6, rows: 14, cells: {} };
   const [selectedRef, setSelectedRef] = useState<string>('A1');
   const [templatesModalOpen, setTemplatesModalOpen] = useState(false);
+  const [formulaGuideOpen, setFormulaGuideOpen] = useState(false);
+  const [formulaQuery, setFormulaQuery] = useState('');
   const [printLandscape, setPrintLandscape] = useState(true);
   const [convertNotice, setConvertNotice] = useState<string | null>(null);
+  const [customFonts, setCustomFonts] = useState<UserCustomFont[]>(() => loadUserCustomFonts());
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
+  useEffect(() => {
+    const sync = () => setCustomFonts(loadUserCustomFonts());
+    window.addEventListener('vz:custom-fonts-updated', sync);
+    return () => window.removeEventListener('vz:custom-fonts-updated', sync);
+  }, []);
+
   const evaluated = useMemo(() => evaluateSheet(sheet), [sheet]);
+
+  const activeCellStyle: SheetCellStyle = sheet.cellStyles?.[selectedRef] || {};
+  const updateActiveCellStyle = (patch: Partial<SheetCellStyle>) => {
+    onChangeSheet({
+      ...sheet,
+      cellStyles: {
+        ...(sheet.cellStyles || {}),
+        [selectedRef]: { ...activeCellStyle, ...patch },
+      },
+    });
+  };
+
+  const filteredFormulaDocs = useMemo(() => {
+    const q = formulaQuery.trim().toLowerCase();
+    if (!q) return SHEET_FORMULA_CATALOG;
+    return SHEET_FORMULA_CATALOG.filter(
+      (f) =>
+        f.name.toLowerCase().includes(q) ||
+        f.syntax.toLowerCase().includes(q) ||
+        f.descriptionId.toLowerCase().includes(q) ||
+        f.descriptionEn.toLowerCase().includes(q)
+    );
+  }, [formulaQuery]);
 
   const numericStats = useMemo(() => {
     const nums: number[] = [];
@@ -313,6 +361,63 @@ export function SheetsEditor({
             <option value="usd">$ (USD)</option>
             <option value="percent">% (Persen)</option>
           </select>
+
+          <select
+            aria-label="Standar rumus spreadsheet"
+            value={sheet.formulaDialect || 'excel'}
+            onChange={(e) =>
+              onChangeSheet({
+                ...sheet,
+                formulaDialect: e.target.value as SheetFormulaDialect,
+              })
+            }
+            title="Standar sintaks rumus (Excel, Google Sheets, LibreOffice Calc — dukung koma & titik koma)"
+            className="px-2 py-1.5 rounded-lg border border-indigo-200 dark:border-indigo-500/30 bg-indigo-50/60 dark:bg-indigo-500/10 text-xs font-medium text-indigo-700 dark:text-indigo-300"
+          >
+            <option value="excel">Standar: MS Excel</option>
+            <option value="google">Standar: Google Sheets</option>
+            <option value="libreoffice">Standar: LibreOffice Calc</option>
+          </select>
+
+          <button
+            type="button"
+            onClick={() => setFormulaGuideOpen((v) => !v)}
+            className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs font-medium cursor-pointer whitespace-nowrap ${
+              formulaGuideOpen
+                ? 'border-blue-500 bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300'
+                : 'border-slate-200 dark:border-[#232732] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B]'
+            }`}
+          >
+            <BookOpen className="w-3.5 h-3.5" />
+            <span>{lang === 'id' ? 'Panduan 55+ Rumus' : '55+ Formulas'}</span>
+          </button>
+
+          <select
+            aria-label="Font sel aktif"
+            value={activeCellStyle.fontFamily || 'sans'}
+            onChange={(e) => updateActiveCellStyle({ fontFamily: e.target.value })}
+            className="px-2 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#0B0D11] text-xs max-w-[120px]"
+          >
+            {BUILTIN_DESK_FONTS.map((f) => (
+              <option key={f.id} value={f.id}>{f.label}</option>
+            ))}
+            {customFonts.map((f) => (
+              <option key={f.id} value={f.familyName}>{f.familyName}</option>
+            ))}
+          </select>
+
+          <ColorPickerPopover
+            label={lang === 'id' ? 'Teks' : 'Text'}
+            value={activeCellStyle.textColor || '#0f172a'}
+            onChange={(textColor) => updateActiveCellStyle({ textColor })}
+            compact
+          />
+          <ColorPickerPopover
+            label={lang === 'id' ? 'Isi' : 'Fill'}
+            value={activeCellStyle.bgColor || '#ffffff'}
+            onChange={(bgColor) => updateActiveCellStyle({ bgColor })}
+            compact
+          />
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
@@ -380,6 +485,58 @@ export function SheetsEditor({
           >
             OK
           </button>
+        </div>
+      )}
+
+      {/* Formula Guide Drawer (Excel / Google Sheets / LibreOffice Calc) */}
+      {formulaGuideOpen && (
+        <div className="px-4 py-3 bg-indigo-50/60 dark:bg-indigo-950/30 border-b border-indigo-200 dark:border-indigo-500/30 no-print">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+            <div className="text-xs font-semibold text-indigo-900 dark:text-indigo-200">
+              {lang === 'id'
+                ? 'Panduan Rumus Kompatibel MS Excel, Google Sheets & LibreOffice Calc (mendukung pemisah , dan ;)'
+                : 'Formula Guide compatible with MS Excel, Google Sheets & LibreOffice Calc (supports , and ; separators)'}
+            </div>
+            <div className="flex items-center gap-2">
+              <input
+                type="text"
+                value={formulaQuery}
+                onChange={(e) => setFormulaQuery(e.target.value)}
+                placeholder={lang === 'id' ? 'Cari rumus (VLOOKUP, IF, PMT...)' : 'Search formulas...'}
+                className="px-2.5 py-1 rounded-lg bg-white dark:bg-[#0B0D11] border border-indigo-200 dark:border-indigo-500/40 text-xs"
+              />
+              <button
+                type="button"
+                onClick={() => setFormulaGuideOpen(false)}
+                className="p-1 rounded text-slate-500 hover:text-slate-800 dark:hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 max-h-44 overflow-y-auto pr-1">
+            {filteredFormulaDocs.map((item) => (
+              <button
+                key={item.name}
+                type="button"
+                onClick={() => updateCell(selectedRef, item.syntax)}
+                className="text-left p-2 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] hover:border-blue-500 cursor-pointer"
+              >
+                <div className="flex items-center justify-between gap-1">
+                  <span className="font-mono text-xs font-bold text-blue-600 dark:text-blue-400">
+                    {item.name}
+                  </span>
+                  <span className="text-[10px] uppercase font-mono text-slate-400">{item.category}</span>
+                </div>
+                <div className="font-mono text-[11px] text-slate-700 dark:text-slate-300 truncate mt-0.5">
+                  {item.syntax}
+                </div>
+                <div className="text-[11px] text-slate-500 truncate">
+                  {lang === 'id' ? item.descriptionId : item.descriptionEn}
+                </div>
+              </button>
+            ))}
+          </div>
         </div>
       )}
 
@@ -461,11 +618,15 @@ export function SheetsEditor({
                   const isHeaderRow = rIdx === 0;
                   const isNumeric = ev?.numeric !== null && !ev?.error;
 
+                  const cellStyle = sheet.cellStyles?.[ref];
                   return (
                     <td
                       key={ref}
                       onClick={() => selectCell(ref)}
-                      style={peer ? { boxShadow: `inset 0 0 0 2px ${peer.color}` } : undefined}
+                      style={{
+                        ...(peer ? { boxShadow: `inset 0 0 0 2px ${peer.color}` } : {}),
+                        ...(cellStyle?.bgColor ? { backgroundColor: cellStyle.bgColor } : {}),
+                      }}
                       className={`relative border-b border-r border-slate-200 dark:border-[#232732] p-0 transition-colors ${
                         isSelected
                           ? 'ring-2 ring-inset ring-blue-600 bg-blue-50/30 dark:bg-blue-500/10 z-1'
@@ -489,11 +650,19 @@ export function SheetsEditor({
                               if (cIdx + 1 < sheet.columns) selectCell(formatCellRef(cIdx + 1, rIdx));
                             }
                           }}
+                          style={{
+                            ...(cellStyle?.fontFamily ? { fontFamily: resolveFontFamilyCss(cellStyle.fontFamily) } : {}),
+                            ...(cellStyle?.textColor ? { color: cellStyle.textColor } : {}),
+                          }}
                           className="w-full h-9 px-2.5 bg-transparent text-xs sm:text-sm font-mono text-slate-900 dark:text-white focus:outline-none"
                         />
                       ) : (
                         <div
                           data-cell={ref}
+                          style={{
+                            ...(cellStyle?.fontFamily ? { fontFamily: resolveFontFamilyCss(cellStyle.fontFamily) } : {}),
+                            ...(cellStyle?.textColor && !ev?.error ? { color: cellStyle.textColor } : {}),
+                          }}
                           className={`w-full h-9 px-2.5 flex items-center text-xs sm:text-sm truncate cursor-cell ${
                             isNumeric ? 'justify-end font-mono tabular-nums' : 'justify-start'
                           } ${

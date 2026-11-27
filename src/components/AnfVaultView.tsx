@@ -924,6 +924,25 @@ export function AnfVaultView({
               <Unlock className="w-4 h-4" />
               <span>{isId ? 'Buka VZ Vault' : 'Unlock VZ Vault'}</span>
             </button>
+
+            {vault.passkeySupported && vault.passkeyEnabled && (
+              <button
+                type="button"
+                disabled={vault.busy}
+                onClick={async () => {
+                  setFullLockError(null);
+                  try {
+                    await vault.unlockWithPasskey();
+                  } catch (err) {
+                    setFullLockError(err instanceof Error ? err.message : 'Passkey unlock failed');
+                  }
+                }}
+                className="w-full py-2.5 px-4 rounded-lg border border-indigo-300 dark:border-indigo-500/40 bg-indigo-50/70 dark:bg-indigo-500/15 hover:bg-indigo-100 dark:hover:bg-indigo-500/25 text-indigo-700 dark:text-indigo-200 text-sm font-semibold inline-flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <KeyRound className="w-4 h-4" />
+                <span>{isId ? 'Buka dengan Biometrik / Passkey' : 'Unlock with Biometrics / Passkey'}</span>
+              </button>
+            )}
           </form>
 
           <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
@@ -2569,6 +2588,64 @@ export function AnfVaultView({
                 )}
               </div>
             </form>
+
+            {/* Opt-in Biometric / Passkey Quick Unlock (WebAuthn) */}
+            <div className="pt-4 mt-4 border-t border-slate-200 dark:border-[#232732] flex flex-wrap items-center justify-between gap-3">
+              <div className="space-y-0.5">
+                <div className="text-xs font-semibold text-slate-900 dark:text-white">
+                  {isId ? 'Buka Cepat Biometrik / Passkey (WebAuthn — Opt-In)' : 'Biometric / Passkey Quick Unlock (WebAuthn — Opt-In)'}
+                </div>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  {vault.passkeySupported
+                    ? isId
+                      ? 'Gunakan sidik jari, Face ID, atau Windows Hello lokal perangkat sebagai alternatif cepat PIN Brankas.'
+                      : 'Use device fingerprint, Face ID, or Windows Hello as a fast local alternative to the Vault PIN.'
+                    : isId
+                    ? 'Peramban/perangkat saat ini belum mendukung WebAuthn Passkey lokal.'
+                    : 'This browser/device does not expose local WebAuthn Passkey support.'}
+                </p>
+              </div>
+              {vault.passkeySupported && (
+                <div className="flex items-center gap-2">
+                  {vault.passkeyEnabled ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        vault.disableVaultPasskey();
+                        setPolicySuccess(
+                          isId ? 'Passkey Biometrik dinonaktifkan.' : 'Biometric Passkey disabled.'
+                        );
+                      }}
+                      className="px-3 py-1.5 rounded-lg border border-rose-200 dark:border-rose-500/40 text-rose-600 dark:text-rose-400 text-xs font-medium cursor-pointer"
+                    >
+                      {isId ? 'Nonaktifkan Passkey' : 'Disable Passkey'}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={vault.busy}
+                      onClick={async () => {
+                        setPolicyError(null);
+                        setPolicySuccess(null);
+                        try {
+                          await vault.registerVaultPasskey();
+                          setPolicySuccess(
+                            isId
+                              ? 'Biometrik / Passkey berhasil didaftarkan untuk perangkat ini.'
+                              : 'Biometric Passkey registered for this device.'
+                          );
+                        } catch (err) {
+                          setPolicyError(err instanceof Error ? err.message : 'Passkey registration failed');
+                        }
+                      }}
+                      className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
+                    >
+                      {isId ? 'Aktifkan Biometrik / Passkey' : 'Enable Biometric / Passkey'}
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
           </div>
         </div>
       )}

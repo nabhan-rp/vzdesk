@@ -1,4 +1,5 @@
 import type { DeskDocType, DeskDocument } from '../types/desk';
+import { createDefaultDocRichSettings } from '../utils/citationEngine';
 import { createDefaultSharePolicy, sanitizeSlug } from '../utils/hybridRouter';
 
 const NOW = '2026-11-25T10:15:00.000Z';
@@ -8,10 +9,19 @@ export function createDefaultPayloadForType(
   title: string
 ): Partial<DeskDocument> {
   switch (type) {
-    case 'docs':
+    case 'docs': {
+      const defaults = createDefaultDocRichSettings();
       return {
-        docContent: `# ${title}\n\nMulai menulis dokumen kolaboratif Anda di sini.\n\n## Poin Utama\n\n- Kolaborasi real-time bersama tim dari browser\n- Berbagi terbatas lewat email SSO atau publikasi terindeks di \`view.vz.gay\`\n`,
+        docContent: '',
+        docSettings: {
+          ...defaults,
+          pageLayout: {
+            ...defaults.pageLayout,
+            editorMode: 'clean',
+          },
+        },
       };
+    }
     case 'sheets':
       return {
         sheetData: {

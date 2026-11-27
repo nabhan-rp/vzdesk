@@ -2,11 +2,13 @@ import { useState } from 'react';
 import {
   ArrowLeft,
   BookMarked,
+  Bug,
   ChevronDown,
   ChevronRight,
   ExternalLink,
   FolderArchive,
   FolderOpen,
+  FolderSync,
   Globe,
   History,
   Inbox,
@@ -18,6 +20,9 @@ import {
   Scale,
   ShieldCheck,
   Star,
+  Trash2,
+  Type,
+  Users,
   X,
 } from 'lucide-react';
 import { DESK_COPY } from '../data/i18n';
@@ -40,6 +45,10 @@ interface SidebarProps {
   homeFilter: 'all' | 'starred' | DeskDocType;
   counts: Record<'all' | 'starred' | DeskDocType, number>;
   publishedCount: number;
+  sharedWithMeCount?: number;
+  sharedBucketsCount?: number;
+  trashCount?: number;
+  collapsed?: boolean;
   mobileOpen: boolean;
   onCloseMobile: () => void;
   onSelectHomeFilter: (filter: 'all' | 'starred' | DeskDocType) => void;
@@ -50,6 +59,8 @@ interface SidebarProps {
   onExitSubdomainMode: () => void;
   onSwitchHost?: (hostname: string) => void;
   onOpenAuthPanel: () => void;
+  onOpenCustomFonts?: () => void;
+  onOpenBugReport?: () => void;
   isOwner?: boolean;
 }
 
@@ -68,6 +79,10 @@ export function Sidebar({
   homeFilter,
   counts,
   publishedCount,
+  sharedWithMeCount = 0,
+  sharedBucketsCount = 0,
+  trashCount = 0,
+  collapsed = false,
   mobileOpen,
   onCloseMobile,
   onSelectHomeFilter,
@@ -78,6 +93,8 @@ export function Sidebar({
   onExitSubdomainMode,
   onSwitchHost,
   onOpenAuthPanel,
+  onOpenCustomFonts,
+  onOpenBugReport,
   isOwner = false,
 }: SidebarProps) {
   const t = DESK_COPY[lang];
@@ -141,7 +158,7 @@ export function Sidebar({
         </button>
       </div>
 
-      {/* Mobile-Only Subdomain Switcher (since TopBar hides the dropdown on < sm) */}
+      {/* Mobile-Only Subdomain Switcher */}
       {onSwitchHost && (
         <div className="sm:hidden px-3 py-2 border-b border-slate-200 dark:border-[#232732] bg-[#FAFAFA] dark:bg-[#0E1117]">
           <label className="block text-[10px] font-mono text-slate-500 dark:text-slate-400 mb-1">
@@ -189,7 +206,7 @@ export function Sidebar({
         </div>
       )}
 
-      {/* Primary Create Action — opens 17-App File Type Picker Modal (or creates dedicated app on dedicated subdomain) */}
+      {/* Primary Create Action */}
       <div className="p-3 border-b border-slate-200 dark:border-[#232732]">
         <button
           type="button"
@@ -258,6 +275,69 @@ export function Sidebar({
               <span className="font-mono text-xs tabular-nums text-slate-500 dark:text-slate-400">
                 {counts.starred}
               </span>
+            </button>
+
+            <button
+              type="button"
+              data-testid="sidebar-shared-with-me-btn"
+              onClick={() => handleViewClick('shared_with_me')}
+              className={`w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-sm font-medium transition-colors cursor-pointer ${
+                activeView === 'shared_with_me'
+                  ? 'bg-blue-50 dark:bg-blue-500/10 text-blue-700 dark:text-blue-400'
+                  : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1C202B]'
+              }`}
+            >
+              <span className="inline-flex items-center gap-2.5 truncate">
+                <Users className="w-4 h-4 shrink-0" />
+                <span className="truncate">
+                  {lang === 'id' ? 'Dibagikan ke Saya' : 'Shared with Me'}
+                </span>
+              </span>
+              <span className="font-mono text-xs tabular-nums text-slate-500 dark:text-slate-400">
+                {sharedWithMeCount}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              data-testid="sidebar-shared-buckets-btn"
+              onClick={() => handleViewClick('shared_buckets')}
+              className={`w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-sm font-medium transition-colors cursor-pointer ${
+                activeView === 'shared_buckets'
+                  ? 'bg-blue-50 dark:bg-blue-500/10 text-blue-700 dark:text-blue-400'
+                  : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1C202B]'
+              }`}
+            >
+              <span className="inline-flex items-center gap-2.5 truncate">
+                <FolderSync className="w-4 h-4 shrink-0" />
+                <span className="truncate">
+                  {lang === 'id' ? 'Ember Bersama' : 'Shared Buckets'}
+                </span>
+              </span>
+              <span className="font-mono text-xs tabular-nums text-slate-500 dark:text-slate-400">
+                {sharedBucketsCount}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              data-testid="sidebar-trash-btn"
+              onClick={() => handleViewClick('trash')}
+              className={`w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-sm font-medium transition-colors cursor-pointer ${
+                activeView === 'trash'
+                  ? 'bg-rose-50 dark:bg-rose-500/15 text-rose-700 dark:text-rose-300'
+                  : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1C202B]'
+              }`}
+            >
+              <span className="inline-flex items-center gap-2.5 truncate">
+                <Trash2 className="w-4 h-4 shrink-0" />
+                <span className="truncate">Recycle Bin</span>
+              </span>
+              {trashCount > 0 && (
+                <span className="px-1.5 py-0.5 rounded bg-rose-100 dark:bg-rose-500/20 font-mono text-[11px] tabular-nums text-rose-700 dark:text-rose-300">
+                  {trashCount}
+                </span>
+              )}
             </button>
           </div>
         </div>
@@ -357,7 +437,7 @@ export function Sidebar({
           </div>
         </div>
 
-        {/* Publishing & Edge Infrastructure */}
+        {/* Publishing, Tools & Edge Infrastructure */}
         <div>
           <p className="px-2.5 mb-1.5 text-xs font-medium text-slate-500 dark:text-slate-400">
             {t.nav.ecosystemGroup}
@@ -436,6 +516,45 @@ export function Sidebar({
               </span>
             </button>
 
+            {onOpenCustomFonts && (
+              <button
+                type="button"
+                data-testid="sidebar-custom-fonts-btn"
+                onClick={() => {
+                  onOpenCustomFonts();
+                  onCloseMobile();
+                }}
+                className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1C202B] transition-colors cursor-pointer"
+              >
+                <span className="inline-flex items-center gap-2 truncate">
+                  <Type className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">
+                    {lang === 'id' ? 'Folder Font Kustom' : 'Custom Fonts'}
+                  </span>
+                </span>
+                <span className="font-mono text-[10px] text-slate-400">.ttf/.woff2</span>
+              </button>
+            )}
+
+            {onOpenBugReport && (
+              <button
+                type="button"
+                data-testid="sidebar-bug-report-btn"
+                onClick={() => {
+                  onOpenBugReport();
+                  onCloseMobile();
+                }}
+                className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1C202B] transition-colors cursor-pointer"
+              >
+                <span className="inline-flex items-center gap-2 truncate">
+                  <Bug className="w-3.5 h-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+                  <span className="truncate">
+                    {lang === 'id' ? 'Laporkan Bug & Bantuan' : 'Report Bug & Support'}
+                  </span>
+                </span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => handleViewClick('legal')}
@@ -469,6 +588,7 @@ export function Sidebar({
             {isOwner && (
               <button
                 type="button"
+                data-testid="sidebar-moderation-btn"
                 onClick={() => handleViewClick('moderation')}
                 className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
                   activeView === 'moderation'
@@ -478,7 +598,9 @@ export function Sidebar({
               >
                 <span className="inline-flex items-center gap-2 truncate">
                   <Inbox className="w-3.5 h-3.5 shrink-0 text-blue-600 dark:text-blue-400" />
-                  <span className="truncate">{t.nav.abuseInbox}</span>
+                  <span className="truncate">
+                    {lang === 'id' ? 'Moderasi & Bug' : 'Moderation & Bugs'}
+                  </span>
                 </span>
                 <span className="font-mono text-[10px] text-blue-600 dark:text-blue-400">
                   Owner
@@ -517,9 +639,11 @@ export function Sidebar({
 
   return (
     <>
-      <aside className="hidden lg:block w-64 shrink-0 h-[100dvh] sticky top-0 no-print">
-        {navContent}
-      </aside>
+      {!collapsed && (
+        <aside className="hidden lg:block w-64 shrink-0 h-[100dvh] sticky top-0 no-print">
+          {navContent}
+        </aside>
+      )}
 
       {mobileOpen && (
         <div className="fixed inset-0 z-50 lg:hidden flex no-print">

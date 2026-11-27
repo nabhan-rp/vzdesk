@@ -27,12 +27,14 @@ import {
 import { getTemplatesForDocType } from '../../data/templatesGallery';
 import type {
   CraftData,
+  CraftFreeformPath,
   CraftPrimitive,
   CraftPrimitiveKind,
   DesignData,
   DesignLayer,
   DesignPhotoFilters,
   DeskDocument,
+  DrawBrushStyle,
   DrawData,
   DrawShape,
   DrawShapeKind,
@@ -41,6 +43,7 @@ import type {
   MotionEasing,
   MotionTrack,
 } from '../../types/desk';
+import { loadCustomFonts } from '../../utils/customFonts';
 import { downloadTextFile, slugifyFilename } from '../../utils/download';
 import {
   applyMotionEasing,
@@ -59,6 +62,7 @@ import {
 import { isSafeDesignImageHref } from '../../utils/quantEngine';
 import { formatStorageBytes } from '../../utils/storageMeter';
 import type { PrintExportOptions } from '../../utils/pdfPrintEngine';
+import { ColorPickerPopover } from '../ColorPickerPopover';
 import { PrintExportButtons } from '../PrintExportButtons';
 import { TemplatesModal } from '../TemplatesModal';
 
@@ -101,11 +105,13 @@ const LIGHT_FILL_PALETTE = [
 // ============================================================================
 export function DrawEditor({
   doc,
+  documents = [],
   lang,
   onChangeDraw,
   onOpenPrintPreview,
 }: {
   doc: DeskDocument;
+  documents?: DeskDocument[];
   lang: Language;
   onChangeDraw: (data: DrawData) => void;
   onOpenPrintPreview?: (doc: DeskDocument, overrides?: Partial<PrintExportOptions>) => void;
@@ -120,6 +126,7 @@ export function DrawEditor({
   };
   const [selectedId, setSelectedId] = useState<string>(data.shapes[0]?.id ?? '');
   const [tool, setTool] = useState<'select' | 'brush'>('select');
+  const [brushStyle, setBrushStyle] = useState<DrawBrushStyle>('pen');
   const [brushColor, setBrushColor] = useState('#2563EB');
   const [brushWidth, setBrushWidth] = useState(3);
   const [dragging, setDragging] = useState<{
@@ -135,6 +142,94 @@ export function DrawEditor({
 
   const svgRef = useRef<SVGSVGElement | null>(null);
   const selected = data.shapes.find((s) => s.id === selectedId) ?? data.shapes[0] ?? null;
+
+  const importableDrawDocs = documents.filter(
+    (d) =>
+      d.id !== doc.id &&
+      !d.deletedAt &&
+      (d.type === 'flowcharts' || d.type === 'design' || d.type === 'sheets')
+  );
+
+  const handleImportDrawObjects = (sourceDocId: string) => {
+    const src = importableDrawDocs.find((d) => d.id === sourceDocId);
+    if (!src) return;
+    const imported: DrawShape[] = [];
+    const baseTs = Date.now().toString(36);
+
+    if (src.type === 'flowcharts' && src.flowchartData?.nodes?.length) {
+      src.flowchartData.nodes.slice(0, 12).forEach((n, idx) => {
+        imported.push({
+          id: `sh-fl-${baseTs}-${idx}`,
+          kind:
+            n.kind === 'decision'
+              ? 'diamond'
+              : n.kind === 'storage'
+              ? 'cylinder'
+              : n.kind === 'start'
+              ? 'ellipse'
+              : 'rect',
+          x: Math.max(20, Math.min(data.width - 170, Math.round(n.x * 0.85))),
+          y: Math.max(20, Math.min(data.height - 90, Math.round(n.y * 0.85))),
+          w: 156,
+          h: 64,
+          stroke: n.kind === 'decision' ? '#D97706' : n.kind === 'storage' ? '#059669' : '#2563EB',
+          fill: n.kind === 'decision' ? '#FFFBEB' : n.kind === 'storage' ? '#ECFDF5' : '#EFF6FF',
+          strokeWidth: 2,
+          opacity: 1,
+          dash: 'solid',
+          text: n.label.slice(0, 32),
+          fontSize: 13,
+        });
+      });
+    } else if (src.type === 'design' && src.designData?.layers?.length) {
+      src.designData.layers.slice(0, 12).forEach((l, idx) => {
+        imported.push({
+          id: `sh-ds-${baseTs}-${idx}`,
+          kind: l.kind === 'circle' ? 'ellipse' : l.kind === 'text' ? 'text' : 'rect',
+          x: Math.max(20, Math.min(data.width - 140, Math.round(l.x * 0.85))),
+          y: Math.max(20, Math.min(data.height - 80, Math.round(l.y * 0.85))),
+          w: Math.max(48, Math.round(l.w * 0.8)),
+          h: Math.max(32, Math.round(l.h * 0.8)),
+          stroke: l.fill || '#2563EB',
+          fill: l.kind === 'text' ? l.textColor || '#0F172A' : l.fill || '#EFF6FF',
+          strokeWidth: 2,
+          opacity: l.opacity ?? 1,
+          dash: 'solid',
+          text: l.text || l.name,
+          fontSize: Math.min(20, l.fontSize || 14),
+        });
+      });
+    } else if (src.type === 'sheets' && src.sheetData?.cells) {
+      const rows = Math.min(src.sheetData.rows || 10, 8);
+      for (let r = 1; r <= rows; r++) {
+        const a = String(src.sheetData.cells[`A${r}`] ?? '').trim();
+        const b = String(src.sheetData.cells[`B${r}`] ?? '').trim();
+        if (!a && !b) continue;
+        imported.push({
+          id: `sh-sh-${baseTs}-${r}`,
+          kind: 'rect',
+          x: 40 + ((imported.length % 3) * 240),
+          y: 48 + Math.floor(imported.length / 3) * 84,
+          w: 215,
+          h: 58,
+          stroke: r === 1 ? '#1D4ED8' : '#059669',
+          fill: r === 1 ? '#DBEAFE' : '#ECFDF5',
+          strokeWidth: 2,
+          opacity: 1,
+          dash: 'solid',
+          text: `${a}${b ? `: ${b}` : ''}`.slice(0, 34),
+          fontSize: 13,
+        });
+        if (imported.length >= 9) break;
+      }
+    }
+
+    if (imported.length > 0) {
+      onChangeDraw({ ...data, shapes: [...data.shapes, ...imported] });
+      setSelectedId(imported[0].id);
+      setTool('select');
+    }
+  };
 
   const snap = (v: number) => (data.snapToGrid ? Math.round(v / 20) * 20 : Math.round(v));
 
@@ -214,6 +309,10 @@ export function DrawEditor({
 
   const handleCanvasPointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
     if (tool !== 'brush') return;
+    if (brushStyle === 'fill') {
+      onChangeDraw({ ...data, background: brushColor });
+      return;
+    }
     const pt = getSvgPoint(e);
     const id = `path-${Date.now().toString(36)}`;
     const newPath: DrawShape = {
@@ -226,8 +325,9 @@ export function DrawEditor({
       stroke: brushColor,
       fill: 'none',
       strokeWidth: brushWidth,
-      opacity: 1,
+      opacity: brushStyle === 'paintbrush' ? 0.7 : brushStyle === 'pencil' ? 0.85 : 1,
       dash: 'solid',
+      brushStyle,
       points: [{ x: Math.round(pt.x), y: Math.round(pt.y) }],
     };
     onChangeDraw({ ...data, shapes: [...data.shapes, newPath] });
@@ -236,7 +336,14 @@ export function DrawEditor({
   };
 
   const handleShapePointerDown = (e: React.PointerEvent<SVGGElement>, s: DrawShape) => {
-    if (tool === 'brush') return;
+    if (tool === 'brush') {
+      if (brushStyle === 'fill') {
+        e.stopPropagation();
+        updateShape(s.id, { fill: brushColor });
+        setSelectedId(s.id);
+      }
+      return;
+    }
     e.stopPropagation();
     const pt = getSvgPoint(e);
     setSelectedId(s.id);
@@ -325,9 +432,105 @@ export function DrawEditor({
     const op = s.opacity ?? 1;
 
     if (s.kind === 'path' && s.points && s.points.length > 0) {
+      const style = s.brushStyle ?? 'pen';
       const d = s.points
         .map((p, idx) => `${idx === 0 ? 'M' : 'L'} ${p.x} ${p.y}`)
         .join(' ');
+
+      if (style === 'particles_geo' || style === 'particles_flora' || style === 'particles_fauna') {
+        const step = Math.max(2, Math.floor(s.points.length / 26));
+        const r = Math.max(3, s.strokeWidth * 1.4);
+        return (
+          <g opacity={op}>
+            <path
+              d={d}
+              fill="none"
+              stroke={s.stroke}
+              strokeWidth={Math.max(1, s.strokeWidth * 0.45)}
+              strokeOpacity="0.35"
+              strokeLinecap="round"
+            />
+            {s.points
+              .filter((_, idx) => idx % step === 0)
+              .map((p, idx) => {
+                if (style === 'particles_geo') {
+                  const rot = (idx * 27) % 90;
+                  return (
+                    <rect
+                      key={idx}
+                      x={p.x - r}
+                      y={p.y - r}
+                      width={r * 2}
+                      height={r * 2}
+                      fill={idx % 2 === 0 ? s.stroke : 'none'}
+                      stroke={s.stroke}
+                      strokeWidth="1.2"
+                      transform={`rotate(${rot} ${p.x} ${p.y})`}
+                    />
+                  );
+                }
+                if (style === 'particles_flora') {
+                  return (
+                    <g key={idx} transform={`translate(${p.x}, ${p.y})`}>
+                      {[0, 72, 144, 216, 288].map((ang) => {
+                        const rad = (ang * Math.PI) / 180;
+                        return (
+                          <circle
+                            key={ang}
+                            cx={Math.cos(rad) * r * 0.75}
+                            cy={Math.sin(rad) * r * 0.75}
+                            r={r * 0.55}
+                            fill={s.stroke}
+                            fillOpacity="0.65"
+                          />
+                        );
+                      })}
+                      <circle cx={0} cy={0} r={r * 0.4} fill="#FDE047" />
+                    </g>
+                  );
+                }
+                return (
+                  <g key={idx} transform={`translate(${p.x}, ${p.y})`}>
+                    <ellipse cx={0} cy={r * 0.35} rx={r * 0.75} ry={r * 0.55} fill={s.stroke} />
+                    <circle cx={-r * 0.7} cy={-r * 0.45} r={r * 0.35} fill={s.stroke} />
+                    <circle cx={0} cy={-r * 0.75} r={r * 0.35} fill={s.stroke} />
+                    <circle cx={r * 0.7} cy={-r * 0.45} r={r * 0.35} fill={s.stroke} />
+                  </g>
+                );
+              })}
+          </g>
+        );
+      }
+
+      if (style === 'paintbrush') {
+        return (
+          <path
+            d={d}
+            fill="none"
+            stroke={s.stroke}
+            strokeWidth={Math.max(4, s.strokeWidth * 2.3)}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            opacity={Math.min(1, op * 0.65)}
+          />
+        );
+      }
+
+      if (style === 'pencil') {
+        return (
+          <path
+            d={d}
+            fill="none"
+            stroke={s.stroke}
+            strokeWidth={Math.max(1, s.strokeWidth * 0.75)}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            strokeDasharray="3 1.2"
+            opacity={Math.min(1, op * 0.82)}
+          />
+        );
+      }
+
       return (
         <path
           d={d}
@@ -583,6 +786,29 @@ export function DrawEditor({
             <Grid className="w-3.5 h-3.5" />
           </button>
 
+          {importableDrawDocs.length > 0 && (
+            <select
+              aria-label={lang === 'id' ? 'Impor lintas aplikasi ke Draw' : 'Cross-app import into Draw'}
+              defaultValue=""
+              onChange={(e) => {
+                if (e.target.value) {
+                  handleImportDrawObjects(e.target.value);
+                  e.target.value = '';
+                }
+              }}
+              className="px-2 py-1 rounded-lg border border-indigo-200 dark:border-indigo-500/30 bg-indigo-50/70 dark:bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 text-xs font-medium cursor-pointer max-w-[180px]"
+            >
+              <option value="">
+                {lang === 'id' ? '↳ Impor Flow/Design/Sheets...' : '↳ Import Flow/Design/Sheets...'}
+              </option>
+              {importableDrawDocs.map((d) => (
+                <option key={d.id} value={d.id}>
+                  [{d.type.toUpperCase()}] {d.title}
+                </option>
+              ))}
+            </select>
+          )}
+
           <button
             type="button"
             onClick={() => setTemplatesModalOpen(true)}
@@ -640,11 +866,48 @@ export function DrawEditor({
       {/* Quick Color Palette & Brush Strip */}
       <div className="no-print px-3 sm:px-6 py-1.5 bg-[#FAFAFA] dark:bg-[#0E1117] border-b border-slate-200 dark:border-[#232732] mobile-toolbar-scroll flex md:flex-wrap items-center justify-between gap-3 text-xs">
         <div className="flex items-center gap-2 shrink-0">
-          <span className="font-mono text-[11px] text-slate-500 whitespace-nowrap">
-            {lang === 'id' ? 'Palet Garis / Kuas:' : 'Stroke / Brush Palette:'}
-          </span>
+          <div className="inline-flex items-center gap-1 pr-2 border-r border-slate-200 dark:border-[#232732]">
+            {(
+              [
+                { id: 'pen', label: lang === 'id' ? 'Pena' : 'Pen' },
+                { id: 'pencil', label: lang === 'id' ? 'Pensil' : 'Pencil' },
+                { id: 'paintbrush', label: lang === 'id' ? 'Kuas Cat' : 'Brush' },
+                { id: 'fill', label: lang === 'id' ? 'Isi Warna' : 'Fill' },
+                { id: 'particles_geo', label: '◆ Geo' },
+                { id: 'particles_flora', label: '✿ Flora' },
+                { id: 'particles_fauna', label: '🐾 Fauna' },
+              ] as { id: DrawBrushStyle; label: string }[]
+            ).map((b) => (
+              <button
+                key={b.id}
+                type="button"
+                onClick={() => {
+                  setBrushStyle(b.id);
+                  setTool('brush');
+                }}
+                className={`px-2 py-0.5 rounded-md text-[11px] font-medium border cursor-pointer whitespace-nowrap ${
+                  tool === 'brush' && brushStyle === b.id
+                    ? 'bg-blue-600 text-white border-blue-600'
+                    : 'border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-slate-600 dark:text-slate-300 hover:border-blue-400'
+                }`}
+              >
+                {b.label}
+              </button>
+            ))}
+          </div>
+
+          <ColorPickerPopover
+            value={selected?.stroke || brushColor}
+            onChange={(hex) => {
+              setBrushColor(hex);
+              if (selected) updateShape(selected.id, { stroke: hex });
+            }}
+            label={lang === 'id' ? 'Warna Kuas' : 'Brush Color'}
+            compact
+          />
+
           <div className="flex items-center gap-1 shrink-0">
-            {COLOR_PALETTE.map((hex) => (
+            {COLOR_PALETTE.slice(0, 10).map((hex) => (
               <button
                 key={hex}
                 type="button"
@@ -992,11 +1255,13 @@ export function DrawEditor({
 // ============================================================================
 export function CraftEditor({
   doc,
+  documents = [],
   lang,
   onChangeCraft,
   onOpenPrintPreview,
 }: {
   doc: DeskDocument;
+  documents?: DeskDocument[];
   lang: Language;
   onChangeCraft: (data: CraftData) => void;
   onOpenPrintPreview?: (doc: DeskDocument, overrides?: Partial<PrintExportOptions>) => void;
@@ -1015,7 +1280,8 @@ export function CraftEditor({
   };
 
   const [selectedId, setSelectedId] = useState<string>(data.primitives[0]?.id ?? '');
-  const [navMode, setNavMode] = useState<'orbit' | 'pan'>('orbit');
+  const [navMode, setNavMode] = useState<'orbit' | 'pan' | 'freeform'>('orbit');
+  const [activePathId, setActivePathId] = useState<string>(data.freeformPaths?.[0]?.id ?? '');
   const [dragState, setDragState] = useState<{
     mode: 'orbit' | 'pan';
     startX: number;
@@ -1028,8 +1294,95 @@ export function CraftEditor({
 
   const svg3dRef = useRef<SVGSVGElement | null>(null);
   const selected = data.primitives.find((p) => p.id === selectedId) ?? data.primitives[0] ?? null;
+  const freeformPaths = data.freeformPaths ?? [];
+  const activeFreeform =
+    freeformPaths.find((fp) => fp.id === activePathId) ?? freeformPaths[0] ?? null;
   const templates = getTemplatesForDocType('craft');
   const [templatesModalOpen, setTemplatesModalOpen] = useState(false);
+
+  const importableCraftDocs = documents.filter(
+    (d) =>
+      d.id !== doc.id &&
+      !d.deletedAt &&
+      (d.type === 'draw' || d.type === 'flowcharts' || d.type === 'design')
+  );
+
+  const handleImportCraftFromDoc = (sourceDocId: string) => {
+    const src = importableCraftDocs.find((d) => d.id === sourceDocId);
+    if (!src) return;
+    const baseTs = Date.now().toString(36);
+    const imported: CraftPrimitive[] = [];
+
+    if (src.type === 'draw' && src.drawData?.shapes?.length) {
+      src.drawData.shapes.slice(0, 10).forEach((s, idx) => {
+        const kind: CraftPrimitiveKind =
+          s.kind === 'ellipse'
+            ? 'sphere'
+            : s.kind === 'cylinder'
+            ? 'cylinder'
+            : s.kind === 'triangle'
+            ? 'pyramid'
+            : s.kind === 'diamond'
+            ? 'cone'
+            : 'box';
+        imported.push({
+          id: `pr-dr-${baseTs}-${idx}`,
+          name: (s.text || `Draw ${s.kind} ${idx + 1}`).slice(0, 28),
+          kind,
+          x: Number((((s.x / Math.max(1, src.drawData?.width || 840)) - 0.5) * 4.5).toFixed(2)),
+          y: Number((0.2 + (idx % 3) * 0.4).toFixed(2)),
+          z: Number((((s.y / Math.max(1, src.drawData?.height || 480)) - 0.5) * 4.0).toFixed(2)),
+          sx: Math.max(0.5, Math.min(2.2, Number((s.w / 140).toFixed(2)))),
+          sy: Math.max(0.5, Math.min(2.0, Number((s.h / 110).toFixed(2)))),
+          sz: 0.9,
+          color: s.stroke && s.stroke.startsWith('#') ? s.stroke : '#3B82F6',
+        });
+      });
+    } else if (src.type === 'flowcharts' && src.flowchartData?.nodes?.length) {
+      src.flowchartData.nodes.slice(0, 10).forEach((n, idx) => {
+        const kind: CraftPrimitiveKind =
+          n.kind === 'decision'
+            ? 'pyramid'
+            : n.kind === 'storage'
+            ? 'cylinder'
+            : n.kind === 'start'
+            ? 'sphere'
+            : 'box';
+        imported.push({
+          id: `pr-fl-${baseTs}-${idx}`,
+          name: n.label.slice(0, 28),
+          kind,
+          x: Number((((idx % 4) - 1.5) * 1.35).toFixed(2)),
+          y: 0.3,
+          z: Number((Math.floor(idx / 4) * 1.4 - 0.7).toFixed(2)),
+          sx: 1.0,
+          sy: 0.85,
+          sz: 0.9,
+          color: n.kind === 'decision' ? '#F59E0B' : n.kind === 'storage' ? '#10B981' : '#3B82F6',
+        });
+      });
+    } else if (src.type === 'design' && src.designData?.layers?.length) {
+      src.designData.layers.slice(0, 8).forEach((l, idx) => {
+        imported.push({
+          id: `pr-ds-${baseTs}-${idx}`,
+          name: (l.text || l.name).slice(0, 28),
+          kind: l.kind === 'circle' ? 'sphere' : l.kind === 'badge' ? 'capsule' : 'box',
+          x: Number((((idx % 4) - 1.5) * 1.3).toFixed(2)),
+          y: 0.35,
+          z: Number((Math.floor(idx / 4) * 1.3 - 0.5).toFixed(2)),
+          sx: 1.1,
+          sy: 0.7,
+          sz: 0.6,
+          color: l.fill && l.fill.startsWith('#') ? l.fill : '#7C3AED',
+        });
+      });
+    }
+
+    if (imported.length > 0) {
+      onChangeCraft({ ...data, primitives: [...data.primitives, ...imported] });
+      setSelectedId(imported[0].id);
+    }
+  };
 
   // Optional 360° Auto-Turntable loop
   useEffect(() => {
@@ -1102,8 +1455,74 @@ export function CraftEditor({
     };
   };
 
+  const addFreeformPath = () => {
+    const next: CraftFreeformPath = {
+      id: `fp-${Date.now().toString(36)}`,
+      name: `Poligon 3D ${freeformPaths.length + 1}`,
+      color: COLOR_PALETTE[freeformPaths.length % (COLOR_PALETTE.length - 2)],
+      closed: false,
+      points: [],
+    };
+    onChangeCraft({ ...data, freeformPaths: [...freeformPaths, next] });
+    setActivePathId(next.id);
+    setNavMode('freeform');
+  };
+
+  const toggleActiveFreeformClosed = () => {
+    if (!activeFreeform) return;
+    onChangeCraft({
+      ...data,
+      freeformPaths: freeformPaths.map((fp) =>
+        fp.id === activeFreeform.id ? { ...fp, closed: !fp.closed } : fp
+      ),
+    });
+  };
+
+  const deleteActiveFreeform = () => {
+    if (!activeFreeform) return;
+    const remaining = freeformPaths.filter((fp) => fp.id !== activeFreeform.id);
+    onChangeCraft({ ...data, freeformPaths: remaining });
+    setActivePathId(remaining[0]?.id ?? '');
+  };
+
   const handleViewportPointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
-    const effectiveMode = e.shiftKey || e.button === 2 ? 'pan' : navMode;
+    if (navMode === 'freeform' && !e.shiftKey && e.button === 0) {
+      const svg = svg3dRef.current;
+      if (!svg) return;
+      const rect = svg.getBoundingClientRect();
+      const sx = ((e.clientX - rect.left) / (rect.width || 1)) * 760;
+      const sy = ((e.clientY - rect.top) / (rect.height || 1)) * 440;
+      const scale = 60 * zoom;
+      const rx = (sx - (380 + panX)) / scale;
+      const ry = (230 + panY - sy) / scale;
+      const sinP = Math.abs(Math.sin(pitchRad)) < 0.15 ? 0.35 : Math.sin(pitchRad);
+      const rz = -ry / sinP;
+      const wx = Number((rx * Math.cos(-yawRad) - rz * Math.sin(-yawRad)).toFixed(2));
+      const wz = Number((rx * Math.sin(-yawRad) + rz * Math.cos(-yawRad)).toFixed(2));
+      const pt = { x: Math.max(-5, Math.min(5, wx)), y: -0.4, z: Math.max(-5, Math.min(5, wz)) };
+
+      if (!activeFreeform) {
+        const created: CraftFreeformPath = {
+          id: `fp-${Date.now().toString(36)}`,
+          name: `Poligon 3D ${freeformPaths.length + 1}`,
+          color: '#38BDF8',
+          closed: false,
+          points: [pt],
+        };
+        onChangeCraft({ ...data, freeformPaths: [...freeformPaths, created] });
+        setActivePathId(created.id);
+      } else {
+        onChangeCraft({
+          ...data,
+          freeformPaths: freeformPaths.map((fp) =>
+            fp.id === activeFreeform.id ? { ...fp, points: [...fp.points, pt] } : fp
+          ),
+        });
+      }
+      return;
+    }
+
+    const effectiveMode: 'orbit' | 'pan' = e.shiftKey || e.button === 2 || navMode === 'pan' ? 'pan' : 'orbit';
     setDragState({
       mode: effectiveMode,
       startX: e.clientX,
@@ -1184,6 +1603,18 @@ export function CraftEditor({
               <Hand className="w-3.5 h-3.5" />
               <span>{lang === 'id' ? 'Geser (Pan)' : 'Pan'}</span>
             </button>
+            <button
+              type="button"
+              onClick={() => setNavMode('freeform')}
+              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium cursor-pointer whitespace-nowrap ${
+                navMode === 'freeform'
+                  ? 'bg-emerald-600 text-white shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400'
+              }`}
+            >
+              <PenTool className="w-3.5 h-3.5" />
+              <span>{lang === 'id' ? 'Titik/Poligon Bebas' : 'Freeform Mesh'}</span>
+            </button>
           </div>
 
           {(
@@ -1215,6 +1646,29 @@ export function CraftEditor({
               <span>{tpl.name[lang].split(' ')[0]} 3D</span>
             </button>
           ))}
+
+          {importableCraftDocs.length > 0 && (
+            <select
+              aria-label={lang === 'id' ? 'Ekstrusi 2D lintas aplikasi ke 3D' : 'Extrude 2D cross-app into 3D'}
+              defaultValue=""
+              onChange={(e) => {
+                if (e.target.value) {
+                  handleImportCraftFromDoc(e.target.value);
+                  e.target.value = '';
+                }
+              }}
+              className="px-2 py-1 rounded-lg border border-indigo-200 dark:border-indigo-500/30 bg-indigo-50/70 dark:bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 text-xs font-medium cursor-pointer max-w-[185px]"
+            >
+              <option value="">
+                {lang === 'id' ? '↳ Ekstrusi Draw/Flow/Design...' : '↳ Extrude Draw/Flow/Design...'}
+              </option>
+              {importableCraftDocs.map((d) => (
+                <option key={d.id} value={d.id}>
+                  [{d.type.toUpperCase()}] {d.title}
+                </option>
+              ))}
+            </select>
+          )}
 
           <button
             type="button"
@@ -1305,6 +1759,41 @@ export function CraftEditor({
               {cam.label}
             </button>
           ))}
+          {navMode === 'freeform' && (
+            <div className="inline-flex items-center gap-1 pl-2 ml-1 border-l border-slate-200 dark:border-[#232732]">
+              <button
+                type="button"
+                onClick={addFreeformPath}
+                className="px-2 py-0.5 rounded bg-emerald-600 text-white text-[11px] font-medium cursor-pointer"
+              >
+                + {lang === 'id' ? 'Jalur Baru' : 'New Path'}
+              </button>
+              {activeFreeform && (
+                <>
+                  <button
+                    type="button"
+                    onClick={toggleActiveFreeformClosed}
+                    className="px-2 py-0.5 rounded border border-emerald-300 dark:border-emerald-500/40 text-emerald-700 dark:text-emerald-300 text-[11px] cursor-pointer"
+                  >
+                    {activeFreeform.closed
+                      ? lang === 'id'
+                        ? 'Buka Poligon'
+                        : 'Open Polygon'
+                      : lang === 'id'
+                      ? 'Tutup Poligon'
+                      : 'Close Polygon'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={deleteActiveFreeform}
+                    className="px-2 py-0.5 rounded border border-rose-300 text-rose-600 text-[11px] cursor-pointer"
+                  >
+                    {lang === 'id' ? 'Hapus Jalur' : 'Delete Path'}
+                  </button>
+                </>
+              )}
+            </div>
+          )}
         </div>
 
         <div className="flex items-center gap-2">
@@ -1409,6 +1898,52 @@ export function CraftEditor({
                   </g>
                 );
               })()}
+
+            {/* Freeform 3D Vertex & Polygon Paths */}
+            {freeformPaths.map((fp) => {
+              if (fp.points.length === 0) return null;
+              const projected = fp.points.map((pt) => project(pt.x, pt.y, pt.z));
+              const ptsStr = projected.map((v) => `${v.x.toFixed(1)},${v.y.toFixed(1)}`).join(' ');
+              const isAct = activeFreeform?.id === fp.id;
+              return (
+                <g
+                  key={fp.id}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setActivePathId(fp.id);
+                  }}
+                >
+                  {fp.closed && projected.length >= 3 ? (
+                    <polygon
+                      points={ptsStr}
+                      fill={data.wireframe ? 'none' : fp.color}
+                      fillOpacity={data.wireframe ? 0 : 0.38}
+                      stroke={isAct ? '#FACC15' : fp.color}
+                      strokeWidth={isAct ? 2.4 : 1.6}
+                    />
+                  ) : (
+                    <polyline
+                      points={ptsStr}
+                      fill="none"
+                      stroke={isAct ? '#FACC15' : fp.color}
+                      strokeWidth={isAct ? 2.4 : 1.6}
+                      strokeLinejoin="round"
+                    />
+                  )}
+                  {projected.map((v, idx) => (
+                    <circle
+                      key={idx}
+                      cx={v.x}
+                      cy={v.y}
+                      r={isAct ? 4.5 : 3}
+                      fill={isAct ? '#FACC15' : fp.color}
+                      stroke="#0F131A"
+                      strokeWidth="1"
+                    />
+                  ))}
+                </g>
+              );
+            })}
 
             {/* Render Sorted 3D Objects */}
             {sortedPrimitives.map((p) => {
@@ -1731,11 +2266,13 @@ const CURATED_PHOTO_SVGS = [
 
 export function DesignEditor({
   doc,
+  documents = [],
   lang,
   onChangeDesign,
   onOpenPrintPreview,
 }: {
   doc: DeskDocument;
+  documents?: DeskDocument[];
   lang: Language;
   onChangeDesign: (data: DesignData) => void;
   onOpenPrintPreview?: (doc: DeskDocument, overrides?: Partial<PrintExportOptions>) => void;
@@ -1762,17 +2299,140 @@ export function DesignEditor({
   const [templatesModalOpen, setTemplatesModalOpen] = useState(false);
   const [photoTargetFormat, setPhotoTargetFormat] = useState<NextGenImageTarget>('webp');
   const [photoSavingsBadge, setPhotoSavingsBadge] = useState<string | null>(null);
+  const [customFonts, setCustomFonts] = useState(() => loadCustomFonts());
+  useEffect(() => {
+    const syncFonts = () => setCustomFonts(loadCustomFonts());
+    window.addEventListener('vz:custom-fonts-updated', syncFonts);
+    return () => window.removeEventListener('vz:custom-fonts-updated', syncFonts);
+  }, []);
+  const importableDocs = documents.filter(
+    (d) =>
+      d.id !== doc.id &&
+      !d.deletedAt &&
+      (d.type === 'draw' || d.type === 'flowcharts' || d.type === 'sheets' || d.type === 'craft')
+  );
+
+  const unitToPx = (val: number, unit: 'px' | 'cm' | 'mm') => {
+    if (unit === 'cm') return Math.max(120, Math.min(2400, Math.round(val * 37.8)));
+    if (unit === 'mm') return Math.max(120, Math.min(2400, Math.round(val * 3.78)));
+    return Math.max(120, Math.min(2400, Math.round(val)));
+  };
 
   const applyPreset = (preset: DesignData['preset']) => {
     const dims: Record<DesignData['preset'], { w: number; h: number }> = {
       '16:9': { w: 800, h: 450 },
       '1:1': { w: 600, h: 600 },
+      '4:5': { w: 480, h: 600 },
+      '21:9': { w: 945, h: 405 },
+      '3:2': { w: 750, h: 500 },
       a4: { w: 620, h: 877 },
       story: { w: 450, h: 800 },
       card: { w: 720, h: 420 },
+      custom: { w: data.width || 800, h: data.height || 500 },
     };
     const d = dims[preset];
     onChangeDesign({ ...data, preset, width: d.w, height: d.h });
+  };
+
+  const handleImportObjectsFromDoc = (sourceDocId: string) => {
+    const src = importableDocs.find((d) => d.id === sourceDocId);
+    if (!src) return;
+    const imported: DesignLayer[] = [];
+    if (src.type === 'draw' && src.drawData?.shapes?.length) {
+      src.drawData.shapes.slice(0, 12).forEach((s, idx) => {
+        imported.push({
+          id: `imp-${Date.now().toString(36)}-${idx}`,
+          name: s.text || `Draw ${s.kind} ${idx + 1}`,
+          kind: s.kind === 'ellipse' ? 'circle' : s.kind === 'text' ? 'text' : 'rect',
+          x: Math.round(Math.min(data.width - 80, Math.max(20, s.x * 0.75))),
+          y: Math.round(Math.min(data.height - 60, Math.max(20, s.y * 0.75))),
+          w: Math.max(40, Math.round(s.w * 0.75)),
+          h: Math.max(32, Math.round(s.h * 0.75)),
+          fill: s.fill && s.fill !== 'none' ? s.fill : s.stroke || '#3B82F6',
+          textColor: '#FFFFFF',
+          text: s.text,
+          fontSize: s.fontSize || 18,
+          fontFamily: 'display',
+          fontWeight: 'bold',
+          radius: 12,
+          opacity: s.opacity ?? 1,
+        });
+      });
+    } else if (src.type === 'flowcharts' && src.flowchartData?.nodes?.length) {
+      src.flowchartData.nodes.slice(0, 12).forEach((n, idx) => {
+        imported.push({
+          id: `imp-${Date.now().toString(36)}-${idx}`,
+          name: n.label || `Flow Node ${idx + 1}`,
+          kind: 'badge',
+          x: Math.round(Math.min(data.width - 140, Math.max(24, n.x * 0.8))),
+          y: Math.round(Math.min(data.height - 50, Math.max(24, n.y * 0.8))),
+          w: 170,
+          h: 42,
+          fill: n.kind === 'decision' ? '#D97706' : n.kind === 'start' ? '#059669' : '#2563EB',
+          textColor: '#FFFFFF',
+          text: n.label,
+          fontSize: 13,
+          fontFamily: 'display',
+          fontWeight: 'bold',
+          radius: 12,
+          opacity: 1,
+        });
+      });
+    } else if (src.type === 'sheets' && src.sheetData?.cells) {
+      const rows = Math.min(src.sheetData.rows || 10, 8);
+      for (let r = 1; r <= rows; r++) {
+        const a = String(src.sheetData.cells[`A${r}`] ?? '').trim();
+        const b = String(src.sheetData.cells[`B${r}`] ?? '').trim();
+        if (!a && !b) continue;
+        imported.push({
+          id: `imp-sh-${Date.now().toString(36)}-${r}`,
+          name: `Sheet R${r}`,
+          kind: r === 1 ? 'badge' : 'rect',
+          x: 40,
+          y: 36 + imported.length * 48,
+          w: Math.min(data.width - 80, 320),
+          h: 38,
+          fill: r === 1 ? '#1D4ED8' : '#1E293B',
+          textColor: '#FFFFFF',
+          text: `${a}${b ? ` — ${b}` : ''}`.slice(0, 44),
+          fontSize: 14,
+          fontFamily: 'display',
+          fontWeight: r === 1 ? 'bold' : 'normal',
+          radius: 10,
+          opacity: 1,
+        });
+        if (imported.length >= 6) break;
+      }
+    } else if (src.type === 'craft' && src.craftData?.primitives?.length) {
+      src.craftData.primitives.slice(0, 10).forEach((p, idx) => {
+        imported.push({
+          id: `imp-cr-${Date.now().toString(36)}-${idx}`,
+          name: p.name || `3D ${p.kind}`,
+          kind: p.kind === 'sphere' ? 'circle' : 'badge',
+          x: Math.round(Math.min(data.width - 140, Math.max(32, 60 + (idx % 3) * 210))),
+          y: Math.round(Math.min(data.height - 60, Math.max(32, 60 + Math.floor(idx / 3) * 90))),
+          w: p.kind === 'sphere' ? 92 : 165,
+          h: p.kind === 'sphere' ? 92 : 42,
+          fill: p.color || '#7C3AED',
+          textColor: '#FFFFFF',
+          text: `${p.name} (${p.kind})`.slice(0, 26),
+          fontSize: 13,
+          fontFamily: 'display',
+          fontWeight: 'bold',
+          radius: 14,
+          opacity: 0.95,
+        });
+      });
+    }
+    if (imported.length > 0) {
+      onChangeDesign({ ...data, layers: [...data.layers, ...imported] });
+      setSelectedId(imported[0].id);
+      setPhotoSavingsBadge(
+        lang === 'id'
+          ? `Berhasil mengimpor ${imported.length} objek dari "${src.title}"`
+          : `Imported ${imported.length} objects from "${src.title}"`
+      );
+    }
   };
 
   const addLayer = (kind: DesignLayer['kind'], customImageUrl?: string) => {
@@ -1890,7 +2550,7 @@ export function DesignEditor({
       {/* Canva & Photo Studio Toolbar */}
       <div className="no-print px-3 sm:px-6 py-2 bg-white dark:bg-[#13161C] border-b border-slate-200 dark:border-[#232732] mobile-toolbar-scroll flex md:flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-1.5 shrink-0">
-          {(['16:9', '1:1', 'story', 'a4', 'card'] as const).map((p) => (
+          {(['16:9', '1:1', '4:5', '21:9', '3:2', 'story', 'a4', 'card', 'custom'] as const).map((p) => (
             <button
               key={p}
               type="button"
@@ -1904,6 +2564,75 @@ export function DesignEditor({
               {p}
             </button>
           ))}
+
+          {data.preset === 'custom' && (
+            <div className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-lg border border-blue-200 dark:border-blue-500/30 bg-blue-50/50 dark:bg-blue-500/10 text-[11px] font-mono">
+              <input
+                type="number"
+                aria-label="Custom width"
+                value={data.customWidth ?? data.width}
+                onChange={(e) => {
+                  const val = Math.max(10, Number(e.target.value));
+                  const u = data.unit ?? 'px';
+                  onChangeDesign({ ...data, customWidth: val, width: unitToPx(val, u) });
+                }}
+                className="w-14 px-1 py-0.5 rounded bg-white dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732]"
+              />
+              <span>×</span>
+              <input
+                type="number"
+                aria-label="Custom height"
+                value={data.customHeight ?? data.height}
+                onChange={(e) => {
+                  const val = Math.max(10, Number(e.target.value));
+                  const u = data.unit ?? 'px';
+                  onChangeDesign({ ...data, customHeight: val, height: unitToPx(val, u) });
+                }}
+                className="w-14 px-1 py-0.5 rounded bg-white dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732]"
+              />
+              <select
+                aria-label="Canvas unit"
+                value={data.unit ?? 'px'}
+                onChange={(e) => {
+                  const u = e.target.value as 'px' | 'cm' | 'mm';
+                  const cw = data.customWidth ?? data.width;
+                  const ch = data.customHeight ?? data.height;
+                  onChangeDesign({
+                    ...data,
+                    unit: u,
+                    width: unitToPx(cw, u),
+                    height: unitToPx(ch, u),
+                  });
+                }}
+                className="px-1 py-0.5 rounded bg-white dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732]"
+              >
+                <option value="px">px</option>
+                <option value="cm">cm</option>
+                <option value="mm">mm</option>
+              </select>
+            </div>
+          )}
+
+          {importableDocs.length > 0 && (
+            <select
+              aria-label={lang === 'id' ? 'Impor objek dari berkas lain' : 'Import objects from other app'}
+              defaultValue=""
+              onChange={(e) => {
+                if (e.target.value) handleImportObjectsFromDoc(e.target.value);
+                e.target.value = '';
+              }}
+              className="px-2 py-1 rounded-lg border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50/70 dark:bg-emerald-500/10 text-emerald-800 dark:text-emerald-200 text-xs font-medium cursor-pointer"
+            >
+              <option value="">
+                {lang === 'id' ? '+ Impor Objek (Draw/Flow)' : '+ Import (Draw/Flow)'}
+              </option>
+              {importableDocs.map((d) => (
+                <option key={d.id} value={d.id}>
+                  [{d.type}] {d.title}
+                </option>
+              ))}
+            </select>
+          )}
 
           <button
             type="button"
@@ -2110,6 +2839,8 @@ export function DesignEditor({
                   ? 'JetBrains Mono, monospace'
                   : l.fontFamily === 'serif'
                   ? 'Georgia, serif'
+                  : l.fontFamily && l.fontFamily !== 'display' && l.fontFamily !== 'sans'
+                  ? `"${l.fontFamily}", Plus Jakarta Sans, sans-serif`
                   : 'Plus Jakarta Sans, sans-serif';
 
               return (
@@ -2217,12 +2948,11 @@ export function DesignEditor({
                   style={{ backgroundColor: bg }}
                 />
               ))}
-              <input
-                type="color"
-                aria-label="Artboard background"
+              <ColorPickerPopover
                 value={data.background}
-                onChange={(e) => onChangeDesign({ ...data, background: e.target.value })}
-                className="w-7 h-6 rounded cursor-pointer"
+                onChange={(bg) => onChangeDesign({ ...data, background: bg })}
+                label="Artboard BG"
+                compact
               />
             </div>
           </div>
@@ -2283,6 +3013,11 @@ export function DesignEditor({
                         <option value="sans">Sans</option>
                         <option value="serif">Serif</option>
                         <option value="mono">Mono</option>
+                        {customFonts.map((f) => (
+                          <option key={f.id} value={f.familyName}>
+                            ★ {f.familyName}
+                          </option>
+                        ))}
                       </select>
                     </label>
                   </div>
@@ -2468,11 +3203,13 @@ export function DesignEditor({
 // ============================================================================
 export function MotionEditor({
   doc,
+  documents = [],
   lang,
   onChangeMotion,
   onOpenPrintPreview,
 }: {
   doc: DeskDocument;
+  documents?: DeskDocument[];
   lang: Language;
   onChangeMotion: (data: MotionData) => void;
   onOpenPrintPreview?: (doc: DeskDocument, overrides?: Partial<PrintExportOptions>) => void;
@@ -2482,6 +3219,7 @@ export function MotionEditor({
     fps: 30,
     background: '#0B0D11',
     showMotionPath: true,
+    enable3D: false,
     tracks: [],
   };
   const [playing, setPlaying] = useState(false);
@@ -2492,6 +3230,150 @@ export function MotionEditor({
   const selectedTrack =
     data.tracks.find((tr) => tr.id === selectedTrackId) ?? data.tracks[0] ?? null;
   const [templatesModalOpen, setTemplatesModalOpen] = useState(false);
+  const importableMotionDocs = documents.filter(
+    (d) =>
+      d.id !== doc.id &&
+      !d.deletedAt &&
+      (d.type === 'draw' ||
+        d.type === 'design' ||
+        d.type === 'flowcharts' ||
+        d.type === 'craft' ||
+        d.type === 'sheets')
+  );
+
+  const handleImportMotionTracks = (sourceDocId: string) => {
+    const src = importableMotionDocs.find((d) => d.id === sourceDocId);
+    if (!src) return;
+    const imported: MotionTrack[] = [];
+    if (src.type === 'design' && src.designData?.layers?.length) {
+      src.designData.layers.slice(0, 8).forEach((l, idx) => {
+        imported.push({
+          id: `tr-imp-${Date.now().toString(36)}-${idx}`,
+          name: l.name || `Design ${idx + 1}`,
+          shape: l.kind === 'circle' ? 'circle' : l.kind === 'text' ? 'text' : l.kind === 'badge' ? 'pill' : 'rect',
+          text: l.text,
+          color: l.fill || '#3B82F6',
+          size: Math.max(26, Math.min(72, Math.round((l.w + l.h) / 5))),
+          easing: 'easeInOut',
+          startX: Math.min(260, Math.max(60, Math.round(l.x * 0.6))),
+          startY: Math.min(300, Math.max(50, Math.round(l.y * 0.6))),
+          endX: Math.min(680, Math.max(240, Math.round(l.x * 0.6 + 260))),
+          endY: Math.min(300, Math.max(50, Math.round(l.y * 0.6))),
+          startScale: 0.9,
+          endScale: 1.15,
+          startRotate: 0,
+          endRotate: 0,
+          startRotateY: data.enable3D ? -35 : 0,
+          endRotateY: data.enable3D ? 35 : 0,
+          depthZ: data.enable3D ? 40 : 0,
+          startOpacity: 0.7,
+          endOpacity: 1,
+        });
+      });
+    } else if (src.type === 'draw' && src.drawData?.shapes?.length) {
+      src.drawData.shapes.slice(0, 8).forEach((s, idx) => {
+        imported.push({
+          id: `tr-imp-${Date.now().toString(36)}-${idx}`,
+          name: s.text || `Draw ${s.kind} ${idx + 1}`,
+          shape: s.kind === 'ellipse' ? 'circle' : s.kind === 'star' ? 'star' : s.kind === 'text' ? 'text' : 'rect',
+          text: s.text,
+          color: s.fill && s.fill !== 'none' ? s.fill : s.stroke || '#10B981',
+          size: 42,
+          easing: 'easeOut',
+          startX: Math.min(280, Math.max(60, Math.round(s.x * 0.7))),
+          startY: Math.min(300, Math.max(50, Math.round(s.y * 0.7))),
+          endX: Math.min(680, Math.max(260, Math.round(s.x * 0.7 + 220))),
+          endY: Math.min(300, Math.max(50, Math.round(s.y * 0.7))),
+          startScale: 0.85,
+          endScale: 1.2,
+          startRotate: 0,
+          endRotate: 45,
+          startOpacity: 0.85,
+          endOpacity: 1,
+        });
+      });
+    } else if (src.type === 'flowcharts' && src.flowchartData?.nodes?.length) {
+      src.flowchartData.nodes.slice(0, 8).forEach((n, idx) => {
+        imported.push({
+          id: `tr-imp-${Date.now().toString(36)}-${idx}`,
+          name: n.label || `Flow ${idx + 1}`,
+          shape: 'pill',
+          text: n.label,
+          color: n.kind === 'decision' ? '#F59E0B' : '#2563EB',
+          size: 36,
+          easing: 'bounce',
+          startX: 90,
+          startY: 55 + idx * 38,
+          endX: 540,
+          endY: 55 + idx * 38,
+          startScale: 0.9,
+          endScale: 1.05,
+          startRotate: 0,
+          endRotate: 0,
+          startOpacity: 0.75,
+          endOpacity: 1,
+        });
+      });
+    } else if (src.type === 'craft' && src.craftData?.primitives?.length) {
+      src.craftData.primitives.slice(0, 8).forEach((p, idx) => {
+        imported.push({
+          id: `tr-cr-${Date.now().toString(36)}-${idx}`,
+          name: p.name || `3D ${p.kind}`,
+          shape: p.kind === 'sphere' ? 'circle' : p.kind === 'pyramid' ? 'star' : 'rect',
+          text: p.name,
+          color: p.color || '#7C3AED',
+          size: 44,
+          easing: 'easeInOut',
+          startX: 110 + (idx % 3) * 70,
+          startY: 70 + idx * 34,
+          endX: 540,
+          endY: 70 + idx * 34,
+          startScale: 0.85,
+          endScale: 1.25,
+          startRotate: 0,
+          endRotate: 90,
+          startRotateX: -20,
+          endRotateX: 20,
+          startRotateY: -45,
+          endRotateY: 45,
+          depthZ: 55,
+          startOpacity: 0.85,
+          endOpacity: 1,
+        });
+      });
+    } else if (src.type === 'sheets' && src.sheetData?.cells) {
+      const rows = Math.min(src.sheetData.rows || 10, 8);
+      for (let r = 1; r <= rows; r++) {
+        const a = String(src.sheetData.cells[`A${r}`] ?? '').trim();
+        const b = String(src.sheetData.cells[`B${r}`] ?? '').trim();
+        if (!a) continue;
+        imported.push({
+          id: `tr-sh-${Date.now().toString(36)}-${r}`,
+          name: a.slice(0, 24),
+          shape: 'pill',
+          text: `${a}${b ? `: ${b}` : ''}`.slice(0, 28),
+          color: COLOR_PALETTE[imported.length % (COLOR_PALETTE.length - 3)],
+          size: 36,
+          easing: 'easeOut',
+          startX: 80,
+          startY: 50 + imported.length * 42,
+          endX: 520,
+          endY: 50 + imported.length * 42,
+          startScale: 0.8,
+          endScale: 1.05,
+          startRotate: 0,
+          endRotate: 0,
+          startOpacity: 0.7,
+          endOpacity: 1,
+        });
+        if (imported.length >= 6) break;
+      }
+    }
+    if (imported.length > 0) {
+      onChangeMotion({ ...data, tracks: [...data.tracks, ...imported] });
+      setSelectedTrackId(imported[0].id);
+    }
+  };
 
   useEffect(() => {
     if (!playing) return;
@@ -2593,6 +3475,40 @@ export function MotionEditor({
 
           <button
             type="button"
+            onClick={() => onChangeMotion({ ...data, enable3D: !data.enable3D })}
+            className={`px-2.5 py-1 rounded-lg border text-xs font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap ${
+              data.enable3D
+                ? 'bg-purple-600 text-white border-purple-600'
+                : 'border-slate-200 dark:border-[#232732] text-slate-700 dark:text-slate-200'
+            }`}
+          >
+            <Move3d className="w-3.5 h-3.5" />
+            <span>3D Motion</span>
+          </button>
+
+          {importableMotionDocs.length > 0 && (
+            <select
+              aria-label={lang === 'id' ? 'Impor objek animasi dari berkas lain' : 'Import animation objects'}
+              defaultValue=""
+              onChange={(e) => {
+                if (e.target.value) handleImportMotionTracks(e.target.value);
+                e.target.value = '';
+              }}
+              className="px-2 py-1 rounded-lg border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50/70 dark:bg-emerald-500/10 text-emerald-800 dark:text-emerald-200 text-xs font-medium cursor-pointer"
+            >
+              <option value="">
+                {lang === 'id' ? '+ Impor Objek (Draw/Design/Flow)' : '+ Import (Draw/Design/Flow)'}
+              </option>
+              {importableMotionDocs.map((d) => (
+                <option key={d.id} value={d.id}>
+                  [{d.type}] {d.title}
+                </option>
+              ))}
+            </select>
+          )}
+
+          <button
+            type="button"
             onClick={() => setTemplatesModalOpen(true)}
             className="px-2.5 py-1 rounded-lg border border-blue-200 dark:border-blue-500/30 bg-blue-50/70 dark:bg-blue-500/10 text-blue-700 dark:text-blue-300 text-xs font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
           >
@@ -2675,6 +3591,9 @@ export function MotionEditor({
               const y = tr.startY + (tr.endY - tr.startY) * eased;
               const sc = tr.startScale + (tr.endScale - tr.startScale) * eased;
               const rot = tr.startRotate + (tr.endRotate - tr.startRotate) * eased;
+              const rotX = (tr.startRotateX ?? 0) + ((tr.endRotateX ?? 0) - (tr.startRotateX ?? 0)) * eased;
+              const rotY = (tr.startRotateY ?? 0) + ((tr.endRotateY ?? 0) - (tr.startRotateY ?? 0)) * eased;
+              const depthScale = data.enable3D ? Math.max(0.45, 1 + ((tr.depthZ ?? 0) * eased) / 360) : 1;
               const op = tr.startOpacity + (tr.endOpacity - tr.startOpacity) * eased;
 
               return (
@@ -2683,7 +3602,16 @@ export function MotionEditor({
                   onClick={() => setSelectedTrackId(tr.id)}
                   transform={`translate(${x.toFixed(1)}, ${y.toFixed(1)}) rotate(${rot.toFixed(
                     1
-                  )}) scale(${sc.toFixed(2)})`}
+                  )}) scale(${(sc * depthScale).toFixed(2)})`}
+                  style={
+                    data.enable3D
+                      ? {
+                          transformBox: 'fill-box',
+                          transformOrigin: 'center',
+                          transform: `perspective(900px) rotateX(${rotX.toFixed(1)}deg) rotateY(${rotY.toFixed(1)}deg)`,
+                        }
+                      : undefined
+                  }
                   opacity={op}
                   className="cursor-pointer"
                 >
@@ -2859,6 +3787,37 @@ export function MotionEditor({
                   </label>
                 ))}
               </div>
+
+              {data.enable3D && (
+                <div className="p-2.5 rounded-lg bg-purple-50/70 dark:bg-purple-500/10 border border-purple-200 dark:border-purple-500/30 space-y-2">
+                  <div className="text-[11px] font-semibold text-purple-700 dark:text-purple-300">
+                    3D Perspective Keyframes
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    {(
+                      [
+                        ['startRotateX', 'Start RotX°'],
+                        ['endRotateX', 'End RotX°'],
+                        ['startRotateY', 'Start RotY°'],
+                        ['endRotateY', 'End RotY°'],
+                        ['depthZ', 'Depth Z (px)'],
+                      ] as const
+                    ).map(([key, label]) => (
+                      <label key={key} className="text-slate-600 dark:text-slate-300">
+                        {label}
+                        <input
+                          type="number"
+                          value={selectedTrack[key] ?? 0}
+                          onChange={(e) =>
+                            updateTrack(selectedTrack.id, { [key]: Number(e.target.value) })
+                          }
+                          className="mt-1 w-full px-2 py-1 rounded border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#0B0D11] font-mono"
+                        />
+                      </label>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               <label className="block text-slate-500">
                 Track Color

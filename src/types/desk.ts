@@ -50,7 +50,10 @@ export type WorkspaceView =
   | 'cite'
   | 'legal'
   | 'changelog'
-  | 'moderation';
+  | 'moderation'
+  | 'trash'
+  | 'shared_with_me'
+  | 'shared_buckets';
 
 export type LegalTab = 'terms' | 'privacy' | 'storage' | 'abuse';
 
@@ -78,6 +81,69 @@ export interface AbuseReportRecord extends AbuseReportPayload {
     moderationSent: boolean;
     receiptSent: boolean;
   };
+}
+
+export type BugReportCategory =
+  | 'bug_ui'
+  | 'bug_editor'
+  | 'bug_sync'
+  | 'bug_export_print'
+  | 'feature_request'
+  | 'support_help';
+
+export interface BugReportPayload {
+  category: BugReportCategory;
+  appType?: DeskDocType | 'hub' | 'cite' | 'vault';
+  appId?: string;
+  severity?: string;
+  pageUrl?: string;
+  reporterName?: string;
+  reporterEmail: string;
+  title: string;
+  details: string;
+  stepsToReproduce?: string;
+  reproductionSteps?: string;
+}
+
+export interface BugReportRecord extends BugReportPayload {
+  ticketId: string;
+  receivedAt: string;
+  status: 'open' | 'triaged' | 'resolved';
+  emailDelivery?: {
+    configured: boolean;
+    supportSent: boolean;
+    receiptSent: boolean;
+  };
+}
+
+export interface UserCustomFont {
+  id: string;
+  familyName: string;
+  fileName: string;
+  format: 'woff2' | 'ttf' | 'otf';
+  sizeBytes: number;
+  dataUrl: string;
+  uploadedAt: string;
+}
+
+export interface SharedBucket {
+  id: string;
+  name: string;
+  description: string;
+  color: string;
+  ownerSub?: string;
+  ownerName: string;
+  ownerEmail: string;
+  memberEmails: string[];
+  memberGroupIds: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SharePermissionsMatrix {
+  allowDownload: boolean;
+  allowCopy: boolean;
+  allowShortcut: boolean;
 }
 
 export type EcosystemTab = 'mail' | 'links' | 'files';
@@ -109,13 +175,29 @@ export interface SharePolicy {
   allowedGroupIds: string[];
   unlistedToken: string;
   unlistedCanEdit: boolean;
+  permissions?: SharePermissionsMatrix;
   publish?: PublishConfig;
+}
+
+export type SheetFormulaDialect = 'excel' | 'google' | 'libreoffice';
+
+export interface SheetCellStyle {
+  fontFamily?: string;
+  color?: string;
+  textColor?: string;
+  backgroundColor?: string;
+  bgColor?: string;
+  bold?: boolean;
+  italic?: boolean;
+  align?: 'left' | 'center' | 'right';
 }
 
 export interface SheetData {
   columns: number;
   rows: number;
   cells: Record<string, string>;
+  cellStyles?: Record<string, SheetCellStyle>;
+  formulaDialect?: SheetFormulaDialect;
   columnWidths?: Record<string, number>;
   freezeHeader?: boolean;
   numberFormat?: 'auto' | 'idr' | 'usd' | 'percent';
@@ -128,6 +210,11 @@ export interface PresentationData {
   theme: SlideTheme;
   transition?: 'none' | 'fade' | 'slide' | 'zoom';
   speakerNotes?: Record<number, string>;
+  backgroundColor?: string;
+  bgColor?: string;
+  textColor?: string;
+  accentColor?: string;
+  fontFamily?: string;
 }
 
 export type FlowNodeKind = 'start' | 'process' | 'decision' | 'storage' | 'edge';
@@ -148,12 +235,44 @@ export interface FlowEdge {
   label?: string;
 }
 
+export type FlowchartLayoutMode = 'vertical' | 'horizontal' | 'mindmap' | 'orgchart' | 'roadmap';
+
 export interface FlowchartData {
   nodes: FlowNode[];
   edges: FlowEdge[];
+  layoutMode?: FlowchartLayoutMode;
+  aspectRatio?: '16:9' | '4:3' | 'a4' | 'a4_p' | 'a4_l' | '1:1' | '21:9' | '3:2' | 'custom';
+  canvasUnit?: 'px' | 'cm' | 'mm';
+  customWidth?: number;
+  customHeight?: number;
+  canvasWidth?: number;
+  canvasHeight?: number;
 }
 
-export type FormFieldType = 'text' | 'email' | 'textarea' | 'select' | 'number' | 'rating';
+export type FormFieldType =
+  | 'text'
+  | 'email'
+  | 'textarea'
+  | 'select'
+  | 'number'
+  | 'rating'
+  | 'date'
+  | 'time'
+  | 'url'
+  | 'phone'
+  | 'checkbox'
+  | 'file'
+  | 'image';
+
+export type FormRegexPreset =
+  | 'none'
+  | 'email'
+  | 'phone_id'
+  | 'nik_16'
+  | 'url'
+  | 'alphanumeric'
+  | 'numeric'
+  | 'custom';
 
 export interface FormField {
   id: string;
@@ -162,6 +281,14 @@ export interface FormField {
   required: boolean;
   placeholder?: string;
   options?: string[];
+  regexPreset?: FormRegexPreset;
+  regexPattern?: string;
+  regexErrorMessage?: string;
+  regexMessage?: string;
+  maxFileMb?: number;
+  maxFileSizeMb?: number;
+  allowedFileExts?: string[];
+  imageUrl?: string;
 }
 
 export interface FormResponseRecord {
@@ -171,11 +298,22 @@ export interface FormResponseRecord {
   values: Record<string, string>;
 }
 
+export interface FormThemeConfig {
+  accentColor: string;
+  backgroundColor?: string;
+  bgColor?: string;
+  cardColor?: string;
+  textColor?: string;
+  fontFamily?: string;
+  bannerImageUrl?: string;
+}
+
 export interface FormDataModel {
   description: string;
   submitLabel: string;
   fields: FormField[];
   responses: FormResponseRecord[];
+  theme?: FormThemeConfig;
 }
 
 // 5. VZ Diary
@@ -199,15 +337,21 @@ export interface PressSection {
   kicker: string;
   heading: string;
   body: string;
+  pullQuote?: string;
+  calloutBox?: string;
+  dropCap?: boolean;
+  imageUrl?: string;
 }
 
 export interface PressData {
-  format: 'a4' | 'newsletter' | 'brochure';
+  format: 'a4' | 'newsletter' | 'brochure' | 'webpage';
   columns: 1 | 2 | 3;
   masthead: string;
   issueLabel: string;
   leadTitle: string;
   leadSummary: string;
+  accentColor?: string;
+  fontFamily?: string;
   sections: PressSection[];
 }
 
@@ -225,6 +369,15 @@ export type DrawShapeKind =
   | 'path'
   | 'text';
 
+export type DrawBrushStyle =
+  | 'pen'
+  | 'pencil'
+  | 'paintbrush'
+  | 'fill'
+  | 'particles_geo'
+  | 'particles_flora'
+  | 'particles_fauna';
+
 export interface DrawShape {
   id: string;
   kind: DrawShapeKind;
@@ -240,6 +393,7 @@ export interface DrawShape {
   rotation?: number;
   text?: string;
   fontSize?: number;
+  brushStyle?: DrawBrushStyle;
   points?: { x: number; y: number }[];
 }
 
@@ -280,6 +434,14 @@ export interface CraftPrimitive {
   opacity?: number;
 }
 
+export interface CraftFreeformPath {
+  id: string;
+  name: string;
+  color: string;
+  closed: boolean;
+  points: { x: number; y: number; z: number }[];
+}
+
 export interface CraftData {
   yaw: number;
   pitch: number;
@@ -291,6 +453,7 @@ export interface CraftData {
   autoRotate?: boolean;
   showAxes?: boolean;
   primitives: CraftPrimitive[];
+  freeformPaths?: CraftFreeformPath[];
 }
 
 // 10. VZ Design (layer-based graphic & photo studio)
@@ -318,7 +481,7 @@ export interface DesignLayer {
   textColor?: string;
   text?: string;
   fontSize?: number;
-  fontFamily?: 'sans' | 'display' | 'serif' | 'mono';
+  fontFamily?: string;
   fontWeight?: 'normal' | 'semibold' | 'bold';
   textAlign?: 'left' | 'center' | 'right';
   radius?: number;
@@ -329,9 +492,12 @@ export interface DesignLayer {
 }
 
 export interface DesignData {
-  preset: '16:9' | '1:1' | 'a4' | 'story' | 'card';
+  preset: '16:9' | '1:1' | 'a4' | 'story' | 'card' | '4:5' | '21:9' | '3:2' | 'custom';
   width: number;
   height: number;
+  unit?: 'px' | 'cm' | 'mm';
+  customWidth?: number;
+  customHeight?: number;
   background: string;
   backgroundGradient?: string;
   layers: DesignLayer[];
@@ -356,6 +522,11 @@ export interface MotionTrack {
   endScale: number;
   startRotate: number;
   endRotate: number;
+  startRotateX?: number;
+  endRotateX?: number;
+  startRotateY?: number;
+  endRotateY?: number;
+  depthZ?: number;
   startOpacity: number;
   endOpacity: number;
 }
@@ -365,6 +536,7 @@ export interface MotionData {
   fps: number;
   background: string;
   showMotionPath?: boolean;
+  enable3D?: boolean;
   tracks: MotionTrack[];
 }
 
@@ -374,6 +546,7 @@ export interface MathBlock {
   label: string;
   expression: string;
   note?: string;
+  domain?: 'math' | 'physics' | 'chemistry';
 }
 
 export interface MathData {
@@ -381,6 +554,8 @@ export interface MathData {
   plotExpression: string;
   xMin: number;
   xMax: number;
+  angleUnit?: 'rad' | 'deg';
+  variables?: Record<string, number>;
 }
 
 // 13. VZ Ekonometrics
@@ -389,12 +564,15 @@ export interface EkonometricsRow {
   label: string;
   x: number;
   y: number;
+  x2?: number;
 }
 
 export interface EkonometricsData {
   xLabel: string;
   yLabel: string;
   notes: string;
+  modelType?: 'ols' | 'log_linear' | 'timeseries_acf';
+  forecastSteps?: number;
   rows: EkonometricsRow[];
 }
 
@@ -414,12 +592,21 @@ export interface MetricsPageStat {
   avgDurationSec: number;
 }
 
+export interface MetricsConnector {
+  platform: 'vz_builder' | 'vz_business' | 'vz_goblog';
+  siteUrl: string;
+  connected: boolean;
+  lastSyncedAt?: string;
+}
+
 export interface MetricsData {
   siteDomain: string;
   period: '7d' | '30d' | '90d';
   series: MetricsPoint[];
   topPages: MetricsPageStat[];
   referrers: { source: string; count: number }[];
+  connectors?: MetricsConnector[];
+  linkedSheetDocId?: string;
 }
 
 // 15. VZ Chat
@@ -507,18 +694,31 @@ export type ShortcutActionId =
 // ============================================================================
 // Rich Office, Page Layout, Cover, Citation (Mendeley / cite.vz.gay) & Mailings
 // ============================================================================
-export type DocPaperSize = 'a4' | 'letter' | 'legal';
+export type DocPaperSize = 'a4' | 'letter' | 'legal' | 'f4' | 'a5' | 'custom';
 export type DocPageOrientation = 'portrait' | 'landscape';
 export type DocMarginPreset = 'normal' | 'narrow' | 'wide';
 export type DocPageNumberPosition =
   | 'none'
   | 'bottom-right'
   | 'bottom-center'
-  | 'top-right';
-export type DocPageNumberFormat = 'number' | 'page_x_of_y';
+  | 'bottom-left'
+  | 'top-right'
+  | 'top-center'
+  | 'top-left';
+export type DocPageNumberFormat =
+  | 'number'
+  | 'page_x_of_y'
+  | 'x_slash_y'
+  | 'roman'
+  | 'dash_x_dash'
+  | 'alpha';
+export type DocPrintPlacement = 'none' | 'header' | 'footer';
+export type DocEditorMode = 'clean' | 'markdown';
 
 export interface DocPageLayoutConfig {
   paperSize: DocPaperSize;
+  customWidthMm?: number;
+  customHeightMm?: number;
   orientation: DocPageOrientation;
   margins: DocMarginPreset;
   columns: 1 | 2;
@@ -526,8 +726,15 @@ export interface DocPageLayoutConfig {
   pageNumberFormat: DocPageNumberFormat;
   headerText: string;
   footerText: string;
+  printTitlePlacement?: DocPrintPlacement;
+  printPageNumPlacement?: DocPrintPlacement;
   lineSpacing?: '1.0' | '1.15' | '1.5' | '2.0';
-  fontFamily?: 'sans' | 'serif' | 'mono';
+  fontFamily?: string;
+  fontSizePt?: number;
+  textColor?: string;
+  highlightColor?: string;
+  pageBgColor?: string;
+  editorMode?: DocEditorMode;
   watermarkText?: string;
 }
 
@@ -544,7 +751,17 @@ export interface DocCoverPageConfig {
   style: DocCoverStyle;
 }
 
-export type CitationStyleId = 'apa' | 'apa7' | 'ieee' | 'harvard' | 'chicago';
+export type CitationStyleId =
+  | 'apa'
+  | 'apa7'
+  | 'ieee'
+  | 'harvard'
+  | 'chicago'
+  | 'mla9'
+  | 'vancouver'
+  | 'turabian'
+  | 'nature'
+  | 'bibtex_latex';
 export type CitationStyle = CitationStyleId;
 export type CitationSourceKind = 'journal' | 'conference' | 'book' | 'thesis' | 'webpage';
 
@@ -596,6 +813,12 @@ export interface DeskDocument {
   ownerEmail: string;
   createdAt: string;
   updatedAt: string;
+  deletedAt?: string;
+  purgeAt?: string;
+  sharedBucketId?: string;
+  isShortcutToDocId?: string;
+  shortcutSourceOwner?: string;
+  commEncrypted?: boolean;
   sharing: SharePolicy;
   activityLog?: DocumentActivityEntry[];
   // Content payloads (one active per doc type)

@@ -24,11 +24,13 @@ import type {
 } from '../types/desk';
 import {
   buildFormattedBibliographyMarkdown,
+  CITATION_STYLE_OPTIONS,
   exportCitationsToBibtex,
   exportCitationsToRis,
   fetchMendeleyUserLibrary,
   formatBibliographyEntry,
   formatInTextCitation,
+  formatLatexCiteCommand,
   lookupCrossrefByDoiOrQuery,
   parseBibtexToCitations,
   parseRisToCitations,
@@ -310,10 +312,11 @@ export function CitationManagerModal({
                 }
                 className="px-2.5 py-1 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] font-mono text-xs font-semibold text-slate-900 dark:text-white"
               >
-                <option value="apa">APA 7th Edition</option>
-                <option value="ieee">IEEE Numbered [1]</option>
-                <option value="harvard">Harvard Author-Date</option>
-                <option value="chicago">Chicago 17th</option>
+                {CITATION_STYLE_OPTIONS.map((opt) => (
+                  <option key={opt.id} value={opt.id}>
+                    {opt.label}
+                  </option>
+                ))}
               </select>
             </label>
 
@@ -467,7 +470,7 @@ export function CitationManagerModal({
                           </div>
                         </div>
 
-                        <div className="flex items-center gap-2 shrink-0">
+                        <div className="flex items-center gap-1.5 flex-wrap shrink-0">
                           {onInsertInTextCitation && (
                             <button
                               type="button"
@@ -483,6 +486,23 @@ export function CitationManagerModal({
                               </span>
                             </button>
                           )}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const latex = formatLatexCiteCommand(item);
+                              if (onInsertInTextCitation) {
+                                onInsertInTextCitation(item, idx + 1, latex);
+                                onClose();
+                              } else {
+                                navigator.clipboard?.writeText(latex).catch(() => {});
+                                setStatusMessage(`Disalin: ${latex}`);
+                              }
+                            }}
+                            className="px-2.5 py-1.5 rounded-lg border border-indigo-200 dark:border-indigo-500/40 bg-indigo-50/70 dark:bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 text-xs font-mono cursor-pointer whitespace-nowrap"
+                            title="LaTeX \\cite"
+                          >
+                            {formatLatexCiteCommand(item)}
+                          </button>
 
                           <button
                             type="button"

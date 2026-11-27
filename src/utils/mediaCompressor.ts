@@ -3,7 +3,7 @@
  *
  * Enforces strict upload security and storage limits for Cloudflare R2 & D1 (`vz_desk_db`):
  * - Blocks executable/scriptable image formats (SVG/HTML/XML) from raster upload paths
- * - Enforces raw upload file cap (5 MB max raw input) and post-compression byte cap (450 KB max)
+ * - Enforces raw upload file cap (10 MB max raw input) and post-compression byte cap (450 KB max)
  * - Supports Next-Gen image codecs: WebP (`image/webp`), AVIF (`image/avif`), and JPEG XL (`image/jxl`)
  *   with automatic browser encoder capability negotiation & lossless fallback
  */
@@ -12,7 +12,7 @@ import { formatStorageBytes } from './storageMeter';
 export type NextGenImageFormat = 'webp' | 'avif' | 'jxl';
 export type NextGenImageTarget = NextGenImageFormat;
 
-export const MAX_RAW_MEDIA_UPLOAD_BYTES = 5 * 1024 * 1024; // 5 MB raw file limit
+export const MAX_RAW_MEDIA_UPLOAD_BYTES = 10 * 1024 * 1024; // 10 MB raw file limit (compressed down to <=450 KB for R2/D1)
 export const MAX_MEDIA_RAW_UPLOAD_BYTES = MAX_RAW_MEDIA_UPLOAD_BYTES;
 export const MAX_COMPRESSED_DATA_URL_BYTES = 450 * 1024; // 450 KB compressed R2/D1 limit
 export const MAX_MEDIA_COMPRESSED_BYTES = MAX_COMPRESSED_DATA_URL_BYTES;

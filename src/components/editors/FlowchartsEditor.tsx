@@ -1,9 +1,10 @@
 import { useRef, useState } from 'react';
-import { Download, Image as ImageIcon, LayoutTemplate, Link2, Plus, Trash2 } from 'lucide-react';
+import { Download, Image as ImageIcon, LayoutGrid, LayoutTemplate, Link2, Plus, Trash2 } from 'lucide-react';
 import { DESK_COPY } from '../../data/i18n';
 import type {
   DeskDocument,
   FlowchartData,
+  FlowchartLayoutMode,
   FlowNode,
   FlowNodeKind,
   Language,
@@ -16,6 +17,7 @@ import type { PrintExportOptions } from '../../utils/pdfPrintEngine';
 
 interface FlowchartsEditorProps {
   doc: DeskDocument;
+  documents?: DeskDocument[];
   lang: Language;
   onChangeFlowchart: (data: FlowchartData) => void;
   onSelectNode: (nodeId: string | undefined) => void;
@@ -35,6 +37,7 @@ const NODE_COLORS: Record<FlowNodeKind, { fill: string; stroke: string; badge: s
 
 export function FlowchartsEditor({
   doc,
+  documents = [],
   lang,
   onChangeFlowchart,
   onSelectNode,
@@ -42,16 +45,213 @@ export function FlowchartsEditor({
 }: FlowchartsEditorProps) {
   const t = DESK_COPY[lang].editors.flowcharts;
   const data: FlowchartData = doc.flowchartData ?? { nodes: [], edges: [] };
+  const canvasW = Math.max(600, Math.min(2400, data.canvasWidth || 900));
+  const canvasH = Math.max(400, Math.min(1800, data.canvasHeight || 520));
+  const layoutMode: FlowchartLayoutMode = data.layoutMode || 'horizontal';
+  const canvasUnit = data.canvasUnit || 'px';
   const [selectedId, setSelectedId] = useState<string | null>(data.nodes[0]?.id ?? null);
   const [connectMode, setConnectMode] = useState(false);
   const [connectSourceId, setConnectSourceId] = useState<string | null>(null);
   const [templatesModalOpen, setTemplatesModalOpen] = useState(false);
+  const [importNotice, setImportNotice] = useState<string | null>(null);
   const [dragging, setDragging] = useState<{ id: string; offsetX: number; offsetY: number } | null>(
     null
   );
   const svgRef = useRef<SVGSVGElement | null>(null);
 
   const selectedNode = data.nodes.find((n) => n.id === selectedId) ?? null;
+
+  const importableDocs = documents.filter(
+    (d) =>
+      d.id !== doc.id &&
+      !d.deletedAt &&
+      (d.type === 'sheets' || d.type === 'draw' || d.type === 'docs')
+  );
+
+  const handleImportFromApp = (sourceDocId: string) => {
+    const src = importableDocs.find((d) => d.id === sourceDocId);
+    if (!src) return;
+    const baseTs = Date.now().toString(36);
+    const newNodes: FlowNode[] = [];
+    const newEdges: FlowchartData['edges'] = [];
+
+    if (src.type === 'draw' && src.drawData?.shapes?.length) {
+      src.drawData.shapes.slice(0, 10).forEach((s, idx) => {
+        const id = `fn-imp-${baseTs}-${idx}`;
+        const kind: FlowNodeKind =
+          s.kind === 'diamond'
+            ? 'decision'
+            : s.kind === 'cylinder'
+            ? 'storage'
+            : s.kind === 'ellipse'
+            ? 'start'
+            : 'process';
+        newNodes.push({
+          id,
+          kind,
+          label: (s.text || `${s.kind.toUpperCase()} ${idx + 1}`).slice(0, 42),
+          sublabel: src.title.slice(0, 28),
+          x: Math.max(24, Math.min(canvasW - NODE_W - 24, Math.round(s.x * 0.9))),
+          y: Math.max(24, Math.min(canvasH - NODE_H - 24, Math.round(s.y * 0.9))),
+        });
+      });
+    } else if (src.type === 'sheets' && src.sheetData?.cells) {
+      const rows = Math.min(src.sheetData.rows || 12, 16);
+      const labels: { label: string; sub: string }[] = [];
+      for (let r = 1; r <= rows; r++) {
+        const a = String(src.sheetData.cells[`A${r}`] ?? '').trim();
+        const b = String(src.sheetData.cells[`B${r}`] ?? '').trim();
+        if (a && !a.startsWith('=')) {
+          labels.push({ label: a.slice(0, 38), sub: b ? b.slice(0, 28) : src.title.slice(0, 24) });
+        }
+        if (labels.length >= 8) break;
+      }
+      labels.forEach((item, idx) => {
+        const id = `fn-sh-${baseTs}-${idx}`;
+        newNodes.push({
+          id,
+          kind: idx === 0 ? 'start' : idx === labels.length - 1 ? 'edge' : 'storage',
+          label: item.label,
+          sublabel: item.sub,
+          x: 36 + (idx % 3) * (NODE_W + 38),
+          y: 52 + Math.floor(idx / 3) * (NODE_H + 54),
+        });
+        if (idx > 0) {
+          newEdges.push({
+            id: `fe-sh-${baseTs}-${idx}`,
+            from: newNodes[idx - 1].id,
+            to: id,
+            label: `#${idx}`,
+          });
+        }
+      });
+    } else if (src.type === 'docs' && src.docContent) {
+      const items = src.docContent
+        .split('\n')
+        .map((ln) => ln.trim())
+        .filter((ln) => /^#{1,3}\s+|^[-*]\s+|^\d+\.\s+/.test(ln))
+        .map((ln) => ln.replace(/^#{1,3}\s+|^[-*]\s+|^\d+\.\s+/, '').trim())
+        .filter(Boolean)
+        .slice(0, 8);
+      items.forEach((label, idx) => {
+        const id = `fn-doc-${baseTs}-${idx}`;
+        newNodes.push({
+          id,
+          kind: idx === 0 ? 'start' : idx === items.length - 1 ? 'edge' : 'process',
+          label: label.slice(0, 42),
+          sublabel: src.title.slice(0, 24),
+          x: 36 + (idx % 3) * (NODE_W + 38),
+          y: 52 + Math.floor(idx / 3) * (NODE_H + 54),
+        });
+        if (idx > 0) {
+          newEdges.push({
+            id: `fe-doc-${baseTs}-${idx}`,
+            from: newNodes[idx - 1].id,
+            to: id,
+            label: '→',
+          });
+        }
+      });
+    }
+
+    if (newNodes.length > 0) {
+      onChangeFlowchart({
+        ...data,
+        nodes: [...data.nodes, ...newNodes],
+        edges: [...data.edges, ...newEdges],
+      });
+      setSelectedId(newNodes[0].id);
+      onSelectNode(newNodes[0].id);
+      setImportNotice(
+        lang === 'id'
+          ? `Berhasil mengimpor ${newNodes.length} node dari "${src.title}"`
+          : `Imported ${newNodes.length} nodes from "${src.title}"`
+      );
+      window.setTimeout(() => setImportNotice(null), 4000);
+    }
+  };
+
+  const applyAutoArrange = (mode: FlowchartLayoutMode) => {
+    const count = data.nodes.length;
+    if (count === 0) {
+      onChangeFlowchart({ ...data, layoutMode: mode });
+      return;
+    }
+    const arranged = data.nodes.map((node, i) => {
+      if (mode === 'vertical') {
+        return {
+          ...node,
+          x: Math.round((canvasW - NODE_W) / 2),
+          y: 36 + i * (NODE_H + 34),
+        };
+      }
+      if (mode === 'mindmap') {
+        if (i === 0) {
+          return { ...node, x: Math.round((canvasW - NODE_W) / 2), y: Math.round((canvasH - NODE_H) / 2) };
+        }
+        const angle = ((i - 1) / Math.max(1, count - 1)) * Math.PI * 2;
+        const rx = Math.min(canvasW * 0.34, 300);
+        const ry = Math.min(canvasH * 0.34, 180);
+        return {
+          ...node,
+          x: Math.max(20, Math.min(canvasW - NODE_W - 20, Math.round(canvasW / 2 - NODE_W / 2 + Math.cos(angle) * rx))),
+          y: Math.max(20, Math.min(canvasH - NODE_H - 20, Math.round(canvasH / 2 - NODE_H / 2 + Math.sin(angle) * ry))),
+        };
+      }
+      if (mode === 'orgchart') {
+        if (i === 0) {
+          return { ...node, x: Math.round((canvasW - NODE_W) / 2), y: 36 };
+        }
+        const row = i <= 3 ? 1 : 2;
+        const colIdx = row === 1 ? i - 1 : i - 4;
+        const colsInRow = row === 1 ? Math.min(3, count - 1) : Math.max(1, count - 4);
+        const spacing = canvasW / (colsInRow + 1);
+        return {
+          ...node,
+          x: Math.max(20, Math.min(canvasW - NODE_W - 20, Math.round(spacing * (colIdx + 1) - NODE_W / 2))),
+          y: 36 + row * (NODE_H + 64),
+        };
+      }
+      if (mode === 'roadmap') {
+        const lane = i % 2;
+        return {
+          ...node,
+          x: Math.min(canvasW - NODE_W - 24, 40 + i * 165),
+          y: lane === 0 ? Math.round(canvasH * 0.22) : Math.round(canvasH * 0.62),
+        };
+      }
+      // horizontal default
+      const cols = Math.max(1, Math.floor((canvasW - 60) / (NODE_W + 40)));
+      const r = Math.floor(i / cols);
+      const c = i % cols;
+      return {
+        ...node,
+        x: 36 + c * (NODE_W + 40),
+        y: 64 + r * (NODE_H + 56),
+      };
+    });
+    const neededH = Math.max(canvasH, ...arranged.map((n) => n.y + NODE_H + 40));
+    onChangeFlowchart({ ...data, layoutMode: mode, canvasHeight: Math.min(1800, neededH), nodes: arranged });
+  };
+
+  const applyAspectPreset = (preset: string) => {
+    const map: Record<string, { w: number; h: number }> = {
+      '16:9': { w: 960, h: 540 },
+      '4:3': { w: 900, h: 675 },
+      '1:1': { w: 800, h: 800 },
+      'a4_p': { w: 794, h: 1123 },
+      'a4_l': { w: 1123, h: 794 },
+    };
+    const next = map[preset];
+    if (next) {
+      onChangeFlowchart({
+        ...data,
+        canvasWidth: next.w,
+        canvasHeight: next.h,
+        aspectRatio: preset as FlowchartData['aspectRatio'],
+      });
+    }
+  };
 
   const addNode = (kind: FlowNodeKind) => {
     const id = `n-${Date.now().toString(36).slice(-5)}`;
@@ -131,8 +331,8 @@ export function FlowchartsEditor({
     if (!svg) return { x: 0, y: 0 };
     const rect = svg.getBoundingClientRect();
     return {
-      x: ((e.clientX - rect.left) / (rect.width || 1)) * 900,
-      y: ((e.clientY - rect.top) / (rect.height || 1)) * 520,
+      x: ((e.clientX - rect.left) / (rect.width || 1)) * canvasW,
+      y: ((e.clientY - rect.top) / (rect.height || 1)) * canvasH,
     };
   };
 
@@ -155,8 +355,8 @@ export function FlowchartsEditor({
   const handlePointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
     if (!dragging) return;
     const pt = getSvgCoords(e);
-    const nx = Math.max(16, Math.min(900 - NODE_W - 16, Math.round(pt.x - dragging.offsetX)));
-    const ny = Math.max(16, Math.min(520 - NODE_H - 16, Math.round(pt.y - dragging.offsetY)));
+    const nx = Math.max(16, Math.min(canvasW - NODE_W - 16, Math.round(pt.x - dragging.offsetX)));
+    const ny = Math.max(16, Math.min(canvasH - NODE_H - 16, Math.round(pt.y - dragging.offsetY)));
     onChangeFlowchart({
       ...data,
       nodes: data.nodes.map((n) => (n.id === dragging.id ? { ...n, x: nx, y: ny } : n)),
@@ -177,13 +377,13 @@ export function FlowchartsEditor({
     const xml = new XMLSerializer().serializeToString(svgEl);
     downloadTextFile(
       slugifyFilename(doc.title, 'odg'),
-      svgToOdgXml(doc.title, xml, 900, 520),
+      svgToOdgXml(doc.title, xml, canvasW, canvasH),
       'application/vnd.oasis.opendocument.graphics;charset=utf-8'
     );
   };
 
   const handleExportPng = () => {
-    exportSvgElementAsRaster(svgRef.current, doc.title, 'png', 1800, 1040, '#FFFFFF');
+    exportSvgElementAsRaster(svgRef.current, doc.title, 'png', canvasW * 2, canvasH * 2, '#FFFFFF');
   };
 
   return (
@@ -226,6 +426,65 @@ export function FlowchartsEditor({
             <Link2 className="w-3.5 h-3.5" />
             <span>{t.connectMode}</span>
           </button>
+
+          <select
+            aria-label="Mode tata letak flowchart"
+            value={layoutMode}
+            onChange={(e) => applyAutoArrange(e.target.value as FlowchartLayoutMode)}
+            className="px-2 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#0B0D11] text-xs font-medium"
+          >
+            <option value="horizontal">Alur Horizontal</option>
+            <option value="vertical">Alur Vertikal</option>
+            <option value="mindmap">Mindmap Radial</option>
+            <option value="orgchart">Struktur Organisasi</option>
+            <option value="roadmap">Roadmap Lajur</option>
+          </select>
+
+          <button
+            type="button"
+            onClick={() => applyAutoArrange(layoutMode)}
+            title={lang === 'id' ? 'Rapikan tata letak node otomatis' : 'Auto-arrange nodes'}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer whitespace-nowrap"
+          >
+            <LayoutGrid className="w-3.5 h-3.5 text-blue-600" />
+            <span>{lang === 'id' ? 'Auto-Tata' : 'Auto-Layout'}</span>
+          </button>
+
+          <select
+            aria-label="Rasio kanvas"
+            value={data.aspectRatio || '16:9'}
+            onChange={(e) => applyAspectPreset(e.target.value)}
+            className="px-2 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#0B0D11] text-xs font-mono"
+          >
+            <option value="16:9">16:9 (960×540)</option>
+            <option value="4:3">4:3 (900×675)</option>
+            <option value="1:1">1:1 (800×800)</option>
+            <option value="a4_p">A4 Portrait</option>
+            <option value="a4_l">A4 Landscape</option>
+          </select>
+
+          {importableDocs.length > 0 && (
+            <select
+              aria-label={lang === 'id' ? 'Impor lintas aplikasi ke Flowcharts' : 'Cross-app import into Flowcharts'}
+              defaultValue=""
+              onChange={(e) => {
+                if (e.target.value) {
+                  handleImportFromApp(e.target.value);
+                  e.target.value = '';
+                }
+              }}
+              className="px-2 py-1.5 rounded-lg border border-indigo-200 dark:border-indigo-500/30 bg-indigo-50/70 dark:bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 text-xs font-medium cursor-pointer max-w-[190px]"
+            >
+              <option value="">
+                {lang === 'id' ? '↳ Impor Sheets/Draw/Docs...' : '↳ Import Sheets/Draw/Docs...'}
+              </option>
+              {importableDocs.map((d) => (
+                <option key={d.id} value={d.id}>
+                  [{d.type.toUpperCase()}] {d.title}
+                </option>
+              ))}
+            </select>
+          )}
 
           <button
             type="button"
@@ -274,6 +533,11 @@ export function FlowchartsEditor({
       {/* Canvas + Inspector */}
       <div className="flex-1 min-h-0 flex flex-col lg:flex-row">
         <div className="flex-1 min-h-[280px] sm:min-h-[380px] bg-[#FAFAFA] dark:bg-[#0B0D11] p-3 sm:p-6 overflow-auto flex flex-col gap-3">
+          {importNotice && (
+            <div className="px-3 py-2 rounded-lg bg-indigo-50 dark:bg-indigo-500/15 border border-indigo-200 dark:border-indigo-500/30 text-xs text-indigo-700 dark:text-indigo-300">
+              {importNotice}
+            </div>
+          )}
           {connectMode && (
             <div className="px-3 py-2 rounded-lg bg-blue-50 dark:bg-blue-500/15 border border-blue-200 dark:border-blue-500/30 text-xs text-blue-700 dark:text-blue-300">
               {connectSourceId
@@ -286,7 +550,7 @@ export function FlowchartsEditor({
             <svg
               ref={svgRef}
               data-testid="flowchart-svg"
-              viewBox="0 0 900 520"
+              viewBox={`0 0 ${canvasW} ${canvasH}`}
               className="w-full h-full max-h-[600px] select-none touch-none"
               onPointerMove={handlePointerMove}
               onPointerUp={() => setDragging(null)}
@@ -315,7 +579,7 @@ export function FlowchartsEditor({
                 </marker>
               </defs>
 
-              <rect width="900" height="520" fill="url(#vzGrid)" />
+              <rect width={canvasW} height={canvasH} fill="url(#vzGrid)" />
 
               {/* Edges */}
               {data.edges.map((edge) => {
@@ -466,6 +730,46 @@ export function FlowchartsEditor({
           ) : (
             <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">{t.hint}</p>
           )}
+          <div className="pt-3 border-t border-slate-200 dark:border-[#232732] space-y-2">
+            <div className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+              {lang === 'id' ? 'Dimensi Kanvas Kustom' : 'Custom Canvas Size'}
+            </div>
+            <div className="grid grid-cols-3 gap-1.5 text-xs">
+              <input
+                type="number"
+                min={600}
+                max={2400}
+                value={canvasW}
+                onChange={(e) =>
+                  onChangeFlowchart({ ...data, canvasWidth: Number(e.target.value) || 900 })
+                }
+                className="px-2 py-1 rounded border border-slate-200 dark:border-[#232732] bg-[#FAFAFA] dark:bg-[#0B0D11] font-mono"
+                title="Lebar"
+              />
+              <input
+                type="number"
+                min={400}
+                max={1800}
+                value={canvasH}
+                onChange={(e) =>
+                  onChangeFlowchart({ ...data, canvasHeight: Number(e.target.value) || 520 })
+                }
+                className="px-2 py-1 rounded border border-slate-200 dark:border-[#232732] bg-[#FAFAFA] dark:bg-[#0B0D11] font-mono"
+                title="Tinggi"
+              />
+              <select
+                value={canvasUnit}
+                onChange={(e) =>
+                  onChangeFlowchart({ ...data, canvasUnit: e.target.value as 'px' | 'cm' | 'mm' })
+                }
+                className="px-1.5 py-1 rounded border border-slate-200 dark:border-[#232732] bg-[#FAFAFA] dark:bg-[#0B0D11] font-mono"
+              >
+                <option value="px">px</option>
+                <option value="cm">cm</option>
+                <option value="mm">mm</option>
+              </select>
+            </div>
+          </div>
         </aside>
       </div>
 

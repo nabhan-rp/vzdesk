@@ -1,9 +1,10 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   BookMarked,
   BookOpen,
   Download,
   FileDown,
+  Globe,
   Hash,
   Image as ImageIcon,
   LayoutTemplate,
@@ -49,9 +50,11 @@ import {
 } from '../../utils/mediaCompressor';
 import { detectEmbeddedMediaInDoc, formatStorageBytes } from '../../utils/storageMeter';
 import { CitationManagerModal } from '../CitationManagerModal';
+import { ColorPickerPopover } from '../ColorPickerPopover';
 import { PrintExportButtons } from '../PrintExportButtons';
 import { TemplatesModal } from '../TemplatesModal';
 import type { PrintExportOptions } from '../../utils/pdfPrintEngine';
+import { loadCustomFonts } from '../../utils/customFonts';
 import { MarkdownRenderer } from './MarkdownRenderer';
 
 interface DiaryEditorProps {
@@ -640,6 +643,81 @@ export function PressEditor({ doc, lang, onChangePress, onOpenPrintPreview }: Pr
     DEFAULT_DOC_RICH_SETTINGS.citations.items
   );
   const [showPageNumbers, setShowPageNumbers] = useState(true);
+  const [customFonts, setCustomFonts] = useState(() => loadCustomFonts());
+  useEffect(() => {
+    const syncFonts = () => setCustomFonts(loadCustomFonts());
+    window.addEventListener('vz:custom-fonts-updated', syncFonts);
+    return () => window.removeEventListener('vz:custom-fonts-updated', syncFonts);
+  }, []);
+  const accentColor = data.accentColor || '#2563EB';
+  const activeFont = data.fontFamily || 'Plus Jakarta Sans';
+
+  const escapeHtml = (str: string) =>
+    String(str || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+
+  const exportSemiWebPageHtml = () => {
+    const colCss =
+      data.columns === 3
+        ? 'grid-template-columns:repeat(auto-fit,minmax(240px,1fr));'
+        : data.columns === 2
+        ? 'grid-template-columns:repeat(auto-fit,minmax(320px,1fr));'
+        : 'grid-template-columns:1fr;';
+    const safeAccent = /^#[0-9a-fA-F]{3,8}$/.test(accentColor) ? accentColor : '#2563EB';
+    const sectionsHtml = data.sections
+      .map((sec) => {
+        const dropCapClass = sec.dropCap ? ' class="drop-cap"' : '';
+        const pullQuoteHtml = sec.pullQuote
+          ? `<blockquote style="border-left:4px solid ${safeAccent};padding:10px 14px;margin:14px 0;background:#f8fafc;font-style:italic;color:#1e293b;">${escapeHtml(sec.pullQuote)}</blockquote>`
+          : '';
+        const calloutHtml = sec.calloutBox
+          ? `<aside style="margin-top:12px;padding:12px 14px;border-radius:10px;border:1px solid ${safeAccent}44;background:${safeAccent}12;font-size:13px;color:#0f172a;">${escapeHtml(sec.calloutBox)}</aside>`
+          : '';
+        return `<section style="background:#ffffff;border:1px solid #e2e8f0;border-radius:14px;padding:20px;">
+          <div style="font-family:monospace;font-size:11px;font-weight:700;color:${safeAccent};letter-spacing:0.06em;text-transform:uppercase;">${escapeHtml(sec.kicker)}</div>
+          <h2 style="margin:6px 0 10px;font-size:20px;line-height:1.3;color:#0f172a;">${escapeHtml(sec.heading)}</h2>
+          <p${dropCapClass} style="margin:0;font-size:14px;line-height:1.7;color:#334155;white-space:pre-line;">${escapeHtml(sec.body)}</p>
+          ${pullQuoteHtml}
+          ${calloutHtml}
+        </section>`;
+      })
+      .join('\n');
+
+    const html = `<!doctype html>
+<html lang="${lang}">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>${escapeHtml(data.leadTitle || doc.title)} — ${escapeHtml(data.masthead)}</title>
+  <style>
+    body{margin:0;background:#f1f5f9;color:#0f172a;font-family:${escapeHtml(activeFont)},system-ui,-apple-system,sans-serif;}
+    .wrap{max-width:960px;margin:0 auto;padding:32px 20px 64px;}
+    .hero{background:#ffffff;border-top:5px solid ${safeAccent};border-radius:16px;padding:32px;box-shadow:0 8px 24px rgba(15,23,42,.06);margin-bottom:24px;}
+    .grid{display:grid;gap:20px;${colCss}}
+    .drop-cap::first-letter{float:left;font-size:3.1em;line-height:0.86;padding-right:8px;font-weight:800;color:${safeAccent};}
+    footer{margin-top:32px;text-align:center;font-size:12px;color:#64748b;font-family:monospace;}
+  </style>
+</head>
+<body>
+  <main class="wrap">
+    <header class="hero">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;font-family:monospace;font-size:12px;color:${safeAccent};font-weight:700;">
+        <span>${escapeHtml(data.masthead)}</span>
+        <span>${escapeHtml(data.issueLabel)}</span>
+      </div>
+      <h1 style="margin:12px 0;font-size:34px;line-height:1.15;letter-spacing:-0.02em;">${escapeHtml(data.leadTitle)}</h1>
+      ${data.leadSummary ? `<p style="margin:0;font-size:16px;line-height:1.65;color:#475569;">${escapeHtml(data.leadSummary)}</p>` : ''}
+    </header>
+    <div class="grid">${sectionsHtml}</div>
+    <footer>${escapeHtml(data.masthead)} · Published with VZ Press (press.vz.gay)</footer>
+  </main>
+</body>
+</html>`;
+    downloadTextFile(slugifyFilename(doc.title, 'html'), html, 'text/html;charset=utf-8');
+  };
 
   const addSection = () => {
     const sec: PressSection = {
@@ -648,8 +726,9 @@ export function PressEditor({ doc, lang, onChangePress, onOpenPrintPreview }: Pr
       heading: lang === 'id' ? 'Judul Artikel' : 'Article Heading',
       body:
         lang === 'id'
-          ? 'Tulis isi kolom buletin atau brosur cetak Anda di sini.'
-          : 'Write your print layout column body here.',
+          ? 'Tulis isi kolom buletin, brosur cetak, atau semi web page Anda di sini.'
+          : 'Write your print layout or semi web page column body here.',
+      dropCap: false,
     };
     onChangePress({ ...data, sections: [...data.sections, sec] });
   };
@@ -672,10 +751,21 @@ export function PressEditor({ doc, lang, onChangePress, onOpenPrintPreview }: Pr
       '',
       data.leadSummary,
       '',
-      ...data.sections.flatMap((s) => [`## ${s.kicker} — ${s.heading}`, '', s.body, '']),
+      ...data.sections.flatMap((s) => [
+        `## ${s.kicker} — ${s.heading}`,
+        '',
+        s.body,
+        s.pullQuote ? `\n> ${s.pullQuote}` : '',
+        s.calloutBox ? `\n> **Info:** ${s.calloutBox}` : '',
+        '',
+      ]),
     ].join('\n');
 
-  const isComplexPressLayout = data.columns > 1 || showPageNumbers;
+  const isComplexPressLayout =
+    data.columns > 1 ||
+    showPageNumbers ||
+    data.format === 'webpage' ||
+    data.sections.some((s) => s.dropCap || s.pullQuote || s.calloutBox);
 
   const colsClass =
     data.columns === 3
@@ -699,7 +789,30 @@ export function PressEditor({ doc, lang, onChangePress, onOpenPrintPreview }: Pr
             <option value="newsletter">Newsletter</option>
             <option value="a4">A4 Editorial / OJS</option>
             <option value="brochure">Brochure</option>
+            <option value="webpage">{lang === 'id' ? 'Semi Web Page' : 'Semi Web Page'}</option>
           </select>
+
+          <select
+            aria-label="Press font family"
+            value={activeFont}
+            onChange={(e) => onChangePress({ ...data, fontFamily: e.target.value })}
+            className="px-2 py-1.5 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] text-xs font-medium max-w-[130px]"
+          >
+            <option value="Plus Jakarta Sans">Sans (Editorial)</option>
+            <option value="Georgia">Serif (Print)</option>
+            <option value="JetBrains Mono">Monospace</option>
+            {customFonts.map((f) => (
+              <option key={f.id} value={f.familyName}>
+                {f.familyName} (Custom)
+              </option>
+            ))}
+          </select>
+
+          <ColorPickerPopover
+            label={lang === 'id' ? 'Aksen' : 'Accent'}
+            value={accentColor}
+            onChange={(hex) => onChangePress({ ...data, accentColor: hex })}
+          />
 
           <div className="flex items-center gap-1 p-0.5 rounded-lg bg-slate-100 dark:bg-[#1C202B] shrink-0">
             {([1, 2, 3] as const).map((col) => (
@@ -762,6 +875,14 @@ export function PressEditor({ doc, lang, onChangePress, onOpenPrintPreview }: Pr
         <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
+            onClick={exportSemiWebPageHtml}
+            className="px-2.5 py-1.5 rounded-lg border border-indigo-200 dark:border-indigo-500/30 bg-indigo-50/70 dark:bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 text-xs font-medium hover:bg-indigo-100 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+          >
+            <Globe className="w-3.5 h-3.5" />
+            <span>{lang === 'id' ? 'Ekspor Web (.html)' : 'Web Page (.html)'}</span>
+          </button>
+          <button
+            type="button"
             onClick={() => downloadOdt(doc.title, pressToMarkdown())}
             className="px-2.5 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50/70 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-xs font-medium hover:bg-emerald-100 inline-flex items-center gap-1 cursor-pointer"
           >
@@ -782,8 +903,8 @@ export function PressEditor({ doc, lang, onChangePress, onOpenPrintPreview }: Pr
               disabled
               title={
                 lang === 'id'
-                  ? 'Unduhan .md dikunci karena tata letak multi-kolom / nomor halaman editorial aktif. Unduh dalam format .odt, .rtf, atau Cetak PDF A4.'
-                  : '.md download locked for multi-column/numbered editorial layout. Use .odt, .rtf, or Print A4 PDF.'
+                  ? 'Unduhan .md dikunci karena tata letak Publisher/multi-kolom/nomor halaman aktif. Gunakan .html, .odt, .rtf, atau PDF.'
+                  : '.md download locked for Publisher/multi-column layout. Use .html, .odt, .rtf, or PDF.'
               }
               className="px-2.5 py-1.5 rounded-lg border border-amber-300 dark:border-amber-500/40 bg-amber-50/80 dark:bg-amber-500/10 text-amber-800 dark:text-amber-300 text-xs font-mono inline-flex items-center gap-1 cursor-not-allowed opacity-85"
             >
@@ -864,6 +985,14 @@ export function PressEditor({ doc, lang, onChangePress, onOpenPrintPreview }: Pr
                     onChange={(e) => updateSection(sec.id, { kicker: e.target.value })}
                     className="flex-1 text-xs font-mono text-blue-600 dark:text-blue-400 bg-transparent focus:outline-none"
                   />
+                  <label className="inline-flex items-center gap-1 text-[11px] text-slate-500 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(sec.dropCap)}
+                      onChange={(e) => updateSection(sec.id, { dropCap: e.target.checked })}
+                    />
+                    <span>Drop Cap</span>
+                  </label>
                   <button
                     type="button"
                     onClick={() => removeSection(sec.id)}
@@ -887,16 +1016,39 @@ export function PressEditor({ doc, lang, onChangePress, onOpenPrintPreview }: Pr
                   onChange={(e) => updateSection(sec.id, { body: e.target.value })}
                   className="w-full px-2 py-1 rounded bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] text-xs"
                 />
+                <input
+                  type="text"
+                  aria-label="Pull quote"
+                  placeholder={lang === 'id' ? 'Pull-Quote sorotan (opsional)...' : 'Pull-Quote highlight (optional)...'}
+                  value={sec.pullQuote || ''}
+                  onChange={(e) => updateSection(sec.id, { pullQuote: e.target.value })}
+                  className="w-full px-2 py-1 rounded bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] text-[11px] italic"
+                />
+                <input
+                  type="text"
+                  aria-label="Callout box"
+                  placeholder={lang === 'id' ? 'Kotak Info / Callout Box (opsional)...' : 'Callout Box note (optional)...'}
+                  value={sec.calloutBox || ''}
+                  onChange={(e) => updateSection(sec.id, { calloutBox: e.target.value })}
+                  className="w-full px-2 py-1 rounded bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] text-[11px]"
+                />
               </div>
             ))}
           </div>
         </div>
 
         <div className="overflow-y-auto p-6 sm:p-10 bg-slate-100/70 dark:bg-[#0B0D11]">
-          <article className="max-w-[820px] mx-auto bg-white text-slate-900 border border-slate-200 shadow-sm p-8 sm:p-12 space-y-6">
+          <article
+            style={{ fontFamily: activeFont, borderTopColor: accentColor }}
+            className={`mx-auto bg-white text-slate-900 border border-slate-200 border-t-4 shadow-sm p-8 sm:p-12 space-y-6 ${
+              data.format === 'webpage' ? 'max-w-[960px] rounded-2xl' : 'max-w-[820px]'
+            }`}
+          >
             <header className="border-b-2 border-slate-900 pb-4 flex items-end justify-between gap-4">
               <div>
-                <div className="font-mono text-xs tracking-wider text-slate-500">{data.masthead}</div>
+                <div className="font-mono text-xs tracking-wider font-semibold" style={{ color: accentColor }}>
+                  {data.masthead}
+                </div>
                 <h1 className="mt-2 font-display text-3xl font-bold tracking-tight text-slate-900 text-balance">
                   {data.leadTitle}
                 </h1>
@@ -915,10 +1067,52 @@ export function PressEditor({ doc, lang, onChangePress, onOpenPrintPreview }: Pr
 
             <div className={`grid gap-6 ${colsClass}`}>
               {data.sections.map((sec) => (
-                <div key={sec.id} className="space-y-1.5">
-                  <div className="font-mono text-[11px] text-blue-700">{sec.kicker}</div>
+                <div
+                  key={sec.id}
+                  className={`space-y-2 ${
+                    data.format === 'webpage'
+                      ? 'p-4 rounded-xl border border-slate-200 bg-slate-50/50'
+                      : ''
+                  }`}
+                >
+                  <div className="font-mono text-[11px] font-semibold" style={{ color: accentColor }}>
+                    {sec.kicker}
+                  </div>
                   <h2 className="font-display text-lg font-bold text-slate-900">{sec.heading}</h2>
-                  <p className="text-sm text-slate-700 leading-relaxed whitespace-pre-line">{sec.body}</p>
+                  <p className="text-sm text-slate-700 leading-relaxed whitespace-pre-line">
+                    {sec.dropCap && sec.body.length > 1 ? (
+                      <>
+                        <span
+                          className="float-left text-4xl font-extrabold leading-none pr-2 pt-0.5"
+                          style={{ color: accentColor }}
+                        >
+                          {sec.body.charAt(0)}
+                        </span>
+                        {sec.body.slice(1)}
+                      </>
+                    ) : (
+                      sec.body
+                    )}
+                  </p>
+                  {sec.pullQuote && (
+                    <blockquote
+                      className="pl-3 py-1.5 my-2 border-l-4 bg-slate-50 text-sm italic text-slate-800"
+                      style={{ borderLeftColor: accentColor }}
+                    >
+                      “{sec.pullQuote}”
+                    </blockquote>
+                  )}
+                  {sec.calloutBox && (
+                    <aside
+                      className="p-3 rounded-lg text-xs text-slate-800 border"
+                      style={{
+                        borderColor: `${accentColor}44`,
+                        backgroundColor: `${accentColor}12`,
+                      }}
+                    >
+                      {sec.calloutBox}
+                    </aside>
+                  )}
                 </div>
               ))}
             </div>

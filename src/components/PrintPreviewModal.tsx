@@ -357,26 +357,120 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
               </label>
             )}
 
-            <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-200 cursor-pointer pt-1">
-              <input
-                type="checkbox"
-                data-testid="print-toggle-page-numbers"
-                checked={options.showPageNumbers}
-                onChange={(e) =>
-                  setOptions((prev) => ({ ...prev, showPageNumbers: e.target.checked }))
-                }
-                className="rounded border-slate-300"
-              />
-              <span>
-                {isPresentation
-                  ? lang === 'id'
-                    ? 'Tampilkan nomor slide'
-                    : 'Show slide numbers'
-                  : lang === 'id'
-                  ? 'Tampilkan nomor halaman'
-                  : 'Show page numbers'}
-              </span>
-            </label>
+            {!isPresentation && (
+              <div className="space-y-3 pt-1 border-t border-slate-200 dark:border-[#232732]">
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-300">
+                    {lang === 'id' ? 'Judul Dokumen di Cetak' : 'Document Title Placement'}
+                  </label>
+                  <div className="grid grid-cols-3 gap-1">
+                    {(
+                      [
+                        { id: 'header', idLbl: 'Header', enLbl: 'Header' },
+                        { id: 'footer', idLbl: 'Footer', enLbl: 'Footer' },
+                        { id: 'none', idLbl: 'Tanpa', enLbl: 'None' },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        data-testid={`print-title-placement-${opt.id}`}
+                        onClick={() =>
+                          setOptions((prev) => ({ ...prev, titlePlacement: opt.id }))
+                        }
+                        className={`px-2 py-1.5 rounded-lg border text-[11px] font-medium cursor-pointer ${
+                          (options.titlePlacement || 'footer') === opt.id
+                            ? 'border-blue-600 bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300'
+                            : 'border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        {lang === 'id' ? opt.idLbl : opt.enLbl}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-300">
+                    {lang === 'id' ? 'Posisi Nomor Halaman' : 'Page Number Placement'}
+                  </label>
+                  <div className="grid grid-cols-3 gap-1">
+                    {(
+                      [
+                        { id: 'header', idLbl: 'Header', enLbl: 'Header' },
+                        { id: 'footer', idLbl: 'Footer', enLbl: 'Footer' },
+                        { id: 'none', idLbl: 'Tanpa', enLbl: 'None' },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        data-testid={`print-number-placement-${opt.id}`}
+                        onClick={() =>
+                          setOptions((prev) => ({
+                            ...prev,
+                            pageNumberPlacement: opt.id,
+                            showPageNumbers: opt.id !== 'none',
+                          }))
+                        }
+                        className={`px-2 py-1.5 rounded-lg border text-[11px] font-medium cursor-pointer ${
+                          (options.pageNumberPlacement ?? (options.showPageNumbers ? 'footer' : 'none')) === opt.id
+                            ? 'border-blue-600 bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300'
+                            : 'border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        {lang === 'id' ? opt.idLbl : opt.enLbl}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {(options.pageNumberPlacement ?? (options.showPageNumbers ? 'footer' : 'none')) !== 'none' && (
+                  <div className="space-y-1.5">
+                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-300">
+                      {lang === 'id' ? 'Gaya Nomor Halaman' : 'Page Number Style'}
+                    </label>
+                    <select
+                      data-testid="print-page-number-format-select"
+                      value={options.pageNumberFormat || 'page_x_of_y'}
+                      onChange={(e) =>
+                        setOptions((prev) => ({
+                          ...prev,
+                          pageNumberFormat: e.target.value as PrintExportOptions['pageNumberFormat'],
+                        }))
+                      }
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-xs text-slate-900 dark:text-slate-100"
+                    >
+                      <option value="page_x_of_y">
+                        {lang === 'id' ? 'Halaman 1 dari 3' : 'Page 1 of 3'}
+                      </option>
+                      <option value="x_slash_y">1 / 3</option>
+                      <option value="number">1, 2, 3</option>
+                      <option value="roman">i, ii, iii (Romawi)</option>
+                      <option value="dash_x_dash">- 1 -</option>
+                      <option value="alpha">A, B, C</option>
+                    </select>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {isPresentation && (
+              <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-200 cursor-pointer pt-1">
+                <input
+                  type="checkbox"
+                  data-testid="print-toggle-page-numbers"
+                  checked={options.showPageNumbers}
+                  onChange={(e) =>
+                    setOptions((prev) => ({ ...prev, showPageNumbers: e.target.checked }))
+                  }
+                  className="rounded border-slate-300"
+                />
+                <span>
+                  {lang === 'id' ? 'Tampilkan nomor slide' : 'Show slide numbers'}
+                </span>
+              </label>
+            )}
 
             {statusMsg && (
               <div className="p-2.5 rounded-lg border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50 dark:bg-emerald-500/10 text-[11px] text-emerald-800 dark:text-emerald-200 flex items-start gap-2">

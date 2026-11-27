@@ -23,7 +23,77 @@ export interface SubdomainSeoConfig {
   ogType: 'website' | 'article';
   robots: 'index, follow' | 'noindex, nofollow, noarchive';
   keywords: string;
+  ogImage: string;
+  faviconUrl: string;
+  accentColor: string;
   jsonLd: Record<string, unknown>;
+}
+
+const APP_BRAND_COLORS: Record<string, string> = {
+  hub: '#2563eb',
+  cite: '#7c3aed',
+  ugc: '#0f766e',
+  docs: '#2563eb',
+  sheets: '#16a34a',
+  presentations: '#ea580c',
+  forms: '#9333ea',
+  diary: '#0d9488',
+  press: '#e11d48',
+  flowcharts: '#0284c7',
+  draw: '#d97706',
+  craft: '#4f46e5',
+  design: '#db2777',
+  motion: '#7c3aed',
+  math: '#059669',
+  ekonometrics: '#1d4ed8',
+  metrics: '#0891b2',
+  chat: '#2563eb',
+  groups: '#4f46e5',
+  contacts: '#0f766e',
+};
+
+export function extractDocPreviewDescription(doc: DeskDocument | null | undefined, lang: Language = 'id'): string {
+  if (!doc) {
+    return lang === 'id'
+      ? 'Berkas dibagikan melalui ekosistem ruang kerja VZ Desk.'
+      : 'File shared via the VZ Desk workspace ecosystem.';
+  }
+  if (doc.sharing?.publish?.seoDescription) {
+    return doc.sharing.publish.seoDescription.slice(0, 180);
+  }
+  if (doc.docContent) {
+    const plain = doc.docContent
+      .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
+      .replace(/[#>*_`~\[\]()]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (plain.length > 10) return plain.slice(0, 175) + (plain.length > 175 ? '…' : '');
+  }
+  if (doc.formData?.description) return doc.formData.description.slice(0, 175);
+  if (doc.pressData?.leadSummary) return doc.pressData.leadSummary.slice(0, 175);
+  if (doc.diaryData?.entries?.[0]?.body) return doc.diaryData.entries[0].body.slice(0, 175);
+  if (doc.presentationData?.markdown) {
+    const plain = doc.presentationData.markdown.replace(/[#>*_`\-]/g, ' ').replace(/\s+/g, ' ').trim();
+    if (plain.length > 10) return plain.slice(0, 175);
+  }
+  return lang === 'id'
+    ? `Berkas ${doc.title} oleh ${doc.ownerName || 'Pengguna VZ Desk'} — buka langsung di VZ Desk.`
+    : `${doc.title} by ${doc.ownerName || 'VZ Desk User'} — open directly on VZ Desk.`;
+}
+
+function buildBrandAssetUrls(appKey: string, title: string, subtitle: string): {
+  ogImage: string;
+  faviconUrl: string;
+  accentColor: string;
+} {
+  const safeApp = encodeURIComponent(appKey || 'hub');
+  const safeTitle = encodeURIComponent(title.slice(0, 80));
+  const safeSub = encodeURIComponent(subtitle.slice(0, 100));
+  return {
+    ogImage: `https://${DESK_HUB_HOST}/api/og-card.svg?app=${safeApp}&title=${safeTitle}&subtitle=${safeSub}`,
+    faviconUrl: `/api/app-icon.svg?app=${safeApp}`,
+    accentColor: APP_BRAND_COLORS[appKey] || '#2563eb',
+  };
 }
 
 const APP_KEYWORDS: Record<DeskDocType, string> = {
@@ -95,36 +165,41 @@ export function buildSubdomainSeoMeta(
   const activeDoc = opts.activeDoc || opts.publishedDoc || null;
   const overrideDocTitle = opts.docTitle;
 
-  // 1. Unlisted secret share links (/s/<token>) are ALWAYS noindex
+  // 1. Unlisted secret share links (/s/<token>) are ALWAYS noindex,
+  //    but expose document title & safe description in OG tags so WhatsApp/Telegram previews look clean!
   if (hostContext.mode === 'unlisted') {
+    const appType = activeDoc?.type || hostContext.appType;
     const appHost =
       (activeDoc && APP_SUBDOMAIN_MAP[activeDoc.type]) ||
       (hostContext.appType && APP_SUBDOMAIN_MAP[hostContext.appType]) ||
       hostContext.canonicalHost;
-    const appSpec = VZ_DESK_SUITE_APPS.find(
-      (a) => a.docType === (activeDoc?.type || hostContext.appType)
-    );
+    const appSpec = VZ_DESK_SUITE_APPS.find((a) => a.docType === appType);
     const appName = appSpec ? appSpec.name[lang] : 'VZ Desk';
     const docTitle =
       overrideDocTitle ||
       activeDoc?.title ||
       (lang === 'id' ? 'Tautan Berbagi' : 'Shared File');
+    const description = activeDoc
+      ? extractDocPreviewDescription(activeDoc, lang)
+      : lang === 'id'
+      ? `Berkas dibagikan melalui tautan terbatas di ${appName} (${appHost}).`
+      : `File shared via direct link on ${appName} (${appHost}).`;
     const canonicalUrl = `https://${appHost}/s/${hostContext.shareToken || ''}`;
+    const assets = buildBrandAssetUrls(appType || 'hub', docTitle, `${appName} · ${appHost}`);
     return {
       title: `${docTitle} — ${appName} (${appHost})`,
-      description:
-        lang === 'id'
-          ? `Berkas dibagikan melalui tautan terbatas di ${appName} (${appHost}).`
-          : `File shared via direct link on ${appName} (${appHost}).`,
+      description,
       canonicalUrl,
       siteName: `${appName} · ${appHost}`,
       ogType: 'article',
       robots: 'noindex, nofollow, noarchive',
       keywords: `${appName}, ${appHost}, vz.gay`,
+      ...assets,
       jsonLd: {
         '@context': 'https://schema.org',
         '@type': 'WebPage',
         name: `${docTitle} — ${appName}`,
+        description,
         url: canonicalUrl,
         isPartOf: {
           '@type': 'WebSite',
@@ -139,6 +214,7 @@ export function buildSubdomainSeoMeta(
   if (hostContext.mode === 'ugc') {
     if (activeDoc) {
       const ugcMeta = buildUgcSeoMeta(activeDoc);
+      const assets = buildBrandAssetUrls(activeDoc.type, activeDoc.title, `view.vz.gay · ${activeDoc.ownerName}`);
       return {
         title: ugcMeta.title,
         description: ugcMeta.description,
@@ -147,6 +223,7 @@ export function buildSubdomainSeoMeta(
         ogType: 'article',
         robots: ugcMeta.robots,
         keywords: `${activeDoc.title}, ${activeDoc.type}, view.vz.gay, pub.vz.gay, VZ Desk`,
+        ...assets,
         jsonLd: ugcMeta.jsonLd,
       };
     }
@@ -159,6 +236,7 @@ export function buildSubdomainSeoMeta(
       lang === 'id'
         ? 'Jelajahi dokumen, lembar kerja, presentasi, formulir, model 3D, desain grafis, dan riset ekonometrika yang dipublikasikan secara terbuka di view.vz.gay dan pub.vz.gay.'
         : 'Explore documents, spreadsheets, slide decks, forms, 3D models, graphic designs, and econometrics studies published on view.vz.gay and pub.vz.gay.';
+    const assets = buildBrandAssetUrls('ugc', 'VZ View', 'Direktori Publikasi Terbuka · view.vz.gay');
     return {
       title,
       description,
@@ -167,6 +245,7 @@ export function buildSubdomainSeoMeta(
       ogType: 'website',
       robots: 'index, follow',
       keywords: 'view.vz.gay, pub.vz.gay, publikasi dokumen, open access, VZ Desk, vz.gay',
+      ...assets,
       jsonLd: {
         '@context': 'https://schema.org',
         '@type': 'CollectionPage',
@@ -184,18 +263,20 @@ export function buildSubdomainSeoMeta(
 
   // 3. Owner-only moderation view -> strictly noindex
   if (activeView === 'moderation') {
+    const assets = buildBrandAssetUrls('hub', 'Moderasi & Dukungan VZ Desk', DESK_HUB_HOST);
     return {
-      title: 'Kotak Masuk Moderasi Abuse — VZ Desk',
-      description: 'Panel internal moderasi tiket laporan pelanggaran VZ Desk.',
+      title: 'Kotak Masuk Moderasi & Bug — VZ Desk',
+      description: 'Panel internal moderasi tiket laporan pelanggaran dan laporan bug VZ Desk.',
       canonicalUrl: `https://${DESK_HUB_HOST}/moderation`,
       siteName: `VZ Desk · ${DESK_HUB_HOST}`,
       ogType: 'website',
       robots: 'noindex, nofollow, noarchive',
       keywords: 'VZ Desk',
+      ...assets,
       jsonLd: {
         '@context': 'https://schema.org',
         '@type': 'WebPage',
-        name: 'Kotak Masuk Moderasi Abuse',
+        name: 'Kotak Masuk Moderasi & Bug',
       },
     };
   }
@@ -208,9 +289,10 @@ export function buildSubdomainSeoMeta(
         : 'VZ Cite — Academic Reference & Citation Manager (Mendeley, DOI, BibTeX) · cite.vz.gay';
     const description =
       lang === 'id'
-        ? 'Kelola referensi ilmiah, impor DOI Crossref & Mendeley API, format APA/IEEE/Harvard/Chicago otomatis, dan sisipkan langsung ke VZ Docs serta portal jurnal OJS journal.vz.gay.'
-        : 'Manage academic references, import Crossref DOI & Mendeley API libraries, format APA/IEEE/Harvard/Chicago automatically, and insert directly into VZ Docs & journal.vz.gay.';
+        ? 'Kelola referensi ilmiah, impor DOI Crossref & Mendeley API, format APA/IEEE/Harvard/Chicago/MLA/Vancouver otomatis, dan sisipkan langsung ke VZ Docs serta portal jurnal OJS journal.vz.gay.'
+        : 'Manage academic references, import Crossref DOI & Mendeley API libraries, format APA/IEEE/Harvard/Chicago/MLA/Vancouver automatically, and insert directly into VZ Docs & journal.vz.gay.';
     const canonicalUrl = `https://${CITE_SUBDOMAIN_HOST}/`;
+    const assets = buildBrandAssetUrls('cite', 'VZ Cite', 'Manajer Sitasi & Referensi · cite.vz.gay');
     return {
       title,
       description,
@@ -219,7 +301,8 @@ export function buildSubdomainSeoMeta(
       ogType: 'website',
       robots: 'index, follow',
       keywords:
-        'cite.vz.gay, manajer referensi, mendeley alternatif gratis, bibtex, ris, crossref doi, apa ieee harvard, journal.vz.gay, vz desk',
+        'cite.vz.gay, manajer referensi, mendeley alternatif gratis, bibtex, ris, crossref doi, apa ieee harvard mla vancouver, journal.vz.gay, vz desk',
+      ...assets,
       jsonLd: {
         '@context': 'https://schema.org',
         '@type': 'WebApplication',
@@ -246,9 +329,10 @@ export function buildSubdomainSeoMeta(
         : 'Universal .anf Vault — Client-Side AES-256-GCM File Encryption · VZ Desk';
     const description =
       lang === 'id'
-        ? 'Enkripsi dan dekripsi berkas dokumen, foto, dan arsip secara lokal di peramban dengan standar AES-256-GCM dan frasa pemulihan 12 kata.'
-        : 'Encrypt and decrypt documents, photos, and archives locally in your browser with AES-256-GCM and a 12-word recovery phrase.';
+        ? 'Enkripsi dan dekripsi berkas dokumen, foto, dan arsip secara lokal di peramban dengan standar AES-256-GCM, Biometrik/Passkeys opsional, dan frasa pemulihan 12 kata.'
+        : 'Encrypt and decrypt documents, photos, and archives locally in your browser with AES-256-GCM, opt-in Passkeys/Biometrics, and a 12-word recovery phrase.';
     const canonicalUrl = `https://${DESK_HUB_HOST}/vault`;
+    const assets = buildBrandAssetUrls('hub', 'Brankas .anf VZ Desk', 'Enkripsi AES-256-GCM · desk.vz.gay/vault');
     return {
       title,
       description,
@@ -256,7 +340,8 @@ export function buildSubdomainSeoMeta(
       siteName: `VZ Desk · ${DESK_HUB_HOST}`,
       ogType: 'website',
       robots: 'index, follow',
-      keywords: 'brankas anf, enkripsi aes-256, keamanan berkas, desk.vz.gay',
+      keywords: 'brankas anf, enkripsi aes-256, passkey biometrik, keamanan berkas, desk.vz.gay',
+      ...assets,
       jsonLd: {
         '@context': 'https://schema.org',
         '@type': 'WebApplication',
@@ -294,6 +379,7 @@ export function buildSubdomainSeoMeta(
         ? 'Pusat informasi hukum, kebijakan privasi UU PDP, transparansi penyimpanan data, dan pelaporan pelanggaran resmi PT Galeri Langkah Bahagia Yuwana (galbay).'
         : 'Official legal center, privacy policy, storage transparency, and abuse reporting for PT Galeri Langkah Bahagia Yuwana (galbay).';
     const canonicalUrl = `https://${DESK_HUB_HOST}/legal/${legalTab}`;
+    const assets = buildBrandAssetUrls('hub', tabTitles[legalTab][lang], 'Pusat Legal & Privasi · desk.vz.gay');
     return {
       title,
       description,
@@ -302,6 +388,7 @@ export function buildSubdomainSeoMeta(
       ogType: 'website',
       robots: 'index, follow',
       keywords: 'ketentuan layanan vz desk, kebijakan privasi uu pdp, lapor abuse vz.gay',
+      ...assets,
       jsonLd: {
         '@context': 'https://schema.org',
         '@type': 'WebPage',
@@ -322,6 +409,7 @@ export function buildSubdomainSeoMeta(
         ? 'Riwayat pembaruan fitur, peningkatan keamanan, dukungan format OpenDocument/Office, dan penyempurnaan 17 aplikasi VZ Desk.'
         : 'History of feature releases, security enhancements, OpenDocument/Office format support, and improvements across all 17 VZ Desk apps.';
     const canonicalUrl = `https://${DESK_HUB_HOST}/changelog`;
+    const assets = buildBrandAssetUrls('hub', 'Catatan Rilis VZ Desk', 'Pembaruan 17 Aplikasi · desk.vz.gay');
     return {
       title,
       description,
@@ -330,6 +418,7 @@ export function buildSubdomainSeoMeta(
       ogType: 'website',
       robots: 'index, follow',
       keywords: 'catatan rilis vz desk, pembaruan fitur, desk.vz.gay',
+      ...assets,
       jsonLd: {
         '@context': 'https://schema.org',
         '@type': 'WebPage',
@@ -360,6 +449,7 @@ export function buildSubdomainSeoMeta(
           : `${appName} — ${refTitle} · ${domain}`;
       const description = appSpec.description[lang];
       const canonicalUrl = `https://${domain}/`;
+      const assets = buildBrandAssetUrls(effectiveAppType, appName, `${refTitle} · ${domain}`);
       return {
         title,
         description,
@@ -368,6 +458,7 @@ export function buildSubdomainSeoMeta(
         ogType: 'website',
         robots: activeView === 'editor' ? 'noindex, nofollow, noarchive' : 'index, follow',
         keywords: APP_KEYWORDS[effectiveAppType],
+        ...assets,
         jsonLd: {
           '@context': 'https://schema.org',
           '@type': 'WebApplication',
@@ -404,6 +495,7 @@ export function buildSubdomainSeoMeta(
       ? 'Ruang kerja kolaboratif 17 aplikasi dalam ekosistem vz.gay: dokumen, spreadsheet, presentasi, formulir, jurnal, diagram, vektor, objek 3D, desain grafis, animasi, matematika, dan ekonometrika dengan dukungan OpenDocument/Office serta enkripsi .anf.'
       : '17-application collaborative workspace in the vz.gay ecosystem: documents, spreadsheets, presentations, forms, journals, flowcharts, vector drawing, 3D modeling, graphic design, motion, math, and econometrics with OpenDocument/Office support and .anf encryption.';
   const canonicalUrl = `https://${DESK_HUB_HOST}/`;
+  const assets = buildBrandAssetUrls('hub', 'VZ Desk', 'Ruang Kerja 17 Aplikasi · desk.vz.gay');
 
   return {
     title,
@@ -414,6 +506,7 @@ export function buildSubdomainSeoMeta(
     robots: 'index, follow',
     keywords:
       'VZ Desk, desk.vz.gay, office suite online, dokumen kolaboratif, libreoffice opendocument odt ods odp odg, brankas anf, view.vz.gay, vz.gay',
+    ...assets,
     jsonLd: {
       '@context': 'https://schema.org',
       '@type': 'SoftwareApplication',
@@ -471,18 +564,25 @@ export function injectSeoIntoHtml(html: string, seo: SubdomainSeoConfig): string
   const safeSiteName = escapeHtmlAttr(seo.siteName);
   const safeKeywords = escapeHtmlAttr(seo.keywords);
   const safeRobots = escapeHtmlAttr(seo.robots);
+  const safeOgImage = escapeHtmlAttr(seo.ogImage);
+  const safeFavicon = escapeHtmlAttr(seo.faviconUrl);
+  const safeThemeColor = escapeHtmlAttr(seo.accentColor || '#2563eb');
   const jsonLdScript = `<script id="vz-schema-jsonld" type="application/ld+json">${escapeJsonForScriptTag(
     seo.jsonLd
   )}</script>`;
 
-  // Strip existing tags that we are going to inject freshly so there are never duplicate canonical/meta tags.
   const stripped = html
     .replace(/<link\s+rel="canonical"[^>]*>\s*/gi, '')
+    .replace(/<link\s+rel="icon"[^>]*>\s*/gi, '')
     .replace(/<meta\s+name="robots"[^>]*>\s*/gi, '')
+    .replace(/<meta\s+name="theme-color"[^>]*>\s*/gi, '')
     .replace(/<meta\s+name="keywords"[^>]*>\s*/gi, '')
     .replace(/<meta\s+property="og:url"[^>]*>\s*/gi, '')
+    .replace(/<meta\s+property="og:image"[^>]*>\s*/gi, '')
+    .replace(/<meta\s+name="twitter:card"[^>]*>\s*/gi, '')
     .replace(/<meta\s+name="twitter:title"[^>]*>\s*/gi, '')
     .replace(/<meta\s+name="twitter:description"[^>]*>\s*/gi, '')
+    .replace(/<meta\s+name="twitter:image"[^>]*>\s*/gi, '')
     .replace(/<script\s+id="vz-schema-jsonld"[^>]*>[\s\S]*?<\/script>\s*/gi, '');
 
   return stripped
@@ -505,7 +605,7 @@ export function injectSeoIntoHtml(html: string, seo: SubdomainSeoConfig): string
     )
     .replace(
       /<\/head>/i,
-      `  <link rel="canonical" href="${safeUrl}" />\n    <meta name="robots" content="${safeRobots}" />\n    <meta name="keywords" content="${safeKeywords}" />\n    <meta property="og:url" content="${safeUrl}" />\n    <meta name="twitter:title" content="${safeTitle}" />\n    <meta name="twitter:description" content="${safeDesc}" />\n    ${jsonLdScript}\n  </head>`
+      `  <link rel="icon" type="image/svg+xml" href="${safeFavicon}" />\n    <link rel="canonical" href="${safeUrl}" />\n    <meta name="theme-color" content="${safeThemeColor}" />\n    <meta name="robots" content="${safeRobots}" />\n    <meta name="keywords" content="${safeKeywords}" />\n    <meta property="og:url" content="${safeUrl}" />\n    <meta property="og:image" content="${safeOgImage}" />\n    <meta name="twitter:card" content="summary_large_image" />\n    <meta name="twitter:title" content="${safeTitle}" />\n    <meta name="twitter:description" content="${safeDesc}" />\n    <meta name="twitter:image" content="${safeOgImage}" />\n    ${jsonLdScript}\n  </head>`
     );
 }
 
@@ -531,14 +631,26 @@ export function applyClientSeoMeta(seo: SubdomainSeoConfig): void {
   upsertMeta('name', 'description', seo.description);
   upsertMeta('name', 'robots', seo.robots);
   upsertMeta('name', 'keywords', seo.keywords);
+  upsertMeta('name', 'theme-color', seo.accentColor || '#2563eb');
   upsertMeta('property', 'og:title', seo.title);
   upsertMeta('property', 'og:description', seo.description);
   upsertMeta('property', 'og:url', seo.canonicalUrl);
   upsertMeta('property', 'og:type', seo.ogType);
   upsertMeta('property', 'og:site_name', seo.siteName);
+  upsertMeta('property', 'og:image', seo.ogImage);
   upsertMeta('name', 'twitter:card', 'summary_large_image');
   upsertMeta('name', 'twitter:title', seo.title);
   upsertMeta('name', 'twitter:description', seo.description);
+  upsertMeta('name', 'twitter:image', seo.ogImage);
+
+  let iconEl = document.head.querySelector('link[rel="icon"]') as HTMLLinkElement | null;
+  if (!iconEl) {
+    iconEl = document.createElement('link');
+    iconEl.setAttribute('rel', 'icon');
+    iconEl.setAttribute('type', 'image/svg+xml');
+    document.head.appendChild(iconEl);
+  }
+  iconEl.setAttribute('href', seo.faviconUrl);
 
   let canonicalEl = document.head.querySelector('link[rel="canonical"]') as HTMLLinkElement | null;
   if (!canonicalEl) {

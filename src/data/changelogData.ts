@@ -19,9 +19,41 @@ export interface RoadmapItem {
   detail: Record<Language, string>;
 }
 
-export const CURRENT_DEV_VERSION = 'v0.6.0-dev';
+export const CURRENT_DEV_VERSION = 'v0.7.0-dev';
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
+  {
+    version: 'v0.7.0-dev',
+    date: '2026-11-27',
+    stage: 'under_development',
+    category: 'apps',
+    title: {
+      id: 'Rilis QA Besar v0.7.0-dev: Recycle Bin 14 Hari, Ember Bersama, Matriks Berbagi 2×3, Mode Bersih Docs, 55+ Rumus Sheets, EViews Ekonometrics & Enkripsi Komunikasi',
+      en: 'Major QA Release v0.7.0-dev: 14-Day Recycle Bin, Shared Buckets, 2×3 Share Matrix, Docs Clean Mode, 55+ Sheet Formulas, EViews Econometrics & Comm Encryption',
+    },
+    summary: {
+      id: 'Pembaruan menyeluruh hasil uji mandiri pada seluruh 17 aplikasi, shell global (Zoom, Undo/Redo, Fullscreen, Custom Fonts, Laporkan Bug), keamanan lintas akun, SEO OpenGraph dinamis, serta VZ Cite 9 gaya sitasi & Biometrik Passkey Brankas .anf.',
+      en: 'Comprehensive independent-QA upgrade across all 17 apps, global shell (Zoom, Undo/Redo, Fullscreen, Custom Fonts, Bug Reporting), cross-account security hardening, dynamic OpenGraph SEO, 9-style VZ Cite, and .anf Vault Passkey unlock.',
+    },
+    changes: {
+      id: [
+        'Shell Global & File Manager: Recycle Bin 14 hari dengan pemulihan & hapus permanen konfirmasi ketik, folder kustom, tampilan Dibagikan ke Saya, Ember Bersama (Shared Buckets), matriks izin berbagi 2×3 (Unduh/Salin/Pintasan), manajemen Font Kustom (.ttf/.otf/.woff2), Undo/Redo per dokumen, Zoom Kanvas, Fullscreen, Sidebar Collapsible, antrean Offline-Sync, serta modal Laporkan Bug & Kendala.',
+        'Keamanan & Infrastruktur: Isolasi grup per pemilik dokumen, proteksi contoh berkas bawaan (auto-fork saat diedit), enkripsi AES-256-GCM at-rest untuk VZ Chat/Groups/Contacts, validasi unggahan file VZ Forms di sisi server, perbaikan rute cite.vz.gay di Wrangler, perbaikan relay VZ Mail, batas unggah media mentah naik ke 10 MB (kompresi <= 450 KB), serta metadata OpenGraph/favicon dinamis di Edge.',
+        'Dokumen & Publikasi: VZ Docs Mode Bersih (non-MD) + Ribbon gaya Word, 6 format nomor halaman (Angka, Hal X dari Y, X/Y, Romawi, -X-, Huruf) & kontrol posisi judul/nomor cetak (Header/Footer/Sembunyikan), VZ Sheets 55+ rumus standar Excel/Google Sheets/LibreOffice Calc (pemisah , dan ;) + Panduan Rumus + pemformatan sel, VZ Presentations kontrol warna/font/emoji, VZ Forms 13 tipe field + Regex + tema visual, VZ Press Drop Cap/Pull-Quote/Callout + Ekspor Semi Web Page (.html).',
+        'Visual, 3D & Analitik: VZ Flowcharts 5 mode tata letak (Mindmap/Orgchart/Roadmap) + ukuran kertas kustom, VZ Draw kuas Pen/Pensil/Cat/Fill/Partikel Geometri-Flora-Fauna, VZ Craft pembangun titik & garis poligon bebas, VZ Design rasio 4:5/21:9/3:2/kustom + impor objek lintas aplikasi, VZ Motion animasi 3D (rotateX/Y/depthZ) + impor objek, VZ Math kalkulus turunan/integral/vektor/Fisika-Kimia, VZ Ekonometrics diagnostik gaya EViews (t-Stat, F-Stat, Adj-R², Durbin-Watson, Forecast), VZ Metrics konektor Builder/Business/Go-Blog + dataset Sheets, VZ Cite 9 gaya sitasi + \\cite{key}, serta Passkey Biometrik opt-in pada VZ Vault.',
+        'Pembaruan Audit & Kuota: Kuota penyimpanan per pengguna ditingkatkan menjadi 250 MB, isolasi Recycle Bin pada seluruh rute publik & formulir, paritas enkripsi at-rest AES-256-GCM di server lokal & Edge Worker, mode Kertas Bersih VZ Docs default kosong dengan rendering aman (garis bawah, coret ganda, stabilo hex, LaTeX, sitasi) dua arah saat berpindah dari Markdown, dukungan penuh 6 posisi nomor halaman cetak/ekspor, serta impor objek lintas aplikasi menyeluruh untuk Draw, Flowcharts, Craft, Design, Motion, dan Sheets.',
+        'Screening Pra-Rilis Tahap 3: Penyeragaman validasi preset/kustom Regex, batas ukuran unggahan, skema gambar HTTPS, warna latar, dan font kustom pada VZ Forms (Builder, Preview & halaman publik forms.vz.gay), sinkronisasi pemilihan dialek rumus VZ Sheets (Excel/Google/LibreOffice), verifikasi keanggotaan Ember Bersama pada seluruh endpoint dokumen/tiket/snapshot, serta sinkronisasi reaktif font kustom pada VZ Press & VZ Design.',
+      ],
+      en: [
+        'Global Shell & File Manager: 14-day Recycle Bin with restore & typed-confirmation purge, custom folders, Shared With Me view, Shared Buckets, 2×3 sharing permissions matrix (Download/Copy/Shortcut), Custom Fonts manager (.ttf/.otf/.woff2), per-document Undo/Redo, Canvas Zoom, Fullscreen, Collapsible Sidebar, Offline-Sync queue, and dedicated Bug & Support Report modal.',
+        'Security & Infrastructure: Owner-scoped group membership isolation, read-only starter seed protection (auto-fork on edit), AES-256-GCM at-rest encryption for VZ Chat/Groups/Contacts, server-side VZ Forms regex & file upload checks, cite.vz.gay Worker route, VZ Mail multi-route & Brevo relay, 10 MB raw media upload cap (compressed <= 450 KB), and dynamic Edge OpenGraph/favicon generation.',
+        'Documents & Publishing: VZ Docs Clean Mode (WYSIWYG) + Word-style Ribbon, 6 page number formats & Header/Footer/None print placement, VZ Sheets 55+ Excel/Google Sheets/LibreOffice Calc formulas (, and ; separators) + Formula Guide + cell styling, VZ Presentations custom colors/fonts/emoji, VZ Forms 13 field types + Regex + theme customizer, VZ Press Drop Cap/Pull-Quote/Callout + Semi Web Page (.html) export.',
+        'Visual, 3D & Quantitative: VZ Flowcharts 5 layout modes (Mindmap/Orgchart/Roadmap) + custom canvas units, VZ Draw Pen/Pencil/Paintbrush/Fill/Particle brushes, VZ Craft freeform point-and-polygon builder, VZ Design 4:5/21:9/3:2/custom dimensions + cross-app object import, VZ Motion 3D motion (rotateX/Y/depthZ) + cross-app import, VZ Math calculus/vectors/Physics-Chemistry presets, VZ Ekonometrics EViews-style diagnostics (t-Stat, F-Stat, Adj-R², Durbin-Watson, Forecast), VZ Metrics Builder/Business/Go-Blog connectors + Sheets datasets, VZ Cite 9 citation styles + \\cite{key}, and opt-in Passkey unlock for VZ Vault.',
+        'Audit Hardening & Quota Upgrade: Per-user storage quota expanded to 250 MB, Recycle Bin isolation enforced on all public & form submission routes, AES-256-GCM at-rest encryption parity across Express and Worker, blank-by-default VZ Docs Clean Paper mode with safe bidirectional rich rendering (underline, double-strike, hex highlight, LaTeX, citations), full 6-position print/export page numbering, and comprehensive cross-app object importing across Draw, Flowcharts, Craft, Design, Motion, and Sheets.',
+        'Stage 3 Pre-Release Screening: Unified Regex preset/custom validation, file size caps, HTTPS image scheme guard, background color, and custom font rendering across VZ Forms (Builder, Preview & public forms.vz.gay), aligned VZ Sheets formula dialect values (Excel/Google/LibreOffice), enforced Shared Bucket membership checks across all document/ticket/snapshot endpoints, and live custom font reactivity in VZ Press & VZ Design.',
+      ],
+    },
+  },
   {
     version: 'v0.6.0-dev',
     date: '2026-11-27',

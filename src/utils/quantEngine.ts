@@ -73,24 +73,48 @@ const MATH_CONSTANTS: Record<string, number> = {
   pi: Math.PI,
   e: Math.E,
   tau: Math.PI * 2,
+  g: 9.80665,
+  c: 299792458,
+  r_gas: 8.314462618,
+  na: 6.02214076e23,
+  k_b: 1.380649e-23,
+  h_planck: 6.62607015e-34,
 };
 
-function applyMathFn(name: string, args: number[]): number {
+function applyMathFn(name: string, args: number[], angleUnit: 'rad' | 'deg' = 'rad'): number {
   const a = args[0] ?? 0;
+  const toRad = (v: number) => (angleUnit === 'deg' ? (v * Math.PI) / 180 : v);
+  const fromRad = (v: number) => (angleUnit === 'deg' ? (v * 180) / Math.PI : v);
   switch (name) {
     case 'sin':
-      return Math.sin(a);
+      return Math.sin(toRad(a));
     case 'cos':
-      return Math.cos(a);
+      return Math.cos(toRad(a));
     case 'tan':
-      return Math.tan(a);
+      return Math.tan(toRad(a));
+    case 'asin':
+      return fromRad(Math.asin(a));
+    case 'acos':
+      return fromRad(Math.acos(a));
+    case 'atan':
+      return fromRad(Math.atan(a));
+    case 'sinh':
+      return Math.sinh(a);
+    case 'cosh':
+      return Math.cosh(a);
+    case 'tanh':
+      return Math.tanh(a);
     case 'sqrt':
       return Math.sqrt(a);
+    case 'cbrt':
+      return Math.cbrt(a);
     case 'abs':
       return Math.abs(a);
     case 'log':
     case 'log10':
       return Math.log10(a);
+    case 'log2':
+      return Math.log2(a);
     case 'ln':
       return Math.log(a);
     case 'exp':
@@ -103,6 +127,13 @@ function applyMathFn(name: string, args: number[]): number {
       return Math.round(a);
     case 'pow':
       return Math.pow(a, args[1] ?? 1);
+    case 'fact': {
+      const n = Math.floor(a);
+      if (n < 0 || n > 170) throw new Error('Factorial domain 0..170');
+      let res = 1;
+      for (let k = 2; k <= n; k++) res *= k;
+      return res;
+    }
     case 'min':
       return Math.min(...args);
     case 'max':
@@ -114,10 +145,16 @@ function applyMathFn(name: string, args: number[]): number {
 
 export function evaluateScientificExpr(
   expr: string,
-  vars: Record<string, number> = {}
+  vars: Record<string, number> = {},
+  angleUnit: 'rad' | 'deg' = 'rad'
 ): { ok: true; value: number } | { ok: false; error: string } {
   const trimmed = expr.trim();
   if (!trimmed) return { ok: false, error: 'Empty expression' };
+
+  const normalizedVars: Record<string, number> = {};
+  for (const [k, v] of Object.entries(vars)) {
+    normalizedVars[k.toLowerCase()] = v;
+  }
 
   try {
     const tokens = tokenizeMath(trimmed);
@@ -208,9 +245,9 @@ export function evaluateScientificExpr(
           }
           if (peek()?.type !== 'rparen') throw new Error('Missing closing parenthesis');
           consume();
-          return applyMathFn(tok.value, args);
+          return applyMathFn(tok.value, args, angleUnit);
         }
-        if (tok.value in vars) return vars[tok.value];
+        if (tok.value in normalizedVars) return normalizedVars[tok.value];
         if (tok.value in MATH_CONSTANTS) return MATH_CONSTANTS[tok.value];
         throw new Error(`Unknown identifier "${tok.value}"`);
       }
@@ -226,6 +263,119 @@ export function evaluateScientificExpr(
   }
 }
 
+/** Central-difference numerical derivative f'(x0) */
+export function numericalDerivative(
+  expr: string,
+  x0: number,
+  vars: Record<string, number> = {},
+  angleUnit: 'rad' | 'deg' = 'rad'
+): { ok: true; value: number } | { ok: false; error: string } {
+  const h = 1e-5;
+  const fPlus = evaluateScientificExpr(expr, { ...vars, x: x0 + h }, angleUnit);
+  const fMinus = evaluateScientificExpr(expr, { ...vars, x: x0 - h }, angleUnit);
+  if (!fPlus.ok) return fPlus;
+  if (!fMinus.ok) return fMinus;
+  const slope = (fPlus.value - fMinus.value) / (2 * h);
+  if (!Number.isFinite(slope)) return { ok: false, error: 'Non-finite derivative' };
+  return { ok: true, value: slope };
+}
+
+/** Composite Simpson's rule numerical definite integral ∫[a..b] f(x) dx */
+export function numericalIntegral(
+  expr: string,
+  a: number,
+  b: number,
+  vars: Record<string, number> = {},
+  angleUnit: 'rad' | 'deg' = 'rad',
+  steps = 200
+): { ok: true; value: number } | { ok: false; error: string } {
+  const n = steps % 2 === 0 ? steps : steps + 1;
+  const h = (b - a) / n;
+  let sum = 0;
+  for (let i = 0; i <= n; i++) {
+    const x = a + i * h;
+    const ev = evaluateScientificExpr(expr, { ...vars, x }, angleUnit);
+    if (!ev.ok) return ev;
+    const weight = i === 0 || i === n ? 1 : i % 2 === 1 ? 4 : 2;
+    sum += weight * ev.value;
+  }
+  const value = (h / 3) * sum;
+  if (!Number.isFinite(value)) return { ok: false, error: 'Non-finite integral' };
+  return { ok: true, value };
+}
+
+export function vectorDot(a: [number, number, number], b: [number, number, number]): number {
+  return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+}
+
+export function vectorCross(
+  a: [number, number, number],
+  b: [number, number, number]
+): [number, number, number] {
+  return [
+    a[1] * b[2] - a[2] * b[1],
+    a[2] * b[0] - a[0] * b[2],
+    a[0] * b[1] - a[1] * b[0],
+  ];
+}
+
+export function vectorNorm(a: [number, number, number]): number {
+  return Math.sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]);
+}
+
+export interface ScientificPreset {
+  id: string;
+  domain: 'physics' | 'chemistry';
+  label: string;
+  expression: string;
+  note: string;
+}
+
+export const PHYSICS_CHEMISTRY_PRESETS: ScientificPreset[] = [
+  {
+    id: 'phy-kinematics',
+    domain: 'physics',
+    label: 'Kinematika GLBB (s = v0*t + 0.5*a*t^2)',
+    expression: '12 * 4 + 0.5 * g * 4^2',
+    note: 'Jarak tempuh benda v0=12 m/s, a=g=9.80665 m/s², t=4 s (meter)',
+  },
+  {
+    id: 'phy-ohm',
+    domain: 'physics',
+    label: 'Hukum Ohm & Daya Listrik (P = V^2 / R)',
+    expression: '220^2 / 48.4',
+    note: 'Daya listrik 220V pada resistansi 48.4 Ω (Watt)',
+  },
+  {
+    id: 'phy-ke',
+    domain: 'physics',
+    label: 'Energi Kinetik (Ek = 0.5 * m * v^2)',
+    expression: '0.5 * 65 * 18^2',
+    note: 'Massa 65 kg, kecepatan 18 m/s (Joule)',
+  },
+  {
+    id: 'chem-ideal-gas',
+    domain: 'chemistry',
+    label: 'Gas Ideal (P = n*R*T / V)',
+    expression: '(2 * r_gas * 298.15) / 0.05',
+    note: 'Tekanan gas n=2 mol, T=298.15 K, V=0.05 m³ (Pascal)',
+  },
+  {
+    id: 'chem-ph',
+    domain: 'chemistry',
+    label: 'Skala pH Larutan Asam (-log10([H+]))',
+    expression: '-log10(0.0025)',
+    note: 'pH larutan dengan konsentrasi [H+] = 2.5×10⁻³ M',
+  },
+  {
+    id: 'chem-halflife',
+    domain: 'chemistry',
+    label: 'Peluruhan Radioaktif (N = N0 * exp(-ln(2)*t/t_half))',
+    expression: '100 * exp(-ln(2) * 15 / 5)',
+    note: 'Sisa massa dari 100 g setelah t=15 hari (waktu paruh 5 hari)',
+  },
+];
+
 export interface SummaryStats {
   count: number;
   mean: number;
@@ -233,13 +383,15 @@ export interface SummaryStats {
   min: number;
   max: number;
   stdDev: number;
+  skewness: number;
+  kurtosis: number;
 }
 
 export function computeSummaryStats(values: number[]): SummaryStats {
   const clean = values.filter((v) => Number.isFinite(v));
   const n = clean.length;
   if (n === 0) {
-    return { count: 0, mean: 0, median: 0, min: 0, max: 0, stdDev: 0 };
+    return { count: 0, mean: 0, median: 0, min: 0, max: 0, stdDev: 0, skewness: 0, kurtosis: 0 };
   }
   const sorted = [...clean].sort((a, b) => a - b);
   const sum = clean.reduce((acc, v) => acc + v, 0);
@@ -247,13 +399,24 @@ export function computeSummaryStats(values: number[]): SummaryStats {
   const median = n % 2 === 1 ? sorted[(n - 1) / 2] : (sorted[n / 2 - 1] + sorted[n / 2]) / 2;
   const variance =
     n > 1 ? clean.reduce((acc, v) => acc + Math.pow(v - mean, 2), 0) / (n - 1) : 0;
+  const stdDev = Math.sqrt(variance);
+  let skewness = 0;
+  let kurtosis = 0;
+  if (n > 2 && stdDev > 0) {
+    const m3 = clean.reduce((acc, v) => acc + Math.pow((v - mean) / stdDev, 3), 0) / n;
+    const m4 = clean.reduce((acc, v) => acc + Math.pow((v - mean) / stdDev, 4), 0) / n;
+    skewness = m3;
+    kurtosis = m4;
+  }
   return {
     count: n,
     mean,
     median,
     min: sorted[0],
     max: sorted[n - 1],
-    stdDev: Math.sqrt(variance),
+    stdDev,
+    skewness,
+    kurtosis,
   };
 }
 
@@ -263,14 +426,44 @@ export interface OlsRegressionResult {
   intercept: number;
   r: number;
   rSquared: number;
+  adjustedRSquared: number;
   standardError: number;
+  slopeStdError: number;
+  interceptStdError: number;
+  tStat: number;
+  pValueApprox: number;
+  fStat: number;
+  durbinWatson: number;
+  acfLag1: number;
   xStats: SummaryStats;
   yStats: SummaryStats;
   points: { id: string; label: string; x: number; y: number; yHat: number; residual: number }[];
 }
 
-export function computeOlsRegression(rows: EkonometricsRow[]): OlsRegressionResult {
-  const valid = rows.filter((r) => Number.isFinite(r.x) && Number.isFinite(r.y));
+/** Smooth two-tailed p-value approximation for t-statistic */
+function approxTwoTailedPValue(tAbs: number, df: number): number {
+  if (!Number.isFinite(tAbs) || df <= 0) return 1;
+  // Normal approximation adjusted for small df
+  const z = tAbs * (1 - 1 / (4 * df + 1));
+  const t = 1 / (1 + 0.2316419 * z);
+  const poly =
+    t * (0.31938153 + t * (-0.356563782 + t * (1.781477937 + t * (-1.821255978 + t * 1.330274429))));
+  const pdf = Math.exp(-0.5 * z * z) / Math.sqrt(2 * Math.PI);
+  const oneTail = Math.max(0, Math.min(0.5, pdf * poly));
+  return Math.min(1, Math.max(0.0001, oneTail * 2));
+}
+
+export function computeOlsRegression(
+  rows: EkonometricsRow[],
+  modelType: 'ols' | 'log_linear' | 'timeseries_acf' = 'ols'
+): OlsRegressionResult {
+  const valid = rows
+    .filter((r) => Number.isFinite(r.x) && Number.isFinite(r.y))
+    .map((r) =>
+      modelType === 'log_linear' && r.x > 0 && r.y > 0
+        ? { ...r, x: Math.log(r.x), y: Math.log(r.y) }
+        : r
+    );
   const n = valid.length;
   const xs = valid.map((r) => r.x);
   const ys = valid.map((r) => r.y);
@@ -284,7 +477,15 @@ export function computeOlsRegression(rows: EkonometricsRow[]): OlsRegressionResu
       intercept: yStats.mean,
       r: 0,
       rSquared: 0,
+      adjustedRSquared: 0,
       standardError: 0,
+      slopeStdError: 0,
+      interceptStdError: 0,
+      tStat: 0,
+      pValueApprox: 1,
+      fStat: 0,
+      durbinWatson: 2,
+      acfLag1: 0,
       xStats,
       yStats,
       points: valid.map((p) => ({ ...p, yHat: yStats.mean, residual: p.y - yStats.mean })),
@@ -306,6 +507,7 @@ export function computeOlsRegression(rows: EkonometricsRow[]): OlsRegressionResu
   const intercept = yStats.mean - slope * xStats.mean;
   const r = sxx === 0 || syy === 0 ? 0 : sxy / Math.sqrt(sxx * syy);
   const rSquared = r * r;
+  const adjustedRSquared = n > 2 ? 1 - ((1 - rSquared) * (n - 1)) / (n - 2) : rSquared;
 
   let sse = 0;
   const points = valid.map((row) => {
@@ -315,8 +517,83 @@ export function computeOlsRegression(rows: EkonometricsRow[]): OlsRegressionResu
     return { ...row, yHat, residual };
   });
 
-  const standardError = n > 2 ? Math.sqrt(sse / (n - 2)) : 0;
-  return { n, slope, intercept, r, rSquared, standardError, xStats, yStats, points };
+  const df = Math.max(1, n - 2);
+  const mse = n > 2 ? sse / df : 0;
+  const standardError = Math.sqrt(mse);
+  const slopeStdError = sxx > 0 && n > 2 ? Math.sqrt(mse / sxx) : 0;
+  const interceptStdError =
+    sxx > 0 && n > 2 ? Math.sqrt(mse * (1 / n + (xStats.mean * xStats.mean) / sxx)) : 0;
+  const tStat = slopeStdError > 0 ? slope / slopeStdError : 0;
+  const pValueApprox = slopeStdError > 0 ? approxTwoTailedPValue(Math.abs(tStat), df) : 1;
+  const ssr = Math.max(0, syy - sse);
+  const fStat = mse > 0 ? ssr / mse : 0;
+
+  // Durbin-Watson statistic for residual autocorrelation
+  let diffSq = 0;
+  for (let i = 1; i < points.length; i++) {
+    const d = points[i].residual - points[i - 1].residual;
+    diffSq += d * d;
+  }
+  const durbinWatson = sse > 0 ? diffSq / sse : 2;
+
+  // Lag-1 Autocorrelation of Y series (stationarity diagnostic)
+  let acfNum = 0;
+  for (let i = 1; i < ys.length; i++) {
+    acfNum += (ys[i] - yStats.mean) * (ys[i - 1] - yStats.mean);
+  }
+  const acfLag1 = syy > 0 ? acfNum / syy : 0;
+
+  return {
+    n,
+    slope,
+    intercept,
+    r,
+    rSquared,
+    adjustedRSquared,
+    standardError,
+    slopeStdError,
+    interceptStdError,
+    tStat,
+    pValueApprox,
+    fStat,
+    durbinWatson,
+    acfLag1,
+    xStats,
+    yStats,
+    points,
+  };
+}
+
+export interface OlsForecastRow {
+  step: number;
+  xProjected: number;
+  yForecast: number;
+  lower95: number;
+  upper95: number;
+}
+
+export function computeOlsForecast(
+  ols: OlsRegressionResult,
+  steps = 3
+): OlsForecastRow[] {
+  if (ols.points.length < 2 || steps <= 0) return [];
+  const lastX = ols.points[ols.points.length - 1].x;
+  const prevX = ols.points[ols.points.length - 2].x;
+  const stepX = lastX - prevX || 1;
+  const margin = 1.96 * ols.standardError;
+  const out: OlsForecastRow[] = [];
+  for (let s = 1; s <= Math.min(12, steps); s++) {
+    const xProjected = lastX + stepX * s;
+    const yForecast = ols.intercept + ols.slope * xProjected;
+    out.push({
+      step: s,
+      xProjected,
+      yForecast,
+      lower95: yForecast - margin,
+      upper95: yForecast + margin,
+    });
+  }
+  return out;
 }
 
 // 3D Wavefront OBJ exporter for VZ Craft

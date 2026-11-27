@@ -2,6 +2,12 @@ export type InlineToken =
   | { type: 'text'; value: string }
   | { type: 'bold'; value: string }
   | { type: 'italic'; value: string }
+  | { type: 'underline'; value: string }
+  | { type: 'strike'; value: string }
+  | { type: 'doubleStrike'; value: string }
+  | { type: 'highlight'; value: string; color: string }
+  | { type: 'latex'; value: string; display: boolean }
+  | { type: 'cite'; key: string }
   | { type: 'code'; value: string }
   | { type: 'link'; label: string; href: string };
 
@@ -14,6 +20,13 @@ export type MarkdownBlock =
   | { type: 'ol'; items: string[] }
   | { type: 'table'; headers: string[]; rows: string[][] }
   | { type: 'hr' };
+
+const SAFE_HEX_COLOR_RE = /^#[0-9a-fA-F]{3,8}$/;
+
+export function sanitizeInlineHexColor(raw: string, fallback = '#fef08a'): string {
+  const clean = (raw || '').trim();
+  return SAFE_HEX_COLOR_RE.test(clean) ? clean : fallback;
+}
 
 export function sanitizeHref(rawUrl: string): string | null {
   const trimmed = rawUrl.trim();
@@ -30,7 +43,8 @@ export function sanitizeHref(rawUrl: string): string | null {
 
 export function parseInlineTokens(input: string): InlineToken[] {
   const tokens: InlineToken[] = [];
-  const pattern = /(\*\*[^*]+\*\*|\*[^*]+\*|`[^`]+`|\[[^\]]+\]\([^)]+\))/g;
+  const pattern =
+    /(\$\$[^$]+\$\$|\\cite\{[A-Za-z0-9_.:-]{1,80}\}|<span style="text-decoration:line-through double">[^<]+<\/span>|~~~[^~]+~~~|~~[^~]+~~|<u>[^<]+<\/u>|<mark style="background:(#[0-9a-fA-F]{3,8})[^"]*">[^<]+<\/mark>|\*\*[^*]+\*\*|\*[^*]+\*|`[^`]+`|\[[^\]]+\]\([^)]+\))/g;
   let lastIndex = 0;
   let match: RegExpExecArray | null;
 
@@ -39,7 +53,33 @@ export function parseInlineTokens(input: string): InlineToken[] {
       tokens.push({ type: 'text', value: input.slice(lastIndex, match.index) });
     }
     const seg = match[0];
-    if (seg.startsWith('**') && seg.endsWith('**')) {
+    if (seg.startsWith('$$') && seg.endsWith('$$')) {
+      tokens.push({ type: 'latex', value: seg.slice(2, -2).trim(), display: true });
+    } else if (seg.startsWith('\\cite{') && seg.endsWith('}')) {
+      tokens.push({ type: 'cite', key: seg.slice(6, -1).trim() });
+    } else if (seg.startsWith('<span style="text-decoration:line-through double">') && seg.endsWith('</span>')) {
+      tokens.push({
+        type: 'doubleStrike',
+        value: seg.slice('<span style="text-decoration:line-through double">'.length, -'</span>'.length),
+      });
+    } else if (seg.startsWith('~~~') && seg.endsWith('~~~')) {
+      tokens.push({ type: 'doubleStrike', value: seg.slice(3, -3) });
+    } else if (seg.startsWith('~~') && seg.endsWith('~~')) {
+      tokens.push({ type: 'strike', value: seg.slice(2, -2) });
+    } else if (seg.startsWith('<u>') && seg.endsWith('</u>')) {
+      tokens.push({ type: 'underline', value: seg.slice(3, -4) });
+    } else if (seg.startsWith('<mark ') && seg.endsWith('</mark>')) {
+      const m = /^<mark style="background:(#[0-9a-fA-F]{3,8})[^"]*">([^<]+)<\/mark>$/.exec(seg);
+      if (m) {
+        tokens.push({
+          type: 'highlight',
+          color: sanitizeInlineHexColor(m[1]),
+          value: m[2],
+        });
+      } else {
+        tokens.push({ type: 'text', value: seg });
+      }
+    } else if (seg.startsWith('**') && seg.endsWith('**')) {
       tokens.push({ type: 'bold', value: seg.slice(2, -2) });
     } else if (seg.startsWith('*') && seg.endsWith('*')) {
       tokens.push({ type: 'italic', value: seg.slice(1, -1) });
@@ -257,6 +297,33 @@ function renderInlineToSafeHtml(text: string): string {
     .map((tok) => {
       if (tok.type === 'bold') return `<strong>${escapeHtml(tok.value)}</strong>`;
       if (tok.type === 'italic') return `<em>${escapeHtml(tok.value)}</em>`;
+      if (tok.type === 'underline') return `<u>${escapeHtml(tok.value)}</u>`;
+      if (tok.type === 'strike') return `<del>${escapeHtml(tok.value)}</del>`;
+      if (tok.type === 'doubleStrike') {
+        return `<span data-vz-double-strike="true" style="text-decoration:line-through double">${escapeHtml(
+          tok.value
+        )}</span>`;
+      }
+      if (tok.type === 'highlight') {
+        const safeColor = sanitizeInlineHexColor(tok.color);
+        return `<mark data-vz-highlight="${safeColor}" style="background:${safeColor};padding:0 3px;border-radius:3px">${escapeHtml(
+          tok.value
+        )}</mark>`;
+      }
+      if (tok.type === 'latex') {
+        return `<span data-vz-latex="${escapeHtml(
+          tok.value
+        )}" style="display:inline-block;padding:2px 8px;margin:2px 0;border-radius:6px;background:#f1f5f9;border:1px solid #cbd5e1;font-family:monospace;font-size:0.92em;color:#0f172a">∑ ${escapeHtml(
+          tok.value
+        )}</span>`;
+      }
+      if (tok.type === 'cite') {
+        return `<span data-vz-cite="${escapeHtml(
+          tok.key
+        )}" style="display:inline-block;padding:1px 6px;border-radius:4px;background:#eff6ff;border:1px solid #bfdbfe;color:#1d4ed8;font-family:monospace;font-size:0.85em">[${escapeHtml(
+          tok.key
+        )}]</span>`;
+      }
       if (tok.type === 'code') return `<code>${escapeHtml(tok.value)}</code>`;
       if (tok.type === 'link') {
         return `<a href="${escapeHtml(tok.href)}">${escapeHtml(tok.label)}</a>`;
@@ -328,7 +395,9 @@ export function markdownToSafeHtml(markdown: string): string {
   const withImages = (markdown || '').replace(
     /!\[([^\]]*)\]\((data:image\/(?:png|jpeg|jpg|webp|avif|jxl|gif);base64,[A-Za-z0-9+/=]+)\)/gi,
     (_m, alt: string, src: string) =>
-      `<figure style="margin:12px 0"><img src="${escapeHtml(src)}" alt="${escapeHtml(
+      `<figure data-vz-img-alt="${escapeHtml(alt)}" data-vz-img-src="${escapeHtml(
+        src
+      )}" style="margin:12px 0"><img src="${escapeHtml(src)}" alt="${escapeHtml(
         alt
       )}" style="max-width:100%;height:auto;border-radius:8px;border:1px solid #e2e8f0" /><figcaption style="font-size:11px;color:#64748b;margin-top:4px">${escapeHtml(
         alt
@@ -367,3 +436,147 @@ export function markdownToSafeHtml(markdown: string): string {
     .join('\n');
 }
 
+/**
+ * Converts a Clean Paper contentEditable DOM tree safely back into canonical VZ Docs Markdown.
+ * Preserves headings, lists, blockquotes, tables, bold, italic, underline, strikethrough,
+ * double-strikethrough, highlights, LaTeX math boxes, citations, and embedded images.
+ */
+export function cleanDomElementToMarkdown(root: HTMLElement): string {
+  const serializeInline = (node: Node): string => {
+    if (node.nodeType === 3) {
+      return (node.textContent || '').replace(/\u00A0/g, ' ');
+    }
+    if (node.nodeType !== 1) return '';
+    const el = node as HTMLElement;
+    const tag = el.tagName.toLowerCase();
+
+    if (el.hasAttribute('data-vz-latex')) {
+      return `$$${el.getAttribute('data-vz-latex') || ''}$$`;
+    }
+    if (el.hasAttribute('data-vz-cite')) {
+      return `\\cite{${el.getAttribute('data-vz-cite') || ''}}`;
+    }
+    if (el.hasAttribute('data-vz-double-strike')) {
+      const inner = Array.from(el.childNodes).map(serializeInline).join('');
+      return inner ? `<span style="text-decoration:line-through double">${inner}</span>` : '';
+    }
+    if (tag === 'mark') {
+      const color = sanitizeInlineHexColor(
+        el.getAttribute('data-vz-highlight') || el.style?.backgroundColor || '#fef08a'
+      );
+      const inner = Array.from(el.childNodes).map(serializeInline).join('');
+      return inner ? `<mark style="background:${color};padding:0 3px;border-radius:3px">${inner}</mark>` : '';
+    }
+    if (tag === 'br') return '\n';
+
+    const inner = Array.from(el.childNodes).map(serializeInline).join('');
+    if (!inner && tag !== 'img') return '';
+
+    if (tag === 'strong' || tag === 'b') return `**${inner}**`;
+    if (tag === 'em' || tag === 'i') return `*${inner}*`;
+    if (tag === 'u') return `<u>${inner}</u>`;
+    if (tag === 'del' || tag === 's' || tag === 'strike') return `~~${inner}~~`;
+    if (tag === 'code') return `\`${inner}\``;
+    if (tag === 'a') {
+      const href = sanitizeHref(el.getAttribute('href') || '');
+      return href ? `[${inner}](${href})` : inner;
+    }
+    if (tag === 'span') {
+      const deco = (el.style?.textDecoration || '').toLowerCase();
+      if (deco.includes('double') && deco.includes('line-through')) {
+        return `<span style="text-decoration:line-through double">${inner}</span>`;
+      }
+      if (deco.includes('underline')) return `<u>${inner}</u>`;
+      if (deco.includes('line-through')) return `~~${inner}~~`;
+    }
+    return inner;
+  };
+
+  const blocks: string[] = [];
+  for (const child of Array.from(root.childNodes)) {
+    if (child.nodeType === 3) {
+      const txt = (child.textContent || '').replace(/\u00A0/g, ' ').trim();
+      if (txt) blocks.push(txt);
+      continue;
+    }
+    if (child.nodeType !== 1) continue;
+    const el = child as HTMLElement;
+    const tag = el.tagName.toLowerCase();
+
+    if (tag === 'figure' && el.hasAttribute('data-vz-img-src')) {
+      const alt = (el.getAttribute('data-vz-img-alt') || 'image').replace(/[\]()]/g, '');
+      const src = el.getAttribute('data-vz-img-src') || '';
+      if (src.startsWith('data:image/')) {
+        blocks.push(`![${alt}](${src})`);
+      }
+      continue;
+    }
+    if (tag === 'h1') {
+      const t = Array.from(el.childNodes).map(serializeInline).join('').trim();
+      if (t) blocks.push(`# ${t}`);
+      continue;
+    }
+    if (tag === 'h2') {
+      const t = Array.from(el.childNodes).map(serializeInline).join('').trim();
+      if (t) blocks.push(`## ${t}`);
+      continue;
+    }
+    if (tag === 'h3') {
+      const t = Array.from(el.childNodes).map(serializeInline).join('').trim();
+      if (t) blocks.push(`### ${t}`);
+      continue;
+    }
+    if (tag === 'blockquote') {
+      const t = Array.from(el.childNodes).map(serializeInline).join('').trim();
+      if (t) blocks.push(`> ${t}`);
+      continue;
+    }
+    if (tag === 'pre') {
+      const code = (el.textContent || '').trimEnd();
+      blocks.push(`\`\`\`\n${code}\n\`\`\``);
+      continue;
+    }
+    if (tag === 'hr') {
+      blocks.push('---');
+      continue;
+    }
+    if (tag === 'ul') {
+      const items = Array.from(el.querySelectorAll(':scope > li'))
+        .map((li) => `- ${Array.from(li.childNodes).map(serializeInline).join('').trim()}`)
+        .filter((line) => line.length > 2);
+      if (items.length) blocks.push(items.join('\n'));
+      continue;
+    }
+    if (tag === 'ol') {
+      const items = Array.from(el.querySelectorAll(':scope > li'))
+        .map((li, idx) => `${idx + 1}. ${Array.from(li.childNodes).map(serializeInline).join('').trim()}`)
+        .filter((line) => line.length > 3);
+      if (items.length) blocks.push(items.join('\n'));
+      continue;
+    }
+    if (tag === 'table') {
+      const headerCells = Array.from(el.querySelectorAll('thead th')).map((th) =>
+        Array.from(th.childNodes).map(serializeInline).join('').trim()
+      );
+      const bodyRows = Array.from(el.querySelectorAll('tbody tr')).map((tr) =>
+        Array.from(tr.querySelectorAll('td')).map((td) =>
+          Array.from(td.childNodes).map(serializeInline).join('').trim()
+        )
+      );
+      if (headerCells.length > 0) {
+        const lines = [
+          `| ${headerCells.join(' | ')} |`,
+          `| ${headerCells.map(() => ':---').join(' | ')} |`,
+          ...bodyRows.map((r) => `| ${r.join(' | ')} |`),
+        ];
+        blocks.push(lines.join('\n'));
+      }
+      continue;
+    }
+
+    const txt = Array.from(el.childNodes).map(serializeInline).join('').trim();
+    if (txt) blocks.push(txt);
+  }
+
+  return blocks.join('\n\n');
+}

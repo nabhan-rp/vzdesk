@@ -2,15 +2,25 @@ import {
   ArrowLeft,
   BrainCircuit,
   ChevronRight,
+  Cloud,
+  CloudOff,
   Globe,
   History,
   Keyboard,
   Lock,
+  Maximize2,
   Menu,
+  Minimize2,
   Moon,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Redo2,
   Share2,
   ShieldCheck,
   Sun,
+  Undo2,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
 import { DESK_COPY } from '../data/i18n';
 import type { RealtimeStatus } from '../hooks/useRealtimeRoom';
@@ -44,6 +54,8 @@ interface TopBarProps {
   onBackHome: () => void;
   onTitleChange: (title: string) => void;
   saveState: 'saved' | 'saving';
+  isOffline?: boolean;
+  hasLocalDraft?: boolean;
   snapshotSavedFlash: boolean;
   realtimeStatus: RealtimeStatus;
   collaborators: CollaboratorPresence[];
@@ -60,6 +72,16 @@ interface TopBarProps {
   onOpenShare: () => void;
   onOpenAuth: () => void;
   onOpenMobileMenu: () => void;
+  sidebarCollapsed?: boolean;
+  onToggleSidebarCollapse?: () => void;
+  canUndo?: boolean;
+  canRedo?: boolean;
+  onUndo?: () => void;
+  onRedo?: () => void;
+  canvasZoom?: number;
+  onChangeCanvasZoom?: (zoom: number) => void;
+  isFullscreen?: boolean;
+  onToggleFullscreen?: () => void;
 }
 
 export function TopBar({
@@ -74,6 +96,8 @@ export function TopBar({
   onBackHome,
   onTitleChange,
   saveState,
+  isOffline = false,
+  hasLocalDraft = false,
   snapshotSavedFlash,
   realtimeStatus,
   collaborators,
@@ -90,6 +114,16 @@ export function TopBar({
   onOpenShare,
   onOpenAuth,
   onOpenMobileMenu,
+  sidebarCollapsed = false,
+  onToggleSidebarCollapse,
+  canUndo = false,
+  canRedo = false,
+  onUndo,
+  onRedo,
+  canvasZoom = 100,
+  onChangeCanvasZoom,
+  isFullscreen = false,
+  onToggleFullscreen,
 }: TopBarProps) {
   const t = DESK_COPY[lang];
   const isDark =
@@ -119,11 +153,41 @@ export function TopBar({
       ? 'VZ Cite (cite.vz.gay)'
       : activeView === 'moderation'
       ? t.nav.abuseInbox
+      : activeView === 'trash'
+      ? lang === 'id'
+        ? 'Recycle Bin'
+        : 'Recycle Bin'
+      : activeView === 'shared_with_me'
+      ? lang === 'id'
+        ? 'Dibagikan kepada Saya'
+        : 'Shared with Me'
+      : activeView === 'shared_buckets'
+      ? lang === 'id'
+        ? 'Ember Bersama'
+        : 'Shared Buckets'
       : t.nav.allFiles;
 
+  const isEditor = activeView === 'editor' && Boolean(activeDoc);
+
+  const syncLabel = isOffline
+    ? lang === 'id'
+      ? 'Mode Offline'
+      : 'Offline'
+    : saveState === 'saving'
+    ? t.topBar.saving
+    : hasLocalDraft
+    ? lang === 'id'
+      ? 'Tersimpan Lokal'
+      : 'Saved Locally'
+    : snapshotSavedFlash
+    ? `${t.topBar.snapshotSaved} · v${activeDoc?.version ?? 1}`
+    : lang === 'id'
+    ? 'Tersinkron'
+    : 'Synced';
+
   return (
-    <header className="min-h-14 pt-safe px-safe w-full max-w-[100vw] overflow-x-hidden sticky top-0 z-30 bg-white/95 dark:bg-[#13161C]/95 backdrop-blur border-b border-slate-200 dark:border-[#232732] px-3 sm:px-6 flex items-center justify-between gap-2 sm:gap-3 no-print">
-      {/* Zone 1: Mobile Menu / Back Button + Hybrid Host Switcher + Breadcrumb / Document Title */}
+    <header className="min-h-14 pt-safe px-safe w-full max-w-[100vw] overflow-x-hidden sticky top-0 z-30 bg-white/95 dark:bg-[#13161C]/95 backdrop-blur border-b border-slate-200 dark:border-[#232732] px-3 sm:px-5 flex items-center justify-between gap-2 sm:gap-3 no-print">
+      {/* Zone 1: Menu/Collapse + Host Switcher + Document Title */}
       <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1">
         <button
           type="button"
@@ -134,25 +198,58 @@ export function TopBar({
           <Menu className="w-4 h-4" />
         </button>
 
-        {activeView === 'editor' && activeDoc && (
+        {onToggleSidebarCollapse && (
+          <button
+            type="button"
+            onClick={onToggleSidebarCollapse}
+            data-testid="toggle-sidebar-collapse-btn"
+            aria-label={
+              sidebarCollapsed
+                ? lang === 'id'
+                  ? 'Tampilkan Sidebar'
+                  : 'Expand Sidebar'
+                : lang === 'id'
+                ? 'Sembunyikan Sidebar'
+                : 'Collapse Sidebar'
+            }
+            title={
+              sidebarCollapsed
+                ? lang === 'id'
+                  ? 'Tampilkan Sidebar'
+                  : 'Expand Sidebar'
+                : lang === 'id'
+                ? 'Sembunyikan Sidebar'
+                : 'Collapse Sidebar'
+            }
+            className="hidden lg:inline-flex p-1.5 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1C202B] shrink-0 cursor-pointer"
+          >
+            {sidebarCollapsed ? (
+              <PanelLeftOpen className="w-4 h-4" />
+            ) : (
+              <PanelLeftClose className="w-4 h-4" />
+            )}
+          </button>
+        )}
+
+        {isEditor && (
           <button
             type="button"
             onClick={onBackHome}
             aria-label={lang === 'id' ? 'Kembali ke daftar berkas' : 'Back to files'}
             title={lang === 'id' ? 'Kembali ke daftar berkas' : 'Back to files'}
-            className="sm:hidden p-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1C202B] shrink-0 cursor-pointer"
+            className="p-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1C202B] shrink-0 cursor-pointer"
           >
             <ArrowLeft className="w-4 h-4" />
           </button>
         )}
 
-        {/* Hybrid Host Switcher (desk.vz.gay <-> 17 <app>.vz.gay <-> view.vz.gay / pub.vz.gay) */}
-        <div className="hidden sm:flex items-center shrink-0">
+        {/* Hybrid Host Switcher (compact hidden below xl when inside editor so title has full room) */}
+        <div className={`${isEditor ? 'hidden xl:flex' : 'hidden sm:flex'} items-center shrink-0`}>
           <select
             aria-label="Switch active vz.gay subdomain"
             value={hostContext.hostname}
             onChange={(e) => onSwitchHost(e.target.value)}
-            className="px-2 py-1 rounded-md border border-slate-200 dark:border-[#232732] bg-[#FAFAFA] dark:bg-[#0B0D11] font-mono text-xs text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-600/40 cursor-pointer"
+            className="px-2 py-1 rounded-md border border-slate-200 dark:border-[#232732] bg-[#FAFAFA] dark:bg-[#0B0D11] font-mono text-xs text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-600/40 cursor-pointer max-w-[180px]"
           >
             <option value={DESK_HUB_HOST}>{DESK_HUB_HOST} (Hub)</option>
             <optgroup label="Referensi Akademik & Sitasi">
@@ -174,7 +271,7 @@ export function TopBar({
           </select>
         </div>
 
-        {activeView !== 'editor' && (
+        {!isEditor && (
           <button
             type="button"
             onClick={onBackHome}
@@ -184,15 +281,16 @@ export function TopBar({
           </button>
         )}
 
-        {activeView === 'editor' && activeDoc ? (
+        {isEditor && activeDoc ? (
           <>
-            <ChevronRight className="hidden sm:block w-4 h-4 text-slate-400 shrink-0" />
+            <ChevronRight className="hidden xl:block w-4 h-4 text-slate-400 shrink-0" />
             <input
               type="text"
+              data-testid="topbar-doc-title-input"
               aria-label="Document title"
               value={activeDoc.title}
               onChange={(e) => onTitleChange(e.target.value)}
-              className="min-w-0 w-full flex-1 max-w-md bg-transparent text-xs sm:text-sm font-semibold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600/40 rounded px-1.5 py-1 truncate"
+              className="min-w-[140px] sm:min-w-[200px] w-full flex-1 max-w-xl bg-transparent hover:bg-slate-50 dark:hover:bg-[#1C202B] text-xs sm:text-sm font-semibold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600/40 rounded px-2 py-1 truncate"
             />
           </>
         ) : (
@@ -205,54 +303,104 @@ export function TopBar({
         )}
       </div>
 
-      {/* Zone 2: Live Realtime Sync (Only inside active editor on large viewports) */}
-      {activeView === 'editor' && activeDoc && (
-        <div className="hidden 2xl:flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400 shrink-0">
-          <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
-            <span
-              className={`w-2 h-2 rounded-full ${
-                realtimeStatus === 'connected'
-                  ? 'bg-emerald-500'
-                  : realtimeStatus === 'connecting'
-                  ? 'bg-amber-500'
-                  : 'bg-slate-400'
-              }`}
-              aria-hidden="true"
-            />
-            <span>
-              {realtimeStatus === 'connected'
-                ? t.topBar.realtimeLive
-                : realtimeStatus === 'connecting'
-                ? t.topBar.realtimeSyncing
-                : t.topBar.realtimeOffline}
-            </span>
-          </span>
-          <span aria-hidden="true">·</span>
-          <span
-            className={`tabular-nums whitespace-nowrap ${
-              snapshotSavedFlash ? 'text-emerald-600 dark:text-emerald-400 font-medium' : ''
+      {/* Zone 2: Editor Canvas Controls (Undo/Redo, Canvas Zoom, Offline/Sync Pill) */}
+      {isEditor && activeDoc && (
+        <div className="hidden md:flex items-center gap-1.5 shrink-0">
+          {onUndo && onRedo && (
+            <div className="inline-flex items-center rounded-lg border border-slate-200 dark:border-[#232732] overflow-hidden">
+              <button
+                type="button"
+                onClick={onUndo}
+                disabled={!canUndo}
+                aria-label="Undo"
+                title={lang === 'id' ? 'Urungkan (Ctrl+Z)' : 'Undo (Ctrl+Z)'}
+                className="p-1.5 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1C202B] disabled:opacity-35 cursor-pointer"
+              >
+                <Undo2 className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={onRedo}
+                disabled={!canRedo}
+                aria-label="Redo"
+                title={lang === 'id' ? 'Ulangi (Ctrl+Shift+Z)' : 'Redo (Ctrl+Shift+Z)'}
+                className="p-1.5 border-l border-slate-200 dark:border-[#232732] text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1C202B] disabled:opacity-35 cursor-pointer"
+              >
+                <Redo2 className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
+          {onChangeCanvasZoom && (
+            <div
+              data-testid="canvas-zoom-controls"
+              className="hidden lg:inline-flex items-center rounded-lg border border-slate-200 dark:border-[#232732] bg-[#FAFAFA] dark:bg-[#0B0D11] overflow-hidden"
+            >
+              <button
+                type="button"
+                onClick={() => onChangeCanvasZoom(Math.max(50, canvasZoom - 10))}
+                aria-label="Zoom out canvas"
+                title={lang === 'id' ? 'Perkecil kanvas' : 'Zoom out canvas'}
+                className="p-1.5 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer"
+              >
+                <ZoomOut className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => onChangeCanvasZoom(100)}
+                title={lang === 'id' ? 'Reset Zoom 100%' : 'Reset Zoom 100%'}
+                className="px-1.5 py-1 text-[11px] font-mono tabular-nums text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer"
+              >
+                {canvasZoom}%
+              </button>
+              <button
+                type="button"
+                onClick={() => onChangeCanvasZoom(Math.min(200, canvasZoom + 10))}
+                aria-label="Zoom in canvas"
+                title={lang === 'id' ? 'Perbesar kanvas' : 'Zoom in canvas'}
+                className="p-1.5 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer"
+              >
+                <ZoomIn className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
+          <div
+            data-testid="sync-status-pill"
+            className={`hidden xl:inline-flex items-center gap-1.5 px-2 py-1 rounded-md text-[11px] font-mono whitespace-nowrap ${
+              isOffline
+                ? 'bg-amber-50 dark:bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-500/30'
+                : saveState === 'saving'
+                ? 'bg-blue-50 dark:bg-blue-500/10 text-blue-700 dark:text-blue-300'
+                : 'text-slate-500 dark:text-slate-400'
             }`}
           >
-            {saveState === 'saving'
-              ? t.topBar.saving
-              : snapshotSavedFlash
-              ? `${t.topBar.snapshotSaved} · v${activeDoc.version}`
-              : `v${activeDoc.version}`}
-          </span>
-          {collaborators.length > 0 && (
-            <>
-              <span aria-hidden="true">·</span>
-              <span className="tabular-nums whitespace-nowrap">
-                {collaborators.length} {t.topBar.collaborators}
+            {isOffline ? (
+              <CloudOff className="w-3 h-3 shrink-0" />
+            ) : (
+              <Cloud
+                className={`w-3 h-3 shrink-0 ${
+                  realtimeStatus === 'connected'
+                    ? 'text-emerald-500'
+                    : realtimeStatus === 'connecting'
+                    ? 'text-amber-500'
+                    : 'text-slate-400'
+                }`}
+              />
+            )}
+            <span className="tabular-nums">{syncLabel}</span>
+            {collaborators.length > 0 && (
+              <span className="text-emerald-600 dark:text-emerald-400">
+                · {collaborators.length}
               </span>
-            </>
-          )}
+            )}
+          </div>
         </div>
       )}
 
-      {/* Zone 3: Functional Controls & Auth0 Account (Compact & zero-overflow on mobile) */}
-      <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-        {activeView === 'editor' && activeDoc && (
+      {/* Zone 3: Functional Controls (Account button hidden inside editor to protect title width!) */}
+      <div className="flex items-center gap-1.5 shrink-0">
+        {isEditor && activeDoc && (
           <>
             <button
               type="button"
@@ -272,7 +420,7 @@ export function TopBar({
               onClick={onOpenVault}
               title={t.topBar.vault}
               aria-label={t.topBar.vault}
-              className="inline-flex items-center gap-1 px-2 sm:px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] transition-colors cursor-pointer whitespace-nowrap"
+              className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] transition-colors cursor-pointer whitespace-nowrap"
             >
               <Lock className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">.anf</span>
@@ -288,14 +436,14 @@ export function TopBar({
                   ? `${t.topBar.activity} (${activityShortcutHint})`
                   : t.topBar.activity
               }
-              className={`inline-flex items-center gap-1.5 p-1.5 sm:px-2.5 sm:py-1.5 rounded-lg border text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+              className={`inline-flex items-center gap-1.5 p-1.5 sm:px-2 sm:py-1.5 rounded-lg border text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
                 activityOpen
                   ? 'bg-slate-900 dark:bg-white border-slate-900 dark:border-white text-white dark:text-slate-900'
                   : 'border-slate-200 dark:border-[#232732] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B]'
               }`}
             >
               <History className="w-3.5 h-3.5" />
-              <span className="hidden lg:inline">{t.topBar.activity}</span>
+              <span className="hidden 2xl:inline">{t.topBar.activity}</span>
             </button>
 
             <button
@@ -303,19 +451,43 @@ export function TopBar({
               onClick={onToggleAi}
               aria-pressed={aiOpen}
               aria-label={t.topBar.aiThink}
-              className={`inline-flex items-center gap-1.5 p-1.5 sm:px-2.5 sm:py-1.5 rounded-lg border text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+              className={`inline-flex items-center gap-1.5 p-1.5 sm:px-2 sm:py-1.5 rounded-lg border text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
                 aiOpen
                   ? 'bg-slate-900 dark:bg-white border-slate-900 dark:border-white text-white dark:text-slate-900'
                   : 'border-slate-200 dark:border-[#232732] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B]'
               }`}
             >
               <BrainCircuit className="w-3.5 h-3.5" />
-              <span className="hidden xl:inline">{t.topBar.aiThink}</span>
+              <span className="hidden 2xl:inline">{t.topBar.aiThink}</span>
             </button>
+
+            {onToggleFullscreen && (
+              <button
+                type="button"
+                onClick={onToggleFullscreen}
+                aria-label={isFullscreen ? 'Exit fullscreen' : 'Fullscreen mode'}
+                title={
+                  isFullscreen
+                    ? lang === 'id'
+                      ? 'Keluar Layar Penuh'
+                      : 'Exit Fullscreen'
+                    : lang === 'id'
+                    ? 'Mode Layar Penuh'
+                    : 'Fullscreen Mode'
+                }
+                className="hidden sm:inline-flex p-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1C202B] transition-colors cursor-pointer"
+              >
+                {isFullscreen ? (
+                  <Minimize2 className="w-3.5 h-3.5" />
+                ) : (
+                  <Maximize2 className="w-3.5 h-3.5" />
+                )}
+              </button>
+            )}
           </>
         )}
 
-        {activeView !== 'editor' && activeView !== 'vault' && (
+        {!isEditor && activeView !== 'vault' && (
           <button
             type="button"
             onClick={onOpenVault}
@@ -332,7 +504,7 @@ export function TopBar({
           onClick={onOpenShortcuts}
           aria-label={t.topBar.shortcuts}
           title={shortcutsHint ? `${t.topBar.shortcuts} (${shortcutsHint})` : t.topBar.shortcuts}
-          className="hidden sm:inline-flex p-2 rounded-lg border border-slate-200 dark:border-[#232732] text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1C202B] transition-colors cursor-pointer"
+          className="hidden sm:inline-flex p-1.5 sm:p-2 rounded-lg border border-slate-200 dark:border-[#232732] text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1C202B] transition-colors cursor-pointer"
         >
           <Keyboard className="w-3.5 h-3.5" />
         </button>
@@ -342,8 +514,8 @@ export function TopBar({
           onClick={() => onChangeLang(lang === 'id' ? 'en' : 'id')}
           aria-label="Toggle language"
           className={`${
-            activeView === 'editor' ? 'hidden sm:inline-flex' : 'inline-flex'
-          } px-2 sm:px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-mono font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1C202B] transition-colors cursor-pointer whitespace-nowrap`}
+            isEditor ? 'hidden lg:inline-flex' : 'inline-flex'
+          } px-2 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-mono font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1C202B] transition-colors cursor-pointer whitespace-nowrap`}
         >
           {lang.toUpperCase()}
         </button>
@@ -353,23 +525,27 @@ export function TopBar({
           onClick={toggleTheme}
           aria-label={isDark ? t.topBar.themeLight : t.topBar.themeDark}
           className={`${
-            activeView === 'editor' ? 'hidden sm:inline-flex' : 'inline-flex'
+            isEditor ? 'hidden sm:inline-flex' : 'inline-flex'
           } p-1.5 sm:p-2 rounded-lg border border-slate-200 dark:border-[#232732] text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1C202B] transition-colors cursor-pointer`}
         >
           {isDark ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
         </button>
 
-        <button
-          type="button"
-          onClick={onOpenAuth}
-          aria-label={isSignedIn && user ? user.name : t.topBar.authSignIn}
-          className="inline-flex items-center gap-1.5 px-2 sm:px-3 py-1.5 rounded-lg bg-slate-900 dark:bg-white text-white dark:text-slate-900 hover:bg-slate-800 dark:hover:bg-slate-100 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap"
-        >
-          <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
-          <span className="hidden sm:inline max-w-[140px] truncate">
-            {isSignedIn && user ? user.name : t.topBar.authSignIn}
-          </span>
-        </button>
+        {/* Account button shown on Home/Workspace views, intentionally hidden inside Editor to prevent title clipping */}
+        {!isEditor && (
+          <button
+            type="button"
+            onClick={onOpenAuth}
+            data-testid="topbar-account-btn"
+            aria-label={isSignedIn && user ? user.name : t.topBar.authSignIn}
+            className="inline-flex items-center gap-1.5 px-2 sm:px-3 py-1.5 rounded-lg bg-slate-900 dark:bg-white text-white dark:text-slate-900 hover:bg-slate-800 dark:hover:bg-slate-100 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap"
+          >
+            <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+            <span className="hidden sm:inline max-w-[140px] truncate">
+              {isSignedIn && user ? user.name : t.topBar.authSignIn}
+            </span>
+          </button>
+        )}
       </div>
     </header>
   );

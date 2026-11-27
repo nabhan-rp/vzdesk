@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Download, LayoutTemplate, Plus, Trash2 } from 'lucide-react';
+import { Download, FlaskConical, Globe, LayoutTemplate, Plus, RefreshCw, Table2, Trash2 } from 'lucide-react';
 import type {
   DeskDocument,
   EkonometricsData,
@@ -7,17 +7,28 @@ import type {
   Language,
   MathBlock,
   MathData,
+  MetricsConnector,
   MetricsData,
 } from '../../types/desk';
 import { downloadTextFile, slugifyFilename } from '../../utils/download';
 import { mathToOdfMathMl, sanitizeCsvCell, sheetToOdsXml } from '../../utils/exportFormats';
-import { computeOlsRegression, evaluateScientificExpr } from '../../utils/quantEngine';
+import {
+  computeOlsForecast,
+  computeOlsRegression,
+  evaluateScientificExpr,
+  numericalDerivative,
+  numericalIntegral,
+  PHYSICS_CHEMISTRY_PRESETS,
+  vectorCross,
+  vectorDot,
+  vectorNorm,
+} from '../../utils/quantEngine';
 import { PrintExportButtons } from '../PrintExportButtons';
 import { TemplatesModal } from '../TemplatesModal';
 import type { PrintExportOptions } from '../../utils/pdfPrintEngine';
 
 // ============================================================================
-// 1. VZ MATH (math.vz.gay) — Scientific Equation Notebook & SVG Plotter
+// 1. VZ MATH (math.vz.gay) — Scientific, Calculus, Vector & Physics/Chemistry
 // ============================================================================
 export function MathEditor({
   doc,
@@ -34,9 +45,34 @@ export function MathEditor({
     plotExpression: 'sin(x) * 2',
     xMin: -6,
     xMax: 6,
+    angleUnit: 'rad',
+    variables: { a: 2, b: 5, t: 4 },
     blocks: [],
   };
+  const angleUnit = data.angleUnit ?? 'rad';
+  const variables = data.variables ?? {};
   const [templatesModalOpen, setTemplatesModalOpen] = useState(false);
+  const [newVarName, setNewVarName] = useState('');
+  const [newVarVal, setNewVarVal] = useState('1');
+  const [calcExpr, setCalcExpr] = useState('x^3 - 2*x + 1');
+  const [derivPoint, setDerivPoint] = useState(2);
+  const [intA, setIntA] = useState(0);
+  const [intB, setIntB] = useState(3);
+  const [vecA, setVecA] = useState<[number, number, number]>([1, 2, 3]);
+  const [vecB, setVecB] = useState<[number, number, number]>([4, -1, 2]);
+
+  const derivRes = useMemo(
+    () => numericalDerivative(calcExpr, derivPoint, variables, angleUnit),
+    [calcExpr, derivPoint, variables, angleUnit]
+  );
+  const intRes = useMemo(
+    () => numericalIntegral(calcExpr, intA, intB, variables, angleUnit),
+    [calcExpr, intA, intB, variables, angleUnit]
+  );
+  const dotRes = useMemo(() => vectorDot(vecA, vecB), [vecA, vecB]);
+  const crossRes = useMemo(() => vectorCross(vecA, vecB), [vecA, vecB]);
+  const normA = useMemo(() => vectorNorm(vecA), [vecA]);
+  const normB = useMemo(() => vectorNorm(vecB), [vecB]);
 
   const addBlock = () => {
     const b: MathBlock = {
@@ -44,8 +80,32 @@ export function MathEditor({
       label: lang === 'id' ? 'Ekspresi Baru' : 'New Expression',
       expression: 'sqrt(144) + pi',
       note: '',
+      domain: 'math',
     };
     onChangeMath({ ...data, blocks: [...data.blocks, b] });
+  };
+
+  const addPresetBlock = (preset: (typeof PHYSICS_CHEMISTRY_PRESETS)[number]) => {
+    const b: MathBlock = {
+      id: `mb-${Date.now().toString(36)}`,
+      label: preset.label,
+      expression: preset.expression,
+      note: preset.note,
+      domain: preset.domain,
+    };
+    onChangeMath({ ...data, blocks: [...data.blocks, b] });
+  };
+
+  const addVariable = () => {
+    const clean = newVarName.trim().toLowerCase().replace(/[^a-z0-9_]/g, '');
+    const num = Number(newVarVal);
+    if (!clean || !Number.isFinite(num)) return;
+    onChangeMath({
+      ...data,
+      variables: { ...variables, [clean]: num },
+    });
+    setNewVarName('');
+    setNewVarVal('1');
   };
 
   const updateBlock = (id: string, patch: Partial<MathBlock>) => {
@@ -57,7 +117,7 @@ export function MathEditor({
 
   const handleExportOdf = () => {
     const evaluatedBlocks = data.blocks.map((b) => {
-      const ev = evaluateScientificExpr(b.expression);
+      const ev = evaluateScientificExpr(b.expression, variables, angleUnit);
       return {
         label: b.label,
         expression: b.expression,
@@ -72,12 +132,12 @@ export function MathEditor({
   };
 
   const handleExportCsv = () => {
-    const header = 'Label,Expression,Result';
+    const header = 'Label,Domain,Expression,Result';
     const rows = data.blocks
       .map((b) => {
-        const ev = evaluateScientificExpr(b.expression);
+        const ev = evaluateScientificExpr(b.expression, variables, angleUnit);
         const res = ev.ok ? String(Number(ev.value.toFixed(6))) : ev.error;
-        return [b.label, b.expression, res]
+        return [b.label, b.domain || 'math', b.expression, res]
           .map((c) => `"${sanitizeCsvCell(c).replace(/"/g, '""')}"`)
           .join(',');
       })
@@ -92,7 +152,7 @@ export function MathEditor({
     const pts: { x: number; y: number }[] = [];
     for (let i = 0; i <= samples; i++) {
       const x = minX + ((maxX - minX) * i) / samples;
-      const res = evaluateScientificExpr(data.plotExpression, { x });
+      const res = evaluateScientificExpr(data.plotExpression, { ...variables, x }, angleUnit);
       if (res.ok) pts.push({ x, y: res.value });
     }
     if (pts.length < 2) return '';
@@ -106,20 +166,38 @@ export function MathEditor({
         return `${idx === 0 ? 'M' : 'L'} ${sx.toFixed(1)} ${sy.toFixed(1)}`;
       })
       .join(' ');
-  }, [data.plotExpression, data.xMax, data.xMin]);
+  }, [data.plotExpression, data.xMax, data.xMin, variables, angleUnit]);
 
   return (
-    <div className="max-w-5xl mx-auto px-4 sm:px-6 py-6 space-y-6">
+    <div className="max-w-6xl mx-auto px-4 sm:px-6 py-6 space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h2 className="font-display text-lg font-semibold text-slate-900 dark:text-white">
-            {lang === 'id' ? 'Lembar Persamaan Ilmiah & Grafik f(x)' : 'Scientific Equation & f(x) Plotter'}
+            {lang === 'id'
+              ? 'Lab Matematika, Kalkulus, Vektor, Fisika & Kimia'
+              : 'Scientific Math, Calculus, Vectors, Physics & Chemistry Lab'}
           </h2>
           <p className="text-xs text-slate-500">
-            sin, cos, tan, sqrt, abs, log, ln, exp, pow, pi, e · math.vz.gay
+            sin/cos/tan/asin/sinh, sqrt/cbrt, log/ln/log2, fact, konstanta g, c, r_gas, na, k_b · math.vz.gay
           </p>
         </div>
         <div className="flex items-center gap-1.5 flex-wrap no-print">
+          <div className="inline-flex rounded-lg bg-slate-100 dark:bg-[#1C202B] p-0.5 text-xs font-mono">
+            {(['rad', 'deg'] as const).map((u) => (
+              <button
+                key={u}
+                type="button"
+                onClick={() => onChangeMath({ ...data, angleUnit: u })}
+                className={`px-2.5 py-1 rounded-md uppercase cursor-pointer ${
+                  angleUnit === u
+                    ? 'bg-white dark:bg-[#262C3B] text-blue-600 dark:text-blue-400 font-bold shadow-xs'
+                    : 'text-slate-500'
+                }`}
+              >
+                {u}
+              </button>
+            ))}
+          </div>
           <button
             type="button"
             onClick={() => setTemplatesModalOpen(true)}
@@ -145,11 +223,7 @@ export function MathEditor({
             <Download className="w-3.5 h-3.5" />
             <span>.csv</span>
           </button>
-          <PrintExportButtons
-            doc={doc}
-            lang={lang}
-            onOpenPrintPreview={onOpenPrintPreview}
-          />
+          <PrintExportButtons doc={doc} lang={lang} onOpenPrintPreview={onOpenPrintPreview} />
           <button
             type="button"
             onClick={addBlock}
@@ -161,49 +235,249 @@ export function MathEditor({
         </div>
       </div>
 
+      {/* Physics & Chemistry Presets */}
+      <div className="p-3.5 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] space-y-2 no-print">
+        <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200">
+          <FlaskConical className="w-3.5 h-3.5 text-indigo-500" />
+          <span>{lang === 'id' ? 'Preset Rumus Fisika & Kimia (Klik untuk Tambah)' : 'Physics & Chemistry Formula Presets'}</span>
+        </div>
+        <div className="flex flex-wrap gap-1.5">
+          {PHYSICS_CHEMISTRY_PRESETS.map((p) => (
+            <button
+              key={p.id}
+              type="button"
+              onClick={() => addPresetBlock(p)}
+              className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-[#232732] bg-[#FAFAFA] dark:bg-[#0B0D11] hover:border-indigo-400 text-[11px] font-medium text-slate-700 dark:text-slate-200 cursor-pointer"
+            >
+              <span className="font-mono text-[10px] uppercase text-indigo-600 dark:text-indigo-400 mr-1">
+                [{p.domain === 'physics' ? 'FIS' : 'KIM'}]
+              </span>
+              {p.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Named Variables Bar */}
+      <div className="p-3.5 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] flex flex-wrap items-center gap-2 text-xs no-print">
+        <span className="font-semibold text-slate-600 dark:text-slate-300">
+          {lang === 'id' ? 'Variabel:' : 'Variables:'}
+        </span>
+        {Object.entries(variables).map(([k, v]) => (
+          <span
+            key={k}
+            className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg bg-slate-100 dark:bg-[#1C202B] font-mono text-xs"
+          >
+            <span>
+              {k} = {v}
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                const next = { ...variables };
+                delete next[k];
+                onChangeMath({ ...data, variables: next });
+              }}
+              className="text-slate-400 hover:text-rose-500 cursor-pointer"
+              aria-label={`Remove variable ${k}`}
+            >
+              ×
+            </button>
+          </span>
+        ))}
+        <input
+          type="text"
+          value={newVarName}
+          onChange={(e) => setNewVarName(e.target.value)}
+          placeholder="var (ex: m)"
+          className="w-24 px-2 py-1 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] font-mono text-xs"
+        />
+        <input
+          type="number"
+          step="any"
+          value={newVarVal}
+          onChange={(e) => setNewVarVal(e.target.value)}
+          placeholder="val"
+          className="w-20 px-2 py-1 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] font-mono text-xs"
+        />
+        <button
+          type="button"
+          onClick={addVariable}
+          className="px-2.5 py-1 rounded-lg bg-slate-900 dark:bg-slate-700 text-white text-xs font-medium cursor-pointer"
+        >
+          + Set
+        </button>
+      </div>
+
       {/* Live Equation Cards */}
       <div className="space-y-2.5">
         {data.blocks.map((block) => {
-          const evaluated = evaluateScientificExpr(block.expression);
+          const evaluated = evaluateScientificExpr(block.expression, variables, angleUnit);
           return (
             <div
               key={block.id}
-              className="p-4 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] grid grid-cols-1 md:grid-cols-[1fr_1.4fr_180px_36px] gap-3 items-center"
+              className="p-4 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] space-y-1.5"
             >
-              <input
-                type="text"
-                aria-label="Expression label"
-                value={block.label}
-                onChange={(e) => updateBlock(block.id, { label: e.target.value })}
-                className="px-2.5 py-1.5 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] text-sm font-medium"
-              />
-              <input
-                type="text"
-                aria-label="Math expression"
-                value={block.expression}
-                onChange={(e) => updateBlock(block.id, { expression: e.target.value })}
-                className="px-2.5 py-1.5 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] text-sm font-mono"
-              />
-              <div
-                className={`text-right font-mono text-sm font-semibold tabular-nums truncate ${
-                  evaluated.ok ? 'text-blue-600 dark:text-blue-400' : 'text-rose-600'
-                }`}
-              >
-                {evaluated.ok ? `= ${Number(evaluated.value.toFixed(6))}` : evaluated.error}
+              <div className="grid grid-cols-1 md:grid-cols-[1fr_1.4fr_180px_36px] gap-3 items-center">
+                <input
+                  type="text"
+                  aria-label="Expression label"
+                  value={block.label}
+                  onChange={(e) => updateBlock(block.id, { label: e.target.value })}
+                  className="px-2.5 py-1.5 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] text-sm font-medium"
+                />
+                <input
+                  type="text"
+                  aria-label="Math expression"
+                  value={block.expression}
+                  onChange={(e) => updateBlock(block.id, { expression: e.target.value })}
+                  className="px-2.5 py-1.5 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] text-sm font-mono"
+                />
+                <div
+                  className={`text-right font-mono text-sm font-semibold tabular-nums truncate ${
+                    evaluated.ok ? 'text-blue-600 dark:text-blue-400' : 'text-rose-600'
+                  }`}
+                >
+                  {evaluated.ok ? `= ${Number(evaluated.value.toFixed(6))}` : evaluated.error}
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onChangeMath({ ...data, blocks: data.blocks.filter((b) => b.id !== block.id) })
+                  }
+                  aria-label={`Delete ${block.label}`}
+                  className="p-1.5 text-slate-400 hover:text-rose-600 cursor-pointer"
+                >
+                  <Trash2 className="w-4 h-4" />
+                </button>
               </div>
-              <button
-                type="button"
-                onClick={() =>
-                  onChangeMath({ ...data, blocks: data.blocks.filter((b) => b.id !== block.id) })
-                }
-                aria-label={`Delete ${block.label}`}
-                className="p-1.5 text-slate-400 hover:text-rose-600 cursor-pointer"
-              >
-                <Trash2 className="w-4 h-4" />
-              </button>
+              {block.note && <div className="text-[11px] text-slate-500">{block.note}</div>}
             </div>
           );
         })}
+      </div>
+
+      {/* Calculus (Derivative & Definite Integral) + 3D Vector Workbench */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <div className="p-4 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] space-y-3">
+          <div className="text-xs font-semibold text-slate-900 dark:text-white">
+            {lang === 'id' ? 'Kalkulus Numerik: Turunan f\'(x₀) & Integral Tentu ∫ f(x) dx' : 'Numerical Calculus: Derivative & Definite Integral'}
+          </div>
+          <label className="flex items-center gap-2 text-xs">
+            <span className="font-mono font-semibold text-blue-600">f(x) =</span>
+            <input
+              type="text"
+              value={calcExpr}
+              onChange={(e) => setCalcExpr(e.target.value)}
+              className="flex-1 px-2.5 py-1.5 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] font-mono text-xs"
+            />
+          </label>
+          <div className="grid grid-cols-2 gap-3 text-xs">
+            <div className="p-3 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] space-y-1.5">
+              <div className="flex items-center justify-between">
+                <span className="text-slate-500">Turunan pada x₀ =</span>
+                <input
+                  type="number"
+                  step="any"
+                  value={derivPoint}
+                  onChange={(e) => setDerivPoint(Number(e.target.value))}
+                  className="w-16 px-1.5 py-0.5 rounded bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] font-mono text-right"
+                />
+              </div>
+              <div className="font-mono text-sm font-bold text-blue-600 dark:text-blue-400">
+                {derivRes.ok ? `f'(${derivPoint}) ≈ ${derivRes.value.toFixed(5)}` : derivRes.error}
+              </div>
+            </div>
+            <div className="p-3 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] space-y-1.5">
+              <div className="flex items-center gap-1.5">
+                <span className="text-slate-500">∫ [</span>
+                <input
+                  type="number"
+                  step="any"
+                  value={intA}
+                  onChange={(e) => setIntA(Number(e.target.value))}
+                  className="w-12 px-1 py-0.5 rounded bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] font-mono text-right"
+                />
+                <span>..</span>
+                <input
+                  type="number"
+                  step="any"
+                  value={intB}
+                  onChange={(e) => setIntB(Number(e.target.value))}
+                  className="w-12 px-1 py-0.5 rounded bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] font-mono text-right"
+                />
+                <span>]</span>
+              </div>
+              <div className="font-mono text-sm font-bold text-emerald-600 dark:text-emerald-400">
+                {intRes.ok ? `≈ ${intRes.value.toFixed(5)}` : intRes.error}
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div className="p-4 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] space-y-3">
+          <div className="text-xs font-semibold text-slate-900 dark:text-white">
+            {lang === 'id' ? 'Kalkulator Vektor 3D (Dot, Cross & Magnitudo)' : '3D Vector Calculator (Dot, Cross & Norm)'}
+          </div>
+          <div className="grid grid-cols-2 gap-3 text-xs">
+            <div className="space-y-1">
+              <div className="font-mono text-[11px] text-slate-500">Vektor A (x, y, z)</div>
+              <div className="grid grid-cols-3 gap-1">
+                {vecA.map((val, idx) => (
+                  <input
+                    key={`va-${idx}`}
+                    type="number"
+                    step="any"
+                    value={val}
+                    onChange={(e) => {
+                      const next: [number, number, number] = [...vecA];
+                      next[idx] = Number(e.target.value);
+                      setVecA(next);
+                    }}
+                    className="px-1.5 py-1 rounded bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] font-mono text-center"
+                  />
+                ))}
+              </div>
+            </div>
+            <div className="space-y-1">
+              <div className="font-mono text-[11px] text-slate-500">Vektor B (x, y, z)</div>
+              <div className="grid grid-cols-3 gap-1">
+                {vecB.map((val, idx) => (
+                  <input
+                    key={`vb-${idx}`}
+                    type="number"
+                    step="any"
+                    value={val}
+                    onChange={(e) => {
+                      const next: [number, number, number] = [...vecB];
+                      next[idx] = Number(e.target.value);
+                      setVecB(next);
+                    }}
+                    className="px-1.5 py-1 rounded bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] font-mono text-center"
+                  />
+                ))}
+              </div>
+            </div>
+          </div>
+          <div className="grid grid-cols-3 gap-2 text-xs font-mono">
+            <div className="p-2 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732]">
+              <div className="text-[10px] text-slate-500">A · B</div>
+              <div className="font-bold text-blue-600 dark:text-blue-400">{dotRes.toFixed(3)}</div>
+            </div>
+            <div className="p-2 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732]">
+              <div className="text-[10px] text-slate-500">A × B</div>
+              <div className="font-bold text-emerald-600 dark:text-emerald-400 truncate">
+                ({crossRes.map((v) => v.toFixed(1)).join(', ')})
+              </div>
+            </div>
+            <div className="p-2 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732]">
+              <div className="text-[10px] text-slate-500">|A| / |B|</div>
+              <div className="font-bold text-slate-800 dark:text-slate-200">
+                {normA.toFixed(2)} / {normB.toFixed(2)}
+              </div>
+            </div>
+          </div>
+        </div>
       </div>
 
       {/* Live f(x) Function Plotter */}
@@ -260,7 +534,7 @@ export function MathEditor({
 }
 
 // ============================================================================
-// 2. VZ EKONOMETRICS (ekonometrics.vz.gay) — OLS Regression & Residual Studio
+// 2. VZ EKONOMETRICS (ekonometrics.vz.gay) — EViews-Inspired OLS & Forecast Studio
 // ============================================================================
 export function EkonometricsEditor({
   doc,
@@ -277,10 +551,15 @@ export function EkonometricsEditor({
     xLabel: 'X',
     yLabel: 'Y',
     notes: '',
+    modelType: 'ols',
+    forecastSteps: 3,
     rows: [],
   };
 
-  const ols = useMemo(() => computeOlsRegression(data.rows), [data.rows]);
+  const modelType = data.modelType ?? 'ols';
+  const forecastSteps = data.forecastSteps ?? 3;
+  const ols = useMemo(() => computeOlsRegression(data.rows, modelType), [data.rows, modelType]);
+  const forecasts = useMemo(() => computeOlsForecast(ols, forecastSteps), [ols, forecastSteps]);
 
   const addRow = () => {
     const last = data.rows[data.rows.length - 1];
@@ -331,11 +610,11 @@ export function EkonometricsEditor({
     );
   };
 
-  // Scatter & trendline coordinates
-  const minX = Math.min(...data.rows.map((r) => r.x), 0);
-  const maxX = Math.max(...data.rows.map((r) => r.x), 1);
-  const minY = Math.min(...data.rows.map((r) => r.y), 0);
-  const maxY = Math.max(...data.rows.map((r) => r.y), 1);
+  const plotPts = ols.points;
+  const minX = Math.min(...plotPts.map((r) => r.x), 0);
+  const maxX = Math.max(...plotPts.map((r) => r.x), 1);
+  const minY = Math.min(...plotPts.map((r) => r.y), 0);
+  const maxY = Math.max(...plotPts.map((r) => r.y), 1);
   const sx = (x: number) => 45 + ((x - minX) / (maxX - minX || 1)) * 460;
   const sy = (y: number) => 205 - ((y - minY) / (maxY - minY || 1)) * 170;
 
@@ -344,13 +623,42 @@ export function EkonometricsEditor({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <p className="font-mono text-xs text-blue-600 dark:text-blue-400">
-            ekonometrics.vz.gay · OLS Linear Regression
+            ekonometrics.vz.gay · {modelType === 'log_linear' ? 'Log-Linear Elasticity (EViews)' : modelType === 'timeseries_acf' ? 'Time-Series & ACF Diagnostics' : 'OLS Linear Regression (EViews)'}
           </p>
           <h2 className="font-display text-lg font-bold text-slate-900 dark:text-white font-mono">
-            Ŷ = {ols.intercept.toFixed(3)} + {ols.slope.toFixed(3)}·X
+            {modelType === 'log_linear' ? 'ln(Ŷ)' : 'Ŷ'} = {ols.intercept.toFixed(4)} + {ols.slope.toFixed(4)}·
+            {modelType === 'log_linear' ? 'ln(X)' : 'X'}
           </h2>
         </div>
         <div className="flex items-center gap-1.5 flex-wrap no-print">
+          <select
+            aria-label="Econometric model type"
+            value={modelType}
+            onChange={(e) =>
+              onChangeEkonometrics({
+                ...data,
+                modelType: e.target.value as EkonometricsData['modelType'],
+              })
+            }
+            className="px-2.5 py-1.5 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] text-xs font-medium"
+          >
+            <option value="ols">OLS Linear</option>
+            <option value="log_linear">Log-Linear (Elastisitas)</option>
+            <option value="timeseries_acf">Time-Series / ACF</option>
+          </select>
+          <label className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] text-xs">
+            <span className="text-slate-500">Forecast:</span>
+            <input
+              type="number"
+              min={1}
+              max={12}
+              value={forecastSteps}
+              onChange={(e) =>
+                onChangeEkonometrics({ ...data, forecastSteps: Math.max(1, Math.min(12, Number(e.target.value))) })
+              }
+              className="w-10 text-center font-mono bg-transparent focus:outline-none"
+            />
+          </label>
           <button
             type="button"
             onClick={() => setTemplatesModalOpen(true)}
@@ -383,32 +691,106 @@ export function EkonometricsEditor({
             <Download className="w-3.5 h-3.5" />
             <span>.csv</span>
           </button>
-          <PrintExportButtons
-            doc={doc}
-            lang={lang}
-            onOpenPrintPreview={onOpenPrintPreview}
-          />
+          <PrintExportButtons doc={doc} lang={lang} onOpenPrintPreview={onOpenPrintPreview} />
         </div>
       </div>
 
-      {/* KPI Metrics Strip */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+      {/* EViews-Style Diagnostics KPI Strip */}
+      <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-6 gap-2.5">
         {[
           { label: 'R-Squared (R²)', value: ols.rSquared.toFixed(4) },
-          { label: 'Pearson r', value: ols.r.toFixed(4) },
-          { label: 'Slope (β₁)', value: ols.slope.toFixed(4) },
-          { label: 'Std. Error', value: ols.standardError.toFixed(4) },
+          { label: 'Adjusted R²', value: ols.adjustedRSquared.toFixed(4) },
+          { label: 't-Statistic (β₁)', value: ols.tStat.toFixed(3) },
+          { label: 'Prob (p-value)', value: ols.pValueApprox < 0.001 ? '<0.001*' : ols.pValueApprox.toFixed(4) },
+          { label: 'F-Statistic', value: ols.fStat.toFixed(3) },
+          { label: 'Durbin-Watson', value: ols.durbinWatson.toFixed(3) },
         ].map((stat) => (
           <div
             key={stat.label}
-            className="p-3.5 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732]"
+            className="p-3 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732]"
           >
-            <div className="text-xs text-slate-500 dark:text-slate-400">{stat.label}</div>
-            <div className="mt-1 font-mono text-lg font-bold text-slate-900 dark:text-white tabular-nums">
+            <div className="text-[11px] text-slate-500 dark:text-slate-400">{stat.label}</div>
+            <div className="mt-1 font-mono text-base font-bold text-slate-900 dark:text-white tabular-nums">
               {stat.value}
             </div>
           </div>
         ))}
+      </div>
+
+      {/* EViews Coefficient & Descriptive Output Table */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <div className="p-4 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] space-y-2 overflow-x-auto">
+          <div className="text-xs font-semibold text-slate-900 dark:text-white">
+            {lang === 'id' ? 'Ringkasan Estimasi Koefisien (Output EViews)' : 'OLS Coefficient Summary (EViews Output)'}
+          </div>
+          <table className="w-full text-xs font-mono border-collapse">
+            <thead>
+              <tr className="border-b border-slate-200 dark:border-[#232732] text-slate-500 text-left">
+                <th className="py-1.5">Variable</th>
+                <th className="py-1.5 text-right">Coeff.</th>
+                <th className="py-1.5 text-right">Std. Err</th>
+                <th className="py-1.5 text-right">t-Stat</th>
+                <th className="py-1.5 text-right">Prob.</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100 dark:divide-[#1E232D]">
+              <tr>
+                <td className="py-1.5 font-semibold">C (Intercept)</td>
+                <td className="py-1.5 text-right">{ols.intercept.toFixed(4)}</td>
+                <td className="py-1.5 text-right">{ols.interceptStdError.toFixed(4)}</td>
+                <td className="py-1.5 text-right">
+                  {ols.interceptStdError > 0 ? (ols.intercept / ols.interceptStdError).toFixed(3) : '—'}
+                </td>
+                <td className="py-1.5 text-right">—</td>
+              </tr>
+              <tr>
+                <td className="py-1.5 font-semibold">{data.xLabel} (β₁)</td>
+                <td className="py-1.5 text-right text-blue-600 dark:text-blue-400">{ols.slope.toFixed(4)}</td>
+                <td className="py-1.5 text-right">{ols.slopeStdError.toFixed(4)}</td>
+                <td className="py-1.5 text-right">{ols.tStat.toFixed(3)}</td>
+                <td className="py-1.5 text-right font-semibold text-emerald-600 dark:text-emerald-400">
+                  {ols.pValueApprox.toFixed(4)}
+                </td>
+              </tr>
+            </tbody>
+          </table>
+          <div className="text-[11px] text-slate-500 pt-1 flex flex-wrap gap-3 font-mono">
+            <span>S.E. of regression: {ols.standardError.toFixed(4)}</span>
+            <span>ACF(1) Y: {ols.acfLag1.toFixed(3)}</span>
+            <span>Skew(Y): {ols.yStats.skewness.toFixed(2)}</span>
+            <span>Kurt(Y): {ols.yStats.kurtosis.toFixed(2)}</span>
+          </div>
+        </div>
+
+        <div className="p-4 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] space-y-2 overflow-x-auto">
+          <div className="text-xs font-semibold text-slate-900 dark:text-white">
+            {lang === 'id' ? `Peramalan Multi-Periode (${forecasts.length} langkah, CI 95%)` : `Multi-Step Forecast (${forecasts.length} steps, 95% CI)`}
+          </div>
+          <table className="w-full text-xs font-mono border-collapse">
+            <thead>
+              <tr className="border-b border-slate-200 dark:border-[#232732] text-slate-500 text-left">
+                <th className="py-1.5">Horizon</th>
+                <th className="py-1.5 text-right">X Proj.</th>
+                <th className="py-1.5 text-right">Ŷ Forecast</th>
+                <th className="py-1.5 text-right">Lower 95%</th>
+                <th className="py-1.5 text-right">Upper 95%</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100 dark:divide-[#1E232D]">
+              {forecasts.map((f) => (
+                <tr key={f.step}>
+                  <td className="py-1.5 font-semibold">t+{f.step}</td>
+                  <td className="py-1.5 text-right">{f.xProjected.toFixed(2)}</td>
+                  <td className="py-1.5 text-right font-bold text-blue-600 dark:text-blue-400">
+                    {f.yForecast.toFixed(3)}
+                  </td>
+                  <td className="py-1.5 text-right text-slate-500">{f.lower95.toFixed(3)}</td>
+                  <td className="py-1.5 text-right text-slate-500">{f.upper95.toFixed(3)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
@@ -420,7 +802,7 @@ export function EkonometricsEditor({
           <svg viewBox="0 0 540 240" className="w-full h-60 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11]">
             <line x1="45" y1="205" x2="505" y2="205" stroke="#94A3B8" strokeWidth="1" />
             <line x1="45" y1="30" x2="45" y2="205" stroke="#94A3B8" strokeWidth="1" />
-            {data.rows.length >= 2 && (
+            {plotPts.length >= 2 && (
               <line
                 x1={sx(minX)}
                 y1={sy(ols.intercept + ols.slope * minX)}
@@ -450,59 +832,62 @@ export function EkonometricsEditor({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-[#1E232D]">
-              {ols.points.map((row) => (
-                <tr key={row.id}>
-                  <td className="py-1.5 px-3">
-                    <input
-                      type="text"
-                      value={row.label}
-                      onChange={(e) => updateRow(row.id, { label: e.target.value })}
-                      className="w-24 bg-transparent font-medium focus:outline-none"
-                    />
-                  </td>
-                  <td className="py-1.5 px-3 text-right">
-                    <input
-                      type="number"
-                      step="0.1"
-                      aria-label={`X value for ${row.label}`}
-                      value={row.x}
-                      onChange={(e) => updateRow(row.id, { x: Number(e.target.value) })}
-                      className="w-16 text-right font-mono tabular-nums bg-transparent focus:outline-none"
-                    />
-                  </td>
-                  <td className="py-1.5 px-3 text-right">
-                    <input
-                      type="number"
-                      step="0.1"
-                      aria-label={`Y value for ${row.label}`}
-                      value={row.y}
-                      onChange={(e) => updateRow(row.id, { y: Number(e.target.value) })}
-                      className="w-16 text-right font-mono tabular-nums bg-transparent focus:outline-none"
-                    />
-                  </td>
-                  <td className="py-1.5 px-3 text-right font-mono tabular-nums text-slate-500">
-                    {row.yHat.toFixed(2)}
-                  </td>
-                  <td className="py-1.5 px-3 text-right font-mono tabular-nums text-slate-500">
-                    {row.residual.toFixed(2)}
-                  </td>
-                  <td className="py-1.5 px-2 text-right">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onChangeEkonometrics({
-                          ...data,
-                          rows: data.rows.filter((r) => r.id !== row.id),
-                        })
-                      }
-                      aria-label={`Delete ${row.label}`}
-                      className="p-1 text-slate-400 hover:text-rose-600 cursor-pointer"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  </td>
-                </tr>
-              ))}
+              {data.rows.map((rawRow, idx) => {
+                const fitted = ols.points[idx];
+                return (
+                  <tr key={rawRow.id}>
+                    <td className="py-1.5 px-3">
+                      <input
+                        type="text"
+                        value={rawRow.label}
+                        onChange={(e) => updateRow(rawRow.id, { label: e.target.value })}
+                        className="w-24 bg-transparent font-medium focus:outline-none"
+                      />
+                    </td>
+                    <td className="py-1.5 px-3 text-right">
+                      <input
+                        type="number"
+                        step="0.1"
+                        aria-label={`X value for ${rawRow.label}`}
+                        value={rawRow.x}
+                        onChange={(e) => updateRow(rawRow.id, { x: Number(e.target.value) })}
+                        className="w-16 text-right font-mono tabular-nums bg-transparent focus:outline-none"
+                      />
+                    </td>
+                    <td className="py-1.5 px-3 text-right">
+                      <input
+                        type="number"
+                        step="0.1"
+                        aria-label={`Y value for ${rawRow.label}`}
+                        value={rawRow.y}
+                        onChange={(e) => updateRow(rawRow.id, { y: Number(e.target.value) })}
+                        className="w-16 text-right font-mono tabular-nums bg-transparent focus:outline-none"
+                      />
+                    </td>
+                    <td className="py-1.5 px-3 text-right font-mono tabular-nums text-slate-500">
+                      {fitted ? fitted.yHat.toFixed(2) : '—'}
+                    </td>
+                    <td className="py-1.5 px-3 text-right font-mono tabular-nums text-slate-500">
+                      {fitted ? fitted.residual.toFixed(2) : '—'}
+                    </td>
+                    <td className="py-1.5 px-2 text-right">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onChangeEkonometrics({
+                            ...data,
+                            rows: data.rows.filter((r) => r.id !== rawRow.id),
+                          })
+                        }
+                        aria-label={`Delete ${rawRow.label}`}
+                        className="p-1 text-slate-400 hover:text-rose-600 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>
@@ -523,18 +908,32 @@ export function EkonometricsEditor({
 }
 
 // ============================================================================
-// 3. VZ METRICS (metrics.vz.gay) — Publication & Edge Telemetry Dashboard
+// 3. VZ METRICS (metrics.vz.gay) — Ecosystem Connectors & Sheets Dataset Sync
 // ============================================================================
+const DEFAULT_CONNECTORS: MetricsConnector[] = [
+  { platform: 'vz_builder', siteUrl: 'https://builder.vz.gay', connected: false },
+  { platform: 'vz_business', siteUrl: 'https://business.vz.gay', connected: false },
+  { platform: 'vz_goblog', siteUrl: 'https://goblog.vz.gay', connected: false },
+];
+
+const CONNECTOR_LABELS: Record<MetricsConnector['platform'], string> = {
+  vz_builder: 'VZ Builder (Site & Landing)',
+  vz_business: 'VZ Business (Store & CRM)',
+  vz_goblog: 'VZ Go-Blog (Editorial Blog)',
+};
+
 export function MetricsEditor({
   doc,
   lang,
   publishedDocs,
+  documents = [],
   onChangeMetrics,
   onOpenPrintPreview,
 }: {
   doc: DeskDocument;
   lang: Language;
   publishedDocs: DeskDocument[];
+  documents?: DeskDocument[];
   onChangeMetrics: (data: MetricsData) => void;
   onOpenPrintPreview?: (doc: DeskDocument, overrides?: Partial<PrintExportOptions>) => void;
 }) {
@@ -547,6 +946,13 @@ export function MetricsEditor({
   };
   const [newViews, setNewViews] = useState('1120');
   const [templatesModalOpen, setTemplatesModalOpen] = useState(false);
+
+  const connectors: MetricsConnector[] =
+    data.connectors && data.connectors.length > 0 ? data.connectors : DEFAULT_CONNECTORS;
+  const sheetDocs = useMemo(
+    () => documents.filter((d) => d.type === 'sheets' && !d.deletedAt),
+    [documents]
+  );
 
   const totalViews = data.series.reduce((s, p) => s + p.views, 0);
   const totalVisitors = data.series.reduce((s, p) => s + p.visitors, 0);
@@ -569,6 +975,46 @@ export function MetricsEditor({
     });
   };
 
+  const toggleConnector = (platform: MetricsConnector['platform']) => {
+    const next = connectors.map((c) =>
+      c.platform === platform
+        ? { ...c, connected: !c.connected, lastSyncedAt: new Date().toISOString() }
+        : c
+    );
+    onChangeMetrics({ ...data, connectors: next });
+  };
+
+  const updateConnectorUrl = (platform: MetricsConnector['platform'], siteUrl: string) => {
+    const next = connectors.map((c) => (c.platform === platform ? { ...c, siteUrl } : c));
+    onChangeMetrics({ ...data, connectors: next });
+  };
+
+  const importDatasetFromSheet = (sheetId: string) => {
+    const target = sheetDocs.find((d) => d.id === sheetId);
+    if (!target?.sheetData) return;
+    const cells = target.sheetData.cells;
+    const imported: MetricsData['series'] = [];
+    for (let r = 2; r <= Math.min(target.sheetData.rows, 31); r++) {
+      const dateVal = String(cells[`A${r}`] ?? '').trim();
+      const viewsNum = Number(String(cells[`B${r}`] ?? '').replace(/[^0-9.-]/g, ''));
+      const visNum = Number(String(cells[`C${r}`] ?? '').replace(/[^0-9.-]/g, ''));
+      const ugcNum = Number(String(cells[`D${r}`] ?? '').replace(/[^0-9.-]/g, ''));
+      if (dateVal && Number.isFinite(viewsNum) && viewsNum > 0) {
+        imported.push({
+          date: dateVal.slice(0, 12),
+          views: Math.round(viewsNum),
+          visitors: Number.isFinite(visNum) && visNum > 0 ? Math.round(visNum) : Math.round(viewsNum * 0.65),
+          ugcReads: Number.isFinite(ugcNum) && ugcNum > 0 ? Math.round(ugcNum) : Math.round(viewsNum * 0.5),
+        });
+      }
+    }
+    onChangeMetrics({
+      ...data,
+      linkedSheetDocId: sheetId,
+      series: imported.length > 0 ? imported : data.series,
+    });
+  };
+
   const handleExportMetricsOds = () => {
     const rows2d: string[][] = [
       ['Date', 'Views', 'Unique Visitors', 'UGC Reads'],
@@ -586,10 +1032,10 @@ export function MetricsEditor({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <p className="font-mono text-xs text-blue-600 dark:text-blue-400">
-            metrics.vz.gay · {lang === 'id' ? 'Analitik Pembaca & Trafik Publikasi' : 'Publication & Readership Analytics'}
+            metrics.vz.gay · {lang === 'id' ? 'Analitik Pembaca, Ekosistem & Dataset Sheets' : 'Readership, Ecosystem Connectors & Sheets Dataset'}
           </p>
           <h2 className="font-display text-lg font-bold text-slate-900 dark:text-white">
-            {lang === 'id' ? 'Analitik Publikasi view.vz.gay & pub.vz.gay' : 'view.vz.gay & pub.vz.gay Analytics'}
+            {lang === 'id' ? 'Analitik Publikasi & Konektor Ekosistem vz.gay' : 'Publication Analytics & vz.gay Connectors'}
           </h2>
         </div>
 
@@ -624,11 +1070,87 @@ export function MetricsEditor({
             <Download className="w-3.5 h-3.5" />
             <span>.ods</span>
           </button>
-          <PrintExportButtons
-            doc={doc}
-            lang={lang}
-            onOpenPrintPreview={onOpenPrintPreview}
-          />
+          <PrintExportButtons doc={doc} lang={lang} onOpenPrintPreview={onOpenPrintPreview} />
+        </div>
+      </div>
+
+      {/* Ecosystem Connectors + VZ Sheets Dataset Reference */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 no-print">
+        <div className="p-4 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] space-y-3">
+          <div className="flex items-center gap-2 text-xs font-semibold text-slate-900 dark:text-white">
+            <Globe className="w-4 h-4 text-blue-600" />
+            <span>{lang === 'id' ? 'Konektor Sinkronisasi Ekosistem (Builder / Business / Go-Blog)' : 'Ecosystem Sync Connectors'}</span>
+          </div>
+          <div className="space-y-2">
+            {connectors.map((c) => (
+              <div
+                key={c.platform}
+                className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732]"
+              >
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                    {CONNECTOR_LABELS[c.platform]}
+                  </div>
+                  <input
+                    type="url"
+                    value={c.siteUrl}
+                    onChange={(e) => updateConnectorUrl(c.platform, e.target.value)}
+                    className="w-full px-2 py-1 rounded bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] font-mono text-[11px]"
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={() => toggleConnector(c.platform)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1 cursor-pointer ${
+                    c.connected
+                      ? 'bg-emerald-600 text-white'
+                      : 'border border-slate-200 dark:border-[#232732] text-slate-700 dark:text-slate-200 hover:border-blue-500'
+                  }`}
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  <span>{c.connected ? (lang === 'id' ? 'Terhubung' : 'Connected') : lang === 'id' ? 'Hubungkan' : 'Connect'}</span>
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        <div className="p-4 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] space-y-3">
+          <div className="flex items-center gap-2 text-xs font-semibold text-slate-900 dark:text-white">
+            <Table2 className="w-4 h-4 text-emerald-600" />
+            <span>{lang === 'id' ? 'Impor & Referensi Dataset dari VZ Sheets' : 'Import Dataset from VZ Sheets'}</span>
+          </div>
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            {lang === 'id'
+              ? 'Pilih lembar VZ Sheets dengan kolom A=Tanggal, B=Tayangan, C=Pengunjung, D=Pembaca UGC untuk memuat seri data langsung ke grafik.'
+              : 'Select a VZ Sheets document (Col A=Date, B=Views, C=Visitors, D=UGC Reads) to populate the live series.'}
+          </p>
+          <select
+            aria-label="Select VZ Sheets dataset"
+            value={data.linkedSheetDocId || ''}
+            onChange={(e) => importDatasetFromSheet(e.target.value)}
+            className="w-full px-3 py-2 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] text-xs font-medium"
+          >
+            <option value="">
+              {sheetDocs.length > 0
+                ? lang === 'id'
+                  ? '-- Pilih berkas VZ Sheets --'
+                  : '-- Select a VZ Sheets file --'
+                : lang === 'id'
+                ? '(Belum ada berkas VZ Sheets)'
+                : '(No VZ Sheets files available)'}
+            </option>
+            {sheetDocs.map((s) => (
+              <option key={s.id} value={s.id}>
+                {s.title}
+              </option>
+            ))}
+          </select>
+          {data.linkedSheetDocId && (
+            <div className="text-[11px] font-mono text-emerald-600 dark:text-emerald-400">
+              {lang === 'id' ? 'Terhubung ke Sheet ID:' : 'Linked Sheet ID:'} {data.linkedSheetDocId}
+            </div>
+          )}
         </div>
       </div>
 
@@ -704,3 +1226,4 @@ export function MetricsEditor({
     </div>
   );
 }
+

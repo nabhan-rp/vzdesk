@@ -23,11 +23,13 @@ import type {
 } from '../types/desk';
 import {
   buildFormattedBibliographyMarkdown,
+  CITATION_STYLE_OPTIONS,
   citationsToBibtex,
   citationsToRis,
   fetchMendeleyUserLibrary,
   formatBibliographyEntry,
   formatInTextCitation,
+  formatLatexCiteCommand,
   lookupCrossrefByDoiOrQuery,
   parseBibtexToCitations,
   parseRisToCitations,
@@ -364,10 +366,11 @@ export const CiteWorkspaceView: React.FC<CiteWorkspaceViewProps> = ({
               onChange={(e) => setStyle(e.target.value as CitationStyleId)}
               className="ml-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2.5 py-1.5 text-xs font-semibold text-slate-900 dark:text-slate-100"
             >
-              <option value="apa">APA 7th Edition</option>
-              <option value="ieee">IEEE Numeric</option>
-              <option value="harvard">Harvard</option>
-              <option value="chicago">Chicago Author-Date</option>
+              {CITATION_STYLE_OPTIONS.map((opt) => (
+                <option key={opt.id} value={opt.id}>
+                  {opt.label}
+                </option>
+              ))}
             </select>
           </label>
 
@@ -542,6 +545,19 @@ export const CiteWorkspaceView: React.FC<CiteWorkspaceViewProps> = ({
                           <Copy className="h-3.5 w-3.5" />
                         )}
                         {inText}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleCopyText(`latex-${item.id}`, formatLatexCiteCommand(item))}
+                        className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 dark:border-indigo-700/60 bg-indigo-50/70 dark:bg-indigo-950/30 px-2.5 py-1.5 text-xs font-mono font-medium text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100"
+                        title={lang === 'id' ? 'Salin perintah LaTeX \\cite' : 'Copy LaTeX \\cite command'}
+                      >
+                        {copiedId === `latex-${item.id}` ? (
+                          <Check className="h-3.5 w-3.5 text-emerald-600" />
+                        ) : (
+                          <Copy className="h-3.5 w-3.5" />
+                        )}
+                        {formatLatexCiteCommand(item)}
                       </button>
                       <button
                         type="button"

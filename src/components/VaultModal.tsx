@@ -366,6 +366,24 @@ export function VaultModal({
                 <Unlock className="w-4 h-4" />
                 <span>{isId ? 'Buka Kunci PIN' : 'Unlock Vault PIN'}</span>
               </button>
+              {vault.passkeySupported && vault.passkeyEnabled && (
+                <button
+                  type="button"
+                  disabled={vault.busy}
+                  onClick={async () => {
+                    setError(null);
+                    try {
+                      await vault.unlockWithPasskey();
+                    } catch (err) {
+                      setError(err instanceof Error ? err.message : 'Passkey unlock failed');
+                    }
+                  }}
+                  className="w-full py-2 px-4 rounded-lg border border-indigo-300 dark:border-indigo-500/40 bg-indigo-50/70 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-200 text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <KeyRound className="w-3.5 h-3.5" />
+                  <span>{isId ? 'Buka dengan Biometrik / Passkey' : 'Unlock with Biometrics / Passkey'}</span>
+                </button>
+              )}
             </form>
           ) : (
           <>

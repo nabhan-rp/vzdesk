@@ -2,8 +2,11 @@ import { jsPDF } from 'jspdf';
 import type {
   DeskDocument,
   DocMarginPreset,
+  DocPageNumberFormat,
+  DocPageNumberPosition,
   DocPageOrientation,
   DocPaperSize,
+  DocPrintPlacement,
   Language,
 } from '../types/desk';
 import {
@@ -31,11 +34,80 @@ export interface PrintExportOptions {
   orientation: DocPageOrientation;
   margin: DocMarginPreset;
   showPageNumbers: boolean;
+  pageNumberFormat?: DocPageNumberFormat;
+  titlePlacement?: DocPrintPlacement;
+  pageNumberPlacement?: DocPrintPlacement;
   includeSpeakerNotes: boolean;
   diaryScope: 'all' | 'active';
   activeDiaryEntryId?: string;
   includeFormResponses: boolean;
   visualSnapshotDataUrl?: string;
+}
+
+function toRomanLower(num: number): string {
+  const n = Math.max(1, Math.min(3999, Math.floor(num)));
+  const pairs: [number, string][] = [
+    [1000, 'm'],
+    [900, 'cm'],
+    [500, 'd'],
+    [400, 'cd'],
+    [100, 'c'],
+    [90, 'xc'],
+    [50, 'l'],
+    [40, 'xl'],
+    [10, 'x'],
+    [9, 'ix'],
+    [5, 'v'],
+    [4, 'iv'],
+    [1, 'i'],
+  ];
+  let rem = n;
+  let out = '';
+  for (const [val, sym] of pairs) {
+    while (rem >= val) {
+      out += sym;
+      rem -= val;
+    }
+  }
+  return out;
+}
+
+function toAlphaUpper(num: number): string {
+  let n = Math.max(1, Math.floor(num));
+  let out = '';
+  while (n > 0) {
+    n -= 1;
+    out = String.fromCharCode(65 + (n % 26)) + out;
+    n = Math.floor(n / 26);
+  }
+  return out;
+}
+
+export function formatDocPageNumber(
+  page: number,
+  total: number,
+  format: DocPageNumberFormat = 'page_x_of_y',
+  lang: Language = 'id'
+): string {
+  const safePage = Math.max(1, Math.floor(page));
+  const safeTotal = Math.max(safePage, Math.floor(total));
+  switch (format) {
+    case 'number':
+      return String(safePage);
+    case 'x_slash_y':
+      return `${safePage} / ${safeTotal}`;
+    case 'roman':
+      return toRomanLower(safePage);
+    case 'dash_x_dash':
+      return `- ${safePage} -`;
+    case 'alpha':
+      return toAlphaUpper(safePage);
+    case 'page_x_of_y':
+    default:
+      return lang === 'id'
+        ? `Halaman ${safePage} dari ${safeTotal}`
+        : `Page ${safePage} of ${safeTotal}`;
+  }
 }
 
 export interface PdfGenerationResult {
@@ -52,8 +124,11 @@ export interface IsolatedPrintDocument {
 
 const PAPER_DIMENSIONS_MM: Record<DocPaperSize, { w: number; h: number }> = {
   a4: { w: 210, h: 297 },
+  a5: { w: 148, h: 210 },
+  f4: { w: 215, h: 330 },
   letter: { w: 215.9, h: 279.4 },
   legal: { w: 215.9, h: 355.6 },
+  custom: { w: 210, h: 297 },
 };
 
 const MARGIN_MM: Record<DocMarginPreset, number> = {
@@ -89,6 +164,12 @@ export function stripMarkdownInline(text: string): string {
   return String(text ?? '')
     .replace(/!\[([^\]]*)\]\([^)]+\)/g, (_, alt: string) => (alt ? `[Gambar: ${alt}]` : '[Gambar]'))
     .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/<u>([\s\S]+?)<\/u>/gi, '$1')
+    .replace(/<mark\b[^>]*>([\s\S]+?)<\/mark>/gi, '$1')
+    .replace(/<span\b[^>]*>([\s\S]+?)<\/span>/gi, '$1')
+    .replace(/\\cite\{([a-zA-Z0-9_.:-]+)\}/g, '[$1]')
+    .replace(/\$\$([\s\S]+?)\$\$/g, '$1')
+    .replace(/~~~(.+?)~~~/g, '$1')
     .replace(/\*\*(.+?)\*\*/g, '$1')
     .replace(/__(.+?)__/g, '$1')
     .replace(/\*(.+?)\*/g, '$1')
@@ -112,16 +193,34 @@ export function getDefaultPrintOptions(
     doc.type === 'design' ||
     doc.type === 'motion';
 
+  const showPageNumbers =
+    doc.type === 'docs'
+      ? (layout?.pageNumberPosition ?? 'bottom-right') !== 'none' &&
+        layout?.printPageNumPlacement !== 'none'
+      : true;
+
+  const pageNumberPlacement: DocPrintPlacement = !showPageNumbers
+    ? 'none'
+    : layout?.printPageNumPlacement
+    ? layout.printPageNumPlacement
+    : layout?.pageNumberPosition?.startsWith('top-')
+    ? 'header'
+    : 'footer';
+
+  const titlePlacement: DocPrintPlacement =
+    layout?.printTitlePlacement ??
+    (layout?.headerText?.trim() ? 'header' : 'footer');
+
   const base: PrintExportOptions = {
     paperSize: layout?.paperSize || 'a4',
     orientation: isPresentation || isSheet || isVisual
       ? 'landscape'
       : layout?.orientation || 'portrait',
     margin: layout?.margins || (isSheet ? 'narrow' : 'normal'),
-    showPageNumbers:
-      doc.type === 'docs'
-        ? (layout?.pageNumberPosition ?? 'bottom-right') !== 'none'
-        : true,
+    showPageNumbers,
+    pageNumberFormat: layout?.pageNumberFormat || 'page_x_of_y',
+    titlePlacement,
+    pageNumberPlacement,
     includeSpeakerNotes: true,
     diaryScope: 'all',
     includeFormResponses: true,
@@ -250,7 +349,8 @@ class MultiPagePdfWriter {
   headerText: string;
   footerText: string;
   showPageNumbers: boolean;
-  pageNumberPosition: 'none' | 'bottom-right' | 'bottom-center' | 'top-right';
+  pageNumberPosition: DocPageNumberPosition;
+  pageNumberFormat: DocPageNumberFormat;
   lang: Language;
   skipHeaderFooterOnPages: Set<number> = new Set();
 
@@ -263,7 +363,8 @@ class MultiPagePdfWriter {
       headerText?: string;
       footerText?: string;
       showPageNumbers: boolean;
-      pageNumberPosition?: 'none' | 'bottom-right' | 'bottom-center' | 'top-right';
+      pageNumberPosition?: DocPageNumberPosition;
+      pageNumberFormat?: DocPageNumberFormat;
       lang: Language;
     }
   ) {
@@ -279,6 +380,7 @@ class MultiPagePdfWriter {
     this.footerText = options.footerText || '';
     this.showPageNumbers = options.showPageNumbers;
     this.pageNumberPosition = options.pageNumberPosition || 'bottom-right';
+    this.pageNumberFormat = options.pageNumberFormat || 'page_x_of_y';
     this.lang = options.lang;
   }
 
@@ -456,30 +558,66 @@ class MultiPagePdfWriter {
       this.pdf.setFontSize(8.5);
       this.pdf.setTextColor(100, 116, 139);
 
-      if (this.headerText) {
-        this.pdf.text(this.headerText, this.margin, this.margin - 4);
-      }
-
-      const pageLabel =
-        this.lang === 'id' ? `Halaman ${p} dari ${total}` : `Page ${p} of ${total}`;
-
-      if (this.showPageNumbers && this.pageNumberPosition === 'top-right') {
-        this.pdf.text(pageLabel, this.pageW - this.margin, this.margin - 4, { align: 'right' });
-      }
-
+      const headerY = this.margin - 4;
       const footerY = this.pageH - Math.max(8, this.margin - 6);
-      if (this.footerText) {
-        this.pdf.text(this.footerText, this.margin, footerY);
+      const pageLabel = formatDocPageNumber(p, total, this.pageNumberFormat, this.lang);
+      const pos = this.showPageNumbers ? this.pageNumberPosition : 'none';
+
+      // Top Header + Top Page Number (avoid overlap when top-left is chosen)
+      if (pos === 'top-left') {
+        this.pdf.text(pageLabel, this.margin, headerY);
+        if (this.headerText) {
+          this.pdf.text(this.headerText, this.pageW - this.margin, headerY, { align: 'right' });
+        }
+      } else {
+        if (this.headerText) {
+          this.pdf.text(this.headerText, this.margin, headerY);
+        }
+        if (pos === 'top-center') {
+          this.pdf.text(pageLabel, this.pageW / 2, headerY, { align: 'center' });
+        } else if (pos === 'top-right') {
+          this.pdf.text(pageLabel, this.pageW - this.margin, headerY, { align: 'right' });
+        }
       }
-      if (this.showPageNumbers && this.pageNumberPosition !== 'top-right' && this.pageNumberPosition !== 'none') {
-        if (this.pageNumberPosition === 'bottom-center') {
+
+      // Bottom Footer + Bottom Page Number (avoid overlap when bottom-left is chosen)
+      if (pos === 'bottom-left') {
+        this.pdf.text(pageLabel, this.margin, footerY);
+        if (this.footerText) {
+          this.pdf.text(this.footerText, this.pageW - this.margin, footerY, { align: 'right' });
+        }
+      } else {
+        if (this.footerText) {
+          this.pdf.text(this.footerText, this.margin, footerY);
+        }
+        if (pos === 'bottom-center') {
           this.pdf.text(pageLabel, this.pageW / 2, footerY, { align: 'center' });
-        } else {
+        } else if (pos === 'bottom-right') {
           this.pdf.text(pageLabel, this.pageW - this.margin, footerY, { align: 'right' });
         }
       }
     }
   }
+}
+
+function resolveDocPrintNumberPosition(
+  doc: DeskDocument,
+  showPageNumbers: boolean,
+  numPlacement: DocPrintPlacement
+): DocPageNumberPosition {
+  if (!showPageNumbers || numPlacement === 'none') return 'none';
+  const configured =
+    doc.type === 'docs' ? doc.docSettings?.pageLayout?.pageNumberPosition : undefined;
+  const align =
+    configured && configured !== 'none'
+      ? configured.endsWith('-left')
+        ? 'left'
+        : configured.endsWith('-center')
+        ? 'center'
+        : 'right'
+      : 'right';
+  const band = numPlacement === 'header' ? 'top' : 'bottom';
+  return `${band}-${align}` as DocPageNumberPosition;
 }
 
 function renderMarkdownBlocksToPdf(writer: MultiPagePdfWriter, markdown: string): void {
@@ -782,19 +920,36 @@ export function buildDocumentPdfBytes(
 
   const margin = MARGIN_MM[options.margin] ?? MARGIN_MM.normal;
   const layout = doc.docSettings?.pageLayout;
+  const titlePlacement = options.titlePlacement ?? 'footer';
+  const numPlacement =
+    options.pageNumberPlacement ?? (options.showPageNumbers ? 'footer' : 'none');
+  const resolvedHeaderText =
+    titlePlacement === 'header'
+      ? layout?.headerText?.trim() || doc.title
+      : layout?.headerText?.trim() || '';
+  const resolvedFooterText =
+    titlePlacement === 'footer'
+      ? layout?.footerText?.trim() || doc.title
+      : titlePlacement === 'none'
+      ? ''
+      : layout?.footerText?.trim() || '';
+  const resolvedNumPos = resolveDocPrintNumberPosition(
+    doc,
+    options.showPageNumbers,
+    numPlacement
+  );
+
   const writer = new MultiPagePdfWriter(
     pdf,
     margin,
     getPdfFontFamily(doc),
     getLineHeightFactor(doc),
     {
-      headerText: layout?.headerText?.trim() || '',
-      footerText: layout?.footerText?.trim() || doc.title,
-      showPageNumbers: options.showPageNumbers,
-      pageNumberPosition:
-        doc.type === 'docs' && layout?.pageNumberPosition && layout.pageNumberPosition !== 'none'
-          ? layout.pageNumberPosition
-          : 'bottom-right',
+      headerText: resolvedHeaderText,
+      footerText: resolvedFooterText,
+      showPageNumbers: options.showPageNumbers && numPlacement !== 'none',
+      pageNumberPosition: resolvedNumPos,
+      pageNumberFormat: options.pageNumberFormat || layout?.pageNumberFormat || 'page_x_of_y',
       lang,
     }
   );
@@ -1822,10 +1977,79 @@ export function buildIsolatedPrintDocument(
     `;
   }
 
-  const pageCounterCss =
-    options.showPageNumbers && doc.type !== 'presentations'
-      ? `@bottom-right { content: "${lang === 'id' ? 'Halaman ' : 'Page '}" counter(page) "${lang === 'id' ? ' dari ' : ' of '}" counter(pages); font-size: 9pt; color: #64748b; }
-         @bottom-left { content: "${escapeHtmlStrict(footerText).replace(/"/g, '\\"')}"; font-size: 9pt; color: #64748b; }`
+  const titlePlacement = options.titlePlacement ?? 'footer';
+  const numPlacement =
+    options.pageNumberPlacement ?? (options.showPageNumbers ? 'footer' : 'none');
+  const numFormat =
+    options.pageNumberFormat || doc.docSettings?.pageLayout?.pageNumberFormat || 'page_x_of_y';
+  const safeTitleCss = escapeHtmlStrict(titlePlacement === 'header' ? headerText || doc.title : footerText || doc.title).replace(/"/g, '\\"');
+  const cssCounterExpr =
+    numFormat === 'number'
+      ? 'counter(page)'
+      : numFormat === 'x_slash_y'
+      ? 'counter(page) " / " counter(pages)'
+      : numFormat === 'roman'
+      ? 'counter(page, lower-roman)'
+      : numFormat === 'dash_x_dash'
+      ? '"- " counter(page) " -"'
+      : numFormat === 'alpha'
+      ? 'counter(page, upper-alpha)'
+      : `"${lang === 'id' ? 'Halaman ' : 'Page '}" counter(page) "${lang === 'id' ? ' dari ' : ' of '}" counter(pages)`;
+
+  const resolvedPrintNumPos = resolveDocPrintNumberPosition(
+    doc,
+    options.showPageNumbers,
+    numPlacement
+  );
+  const pageCssBoxes: string[] = [];
+  if (doc.type !== 'presentations') {
+    if (titlePlacement === 'header') {
+      const box = resolvedPrintNumPos === 'top-left' ? '@top-right' : '@top-left';
+      pageCssBoxes.push(`${box} { content: "${safeTitleCss}"; font-size: 9pt; color: #64748b; }`);
+    } else if (titlePlacement === 'footer') {
+      const box = resolvedPrintNumPos === 'bottom-left' ? '@bottom-right' : '@bottom-left';
+      pageCssBoxes.push(`${box} { content: "${safeTitleCss}"; font-size: 9pt; color: #64748b; }`);
+    }
+    if (resolvedPrintNumPos !== 'none') {
+      pageCssBoxes.push(`@${resolvedPrintNumPos} { content: ${cssCounterExpr}; font-size: 9pt; color: #64748b; }`);
+    }
+  }
+  const pageCounterCss = pageCssBoxes.join('\n         ');
+  const previewNumLabel = escapeHtmlStrict(formatDocPageNumber(1, estimatedPages, numFormat, lang));
+  const previewHeaderLeft =
+    resolvedPrintNumPos === 'top-left'
+      ? previewNumLabel
+      : titlePlacement === 'header'
+      ? escapeHtmlStrict(headerText || doc.title)
+      : '';
+  const previewHeaderCenter = resolvedPrintNumPos === 'top-center' ? previewNumLabel : '';
+  const previewHeaderRight =
+    resolvedPrintNumPos === 'top-right'
+      ? previewNumLabel
+      : resolvedPrintNumPos === 'top-left' && titlePlacement === 'header'
+      ? escapeHtmlStrict(headerText || doc.title)
+      : '';
+  const previewFooterLeft =
+    resolvedPrintNumPos === 'bottom-left'
+      ? previewNumLabel
+      : titlePlacement === 'footer'
+      ? escapeHtmlStrict(footerText || doc.title)
+      : '';
+  const previewFooterCenter = resolvedPrintNumPos === 'bottom-center' ? previewNumLabel : '';
+  const previewFooterRight =
+    resolvedPrintNumPos === 'bottom-right'
+      ? previewNumLabel
+      : resolvedPrintNumPos === 'bottom-left' && titlePlacement === 'footer'
+      ? escapeHtmlStrict(footerText || doc.title)
+      : '';
+
+  const previewHeaderBar =
+    doc.type !== 'presentations' && (previewHeaderLeft || previewHeaderCenter || previewHeaderRight)
+      ? `<div class="preview-chrome preview-chrome-top"><span>${previewHeaderLeft}</span><span style="text-align:center">${previewHeaderCenter}</span><span style="text-align:right">${previewHeaderRight}</span></div>`
+      : '';
+  const previewFooterBar =
+    doc.type !== 'presentations' && (previewFooterLeft || previewFooterCenter || previewFooterRight)
+      ? `<div class="preview-chrome preview-chrome-bottom"><span>${previewFooterLeft}</span><span style="text-align:center">${previewFooterCenter}</span><span style="text-align:right">${previewFooterRight}</span></div>`
       : '';
 
   const html = `<!doctype html>
@@ -2016,11 +2240,27 @@ export function buildIsolatedPrintDocument(
         overflow: hidden;
       }
     }
+    .preview-chrome {
+      display: grid;
+      grid-template-columns: 1fr auto 1fr;
+      gap: 8pt;
+      align-items: center;
+      font-size: 8.5pt;
+      color: #64748b;
+      padding: 6pt 0;
+    }
+    .preview-chrome-top { border-bottom: 1px solid #e2e8f0; margin-bottom: 14pt; }
+    .preview-chrome-bottom { border-top: 1px solid #e2e8f0; margin-top: 18pt; }
+    @media print {
+      .preview-chrome { display: none !important; }
+    }
   </style>
 </head>
 <body>
   <div class="print-sheet-wrapper">
+    ${previewHeaderBar}
     ${bodyHtml}
+    ${previewFooterBar}
   </div>
 </body>
 </html>`;

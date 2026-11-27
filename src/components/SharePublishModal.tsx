@@ -20,11 +20,16 @@ import type {
   DeskDocument,
   Language,
   ShareEmailGrant,
+  SharePermissionsMatrix,
   SharePolicy,
   ShareRole,
   ShareVisibility,
   TeamGroup,
 } from '../types/desk';
+import {
+  DEFAULT_SHARE_PERMISSIONS,
+  normalizeSharePermissions,
+} from '../utils/securityPolicy';
 import {
   APP_SUBDOMAIN_MAP,
   buildUnlistedShareUrl,
@@ -69,6 +74,9 @@ export function SharePublishModal({
   const [newRole, setNewRole] = useState<ShareRole>('viewer');
   const [unlistedToken, setUnlistedToken] = useState('');
   const [unlistedCanEdit, setUnlistedCanEdit] = useState(false);
+  const [permissions, setPermissions] = useState<SharePermissionsMatrix>({
+    ...DEFAULT_SHARE_PERMISSIONS,
+  });
 
   const [slug, setSlug] = useState('');
   const [seoTitle, setSeoTitle] = useState('');
@@ -89,6 +97,7 @@ export function SharePublishModal({
     setAllowedGroupIds(doc.sharing.allowedGroupIds || []);
     setUnlistedToken(doc.sharing.unlistedToken || '');
     setUnlistedCanEdit(Boolean(doc.sharing.unlistedCanEdit));
+    setPermissions(normalizeSharePermissions(doc.sharing.permissions));
     setSlug(doc.sharing.publish?.slug || sanitizeSlug(doc.title) || doc.id);
     setSeoTitle(doc.sharing.publish?.seoTitle || doc.title);
     setSeoDescription(
@@ -146,12 +155,21 @@ export function SharePublishModal({
     );
   };
 
+  const setAllPermissions = (allowed: boolean) => {
+    setPermissions({
+      allowDownload: allowed,
+      allowCopy: allowed,
+      allowShortcut: allowed,
+    });
+  };
+
   const buildPolicyPayload = (): SharePolicy => ({
     visibility,
     allowedEmails,
     allowedGroupIds,
     unlistedToken,
     unlistedCanEdit,
+    permissions,
     publish:
       visibility === 'published' || doc.sharing.publish
         ? {
@@ -563,6 +581,121 @@ export function SharePublishModal({
                   <Link2 className="w-3.5 h-3.5" />
                   <span>{t.shortenViaLinks}</span>
                 </button>
+              </div>
+            </div>
+          )}
+
+          {/* 2x3 Sharing Permission Matrix (Allow/Disallow x Download, Copy to Private, Add Shortcut) */}
+          {visibility !== 'private' && (
+            <div
+              data-testid="share-permissions-matrix"
+              className="p-4 rounded-xl bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] space-y-3"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-xs font-semibold text-slate-900 dark:text-white">
+                    {lang === 'id'
+                      ? 'Matriks Izin Penerima (6 Pengaturan)'
+                      : 'Recipient Permissions Matrix (6 Settings)'}
+                  </h3>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    {lang === 'id'
+                      ? 'Atur apakah penerima boleh mengunduh, menyalin ke berkas pribadi, atau menambah pintasan.'
+                      : 'Control whether recipients can download, copy to private files, or add shortcuts.'}
+                  </p>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    data-testid="share-perm-allow-all"
+                    onClick={() => setAllPermissions(true)}
+                    className={`px-2.5 py-1 rounded-md text-[11px] font-medium border cursor-pointer ${
+                      permissions.allowDownload &&
+                      permissions.allowCopy &&
+                      permissions.allowShortcut
+                        ? 'bg-emerald-600 border-emerald-600 text-white'
+                        : 'bg-white dark:bg-[#13161C] border-slate-200 dark:border-[#232732] text-slate-700 dark:text-slate-300'
+                    }`}
+                  >
+                    {lang === 'id' ? 'Izinkan Semua (3)' : 'Allow All (3)'}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="share-perm-disallow-all"
+                    onClick={() => setAllPermissions(false)}
+                    className={`px-2.5 py-1 rounded-md text-[11px] font-medium border cursor-pointer ${
+                      !permissions.allowDownload &&
+                      !permissions.allowCopy &&
+                      !permissions.allowShortcut
+                        ? 'bg-rose-600 border-rose-600 text-white'
+                        : 'bg-white dark:bg-[#13161C] border-slate-200 dark:border-[#232732] text-slate-700 dark:text-slate-300'
+                    }`}
+                  >
+                    {lang === 'id' ? 'Larang Semua (3)' : 'Disallow All (3)'}
+                  </button>
+                </div>
+              </div>
+
+              <div className="divide-y divide-slate-200/70 dark:divide-[#1E232D] rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C]">
+                {(
+                  [
+                    {
+                      key: 'allowDownload' as const,
+                      labelId: 'Unduh / Ekspor Berkas',
+                      labelEn: 'Download / Export File',
+                    },
+                    {
+                      key: 'allowCopy' as const,
+                      labelId: 'Salin ke Berkas Pribadi',
+                      labelEn: 'Copy to Private Files',
+                    },
+                    {
+                      key: 'allowShortcut' as const,
+                      labelId: 'Tambahkan Pintasan di Ruang Kerja',
+                      labelEn: 'Add Workspace Shortcut',
+                    },
+                  ]
+                ).map((row) => {
+                  const allowed = permissions[row.key];
+                  return (
+                    <div
+                      key={row.key}
+                      className="px-3 py-2 flex items-center justify-between gap-2 text-xs"
+                    >
+                      <span className="font-medium text-slate-800 dark:text-slate-200">
+                        {lang === 'id' ? row.labelId : row.labelEn}
+                      </span>
+                      <div className="inline-flex rounded-md border border-slate-200 dark:border-[#232732] overflow-hidden shrink-0">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setPermissions((prev) => ({ ...prev, [row.key]: true }))
+                          }
+                          className={`px-2.5 py-1 text-[11px] font-medium cursor-pointer ${
+                            allowed
+                              ? 'bg-emerald-600 text-white'
+                              : 'bg-white dark:bg-[#13161C] text-slate-600 dark:text-slate-400'
+                          }`}
+                        >
+                          {lang === 'id' ? 'Izinkan' : 'Allow'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setPermissions((prev) => ({ ...prev, [row.key]: false }))
+                          }
+                          className={`px-2.5 py-1 text-[11px] font-medium border-l border-slate-200 dark:border-[#232732] cursor-pointer ${
+                            !allowed
+                              ? 'bg-rose-600 text-white'
+                              : 'bg-white dark:bg-[#13161C] text-slate-600 dark:text-slate-400'
+                          }`}
+                        >
+                          {lang === 'id' ? 'Larang' : 'Disallow'}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             </div>
           )}

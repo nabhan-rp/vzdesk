@@ -1,5 +1,16 @@
 import { useEffect, useState } from 'react';
-import { ArrowLeft, CheckCircle2, EyeOff, Globe, Send, ShieldCheck } from 'lucide-react';
+import {
+  ArrowLeft,
+  CheckCircle2,
+  Copy,
+  EyeOff,
+  Globe,
+  Link2,
+  Lock,
+  Send,
+  ShieldCheck,
+  Upload,
+} from 'lucide-react';
 import { DESK_COPY } from '../data/i18n';
 import type { DeskDocument, HostContext, Language, LegalTab } from '../types/desk';
 import {
@@ -10,8 +21,15 @@ import {
   UGC_CANONICAL_HOST,
   type UgcSeoMeta,
 } from '../utils/hybridRouter';
+import { resolveFontFamilyCss } from '../utils/customFonts';
 import { splitSlides } from '../utils/markdownEngine';
 import { computeOlsRegression, evaluateScientificExpr, isSafeDesignImageHref } from '../utils/quantEngine';
+import {
+  evaluateSharePermissionsMatrix,
+  resolveFormFieldRegex,
+  validateFormFileUpload,
+  validateFormResponseFields,
+} from '../utils/securityPolicy';
 import { applyClientSeoMeta, buildSubdomainSeoMeta } from '../utils/seoManager';
 import { evaluateSheet, formatCellRef } from '../utils/sheetEngine';
 import { BrandFooter } from './BrandFooter';
@@ -109,19 +127,16 @@ export function PublicViewerPage({
     applyClientSeoMeta(computedSeo);
   }, [doc, seo, hostContext, lang]);
 
+  const [recipientActionNotice, setRecipientActionNotice] = useState<string | null>(null);
+
   const handlePublicFormSubmit = async (e: React.FormEvent, item: DeskDocument) => {
     e.preventDefault();
     if (!item.formData) return;
     setFormError(null);
-    for (const field of item.formData.fields) {
-      if (field.required && !(formValues[field.id] || '').trim()) {
-        setFormError(
-          lang === 'id'
-            ? `Kolom wajib "${field.label}" belum diisi.`
-            : `Required field "${field.label}" is missing.`
-        );
-        return;
-      }
+    const formCheck = validateFormResponseFields(item.formData.fields, formValues);
+    if (!formCheck.ok) {
+      setFormError(formCheck.error);
+      return;
     }
     setFormSubmitting(true);
     try {
@@ -133,9 +148,11 @@ export function PublicViewerPage({
           values: formValues,
         }),
       });
+      const data = (await res.json().catch(() => ({}))) as { error?: string };
       if (!res.ok) {
         throw new Error(
-          lang === 'id' ? 'Gagal mengirim respons formulir.' : 'Failed to submit form response.'
+          data.error ||
+            (lang === 'id' ? 'Gagal mengirim respons formulir.' : 'Failed to submit form response.')
         );
       }
       setFormSubmitted(true);
@@ -145,6 +162,24 @@ export function PublicViewerPage({
     } finally {
       setFormSubmitting(false);
     }
+  };
+
+  const handlePublicFormFileSelect = async (fieldId: string, maxFileMb: number, file: File) => {
+    setFormError(null);
+    const check = validateFormFileUpload({
+      fileName: file.name,
+      mimeType: file.type,
+      sizeBytes: file.size,
+      maxSizeMb: maxFileMb || 5,
+    });
+    if (!check.ok) {
+      setFormError(check.error || 'File ditolak demi keamanan.');
+      return;
+    }
+    setFormValues((prev) => ({
+      ...prev,
+      [fieldId]: `${file.name} (${(file.size / 1024).toFixed(1)} KB · ${file.type || 'file'})`,
+    }));
   };
 
   const renderDocumentBody = (item: DeskDocument) => {
@@ -662,135 +697,241 @@ export function PublicViewerPage({
       );
     }
     if (item.type === 'forms' && item.formData) {
+      const fTheme = item.formData.theme;
+      const accent = fTheme?.accentColor || '#2563EB';
+      const cardBg = fTheme?.cardColor || undefined;
+      const textCol = fTheme?.textColor || undefined;
       return (
-        <div className="p-6 sm:p-8 rounded-2xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] space-y-5">
-          <div className="flex items-center justify-between gap-2 text-xs font-mono text-blue-600 dark:text-blue-400">
-            <span>forms.vz.gay · {lang === 'id' ? 'Formulir Responden Aktif' : 'Live Respondent Form'}</span>
-          </div>
-          {item.formData.description && (
-            <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-              {item.formData.description}
-            </p>
+        <div
+          data-testid="public-form-card"
+          className="rounded-2xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] overflow-hidden shadow-xs"
+          style={{
+            backgroundColor: cardBg,
+            color: textCol,
+            fontFamily: fTheme?.fontFamily ? resolveFontFamilyCss(fTheme.fontFamily) : undefined,
+          }}
+        >
+          <div className="h-2.5 w-full" style={{ backgroundColor: accent }} />
+          {fTheme?.bannerImageUrl && isSafeDesignImageHref(fTheme.bannerImageUrl) && (
+            <img
+              src={fTheme.bannerImageUrl}
+              alt={item.title}
+              className="w-full max-h-56 object-cover border-b border-slate-200 dark:border-[#232732]"
+            />
           )}
-
-          {formSubmitted ? (
-            <div className="p-6 rounded-xl bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-200 dark:border-emerald-500/30 text-center space-y-3">
-              <CheckCircle2 className="w-8 h-8 text-emerald-600 dark:text-emerald-400 mx-auto" />
-              <div className="font-display text-base font-bold text-emerald-900 dark:text-emerald-200">
-                {lang === 'id'
-                  ? 'Terima kasih! Respons Anda telah berhasil dikirim.'
-                  : 'Thank you! Your response has been recorded.'}
-              </div>
-              <button
-                type="button"
-                onClick={() => setFormSubmitted(false)}
-                className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-medium cursor-pointer"
-              >
-                {lang === 'id' ? 'Kirim Respons Lain' : 'Submit Another Response'}
-              </button>
-            </div>
-          ) : (
-            <form onSubmit={(e) => handlePublicFormSubmit(e, item)} className="space-y-4">
-              {formError && (
-                <div className="p-3 rounded-lg bg-rose-50 dark:bg-rose-500/15 border border-rose-200 dark:border-rose-500/30 text-xs text-rose-700 dark:text-rose-300">
-                  {formError}
-                </div>
+          <div className="p-6 sm:p-8 space-y-5">
+            <div className="space-y-1.5 border-b border-slate-200 dark:border-[#232732] pb-4">
+              <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight">
+                {item.sharing.publish?.seoTitle || item.title}
+              </h1>
+              {item.formData.description && (
+                <p className="text-sm opacity-80 leading-relaxed">{item.formData.description}</p>
               )}
+            </div>
 
-              <div>
-                <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
-                  {lang === 'id' ? 'Identitas / Email Responden (Opsional)' : 'Respondent Name / Email (Optional)'}
-                </label>
-                <input
-                  type="text"
-                  value={formRespondent}
-                  onChange={(e) => setFormRespondent(e.target.value)}
-                  placeholder="nama@domain.com"
-                  className="w-full px-3.5 py-2 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600/40"
-                />
-              </div>
-
-              {item.formData.fields.map((f) => (
-                <div key={f.id}>
-                  <label className="block text-xs font-semibold text-slate-800 dark:text-slate-200 mb-1.5">
-                    <span>{f.label}</span>
-                    {f.required && <span className="text-rose-500 ml-1">*</span>}
-                  </label>
-
-                  {f.type === 'textarea' ? (
-                    <textarea
-                      required={f.required}
-                      rows={3}
-                      value={formValues[f.id] ?? ''}
-                      onChange={(e) =>
-                        setFormValues((prev) => ({ ...prev, [f.id]: e.target.value }))
-                      }
-                      placeholder={f.placeholder}
-                      className="w-full px-3.5 py-2 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600/40"
-                    />
-                  ) : f.type === 'select' ? (
-                    <select
-                      required={f.required}
-                      value={formValues[f.id] ?? ''}
-                      onChange={(e) =>
-                        setFormValues((prev) => ({ ...prev, [f.id]: e.target.value }))
-                      }
-                      className="w-full px-3.5 py-2 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600/40"
-                    >
-                      <option value="">-- {lang === 'id' ? 'Pilih' : 'Select'} --</option>
-                      {(f.options ?? []).map((opt) => (
-                        <option key={opt} value={opt}>
-                          {opt}
-                        </option>
-                      ))}
-                    </select>
-                  ) : f.type === 'rating' ? (
-                    <div className="flex items-center gap-2">
-                      {[1, 2, 3, 4, 5].map((n) => {
-                        const active = formValues[f.id] === String(n);
-                        return (
-                          <button
-                            key={n}
-                            type="button"
-                            onClick={() =>
-                              setFormValues((prev) => ({ ...prev, [f.id]: String(n) }))
-                            }
-                            className={`w-10 h-10 rounded-lg border font-mono text-sm font-semibold cursor-pointer ${
-                              active
-                                ? 'bg-blue-600 border-blue-600 text-white'
-                                : 'bg-[#FAFAFA] dark:bg-[#0B0D11] border-slate-200 dark:border-[#232732] text-slate-700 dark:text-slate-300'
-                            }`}
-                          >
-                            {n}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  ) : (
-                    <input
-                      type={f.type === 'email' ? 'email' : f.type === 'number' ? 'number' : 'text'}
-                      required={f.required}
-                      value={formValues[f.id] ?? ''}
-                      onChange={(e) =>
-                        setFormValues((prev) => ({ ...prev, [f.id]: e.target.value }))
-                      }
-                      placeholder={f.placeholder}
-                      className="w-full px-3.5 py-2 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600/40"
-                    />
-                  )}
+            {formSubmitted ? (
+              <div className="p-6 rounded-xl bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-200 dark:border-emerald-500/30 text-center space-y-3">
+                <CheckCircle2 className="w-8 h-8 text-emerald-600 dark:text-emerald-400 mx-auto" />
+                <div className="font-display text-base font-bold text-emerald-900 dark:text-emerald-200">
+                  {lang === 'id'
+                    ? 'Terima kasih! Respons Anda telah berhasil dikirim.'
+                    : 'Thank you! Your response has been recorded.'}
                 </div>
-              ))}
+                <button
+                  type="button"
+                  onClick={() => setFormSubmitted(false)}
+                  className="px-4 py-2 rounded-lg text-white text-xs font-medium cursor-pointer"
+                  style={{ backgroundColor: accent }}
+                >
+                  {lang === 'id' ? 'Kirim Respons Lain' : 'Submit Another Response'}
+                </button>
+              </div>
+            ) : (
+              <form onSubmit={(e) => handlePublicFormSubmit(e, item)} className="space-y-4">
+                {formError && (
+                  <div className="p-3 rounded-lg bg-rose-50 dark:bg-rose-500/15 border border-rose-200 dark:border-rose-500/30 text-xs text-rose-700 dark:text-rose-300">
+                    {formError}
+                  </div>
+                )}
 
-              <button
-                type="submit"
-                disabled={formSubmitting}
-                className="px-5 py-2.5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white text-sm font-medium inline-flex items-center gap-2 cursor-pointer"
-              >
-                <Send className="w-4 h-4" />
-                <span>{item.formData.submitLabel || (lang === 'id' ? 'Kirim Respons' : 'Submit')}</span>
-              </button>
-            </form>
-          )}
+                <div>
+                  <label className="block text-xs font-medium opacity-75 mb-1">
+                    {lang === 'id'
+                      ? 'Identitas / Email Responden (Opsional)'
+                      : 'Respondent Name / Email (Optional)'}
+                  </label>
+                  <input
+                    type="text"
+                    value={formRespondent}
+                    onChange={(e) => setFormRespondent(e.target.value)}
+                    placeholder="nama@domain.com"
+                    className="w-full px-3.5 py-2 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600/40"
+                  />
+                </div>
+
+                {item.formData.fields.map((f) => (
+                  <div key={f.id}>
+                    <label className="block text-xs font-semibold mb-1.5">
+                      <span>{f.label}</span>
+                      {f.required && <span className="text-rose-500 ml-1">*</span>}
+                    </label>
+
+                    {f.type === 'image' ? (
+                      f.imageUrl && isSafeDesignImageHref(f.imageUrl) ? (
+                        <img
+                          src={f.imageUrl}
+                          alt={f.label}
+                          className="rounded-xl max-h-72 object-contain border border-slate-200 dark:border-[#232732]"
+                        />
+                      ) : null
+                    ) : f.type === 'textarea' ? (
+                      <textarea
+                        required={f.required}
+                        rows={3}
+                        value={formValues[f.id] ?? ''}
+                        onChange={(e) =>
+                          setFormValues((prev) => ({ ...prev, [f.id]: e.target.value }))
+                        }
+                        placeholder={f.placeholder}
+                        className="w-full px-3.5 py-2 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600/40"
+                      />
+                    ) : f.type === 'select' ? (
+                      <select
+                        required={f.required}
+                        value={formValues[f.id] ?? ''}
+                        onChange={(e) =>
+                          setFormValues((prev) => ({ ...prev, [f.id]: e.target.value }))
+                        }
+                        className="w-full px-3.5 py-2 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600/40"
+                      >
+                        <option value="">-- {lang === 'id' ? 'Pilih' : 'Select'} --</option>
+                        {(f.options ?? []).map((opt) => (
+                          <option key={opt} value={opt}>
+                            {opt}
+                          </option>
+                        ))}
+                      </select>
+                    ) : f.type === 'checkbox' ? (
+                      <div className="space-y-1.5">
+                        {(f.options && f.options.length > 0 ? f.options : ['Ya']).map((opt) => {
+                          const selected = (formValues[f.id] || '')
+                            .split(', ')
+                            .filter(Boolean);
+                          const isChecked = selected.includes(opt);
+                          return (
+                            <label
+                              key={opt}
+                              className="flex items-center gap-2 text-sm cursor-pointer"
+                            >
+                              <input
+                                type="checkbox"
+                                checked={isChecked}
+                                onChange={(e) => {
+                                  const next = e.target.checked
+                                    ? [...selected, opt]
+                                    : selected.filter((x) => x !== opt);
+                                  setFormValues((prev) => ({
+                                    ...prev,
+                                    [f.id]: next.join(', '),
+                                  }));
+                                }}
+                              />
+                              <span>{opt}</span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    ) : f.type === 'file' ? (
+                      <label className="flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-lg border border-dashed border-slate-300 dark:border-[#2B3140] bg-[#FAFAFA] dark:bg-[#0B0D11] text-xs cursor-pointer">
+                        <span className="inline-flex items-center gap-2 truncate text-slate-600 dark:text-slate-300">
+                          <Upload className="w-4 h-4 shrink-0" />
+                          <span className="truncate">
+                            {formValues[f.id] ||
+                              (lang === 'id'
+                                ? `Unggah berkas aman (maks ${f.maxFileSizeMb ?? f.maxFileMb ?? 5} MB)`
+                                : `Upload safe file (max ${f.maxFileSizeMb ?? f.maxFileMb ?? 5} MB)`)}
+                          </span>
+                        </span>
+                        <input
+                          type="file"
+                          className="hidden"
+                          onChange={(e) => {
+                            const file = e.target.files?.[0];
+                            if (file) {
+                              void handlePublicFormFileSelect(f.id, f.maxFileSizeMb ?? f.maxFileMb ?? 5, file);
+                            }
+                            e.target.value = '';
+                          }}
+                        />
+                      </label>
+                    ) : f.type === 'rating' ? (
+                      <div className="flex items-center gap-2">
+                        {[1, 2, 3, 4, 5].map((n) => {
+                          const active = formValues[f.id] === String(n);
+                          return (
+                            <button
+                              key={n}
+                              type="button"
+                              onClick={() =>
+                                setFormValues((prev) => ({ ...prev, [f.id]: String(n) }))
+                              }
+                              style={active ? { backgroundColor: accent, borderColor: accent } : undefined}
+                              className={`w-10 h-10 rounded-lg border font-mono text-sm font-semibold cursor-pointer ${
+                                active
+                                  ? 'text-white'
+                                  : 'bg-[#FAFAFA] dark:bg-[#0B0D11] border-slate-200 dark:border-[#232732] text-slate-700 dark:text-slate-300'
+                              }`}
+                            >
+                              {n}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      <input
+                        type={
+                          f.type === 'email'
+                            ? 'email'
+                            : f.type === 'number'
+                            ? 'number'
+                            : f.type === 'date'
+                            ? 'date'
+                            : f.type === 'time'
+                            ? 'time'
+                            : f.type === 'url'
+                            ? 'url'
+                            : f.type === 'phone'
+                            ? 'tel'
+                            : 'text'
+                        }
+                        required={f.required}
+                        pattern={resolveFormFieldRegex(f).pattern || undefined}
+                        title={resolveFormFieldRegex(f).message || undefined}
+                        value={formValues[f.id] ?? ''}
+                        onChange={(e) =>
+                          setFormValues((prev) => ({ ...prev, [f.id]: e.target.value }))
+                        }
+                        placeholder={f.placeholder}
+                        className="w-full px-3.5 py-2 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600/40"
+                      />
+                    )}
+                  </div>
+                ))}
+
+                <button
+                  type="submit"
+                  disabled={formSubmitting}
+                  style={{ backgroundColor: accent }}
+                  className="px-5 py-2.5 rounded-lg hover:opacity-90 disabled:opacity-60 text-white text-sm font-medium inline-flex items-center gap-2 cursor-pointer"
+                >
+                  <Send className="w-4 h-4" />
+                  <span>
+                    {item.formData.submitLabel || (lang === 'id' ? 'Kirim Respons' : 'Submit')}
+                  </span>
+                </button>
+              </form>
+            )}
+          </div>
         </div>
       );
     }
@@ -930,52 +1071,67 @@ export function PublicViewerPage({
     );
   };
 
+  const isCleanPublicForm = doc?.type === 'forms';
+  const formPageBg = isCleanPublicForm
+    ? doc?.formData?.theme?.bgColor || doc?.formData?.theme?.backgroundColor
+    : undefined;
+  const shareMatrix = doc ? evaluateSharePermissionsMatrix(doc, 'public') : null;
+
   return (
-    <div className="min-h-[100dvh] flex flex-col bg-[#FAFAFA] dark:bg-[#0B0D11] text-slate-900 dark:text-slate-100">
-      <header className="min-h-14 pt-safe sticky top-0 z-30 bg-white/95 dark:bg-[#13161C]/95 backdrop-blur border-b border-slate-200 dark:border-[#232732] px-4 sm:px-6 flex items-center justify-between gap-4">
-        <div className="flex items-center gap-3 min-w-0">
-          <span className="w-7 h-7 rounded-lg bg-blue-600 text-white font-display font-bold text-xs flex items-center justify-center shrink-0">
-            VZ
-          </span>
-          <span className="font-mono text-sm font-semibold text-slate-900 dark:text-white truncate">
-            {hostContext.mode === 'unlisted'
-              ? `${
-                  (doc && APP_SUBDOMAIN_MAP[doc.type]) ||
-                  (hostContext.appType && APP_SUBDOMAIN_MAP[hostContext.appType]) ||
-                  hostContext.canonicalHost
-                } / Tautan Berbagi`
-              : hostContext.isAliasHost
-              ? `${UGC_ALIAS_HOST} (Alias -> ${UGC_CANONICAL_HOST})`
-              : UGC_CANONICAL_HOST}
-          </span>
-        </div>
+    <div
+      className="min-h-[100dvh] flex flex-col bg-[#FAFAFA] dark:bg-[#0B0D11] text-slate-900 dark:text-slate-100"
+      style={formPageBg ? { backgroundColor: formPageBg } : undefined}
+    >
+      {/* Hide "Tautan Berbagi" header bar on public VZ Forms so respondents see a clean form */}
+      {!isCleanPublicForm && (
+        <header
+          data-testid="public-viewer-header"
+          className="min-h-14 pt-safe sticky top-0 z-30 bg-white/95 dark:bg-[#13161C]/95 backdrop-blur border-b border-slate-200 dark:border-[#232732] px-4 sm:px-6 flex items-center justify-between gap-4"
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <span className="w-7 h-7 rounded-lg bg-blue-600 text-white font-display font-bold text-xs flex items-center justify-center shrink-0">
+              VZ
+            </span>
+            <span className="font-mono text-sm font-semibold text-slate-900 dark:text-white truncate">
+              {hostContext.mode === 'unlisted'
+                ? `${
+                    (doc && APP_SUBDOMAIN_MAP[doc.type]) ||
+                    (hostContext.appType && APP_SUBDOMAIN_MAP[hostContext.appType]) ||
+                    hostContext.canonicalHost
+                  }`
+                : hostContext.isAliasHost
+                ? `${UGC_ALIAS_HOST} (Alias -> ${UGC_CANONICAL_HOST})`
+                : UGC_CANONICAL_HOST}
+            </span>
+          </div>
 
-        <div className="flex items-center gap-3 shrink-0">
-          <span className="hidden sm:inline-flex items-center gap-1.5 text-xs font-mono text-slate-500">
-            {hostContext.mode === 'unlisted' ? (
-              <>
-                <EyeOff className="w-3.5 h-3.5 text-amber-600" />
-                <span>noindex, nofollow</span>
-              </>
-            ) : (
-              <>
-                <Globe className="w-3.5 h-3.5 text-emerald-600" />
-                <span>index, follow · SEO Ready</span>
-              </>
-            )}
-          </span>
-          <button
-            type="button"
-            onClick={onExitToDesk}
-            className="px-3 py-1.5 rounded-lg bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-          >
-            <ArrowLeft className="w-3.5 h-3.5" />
-            <span>desk.vz.gay</span>
-          </button>
-        </div>
-      </header>
+          <div className="flex items-center gap-3 shrink-0">
+            <span className="hidden sm:inline-flex items-center gap-1.5 text-xs font-mono text-slate-500">
+              {hostContext.mode === 'unlisted' ? (
+                <>
+                  <EyeOff className="w-3.5 h-3.5 text-amber-600" />
+                  <span>noindex, nofollow</span>
+                </>
+              ) : (
+                <>
+                  <Globe className="w-3.5 h-3.5 text-emerald-600" />
+                  <span>index, follow · SEO Ready</span>
+                </>
+              )}
+            </span>
+            <button
+              type="button"
+              onClick={onExitToDesk}
+              className="px-3 py-1.5 rounded-lg bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span>desk.vz.gay</span>
+            </button>
+          </div>
+        </header>
+      )}
 
-      <main className="flex-1 w-full max-w-4xl mx-auto px-4 sm:px-6 py-10 space-y-8">
+      <main className={`flex-1 w-full ${isCleanPublicForm ? 'max-w-2xl py-6 sm:py-10' : 'max-w-4xl py-10'} mx-auto px-4 sm:px-6 space-y-6`}>
         {loading ? (
           <div className="p-8 rounded-2xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] animate-pulse space-y-3">
             <div className="h-4 w-48 bg-slate-200 dark:bg-[#1C202B] rounded" />
@@ -994,43 +1150,109 @@ export function PublicViewerPage({
           </div>
         ) : doc ? (
           <>
-            <div className="space-y-2 border-b border-slate-200 dark:border-[#232732] pb-6">
-              <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
-                <span className="font-mono text-blue-600 dark:text-blue-400">
-                  {t.docTypes[doc.type].label} ({APP_SUBDOMAIN_MAP[doc.type]})
-                </span>
-                <span aria-hidden="true">·</span>
-                <span>{doc.ownerName}</span>
-                <span aria-hidden="true">·</span>
-                <span className="font-mono tabular-nums">v{doc.version}</span>
-                {hostContext.mode === 'unlisted' && hostContext.shareToken && (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <span className="font-mono">{buildUnlistedShareUrl(doc.type, hostContext.shareToken)}</span>
-                  </>
+            {!isCleanPublicForm && (
+              <div className="space-y-3 border-b border-slate-200 dark:border-[#232732] pb-6">
+                <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+                  <span className="font-mono text-blue-600 dark:text-blue-400">
+                    {t.docTypes[doc.type].label} ({APP_SUBDOMAIN_MAP[doc.type]})
+                  </span>
+                  <span aria-hidden="true">·</span>
+                  <span>{doc.ownerName}</span>
+                  <span aria-hidden="true">·</span>
+                  <span className="font-mono tabular-nums">v{doc.version}</span>
+                  {hostContext.mode === 'unlisted' && hostContext.shareToken && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span className="font-mono">{buildUnlistedShareUrl(doc.type, hostContext.shareToken)}</span>
+                    </>
+                  )}
+                  {hostContext.mode === 'ugc' && seo && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span className="font-mono">{seo.canonicalUrl}</span>
+                    </>
+                  )}
+                </div>
+                <h1 className="font-display text-3xl font-bold tracking-tight text-slate-900 dark:text-white text-balance">
+                  {doc.sharing.publish?.seoTitle || doc.title}
+                </h1>
+                {doc.sharing.publish?.seoDescription && hostContext.mode === 'ugc' && (
+                  <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
+                    {doc.sharing.publish.seoDescription}
+                  </p>
                 )}
-                {hostContext.mode === 'ugc' && seo && (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <span className="font-mono">{seo.canonicalUrl}</span>
-                  </>
+
+                {/* Recipient Action Controls (Strictly governed by Owner's 2x3 Permission Matrix) */}
+                {shareMatrix && (
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    {shareMatrix.canCopyToPrivate && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setRecipientActionNotice(
+                            lang === 'id'
+                              ? 'Masuk ke desk.vz.gay untuk menyalin berkas ini ke ruang kerja pribadi Anda.'
+                              : 'Sign in at desk.vz.gay to copy this file to your private workspace.'
+                          );
+                        }}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-blue-500 cursor-pointer"
+                      >
+                        <Copy className="w-3.5 h-3.5" />
+                        <span>{lang === 'id' ? 'Salin ke Berkas Pribadi' : 'Copy to Private'}</span>
+                      </button>
+                    )}
+                    {shareMatrix.canAddShortcut && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setRecipientActionNotice(
+                            lang === 'id'
+                              ? 'Masuk ke desk.vz.gay untuk menambahkan pintasan berkas ini di ruang kerja Anda.'
+                              : 'Sign in at desk.vz.gay to add a shortcut to this file.'
+                          );
+                        }}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-indigo-500 cursor-pointer"
+                      >
+                        <Link2 className="w-3.5 h-3.5" />
+                        <span>{lang === 'id' ? 'Tambah Pintasan' : 'Add Shortcut'}</span>
+                      </button>
+                    )}
+                    {(!shareMatrix.canDownload ||
+                      !shareMatrix.canCopyToPrivate ||
+                      !shareMatrix.canAddShortcut) && (
+                      <span className="inline-flex items-center gap-1 text-[11px] font-mono text-amber-700 dark:text-amber-400">
+                        <Lock className="w-3 h-3" />
+                        <span>
+                          {lang === 'id'
+                            ? 'Sebagian aksi penerima dibatasi oleh pemilik'
+                            : 'Some recipient actions restricted by owner'}
+                        </span>
+                      </span>
+                    )}
+                  </div>
+                )}
+
+                {recipientActionNotice && (
+                  <div className="p-2.5 rounded-lg bg-blue-50 dark:bg-blue-500/10 border border-blue-200 dark:border-blue-500/30 text-xs text-blue-800 dark:text-blue-200 flex items-center justify-between gap-2">
+                    <span>{recipientActionNotice}</span>
+                    <button
+                      type="button"
+                      onClick={onExitToDesk}
+                      className="font-semibold underline cursor-pointer shrink-0"
+                    >
+                      desk.vz.gay
+                    </button>
+                  </div>
+                )}
+
+                {hostContext.isAliasHost && seo && (
+                  <div className="pt-2 text-xs font-mono text-slate-500 flex items-center gap-1.5">
+                    <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
+                    <span>Canonical SEO: {seo.canonicalUrl} (disajikan lewat alias {UGC_ALIAS_HOST})</span>
+                  </div>
                 )}
               </div>
-              <h1 className="font-display text-3xl font-bold tracking-tight text-slate-900 dark:text-white text-balance">
-                {doc.sharing.publish?.seoTitle || doc.title}
-              </h1>
-              {doc.sharing.publish?.seoDescription && hostContext.mode === 'ugc' && (
-                <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
-                  {doc.sharing.publish.seoDescription}
-                </p>
-              )}
-              {hostContext.isAliasHost && seo && (
-                <div className="pt-2 text-xs font-mono text-slate-500 flex items-center gap-1.5">
-                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
-                  <span>Canonical SEO: {seo.canonicalUrl} (disajikan lewat alias {UGC_ALIAS_HOST})</span>
-                </div>
-              )}
-            </div>
+            )}
 
             {renderDocumentBody(doc)}
           </>

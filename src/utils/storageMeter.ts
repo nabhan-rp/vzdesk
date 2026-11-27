@@ -1,9 +1,9 @@
 import type { DeskDocType, DeskDocument } from '../types/desk';
 
 /**
- * Default per-user D1/R2 workspace document storage quota (50 MB compressed).
+ * Default per-user D1/R2 workspace document storage quota (250 MB compressed).
  */
-export const DEFAULT_USER_STORAGE_QUOTA_BYTES = 50 * 1024 * 1024;
+export const DEFAULT_USER_STORAGE_QUOTA_BYTES = 250 * 1024 * 1024;
 
 export interface DocumentStorageBreakdown {
   docId: string;
@@ -168,3 +168,7 @@ export function computeUserStorageSummary(
     perDocBytes: byDocId,
   };
 }
+
+export const formatBytesHuman = formatStorageBytes;
+export const estimateDocumentStorageBytes = computeDocumentByteSize;
+

@@ -66,12 +66,33 @@ import {
   validateDeskGeneratedAnfForCloudBackup,
 } from '../src/utils/vaultCrypto';
 import { createDefaultPayloadForType, createSeedDocuments } from '../src/data/seedDocuments';
+import {
+  buildSoftDeleteTimestamps,
+  collectOwnerScopedGroupMemberEmails,
+  evaluateSharePermissionsMatrix,
+  isExpiredRecycleBinItem,
+  isUserInSharedBucket,
+  isValidEmptyTrashConfirmation,
+  normalizeSharePermissions,
+  protectCommDocumentForStorage,
+  unprotectCommDocumentFromStorage,
+  validateFormFileUpload,
+  validateFormResponseFields,
+} from '../src/utils/securityPolicy';
+import {
+  BUG_TICKET_PATTERN,
+  sendBrevoBugNotifications,
+  validateBugReportPayload,
+} from '../src/utils/bugReportHelper';
+import { renderAppIconSvg, renderOgCardSvg } from '../src/utils/ogSvgGenerator';
 import type {
   AbuseReportRecord,
+  BugReportRecord,
   CloudAnfBackupItem,
   DeskDocType,
   DeskDocument,
   FormResponseRecord,
+  SharedBucket,
   SharePolicy,
   ShareRole,
   ShareVisibility,
@@ -109,10 +130,16 @@ interface DurableObjectNamespace {
   get(id: unknown): Fetcher;
 }
 
+interface R2BucketBinding {
+  delete(key: string): Promise<void>;
+  list?(options?: { prefix?: string; limit?: number }): Promise<{ objects: Array<{ key: string }> }>;
+}
+
 export interface DeskWorkerEnv {
   ASSETS: Fetcher;
   DESK_DB?: D1Database;
   DESK_KV?: KVNamespace;
+  DESK_R2?: R2BucketBinding;
   DESK_ROOMS?: DurableObjectNamespace;
   // Existing Galbay Ecosystem Bindings (zero code merge, preserves existing data)
   VZMAIL_SERVICE?: Fetcher;
@@ -125,6 +152,7 @@ export interface DeskWorkerEnv {
   AUTH0_AUDIENCE?: string;
   AUTH0_STRICT_LOCAL?: string;
   ADMIN_OWNER_EMAIL?: string;
+  DESK_COMM_AT_REST_KEY?: string;
   MAIL_ORIGIN?: string;
   LINKS_ORIGIN?: string;
   FILES_ORIGIN?: string;
@@ -134,6 +162,14 @@ export interface DeskWorkerEnv {
   BREVO_SENDER_EMAIL?: string;
   BREVO_SENDER_NAME?: string;
   BREVO_MODERATION_RECIPIENTS?: string;
+}
+
+function resolveCommEncryptionSecret(env: DeskWorkerEnv): string {
+  return (
+    (env.DESK_COMM_AT_REST_KEY || '').trim() ||
+    (env.BREVO_API_KEY || '').trim() ||
+    `vz-desk-comm-at-rest::${env.AUTH0_CLIENT_ID || 'desk.vz.gay'}`
+  );
 }
 
 type VerifiedAuth0User = VerifiedDeskUser;
@@ -520,69 +556,191 @@ function getFallbackStoreStub(env: DeskWorkerEnv): Fetcher | null {
   return env.DESK_ROOMS.get(env.DESK_ROOMS.idFromName(STORE_DO_NAME));
 }
 
-async function loadAllDocuments(env: DeskWorkerEnv): Promise<DeskDocument[]> {
+async function purgeR2AssetsForDoc(env: DeskWorkerEnv, docId: string): Promise<void> {
+  if (!env.DESK_R2) return;
+  try {
+    if (env.DESK_R2.list) {
+      const listed = await env.DESK_R2.list({ prefix: `docs/${docId}/`, limit: 100 });
+      await Promise.all((listed.objects || []).map((o) => env.DESK_R2!.delete(o.key)));
+    }
+  } catch {
+    // Non-fatal R2 cleanup
+  }
+}
+
+async function loadAllSharedBuckets(env: DeskWorkerEnv): Promise<SharedBucket[]> {
+  const buckets: SharedBucket[] = [];
   if (env.DESK_DB) {
     try {
       await ensureD1Seeded(env.DESK_DB);
       const rows = await env.DESK_DB.prepare(
-        `SELECT payload_json FROM documents WHERE type != 'anf_cloud_backup' ORDER BY updated_at DESC LIMIT 500`
+        `SELECT payload_json FROM documents WHERE type = 'shared_bucket' ORDER BY updated_at DESC LIMIT 200`
       ).all<{ payload_json: string }>();
-      const docs: DeskDocument[] = [];
+      for (const r of rows.results) {
+        try {
+          buckets.push(JSON.parse(r.payload_json) as SharedBucket);
+        } catch {
+          // skip
+        }
+      }
+      return buckets;
+    } catch {
+      // fall through
+    }
+  }
+  if (env.DESK_KV) {
+    try {
+      const listed = await env.DESK_KV.list({ prefix: 'bucket:', limit: 200 });
+      const vals = await Promise.all(listed.keys.map((k) => env.DESK_KV!.get(k.name, 'text')));
+      for (const v of vals) {
+        if (typeof v === 'string' && v) {
+          try {
+            buckets.push(JSON.parse(v) as SharedBucket);
+          } catch {
+            // skip
+          }
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+  return buckets;
+}
+
+async function saveSharedBucket(env: DeskWorkerEnv, bucket: SharedBucket): Promise<void> {
+  if (env.DESK_DB) {
+    try {
+      await env.DESK_DB.prepare(
+        `INSERT INTO documents (
+          id, type, title, folder, starred, version,
+          owner_sub, owner_name, owner_email, visibility,
+          unlisted_token, unlisted_can_edit, payload_json, created_at, updated_at
+        ) VALUES (?, 'shared_bucket', ?, 'Ember Bersama', 0, 1, ?, ?, ?, 'restricted', NULL, 0, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          title = excluded.title,
+          payload_json = excluded.payload_json,
+          updated_at = excluded.updated_at`
+      )
+        .bind(
+          bucket.id,
+          bucket.name,
+          bucket.ownerSub || '',
+          bucket.ownerName,
+          bucket.ownerEmail,
+          JSON.stringify(bucket),
+          bucket.createdAt,
+          bucket.updatedAt
+        )
+        .run();
+      return;
+    } catch {
+      // fallback to KV
+    }
+  }
+  if (env.DESK_KV) {
+    await env.DESK_KV.put(`bucket:${bucket.id}`, JSON.stringify(bucket));
+  }
+}
+
+async function deleteSharedBucketById(env: DeskWorkerEnv, id: string): Promise<void> {
+  if (env.DESK_DB) {
+    try {
+      await env.DESK_DB.prepare(`DELETE FROM documents WHERE id = ? AND type = 'shared_bucket'`).bind(id).run();
+    } catch {
+      // ignore
+    }
+  }
+  if (env.DESK_KV) {
+    await env.DESK_KV.delete(`bucket:${id}`);
+  }
+}
+
+async function loadAllDocuments(env: DeskWorkerEnv): Promise<DeskDocument[]> {
+  const commSecret = resolveCommEncryptionSecret(env);
+  let rawDocs: DeskDocument[] = [];
+  if (env.DESK_DB) {
+    try {
+      await ensureD1Seeded(env.DESK_DB);
+      const rows = await env.DESK_DB.prepare(
+        `SELECT payload_json FROM documents WHERE type NOT IN ('anf_cloud_backup', 'shared_bucket') ORDER BY updated_at DESC LIMIT 500`
+      ).all<{ payload_json: string }>();
       for (const r of rows.results) {
         try {
           const parsed = JSON.parse(r.payload_json) as DeskDocument;
-          docs.push({ ...parsed, activityLog: ensureInitialActivityLog(parsed) });
+          rawDocs.push({ ...parsed, activityLog: ensureInitialActivityLog(parsed) });
         } catch {
           // skip malformed
         }
       }
-      return docs;
     } catch {
       // Fall through to DO fallback if D1 tables aren't migrated yet
     }
   }
 
-  const stub = getFallbackStoreStub(env);
-  if (stub) {
-    const res = await stub.fetch('https://desk-internal/__store/documents');
-    if (res.ok) {
-      const data = (await res.json()) as { documents?: DeskDocument[] };
-      return (data.documents || []).map((d) => ({ ...d, activityLog: ensureInitialActivityLog(d) }));
+  if (rawDocs.length === 0 && !env.DESK_DB) {
+    const stub = getFallbackStoreStub(env);
+    if (stub) {
+      const res = await stub.fetch('https://desk-internal/__store/documents');
+      if (res.ok) {
+        const data = (await res.json()) as { documents?: DeskDocument[] };
+        rawDocs = (data.documents || []).map((d) => ({ ...d, activityLog: ensureInitialActivityLog(d) }));
+      }
     }
   }
-  return [];
+
+  // Auto-purge expired (>14 days) Recycle Bin items & decrypt at-rest comm docs transparently
+  const nowMs = Date.now();
+  const activeOrTrash: DeskDocument[] = [];
+  for (const d of rawDocs) {
+    if (isExpiredRecycleBinItem(d, nowMs)) {
+      void deleteDocumentById(env, d.id);
+      continue;
+    }
+    activeOrTrash.push(await unprotectCommDocumentFromStorage(d, commSecret));
+  }
+  return activeOrTrash;
 }
 
 async function loadDocumentById(env: DeskWorkerEnv, id: string): Promise<DeskDocument | null> {
+  const commSecret = resolveCommEncryptionSecret(env);
+  let found: DeskDocument | null = null;
   if (env.DESK_DB) {
     try {
       await ensureD1Seeded(env.DESK_DB);
       const row = await env.DESK_DB.prepare(
-        `SELECT payload_json FROM documents WHERE id = ? AND type != 'anf_cloud_backup'`
+        `SELECT payload_json FROM documents WHERE id = ? AND type NOT IN ('anf_cloud_backup', 'shared_bucket')`
       )
         .bind(id)
         .first<{ payload_json: string }>();
       if (row) {
         const parsed = JSON.parse(row.payload_json) as DeskDocument;
-        return { ...parsed, activityLog: ensureInitialActivityLog(parsed) };
+        found = { ...parsed, activityLog: ensureInitialActivityLog(parsed) };
       }
-      return null;
     } catch {
       // Fall through if schema not applied
     }
   }
 
-  const stub = getFallbackStoreStub(env);
-  if (stub) {
-    const res = await stub.fetch(`https://desk-internal/__store/documents/${encodeURIComponent(id)}`);
-    if (res.ok) {
-      const data = (await res.json()) as { document?: DeskDocument };
-      return data.document
-        ? { ...data.document, activityLog: ensureInitialActivityLog(data.document) }
-        : null;
+  if (!found && !env.DESK_DB) {
+    const stub = getFallbackStoreStub(env);
+    if (stub) {
+      const res = await stub.fetch(`https://desk-internal/__store/documents/${encodeURIComponent(id)}`);
+      if (res.ok) {
+        const data = (await res.json()) as { document?: DeskDocument };
+        found = data.document
+          ? { ...data.document, activityLog: ensureInitialActivityLog(data.document) }
+          : null;
+      }
     }
   }
-  return null;
+
+  if (!found) return null;
+  if (isExpiredRecycleBinItem(found)) {
+    void deleteDocumentById(env, found.id);
+    return null;
+  }
+  return unprotectCommDocumentFromStorage(found, commSecret);
 }
 
 async function saveDocument(env: DeskWorkerEnv, doc: DeskDocument): Promise<DeskDocument> {
@@ -590,10 +748,12 @@ async function saveDocument(env: DeskWorkerEnv, doc: DeskDocument): Promise<Desk
     ...doc,
     activityLog: ensureInitialActivityLog(doc),
   };
+  const commSecret = resolveCommEncryptionSecret(env);
+  const protectedForStorage = await protectCommDocumentForStorage(hydrated, commSecret);
 
   if (env.DESK_DB) {
     try {
-      await upsertDocInD1(env.DESK_DB, hydrated);
+      await upsertDocInD1(env.DESK_DB, protectedForStorage);
       return hydrated;
     } catch {
       // Fall through to DO fallback if D1 schema not yet applied
@@ -605,7 +765,7 @@ async function saveDocument(env: DeskWorkerEnv, doc: DeskDocument): Promise<Desk
     await stub.fetch(`https://desk-internal/__store/documents/${encodeURIComponent(hydrated.id)}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(hydrated),
+      body: JSON.stringify(protectedForStorage),
     });
     return hydrated;
   }
@@ -614,12 +774,22 @@ async function saveDocument(env: DeskWorkerEnv, doc: DeskDocument): Promise<Desk
 }
 
 async function deleteDocumentById(env: DeskWorkerEnv, id: string): Promise<boolean> {
+  await purgeR2AssetsForDoc(env, id);
+  if (env.DESK_KV) {
+    try {
+      await env.DESK_KV.delete(`doc_cache:${id}`);
+    } catch {
+      // ignore
+    }
+  }
   if (env.DESK_DB) {
     try {
       const existing = await env.DESK_DB.prepare(`SELECT id FROM documents WHERE id = ?`)
         .bind(id)
         .first<{ id: string }>();
       if (!existing) return false;
+      await env.DESK_DB.prepare(`DELETE FROM document_publications WHERE document_id = ?`).bind(id).run().catch(() => {});
+      await env.DESK_DB.prepare(`DELETE FROM form_responses WHERE document_id = ?`).bind(id).run().catch(() => {});
       await env.DESK_DB.prepare(`DELETE FROM documents WHERE id = ?`).bind(id).run();
       return true;
     } catch {
@@ -641,6 +811,7 @@ async function deleteDocumentById(env: DeskWorkerEnv, id: string): Promise<boole
 }
 
 async function loadPublishedDocBySlug(env: DeskWorkerEnv, slug: string): Promise<DeskDocument | null> {
+  const commSecret = resolveCommEncryptionSecret(env);
   if (env.DESK_DB) {
     try {
       await ensureD1Seeded(env.DESK_DB);
@@ -652,7 +823,11 @@ async function loadPublishedDocBySlug(env: DeskWorkerEnv, slug: string): Promise
       )
         .bind(slug)
         .first<{ payload_json: string }>();
-      if (row) return JSON.parse(row.payload_json) as DeskDocument;
+      if (row) {
+        const parsed = JSON.parse(row.payload_json) as DeskDocument;
+        if (parsed.deletedAt || isExpiredRecycleBinItem(parsed)) return null;
+        return unprotectCommDocumentFromStorage(parsed, commSecret);
+      }
       return null;
     } catch {
       // Fall through
@@ -660,10 +835,15 @@ async function loadPublishedDocBySlug(env: DeskWorkerEnv, slug: string): Promise
   }
 
   const all = await loadAllDocuments(env);
-  return all.find((d) => d.sharing.visibility === 'published' && d.sharing.publish?.slug === slug) ?? null;
+  return (
+    all.find(
+      (d) => !d.deletedAt && d.sharing.visibility === 'published' && d.sharing.publish?.slug === slug
+    ) ?? null
+  );
 }
 
 async function loadUnlistedDocByToken(env: DeskWorkerEnv, token: string): Promise<DeskDocument | null> {
+  const commSecret = resolveCommEncryptionSecret(env);
   if (env.DESK_DB) {
     try {
       await ensureD1Seeded(env.DESK_DB);
@@ -672,7 +852,11 @@ async function loadUnlistedDocByToken(env: DeskWorkerEnv, token: string): Promis
       )
         .bind(token)
         .first<{ payload_json: string }>();
-      if (row) return JSON.parse(row.payload_json) as DeskDocument;
+      if (row) {
+        const parsed = JSON.parse(row.payload_json) as DeskDocument;
+        if (parsed.deletedAt || isExpiredRecycleBinItem(parsed)) return null;
+        return unprotectCommDocumentFromStorage(parsed, commSecret);
+      }
       return null;
     } catch {
       // Fall through
@@ -680,19 +864,11 @@ async function loadUnlistedDocByToken(env: DeskWorkerEnv, token: string): Promis
   }
 
   const all = await loadAllDocuments(env);
-  return all.find((d) => d.sharing.visibility === 'unlisted' && d.sharing.unlistedToken === token) ?? null;
-}
-
-function collectGroupMemberEmails(docs: DeskDocument[]): Record<string, string[]> {
-  const map: Record<string, string[]> = {};
-  for (const doc of docs) {
-    if (doc.type === 'groups' && doc.groupsData) {
-      for (const grp of doc.groupsData.groups) {
-        map[grp.id] = grp.members.map((m) => normalizeSsoEmail(m.email));
-      }
-    }
-  }
-  return map;
+  return (
+    all.find(
+      (d) => !d.deletedAt && d.sharing.visibility === 'unlisted' && d.sharing.unlistedToken === token
+    ) ?? null
+  );
 }
 
 function isStarterSeedDocument(doc: DeskDocument): boolean {
@@ -708,17 +884,28 @@ function canUserReadDoc(
   doc: DeskDocument,
   user: VerifiedAuth0User | null,
   allDocs: DeskDocument[],
-  env: DeskWorkerEnv
+  env: DeskWorkerEnv,
+  buckets: SharedBucket[] = []
 ): boolean {
+  // Deleted items in Recycle Bin are ONLY visible to the document owner / admin
+  if (doc.deletedAt) {
+    return canUserManageDoc(doc, user, env);
+  }
   if (isStarterSeedDocument(doc)) return true;
   if (doc.sharing.visibility === 'published') return true;
   if (!user) return false;
   const trustedEmail = getTrustedAuthEmail(user);
   if (isOwnerSsoEmail(trustedEmail, env.ADMIN_OWNER_EMAIL)) return true;
+  if (doc.sharedBucketId) {
+    const bucket = buckets.find((b) => b.id === doc.sharedBucketId);
+    if (isUserInSharedBucket(bucket, { sub: user.sub, email: trustedEmail }, allDocs)) {
+      return true;
+    }
+  }
   const access = evaluateDocumentAccess(doc, {
     sub: user.sub,
     email: trustedEmail,
-    groupMemberEmails: collectGroupMemberEmails(allDocs),
+    groupMemberEmails: collectOwnerScopedGroupMemberEmails(doc, allDocs),
   });
   return access.allowed;
 }
@@ -744,10 +931,11 @@ function sanitizeDocumentForCaller(
   doc: DeskDocument,
   user: VerifiedAuth0User | null,
   allDocs: DeskDocument[],
-  env: DeskWorkerEnv
+  env: DeskWorkerEnv,
+  buckets: SharedBucket[] = []
 ): DeskDocument {
   if (canUserManageDoc(doc, user, env)) return doc;
-  const canWrite = canUserWriteDoc(doc, user, allDocs, env);
+  const canWrite = canUserWriteDoc(doc, user, allDocs, env, buckets);
   return {
     ...doc,
     formData:
@@ -770,15 +958,25 @@ function canUserWriteDoc(
   doc: DeskDocument,
   user: VerifiedAuth0User | null,
   allDocs: DeskDocument[],
-  env: DeskWorkerEnv
+  env: DeskWorkerEnv,
+  buckets: SharedBucket[] = []
 ): boolean {
   if (!user) return false;
+  if (doc.deletedAt) return false;
   const trustedEmail = getTrustedAuthEmail(user);
-  if (isStarterSeedDocument(doc) || isOwnerSsoEmail(trustedEmail, env.ADMIN_OWNER_EMAIL)) return true;
+  if (isOwnerSsoEmail(trustedEmail, env.ADMIN_OWNER_EMAIL)) return true;
+  // Starter seed documents are strictly read-only for regular users (client forks on edit)
+  if (isStarterSeedDocument(doc)) return false;
+  if (doc.sharedBucketId) {
+    const bucket = buckets.find((b) => b.id === doc.sharedBucketId);
+    if (isUserInSharedBucket(bucket, { sub: user.sub, email: trustedEmail }, allDocs)) {
+      return true;
+    }
+  }
   const access = evaluateDocumentAccess(doc, {
     sub: user.sub,
     email: trustedEmail,
-    groupMemberEmails: collectGroupMemberEmails(allDocs),
+    groupMemberEmails: collectOwnerScopedGroupMemberEmails(doc, allDocs),
   });
   return access.allowed && (access.role === 'owner' || access.role === 'editor');
 }
@@ -830,6 +1028,33 @@ export default {
       const published = allDocs.filter((d) => d.sharing.visibility === 'published' && d.sharing.publish?.slug);
       return new Response(buildSitemapXml(published), {
         headers: { 'Content-Type': 'application/xml; charset=utf-8', 'Cache-Control': 'public, max-age=300' },
+      });
+    }
+
+    // 2b. Dynamic bespoke per-subdomain Favicon & OpenGraph social card SVGs
+    if (pathname === '/api/app-icon.svg' && request.method === 'GET') {
+      const appKey = url.searchParams.get('app') || 'hub';
+      return new Response(renderAppIconSvg(appKey), {
+        headers: {
+          'Content-Type': 'image/svg+xml; charset=utf-8',
+          'Cache-Control': 'public, max-age=86400',
+          'X-Content-Type-Options': 'nosniff',
+        },
+      });
+    }
+
+    if (pathname === '/api/og-card.svg' && request.method === 'GET') {
+      const svg = renderOgCardSvg({
+        app: url.searchParams.get('app') || 'hub',
+        title: url.searchParams.get('title') || undefined,
+        subtitle: url.searchParams.get('subtitle') || undefined,
+      });
+      return new Response(svg, {
+        headers: {
+          'Content-Type': 'image/svg+xml; charset=utf-8',
+          'Cache-Control': 'public, max-age=3600',
+          'X-Content-Type-Options': 'nosniff',
+        },
       });
     }
 
@@ -900,11 +1125,11 @@ export default {
       if (!doc) {
         return jsonRes({ error: 'Document not found.' }, 404);
       }
-      const allDocs = await loadAllDocuments(env);
-      if (!canUserReadDoc(doc, user, allDocs, env)) {
+      const [allDocs, buckets] = await Promise.all([loadAllDocuments(env), loadAllSharedBuckets(env)]);
+      if (!canUserReadDoc(doc, user, allDocs, env, buckets)) {
         return jsonRes({ error: 'Forbidden — insufficient permission to access this document room.' }, 403);
       }
-      const canWrite = canUserWriteDoc(doc, user, allDocs, env);
+      const canWrite = canUserWriteDoc(doc, user, allDocs, env, buckets);
       const ticket = randomHex(24);
       const color =
         typeof body.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(body.color)
@@ -940,7 +1165,139 @@ export default {
       );
     }
 
-    // 4. Core 17-App Document CRUD, Snapshots, Sharing & Forms
+    // 4a. Empty Recycle Bin permanently (requires explicit typed phrase HAPUS SEMUA / DELETE ALL)
+    if (pathname === '/api/trash/empty' && request.method === 'DELETE') {
+      const auth = await verifyAuth0Bearer(request, env);
+      const user = auth.user;
+      if (!auth.authenticated || !user) return buildWorkerUnauthorizedResponse(auth);
+      let body: { confirmText?: string } = {};
+      try {
+        body = (await request.json()) as { confirmText?: string };
+      } catch {
+        return jsonRes({ error: 'Konfirmasi teks wajib disertakan.' }, 400);
+      }
+      if (!isValidEmptyTrashConfirmation(body.confirmText || '')) {
+        return jsonRes(
+          { error: 'Ketik "HAPUS SEMUA" atau "DELETE ALL" untuk menghapus permanen seluruh berkas di Recycle Bin.' },
+          400
+        );
+      }
+      const allDocs = await loadAllDocuments(env);
+      const ownedTrashed = allDocs.filter((d) => Boolean(d.deletedAt) && canUserManageDoc(d, user, env));
+      let purgedCount = 0;
+      for (const doc of ownedTrashed) {
+        if (await deleteDocumentById(env, doc.id)) purgedCount++;
+      }
+      return jsonRes({ emptied: true, purgedCount });
+    }
+
+    // 4b. Shared Buckets (Ember Bersama) CRUD
+    if (pathname === '/api/buckets' && request.method === 'GET') {
+      const auth = await verifyAuth0Bearer(request, env);
+      const user = auth.user;
+      if (!auth.authenticated || !user) return buildWorkerUnauthorizedResponse(auth);
+      const [buckets, allDocs] = await Promise.all([loadAllSharedBuckets(env), loadAllDocuments(env)]);
+      const trustedEmail = getTrustedAuthEmail(user);
+      const visible = buckets.filter(
+        (b) =>
+          isOwnerSsoEmail(trustedEmail, env.ADMIN_OWNER_EMAIL) ||
+          isUserInSharedBucket(b, { sub: user.sub, email: trustedEmail }, allDocs)
+      );
+      return jsonRes({ buckets: visible });
+    }
+
+    if (pathname === '/api/buckets' && request.method === 'POST') {
+      const auth = await verifyAuth0Bearer(request, env);
+      const user = auth.user;
+      if (!auth.authenticated || !user) return buildWorkerUnauthorizedResponse(auth);
+      let body: Partial<SharedBucket>;
+      try {
+        body = (await request.json()) as Partial<SharedBucket>;
+      } catch {
+        return jsonRes({ error: 'Payload tidak valid.' }, 400);
+      }
+      const name = typeof body.name === 'string' ? body.name.trim().slice(0, 80) : '';
+      if (!name) return jsonRes({ error: 'Nama Ember Bersama wajib diisi.' }, 400);
+      const now = new Date().toISOString();
+      const bucket: SharedBucket = {
+        id: `bkt-${randomHex(5)}`,
+        name,
+        description: typeof body.description === 'string' ? body.description.trim().slice(0, 240) : '',
+        color:
+          typeof body.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(body.color)
+            ? body.color
+            : '#2563eb',
+        ownerSub: user.sub,
+        ownerName: user.name || user.email || 'Pengguna SSO',
+        ownerEmail: getTrustedAuthEmail(user) || user.email || '',
+        memberEmails: Array.isArray(body.memberEmails)
+          ? body.memberEmails
+              .filter((e): e is string => typeof e === 'string' && isValidEmailFormat(e))
+              .map((e) => normalizeSsoEmail(e))
+              .slice(0, 100)
+          : [],
+        memberGroupIds: Array.isArray(body.memberGroupIds)
+          ? body.memberGroupIds.filter((g): g is string => typeof g === 'string' && ID_PATTERN.test(g)).slice(0, 30)
+          : [],
+        createdAt: now,
+        updatedAt: now,
+      };
+      await saveSharedBucket(env, bucket);
+      return jsonRes({ bucket }, 201);
+    }
+
+    const bucketItemMatch = pathname.match(/^\/api\/buckets\/([a-zA-Z0-9_-]{4,64})$/);
+    if (bucketItemMatch) {
+      const auth = await verifyAuth0Bearer(request, env);
+      const user = auth.user;
+      if (!auth.authenticated || !user) return buildWorkerUnauthorizedResponse(auth);
+      const bucketId = bucketItemMatch[1];
+      const buckets = await loadAllSharedBuckets(env);
+      const existing = buckets.find((b) => b.id === bucketId);
+      if (!existing) return jsonRes({ error: 'Ember Bersama tidak ditemukan.' }, 404);
+      const trustedEmail = getTrustedAuthEmail(user);
+      const isBucketOwner =
+        isOwnerSsoEmail(trustedEmail, env.ADMIN_OWNER_EMAIL) ||
+        (existing.ownerSub && existing.ownerSub === user.sub) ||
+        (trustedEmail && existing.ownerEmail.toLowerCase() === trustedEmail.toLowerCase());
+      if (!isBucketOwner) {
+        return jsonRes({ error: 'Hanya pemilik Ember Bersama yang dapat mengubah atau menghapusnya.' }, 403);
+      }
+      if (request.method === 'PUT') {
+        let body: Partial<SharedBucket>;
+        try {
+          body = (await request.json()) as Partial<SharedBucket>;
+        } catch {
+          return jsonRes({ error: 'Payload tidak valid.' }, 400);
+        }
+        const updated: SharedBucket = {
+          ...existing,
+          name: typeof body.name === 'string' && body.name.trim() ? body.name.trim().slice(0, 80) : existing.name,
+          description:
+            typeof body.description === 'string' ? body.description.trim().slice(0, 240) : existing.description,
+          color:
+            typeof body.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(body.color) ? body.color : existing.color,
+          memberEmails: Array.isArray(body.memberEmails)
+            ? body.memberEmails
+                .filter((e): e is string => typeof e === 'string' && isValidEmailFormat(e))
+                .map((e) => normalizeSsoEmail(e))
+                .slice(0, 100)
+            : existing.memberEmails,
+          memberGroupIds: Array.isArray(body.memberGroupIds)
+            ? body.memberGroupIds.filter((g): g is string => typeof g === 'string' && ID_PATTERN.test(g)).slice(0, 30)
+            : existing.memberGroupIds,
+          updatedAt: new Date().toISOString(),
+        };
+        await saveSharedBucket(env, updated);
+        return jsonRes({ bucket: updated });
+      }
+      if (request.method === 'DELETE') {
+        await deleteSharedBucketById(env, bucketId);
+        return jsonRes({ deleted: true, id: bucketId });
+      }
+    }
+
+    // 4. Core 17-App Document CRUD, Snapshots, Sharing, Copy/Shortcut, Recycle Bin & Forms
     if (pathname === '/api/documents' && request.method === 'GET') {
       const auth = await verifyAuth0Bearer(request, env);
       const user = auth.user;
@@ -951,9 +1308,36 @@ export default {
       const typeFilter = url.searchParams.get('type') || '';
       const q = (url.searchParams.get('q') || '').trim().toLowerCase();
       const starredOnly = url.searchParams.get('starred') === 'true';
+      const includeTrash = url.searchParams.get('includeTrash') === 'true';
 
-      const allDocs = await loadAllDocuments(env);
-      let list = allDocs.filter((d) => canUserReadDoc(d, user, allDocs, env));
+      const [allDocs, buckets] = await Promise.all([loadAllDocuments(env), loadAllSharedBuckets(env)]);
+      const trustedEmail = getTrustedAuthEmail(user);
+      let list = allDocs.filter((d) => {
+        if (d.deletedAt && !includeTrash) return false;
+        if (d.deletedAt) return canUserManageDoc(d, user, env);
+        // Do not pollute user's private workspace list with unrelated users' published UGC
+        if (
+          d.sharing.visibility === 'published' &&
+          !isStarterSeedDocument(d) &&
+          !canUserManageDoc(d, user, env)
+        ) {
+          const access = evaluateDocumentAccess(d, {
+            sub: user.sub,
+            email: trustedEmail,
+            groupMemberEmails: collectOwnerScopedGroupMemberEmails(d, allDocs),
+          });
+          const explicitlyShared =
+            d.sharing.allowedEmails.some((g) => normalizeSsoEmail(g.email) === normalizeSsoEmail(trustedEmail || '')) ||
+            (d.sharedBucketId &&
+              isUserInSharedBucket(
+                buckets.find((b) => b.id === d.sharedBucketId),
+                { sub: user.sub, email: trustedEmail },
+                allDocs
+              ));
+          if (!explicitlyShared && access.role === 'viewer') return false;
+        }
+        return canUserReadDoc(d, user, allDocs, env, buckets);
+      });
       if (typeFilter && isValidDocType(typeFilter)) {
         list = list.filter((d) => d.type === typeFilter);
       }
@@ -972,7 +1356,7 @@ export default {
 
       list.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
       return jsonRes({
-        documents: list.map((d) => sanitizeDocumentForCaller(d, user, allDocs, env)),
+        documents: list.map((d) => sanitizeDocumentForCaller(d, user, allDocs, env, buckets)),
         activeCollaborators: {},
       });
     }
@@ -1003,6 +1387,23 @@ export default {
         typeof body.folder === 'string' && body.folder.trim().length > 0
           ? body.folder.trim().slice(0, 80)
           : 'Workspace';
+      const rawBucketId =
+        typeof body.sharedBucketId === 'string' && ID_PATTERN.test(body.sharedBucketId)
+          ? body.sharedBucketId
+          : undefined;
+      let sharedBucketId: string | undefined;
+      if (rawBucketId) {
+        const [allDocs, buckets] = await Promise.all([loadAllDocuments(env), loadAllSharedBuckets(env)]);
+        const targetBucket = buckets.find((b) => b.id === rawBucketId);
+        const trustedEmail = getTrustedAuthEmail(user);
+        if (
+          targetBucket &&
+          (isOwnerSsoEmail(trustedEmail, env.ADMIN_OWNER_EMAIL) ||
+            isUserInSharedBucket(targetBucket, { sub: user.sub, email: trustedEmail }, allDocs))
+        ) {
+          sharedBucketId = rawBucketId;
+        }
+      }
 
       const now = new Date().toISOString();
       const id = `${type.slice(0, 4)}-${randomHex(4)}`;
@@ -1020,7 +1421,11 @@ export default {
         ownerEmail: user.email || '',
         createdAt: now,
         updatedAt: now,
-        sharing: createDefaultSharePolicy(`tok_${randomHex(10)}`),
+        sharedBucketId,
+        sharing: {
+          ...createDefaultSharePolicy(`tok_${randomHex(10)}`),
+          permissions: normalizeSharePermissions(null),
+        },
         ...defaults,
       };
 
@@ -1050,7 +1455,9 @@ export default {
     }
 
     // Sub-routes under /api/documents/:id...
-    const docMatch = pathname.match(/^\/api\/documents\/([a-zA-Z0-9_-]{1,64})(?:\/(snapshot|sharing|responses))?$/);
+    const docMatch = pathname.match(
+      /^\/api\/documents\/([a-zA-Z0-9_-]{1,64})(?:\/(snapshot|sharing|responses|restore|copy|shortcut))?$/
+    );
     if (docMatch) {
       const docId = docMatch[1];
       const subAction = docMatch[2] || '';
@@ -1074,7 +1481,7 @@ export default {
         }
 
         const existing = await loadDocumentById(env, docId);
-        if (!existing || existing.type !== 'forms' || !existing.formData) {
+        if (!existing || existing.deletedAt || existing.type !== 'forms' || !existing.formData) {
           return jsonRes({ error: 'Form document not found.' }, 404);
         }
 
@@ -1107,19 +1514,15 @@ export default {
         }
 
         const values = body.values && typeof body.values === 'object' ? body.values : {};
-        for (const field of existing.formData.fields) {
-          if (field.required) {
-            const val = typeof values[field.id] === 'string' ? values[field.id].trim() : '';
-            if (!val) {
-              return jsonRes({ error: `Field "${field.label}" is required.` }, 400);
-            }
-          }
+        const formCheck = validateFormResponseFields(existing.formData.fields, values);
+        if (!formCheck.ok) {
+          return jsonRes({ error: formCheck.error }, 400);
         }
 
         const sanitizedValues: Record<string, string> = {};
         for (const field of existing.formData.fields) {
           const val = values[field.id];
-          sanitizedValues[field.id] = typeof val === 'string' ? val.trim().slice(0, 1000) : '';
+          sanitizedValues[field.id] = typeof val === 'string' ? val.trim().slice(0, 1500) : '';
         }
 
         const nowIso = new Date().toISOString();
@@ -1188,17 +1591,17 @@ export default {
       if (!subAction && request.method === 'GET') {
         const doc = await loadDocumentById(env, docId);
         if (!doc) return jsonRes({ error: 'Document not found.' }, 404);
-        const allDocs = await loadAllDocuments(env);
-        if (!canUserReadDoc(doc, user, allDocs, env)) {
+        const [allDocs, buckets] = await Promise.all([loadAllDocuments(env), loadAllSharedBuckets(env)]);
+        if (!canUserReadDoc(doc, user, allDocs, env, buckets)) {
           return jsonRes({ error: 'Forbidden — SSO email not granted access.' }, 403);
         }
         const access = evaluateDocumentAccess(doc, {
           sub: user.sub,
           email: getTrustedAuthEmail(user),
-          groupMemberEmails: collectGroupMemberEmails(allDocs),
+          groupMemberEmails: collectOwnerScopedGroupMemberEmails(doc, allDocs),
         });
         return jsonRes(
-          { document: sanitizeDocumentForCaller(doc, user, allDocs, env), access },
+          { document: sanitizeDocumentForCaller(doc, user, allDocs, env, buckets), access },
           200,
           { 'X-Robots-Tag': access.robotsHeader }
         );
@@ -1208,8 +1611,8 @@ export default {
       if (!subAction && request.method === 'PUT') {
         const existing = await loadDocumentById(env, docId);
         if (!existing) return jsonRes({ error: 'Document not found.' }, 404);
-        const allDocs = await loadAllDocuments(env);
-        if (!canUserWriteDoc(existing, user, allDocs, env)) {
+        const [allDocs, buckets] = await Promise.all([loadAllDocuments(env), loadAllSharedBuckets(env)]);
+        if (!canUserWriteDoc(existing, user, allDocs, env, buckets)) {
           return jsonRes({ error: 'Forbidden — insufficient permission to edit this document.' }, 403);
         }
 
@@ -1229,27 +1632,151 @@ export default {
         const updated = applyDocumentPayloadPatch(existing, body, actor);
         const saved = await saveDocument(env, updated);
         await syncDocumentToRoom(env, saved, typeof body.clientId === 'string' ? body.clientId : undefined);
-        return jsonRes({ document: sanitizeDocumentForCaller(saved, user, allDocs, env) });
+        return jsonRes({ document: sanitizeDocumentForCaller(saved, user, allDocs, env, buckets) });
       }
 
-      // DELETE /api/documents/:id (owner-only)
+      // DELETE /api/documents/:id — Soft-delete to 14-day Recycle Bin by default, ?permanent=true purges D1/KV/R2
       if (!subAction && request.method === 'DELETE') {
         const existing = await loadDocumentById(env, docId);
         if (!existing) return jsonRes({ error: 'Document not found.' }, 404);
         if (!canUserManageDoc(existing, user, env)) {
           return jsonRes({ error: 'Forbidden — only the document owner can delete this file.' }, 403);
         }
-        const deleted = await deleteDocumentById(env, docId);
-        if (!deleted) return jsonRes({ error: 'Document not found.' }, 404);
-        return jsonRes({ deleted: true, id: docId });
+        const permanent = url.searchParams.get('permanent') === 'true' || Boolean(existing.deletedAt);
+        if (permanent) {
+          const deleted = await deleteDocumentById(env, docId);
+          if (!deleted) return jsonRes({ error: 'Document not found.' }, 404);
+          return jsonRes({ deleted: true, permanent: true, id: docId });
+        }
+        const { deletedAt, purgeAt } = buildSoftDeleteTimestamps();
+        const softDeleted: DeskDocument = {
+          ...existing,
+          deletedAt,
+          purgeAt,
+          updatedAt: deletedAt,
+        };
+        await saveDocument(env, softDeleted);
+        return jsonRes({ deleted: true, permanent: false, trashed: true, id: docId, purgeAt });
+      }
+
+      // POST /api/documents/:id/restore — Restore from 14-day Recycle Bin
+      if (subAction === 'restore' && request.method === 'POST') {
+        const existing = await loadDocumentById(env, docId);
+        if (!existing) return jsonRes({ error: 'Document not found.' }, 404);
+        if (!canUserManageDoc(existing, user, env)) {
+          return jsonRes({ error: 'Forbidden — only the document owner can restore this file.' }, 403);
+        }
+        const { deletedAt: _d, purgeAt: _p, ...rest } = existing;
+        const restored: DeskDocument = {
+          ...rest,
+          updatedAt: new Date().toISOString(),
+        };
+        const saved = await saveDocument(env, restored);
+        return jsonRes({ restored: true, document: saved });
+      }
+
+      // POST /api/documents/:id/copy — Copy shared doc to Berkas Pribadi (enforces 2x3 permissions matrix!)
+      if (subAction === 'copy' && request.method === 'POST') {
+        const source = await loadDocumentById(env, docId);
+        if (!source || source.deletedAt) return jsonRes({ error: 'Document not found.' }, 404);
+        const [allDocs, buckets] = await Promise.all([loadAllDocuments(env), loadAllSharedBuckets(env)]);
+        const shareToken = url.searchParams.get('token') || '';
+        const allowedViaToken =
+          Boolean(shareToken) &&
+          source.sharing.visibility === 'unlisted' &&
+          source.sharing.unlistedToken === shareToken;
+        if (!allowedViaToken && !canUserReadDoc(source, user, allDocs, env, buckets)) {
+          return jsonRes({ error: 'Forbidden — tidak memiliki akses baca berkas ini.' }, 403);
+        }
+        const role = canUserManageDoc(source, user, env) ? 'owner' : 'viewer';
+        const perms = evaluateSharePermissionsMatrix(source, role);
+        if (!perms.canCopy) {
+          return jsonRes({ error: 'Pemilik berkas menonaktifkan izin Salin ke Berkas Pribadi.' }, 403);
+        }
+        const now = new Date().toISOString();
+        const { deletedAt: _d, purgeAt: _p, sharedBucketId: _b, isShortcutToDocId: _s, ...sourceRest } = source;
+        const copyDoc: DeskDocument = {
+          ...sourceRest,
+          id: `${source.type.slice(0, 4)}-${randomHex(4)}`,
+          title: `Salinan — ${source.title}`.slice(0, 140),
+          folder: 'Berkas Pribadi',
+          starred: false,
+          version: 1,
+          ownerSub: user.sub,
+          ownerName: user.name || user.email || 'Pengguna SSO',
+          ownerEmail: getTrustedAuthEmail(user) || user.email || '',
+          createdAt: now,
+          updatedAt: now,
+          sharing: {
+            ...createDefaultSharePolicy(`tok_${randomHex(10)}`),
+            permissions: normalizeSharePermissions(null),
+          },
+          activityLog: [
+            {
+              id: createActivityId(),
+              action: 'created',
+              summary: `Disalin dari "${source.title}"`,
+              detail: `Sumber: ${source.ownerName}`,
+              actorName: user.name || user.email || 'Pengguna SSO',
+              actorEmail: user.email || '',
+              actorColor: '#2563EB',
+              version: 1,
+              timestamp: now,
+            },
+          ],
+        };
+        const saved = await saveDocument(env, copyDoc);
+        return jsonRes({ document: saved }, 201);
+      }
+
+      // POST /api/documents/:id/shortcut — Create shortcut in user's workspace (enforces 2x3 permissions matrix!)
+      if (subAction === 'shortcut' && request.method === 'POST') {
+        const source = await loadDocumentById(env, docId);
+        if (!source || source.deletedAt) return jsonRes({ error: 'Document not found.' }, 404);
+        const [allDocs, buckets] = await Promise.all([loadAllDocuments(env), loadAllSharedBuckets(env)]);
+        const shareToken = url.searchParams.get('token') || '';
+        const allowedViaToken =
+          Boolean(shareToken) &&
+          source.sharing.visibility === 'unlisted' &&
+          source.sharing.unlistedToken === shareToken;
+        if (!allowedViaToken && !canUserReadDoc(source, user, allDocs, env, buckets)) {
+          return jsonRes({ error: 'Forbidden — tidak memiliki akses baca berkas ini.' }, 403);
+        }
+        const role = canUserManageDoc(source, user, env) ? 'owner' : 'viewer';
+        const perms = evaluateSharePermissionsMatrix(source, role);
+        if (!perms.canCreateShortcut) {
+          return jsonRes({ error: 'Pemilik berkas menonaktifkan izin Tambah Pintasan.' }, 403);
+        }
+        const now = new Date().toISOString();
+        const shortcutDoc: DeskDocument = {
+          id: `shrt-${randomHex(4)}`,
+          type: source.type,
+          title: `Pintasan: ${source.title}`.slice(0, 140),
+          folder: 'Pintasan',
+          starred: false,
+          version: 1,
+          ownerSub: user.sub,
+          ownerName: user.name || user.email || 'Pengguna SSO',
+          ownerEmail: getTrustedAuthEmail(user) || user.email || '',
+          createdAt: now,
+          updatedAt: now,
+          isShortcutToDocId: source.id,
+          shortcutSourceOwner: source.ownerName,
+          sharing: {
+            ...createDefaultSharePolicy(`tok_${randomHex(10)}`),
+            permissions: normalizeSharePermissions(null),
+          },
+        };
+        const saved = await saveDocument(env, shortcutDoc);
+        return jsonRes({ document: saved }, 201);
       }
 
       // POST /api/documents/:id/snapshot
       if (subAction === 'snapshot' && request.method === 'POST') {
         const existing = await loadDocumentById(env, docId);
         if (!existing) return jsonRes({ error: 'Document not found.' }, 404);
-        const allDocs = await loadAllDocuments(env);
-        if (!canUserWriteDoc(existing, user, allDocs, env)) {
+        const [allDocs, buckets] = await Promise.all([loadAllDocuments(env), loadAllSharedBuckets(env)]);
+        if (!canUserWriteDoc(existing, user, allDocs, env, buckets)) {
           return jsonRes({ error: 'Forbidden — insufficient permission to snapshot this document.' }, 403);
         }
 
@@ -1304,7 +1831,7 @@ export default {
 
         const saved = await saveDocument(env, updated);
         await syncDocumentToRoom(env, saved);
-        return jsonRes({ document: sanitizeDocumentForCaller(saved, user, allDocs, env) }, 201);
+        return jsonRes({ document: sanitizeDocumentForCaller(saved, user, allDocs, env, buckets) }, 201);
       }
 
       // PUT /api/documents/:id/sharing (owner-only)
@@ -1397,6 +1924,7 @@ export default {
             typeof body.unlistedCanEdit === 'boolean'
               ? body.unlistedCanEdit
               : existing.sharing.unlistedCanEdit,
+          permissions: normalizeSharePermissions(body.permissions ?? existing.sharing.permissions),
           publish,
         };
 
@@ -1446,7 +1974,7 @@ export default {
     if (pathname === '/api/public/ugc' && request.method === 'GET') {
       const all = await loadAllDocuments(env);
       const published = all
-        .filter((d) => d.sharing.visibility === 'published' && d.sharing.publish?.slug)
+        .filter((d) => !d.deletedAt && d.sharing.visibility === 'published' && d.sharing.publish?.slug)
         .sort((a, b) =>
           (b.sharing.publish?.publishedAt || b.updatedAt).localeCompare(
             a.sharing.publish?.publishedAt || a.updatedAt
@@ -1914,8 +2442,9 @@ export default {
         }
 
         let deliveredVia: 'service-binding' | 'brevo-relay' | null = null;
+        const attemptErrors: string[] = [];
         if (env.VZMAIL_SERVICE) {
-          for (const candidatePath of ['/api/mail/send', '/api/send']) {
+          for (const candidatePath of ['/api/mail/send', '/api/send', '/api/emails/send', '/api/messages/send']) {
             try {
               const svcHeaders = new Headers(buildForwardedServiceHeaders(request));
               svcHeaders.set('Content-Type', 'application/json');
@@ -1925,15 +2454,23 @@ export default {
                 new Request(`https://mail.vz.gay${candidatePath}`, {
                   method: 'POST',
                   headers: svcHeaders,
-                  body: JSON.stringify({ to, subject, text, from: callerEmail || undefined }),
+                  body: JSON.stringify({
+                    to,
+                    subject,
+                    text,
+                    body: text,
+                    html: `<p>${text.replace(/</g, '&lt;').replace(/\n/g, '<br/>')}</p>`,
+                    from: callerEmail || env.BREVO_SENDER_EMAIL || 'noreply@imy.li',
+                  }),
                 })
               );
               if (upstream.ok) {
                 deliveredVia = 'service-binding';
                 break;
               }
+              attemptErrors.push(`${candidatePath}:${upstream.status}`);
             } catch {
-              // Try next route / Brevo fallback
+              attemptErrors.push(`${candidatePath}:err`);
             }
           }
         }
@@ -1942,7 +2479,7 @@ export default {
         const brevoKey = (env.BREVO_API_KEY || '').trim();
         if (!deliveredVia && brevoKey) {
           try {
-            const senderEmail = (env.BREVO_SENDER_EMAIL || 'noreply@vz.gay').trim();
+            const senderEmail = (env.BREVO_SENDER_EMAIL || 'noreply@imy.li').trim();
             const senderName = (env.BREVO_SENDER_NAME || `${callerName} via VZ Mail`).trim();
             const brevoRes = await fetch('https://api.brevo.com/v3/smtp/email', {
               method: 'POST',
@@ -1961,9 +2498,11 @@ export default {
             });
             if (brevoRes.ok) {
               deliveredVia = 'brevo-relay';
+            } else {
+              attemptErrors.push(`brevo:${brevoRes.status}`);
             }
           } catch {
-            // Fall through to error
+            attemptErrors.push('brevo:err');
           }
         }
 
@@ -1971,7 +2510,8 @@ export default {
           return jsonRes(
             {
               error:
-                'Layanan kirim VZ Mail tidak dapat dijangkau (token lintas aplikasi atau relay SMTP Brevo belum aktif). Pastikan BREVO_API_KEY atau VZMAIL_SERVICE terkonfigurasi.',
+                'Gagal mengirim VZ Mail. Layanan vzmail menolak token lintas aplikasi dan secret BREVO_API_KEY belum aktif/valid pada Worker vzdesk.',
+              diagnostics: attemptErrors.slice(0, 6),
             },
             502
           );
@@ -2364,6 +2904,95 @@ export default {
       );
     }
 
+    // 7b. User Bug Reports & Support Intake (same DESK_KV + Brevo backend as Abuse, displayed side-by-side in Owner Moderation Panel)
+    if (pathname === '/api/support/bug-report' && request.method === 'POST') {
+      const clientIp =
+        request.headers.get('cf-connecting-ip') ||
+        request.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ||
+        'unknown';
+      const allowedRate = await checkEdgeRateLimit(env, 'bug', clientIp, 12, 15 * 60);
+      if (!allowedRate) {
+        return jsonRes({ error: 'Terlalu banyak laporan bug dalam 15 menit. Coba lagi nanti.' }, 429);
+      }
+      let body: unknown;
+      try {
+        body = await request.json();
+      } catch {
+        return jsonRes({ error: 'Payload JSON tidak valid.' }, 400);
+      }
+      const validated = validateBugReportPayload(body);
+      if (!validated.ok) return jsonRes({ error: validated.error }, 400);
+
+      const report: BugReportRecord = {
+        ...validated.data,
+        ticketId: `VZ-BUG-${randomHex(4).toUpperCase()}`,
+        receivedAt: new Date().toISOString(),
+        status: 'open',
+      };
+
+      report.emailDelivery = await sendBrevoBugNotifications(report, {
+        apiKey: env.BREVO_API_KEY,
+        senderEmail: env.BREVO_SENDER_EMAIL,
+        senderName: env.BREVO_SENDER_NAME,
+        supportRecipients: env.BREVO_MODERATION_RECIPIENTS,
+      });
+
+      if (env.DESK_KV) {
+        await env.DESK_KV.put(`bug:${report.ticketId}`, JSON.stringify(report), {
+          expirationTtl: 60 * 60 * 24 * 120,
+        });
+      }
+      return jsonRes({ report }, 201, { 'X-Robots-Tag': 'noindex, nofollow, noarchive' });
+    }
+
+    if (pathname === '/api/admin/bug-reports' && request.method === 'GET') {
+      const auth = await verifyAuth0Bearer(request, env);
+      const user = auth.user;
+      if (!auth.authenticated || !user) return buildWorkerUnauthorizedResponse(auth, 'Auth0 SSO sign-in required.');
+      if (!isOwnerSsoEmail(getTrustedAuthEmail(user), env.ADMIN_OWNER_EMAIL)) {
+        return jsonRes({ error: 'Forbidden — Owner SSO access required.' }, 403);
+      }
+      const reports: BugReportRecord[] = [];
+      if (env.DESK_KV) {
+        try {
+          const listed = await env.DESK_KV.list({ prefix: 'bug:', limit: 200 });
+          const rawValues = await Promise.all(listed.keys.map((k) => env.DESK_KV!.get(k.name, 'text')));
+          for (const raw of rawValues) {
+            if (typeof raw === 'string' && raw) {
+              try {
+                const parsed = JSON.parse(raw) as BugReportRecord;
+                if (parsed?.ticketId) reports.push(parsed);
+              } catch {
+                // skip
+              }
+            }
+          }
+        } catch {
+          // ignore
+        }
+      }
+      reports.sort((a, b) => b.receivedAt.localeCompare(a.receivedAt));
+      return jsonRes({ reports }, 200, { 'X-Robots-Tag': 'noindex, nofollow, noarchive' });
+    }
+
+    const adminBugDeleteMatch = pathname.match(/^\/api\/admin\/bug-reports\/([A-Za-z0-9-]+)$/);
+    if (adminBugDeleteMatch && request.method === 'DELETE') {
+      const auth = await verifyAuth0Bearer(request, env);
+      const user = auth.user;
+      if (!auth.authenticated || !user) return buildWorkerUnauthorizedResponse(auth, 'Auth0 SSO sign-in required.');
+      if (!isOwnerSsoEmail(getTrustedAuthEmail(user), env.ADMIN_OWNER_EMAIL)) {
+        return jsonRes({ error: 'Forbidden — Owner SSO access required.' }, 403);
+      }
+      const ticketId = adminBugDeleteMatch[1].toUpperCase();
+      if (!BUG_TICKET_PATTERN.test(ticketId)) {
+        return jsonRes({ error: 'Invalid bug ticket ID format.' }, 400);
+      }
+      if (env.DESK_KV) {
+        await env.DESK_KV.delete(`bug:${ticketId}`);
+      }
+      return jsonRes({ deleted: true, ticketId }, 200, { 'X-Robots-Tag': 'noindex, nofollow, noarchive' });
+    }
+
     // 8. Server-side Deep Thinking AI Assistant (Gemini REST API via GEMINI_API_KEY secret)
     if (pathname === '/api/ai/think' && request.method === 'POST') {
       const auth = await verifyAuth0Bearer(request, env);
@@ -2485,7 +3114,15 @@ export default {
       applySecurityHeaders(nextHeaders, contentType.includes('text/html'), isHttps);
       if (contentType.includes('text/html')) {
         const hostCtx = resolveHostContext(hostname, pathname, url.search);
-        const seo = buildSubdomainSeoMeta(hostCtx);
+        // Load unlisted document title + sanitized summary for WhatsApp/Telegram OG cards while keeping noindex!
+        let unlistedDoc: DeskDocument | null = null;
+        if (pathname.startsWith('/s/')) {
+          const shareTok = pathname.replace(/^\/s\//, '').split('/')[0] || '';
+          if (TOKEN_PATTERN.test(shareTok)) {
+            unlistedDoc = await loadUnlistedDocByToken(env, shareTok);
+          }
+        }
+        const seo = buildSubdomainSeoMeta(hostCtx, { activeDoc: unlistedDoc });
         const html = await assetResponse.text();
         return new Response(injectSeoIntoHtml(html, seo), {
           status: assetResponse.status,

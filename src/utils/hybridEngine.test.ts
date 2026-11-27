@@ -611,6 +611,9 @@ test('security & integrity: JSON-LD script-tag XSS escaping and canonical/OG/Twi
     siteName: 'VZ Desk',
     robots: 'index, follow',
     ogType: 'article',
+    ogImage: 'https://desk.vz.gay/api/og/docs.svg',
+    faviconUrl: 'https://desk.vz.gay/api/favicon/docs.svg',
+    accentColor: '#2563EB',
     keywords: 'vz desk, docs',
     jsonLd: {
       '@context': 'https://schema.org',

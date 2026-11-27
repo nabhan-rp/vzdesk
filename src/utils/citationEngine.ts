@@ -144,6 +144,23 @@ export const STARTER_MENDELEY_CITE_LIBRARY: CitationItem[] = [
   },
 ];
 
+export const CITATION_STYLE_OPTIONS: { id: CitationStyleId; label: string }[] = [
+  { id: 'apa', label: 'APA 7th Edition' },
+  { id: 'ieee', label: 'IEEE Numeric' },
+  { id: 'harvard', label: 'Harvard Author-Date' },
+  { id: 'chicago', label: 'Chicago 17th' },
+  { id: 'mla9', label: 'MLA 9th Edition' },
+  { id: 'vancouver', label: 'Vancouver (Biomedical)' },
+  { id: 'turabian', label: 'Turabian 9th' },
+  { id: 'nature', label: 'Nature Journal' },
+  { id: 'bibtex_latex', label: 'LaTeX / BibTeX (\\cite)' },
+];
+
+export function formatLatexCiteCommand(item: CitationItem): string {
+  const safeKey = (item.bibtexKey || item.id || 'ref').replace(/[^a-zA-Z0-9_:-]/g, '');
+  return `\\cite{${safeKey || 'ref'}}`;
+}
+
 export function formatInTextCitation(
   item: CitationItem,
   style: CitationStyleId,
@@ -155,17 +172,33 @@ export function formatInTextCitation(
     item.authors.length === 2
       ? `${firstAuthor} & ${item.authors[1].split(',')[0].trim()}`
       : firstAuthor;
+  const twoAuthorsAnd =
+    item.authors.length === 2
+      ? `${firstAuthor} and ${item.authors[1].split(',')[0].trim()}`
+      : firstAuthor;
   const authorLabel = hasEtAl ? `${firstAuthor} et al.` : twoAuthors;
+  const authorLabelAnd = hasEtAl ? `${firstAuthor} et al.` : twoAuthorsAnd;
   const year = item.year || 'n.d.';
 
   switch (style) {
     case 'ieee':
       return `[${index1Based}]`;
+    case 'vancouver':
+      return `(${index1Based})`;
+    case 'nature':
+      return `^${index1Based}^`;
+    case 'bibtex_latex':
+      return formatLatexCiteCommand(item);
+    case 'mla9':
+      return `(${authorLabelAnd}${item.pages ? ` ${item.pages}` : ''})`;
+    case 'turabian':
+      return `(${authorLabelAnd} ${year}${item.pages ? `, ${item.pages}` : ''})`;
     case 'harvard':
       return `(${authorLabel} ${year})`;
     case 'chicago':
       return `(${authorLabel} ${year}${item.pages ? `, ${item.pages}` : ''})`;
     case 'apa':
+    case 'apa7':
     default:
       return `(${authorLabel}, ${year})`;
   }
@@ -177,6 +210,7 @@ export function formatBibliographyEntry(
   index1Based = 1
 ): string {
   const authorsJoined = item.authors.length > 0 ? item.authors.join('; ') : 'Anonymous';
+  const authorsComma = item.authors.length > 0 ? item.authors.join(', ') : 'Anonymous';
   const year = item.year || 'n.d.';
   const title = item.title || 'Untitled Reference';
   const venue = item.venue || 'Academic Source';
@@ -184,13 +218,48 @@ export function formatBibliographyEntry(
     ? `${item.volume}${item.issue ? `(${item.issue})` : ''}`
     : '';
   const pages = item.pages ? `, ${item.pages}` : '';
-  const doiPart = item.doi ? ` https://doi.org/${item.doi.replace(/^https?:\/\/doi\.org\//i, '')}` : '';
+  const doiClean = item.doi ? item.doi.replace(/^https?:\/\/doi\.org\//i, '') : '';
+  const doiPart = doiClean ? ` https://doi.org/${doiClean}` : '';
 
   switch (style) {
     case 'ieee':
       return `[${index1Based}] ${authorsJoined}, "${title}," *${venue}*${
         volIssue ? `, vol. ${volIssue}` : ''
       }${item.pages ? `, pp. ${item.pages}` : ''}, ${year}.${doiPart}`;
+    case 'mla9':
+      return `${authorsComma}. "${title}." *${venue}*${
+        item.volume ? `, vol. ${item.volume}` : ''
+      }${item.issue ? `, no. ${item.issue}` : ''}, ${year}${
+        item.pages ? `, pp. ${item.pages}` : ''
+      }.${doiPart}`;
+    case 'vancouver':
+      return `${index1Based}. ${authorsComma}. ${title}. ${venue}. ${year}${
+        volIssue ? `;${volIssue}` : ''
+      }${item.pages ? `:${item.pages}` : ''}.${doiClean ? ` doi:${doiClean}` : ''}`;
+    case 'turabian':
+      return `${authorsComma}. ${year}. "${title}." *${venue}*${
+        volIssue ? ` ${volIssue}` : ''
+      }${item.pages ? `: ${item.pages}` : ''}.${doiPart}`;
+    case 'nature':
+      return `${index1Based}. ${authorsComma}. ${title}. *${venue}*${
+        item.volume ? ` **${item.volume}**` : ''
+      }${item.pages ? `, ${item.pages}` : ''} (${year}).${doiPart}`;
+    case 'bibtex_latex': {
+      const key = (item.bibtexKey || item.id || `ref${index1Based}`).replace(/[^a-zA-Z0-9_:-]/g, '');
+      const entryType =
+        item.kind === 'book'
+          ? 'book'
+          : item.kind === 'conference'
+          ? 'inproceedings'
+          : item.kind === 'thesis'
+          ? 'phdthesis'
+          : item.kind === 'webpage'
+          ? 'misc'
+          : 'article';
+      return `@${entryType}{${key}, author={${item.authors.join(' and ') || 'Anonymous'}}, title={${title}}, journal={${venue}}, year={${year}}${
+        item.volume ? `, volume={${item.volume}}` : ''
+      }${item.pages ? `, pages={${item.pages}}` : ''}${doiClean ? `, doi={${doiClean}}` : ''}}`;
+    }
     case 'harvard':
       return `${authorsJoined} (${year}) '${title}', *${venue}*${
         volIssue ? `, ${volIssue}` : ''
@@ -200,6 +269,7 @@ export function formatBibliographyEntry(
         volIssue ? ` ${volIssue}` : ''
       }${pages}.${doiPart}`;
     case 'apa':
+    case 'apa7':
     default:
       return `${authorsJoined} (${year}). ${title}. *${venue}*${
         volIssue ? `, ${volIssue}` : ''

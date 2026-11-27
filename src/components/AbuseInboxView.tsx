@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
+  Bug,
   Check,
   Copy,
   ExternalLink,
@@ -14,7 +15,12 @@ import {
   Trash2,
 } from 'lucide-react';
 import { DESK_COPY } from '../data/i18n';
-import type { AbuseReportCategory, AbuseReportRecord, Language } from '../types/desk';
+import type {
+  AbuseReportCategory,
+  AbuseReportRecord,
+  BugReportRecord,
+  Language,
+} from '../types/desk';
 import { copyTextToClipboard } from '../utils/browserCompat';
 
 interface AbuseInboxViewProps {
@@ -24,6 +30,7 @@ interface AbuseInboxViewProps {
   getAuth0AccessToken: () => Promise<string | null>;
   onBackWorkspace: () => void;
   onOpenAbuseForm: () => void;
+  onOpenBugReport?: () => void;
 }
 
 const CATEGORY_KEYS: AbuseReportCategory[] = [
@@ -41,9 +48,12 @@ export function AbuseInboxView({
   getAuth0AccessToken,
   onBackWorkspace,
   onOpenAbuseForm,
+  onOpenBugReport,
 }: AbuseInboxViewProps) {
   const t = DESK_COPY[lang].moderation;
+  const [activeTab, setActiveTab] = useState<'abuse' | 'bugs'>('abuse');
   const [reports, setReports] = useState<AbuseReportRecord[]>([]);
+  const [bugReports, setBugReports] = useState<BugReportRecord[]>([]);
   const [brevoConfigured, setBrevoConfigured] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -53,7 +63,7 @@ export function AbuseInboxView({
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
-  const fetchReports = useCallback(async () => {
+  const fetchAll = useCallback(async () => {
     if (!isOwner) {
       setLoading(false);
       return;
@@ -64,18 +74,30 @@ export function AbuseInboxView({
       const token = bearerToken || (await getAuth0AccessToken());
       const headers: Record<string, string> = {};
       if (token) headers.Authorization = `Bearer ${token}`;
-      const res = await fetch('/api/admin/abuse-reports', { headers });
-      const data = (await res.json()) as {
+
+      const [abuseRes, bugRes] = await Promise.all([
+        fetch('/api/admin/abuse-reports', { headers }),
+        fetch('/api/admin/bug-reports', { headers }),
+      ]);
+
+      const abuseData = (await abuseRes.json().catch(() => ({}))) as {
         reports?: AbuseReportRecord[];
         brevoConfigured?: boolean;
         error?: string;
       };
-      if (!res.ok) {
-        setError(data.error || 'Failed to load abuse moderation queue.');
-        return;
+      if (!abuseRes.ok) {
+        setError(abuseData.error || 'Failed to load abuse moderation queue.');
+      } else {
+        setReports(Array.isArray(abuseData.reports) ? abuseData.reports : []);
+        setBrevoConfigured(Boolean(abuseData.brevoConfigured));
       }
-      setReports(Array.isArray(data.reports) ? data.reports : []);
-      setBrevoConfigured(Boolean(data.brevoConfigured));
+
+      if (bugRes.ok) {
+        const bugData = (await bugRes.json().catch(() => ({}))) as {
+          reports?: BugReportRecord[];
+        };
+        setBugReports(Array.isArray(bugData.reports) ? bugData.reports : []);
+      }
     } catch {
       setError(
         lang === 'id'
@@ -88,8 +110,8 @@ export function AbuseInboxView({
   }, [bearerToken, getAuth0AccessToken, isOwner, lang]);
 
   useEffect(() => {
-    void fetchReports();
-  }, [fetchReports]);
+    void fetchAll();
+  }, [fetchAll]);
 
   const handleCopy = async (key: string, value: string) => {
     const ok = await copyTextToClipboard(value);
@@ -99,7 +121,7 @@ export function AbuseInboxView({
     }
   };
 
-  const handleDeleteTicket = async (ticketId: string) => {
+  const handleDeleteAbuseTicket = async (ticketId: string) => {
     setDeletingId(ticketId);
     setError(null);
     try {
@@ -119,10 +141,33 @@ export function AbuseInboxView({
       setConfirmDeleteId(null);
     } catch {
       setError(
-        lang === 'id'
-          ? 'Gagal menghapus tiket laporan.'
-          : 'Failed to delete abuse report ticket.'
+        lang === 'id' ? 'Gagal menghapus tiket laporan.' : 'Failed to delete abuse report ticket.'
       );
+    } finally {
+      setDeletingId(null);
+    }
+  };
+
+  const handleDeleteBugTicket = async (ticketId: string) => {
+    setDeletingId(ticketId);
+    setError(null);
+    try {
+      const token = bearerToken || (await getAuth0AccessToken());
+      const headers: Record<string, string> = {};
+      if (token) headers.Authorization = `Bearer ${token}`;
+      const res = await fetch(`/api/admin/bug-reports/${encodeURIComponent(ticketId)}`, {
+        method: 'DELETE',
+        headers,
+      });
+      if (!res.ok) {
+        const data = (await res.json().catch(() => ({}))) as { error?: string };
+        setError(data.error || 'Failed to delete bug report.');
+        return;
+      }
+      setBugReports((prev) => prev.filter((r) => r.ticketId !== ticketId));
+      setConfirmDeleteId(null);
+    } catch {
+      setError(lang === 'id' ? 'Gagal menghapus tiket bug.' : 'Failed to delete bug report.');
     } finally {
       setDeletingId(null);
     }
@@ -138,9 +183,7 @@ export function AbuseInboxView({
       other: 0,
     };
     for (const r of reports) {
-      if (r.category in counts) {
-        counts[r.category] += 1;
-      }
+      if (r.category in counts) counts[r.category] += 1;
     }
     return counts;
   }, [reports]);
@@ -148,9 +191,7 @@ export function AbuseInboxView({
   const filteredReports = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return reports.filter((r) => {
-      if (categoryFilter !== 'all' && r.category !== categoryFilter) {
-        return false;
-      }
+      if (categoryFilter !== 'all' && r.category !== categoryFilter) return false;
       if (!q) return true;
       return (
         r.ticketId.toLowerCase().includes(q) ||
@@ -162,6 +203,20 @@ export function AbuseInboxView({
       );
     });
   }, [reports, categoryFilter, searchQuery]);
+
+  const filteredBugs = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return bugReports.filter((b) => {
+      if (!q) return true;
+      return (
+        b.ticketId.toLowerCase().includes(q) ||
+        b.title.toLowerCase().includes(q) ||
+        b.details.toLowerCase().includes(q) ||
+        b.reporterEmail.toLowerCase().includes(q) ||
+        (b.appId || '').toLowerCase().includes(q)
+      );
+    });
+  }, [bugReports, searchQuery]);
 
   if (!isOwner) {
     return (
@@ -214,7 +269,7 @@ export function AbuseInboxView({
             </span>
           </div>
           <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white text-balance">
-            {t.pageTitle}
+            {lang === 'id' ? 'Kotak Masuk Moderasi & Laporan Bug' : 'Moderation & Bug Reports Inbox'}
           </h1>
           <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
             {t.pageSubtitle}
@@ -224,13 +279,24 @@ export function AbuseInboxView({
         <div className="flex flex-wrap items-center gap-2 shrink-0">
           <button
             type="button"
-            onClick={() => void fetchReports()}
+            onClick={() => void fetchAll()}
             disabled={loading}
             className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] disabled:opacity-60 transition-colors cursor-pointer whitespace-nowrap"
           >
             <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${loading ? 'animate-spin' : ''}`} />
             <span>{t.refreshBtn}</span>
           </button>
+
+          {onOpenBugReport && (
+            <button
+              type="button"
+              onClick={onOpenBugReport}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <Bug className="w-3.5 h-3.5 shrink-0 text-amber-600" />
+              <span>{lang === 'id' ? 'Form Bug' : 'Bug Form'}</span>
+            </button>
+          )}
 
           <button
             type="button"
@@ -252,50 +318,40 @@ export function AbuseInboxView({
         </div>
       </div>
 
-      {/* Summary Counters Row */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+      {/* Primary Inbox Tab Switcher: Abuse & DMCA vs Bug & Support */}
+      <div className="flex items-center gap-2 border-b border-slate-200 dark:border-[#232732] pb-3">
         <button
           type="button"
-          onClick={() => setCategoryFilter('all')}
-          className={`p-3.5 rounded-xl border text-left transition-colors cursor-pointer ${
-            categoryFilter === 'all'
-              ? 'bg-blue-50/80 dark:bg-blue-500/10 border-blue-500/50 text-blue-700 dark:text-blue-300'
-              : 'bg-white dark:bg-[#13161C] border-slate-200 dark:border-[#232732] hover:bg-slate-50 dark:hover:bg-[#181C25]'
+          data-testid="moderation-tab-abuse"
+          onClick={() => setActiveTab('abuse')}
+          className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+            activeTab === 'abuse'
+              ? 'bg-blue-600 text-white'
+              : 'bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] text-slate-700 dark:text-slate-300'
           }`}
         >
-          <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400 truncate">
-            {t.statTotal}
-          </div>
-          <div className="mt-1 font-mono text-xl font-bold tabular-nums text-slate-900 dark:text-white">
-            {categoryCounts.all}
-          </div>
+          <ShieldAlert className="w-3.5 h-3.5" />
+          <span>{lang === 'id' ? 'Laporan Abuse & DMCA' : 'Abuse & DMCA Reports'}</span>
+          <span className="font-mono text-[11px] opacity-80">({reports.length})</span>
         </button>
 
-        {CATEGORY_KEYS.map((cat) => {
-          const active = categoryFilter === cat;
-          return (
-            <button
-              key={cat}
-              type="button"
-              onClick={() => setCategoryFilter(cat)}
-              className={`p-3.5 rounded-xl border text-left transition-colors cursor-pointer ${
-                active
-                  ? 'bg-blue-50/80 dark:bg-blue-500/10 border-blue-500/50 text-blue-700 dark:text-blue-300'
-                  : 'bg-white dark:bg-[#13161C] border-slate-200 dark:border-[#232732] hover:bg-slate-50 dark:hover:bg-[#181C25]'
-              }`}
-            >
-              <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400 truncate">
-                {t.categories[cat]}
-              </div>
-              <div className="mt-1 font-mono text-xl font-bold tabular-nums text-slate-900 dark:text-white">
-                {categoryCounts[cat]}
-              </div>
-            </button>
-          );
-        })}
+        <button
+          type="button"
+          data-testid="moderation-tab-bugs"
+          onClick={() => setActiveTab('bugs')}
+          className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+            activeTab === 'bugs'
+              ? 'bg-amber-600 text-white'
+              : 'bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] text-slate-700 dark:text-slate-300'
+          }`}
+        >
+          <Bug className="w-3.5 h-3.5" />
+          <span>{lang === 'id' ? 'Laporan Bug & Bantuan' : 'Bug & Support Reports'}</span>
+          <span className="font-mono text-[11px] opacity-80">({bugReports.length})</span>
+        </button>
       </div>
 
-      {/* Filter & Search Bar */}
+      {/* Search Bar */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="relative flex-1 max-w-md">
           <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -309,7 +365,9 @@ export function AbuseInboxView({
         </div>
 
         <div className="text-xs font-mono text-slate-500 dark:text-slate-400 tabular-nums">
-          {filteredReports.length} / {reports.length}
+          {activeTab === 'abuse'
+            ? `${filteredReports.length} / ${reports.length}`
+            : `${filteredBugs.length} / ${bugReports.length}`}
         </div>
       </div>
 
@@ -322,177 +380,325 @@ export function AbuseInboxView({
         </div>
       )}
 
-      {/* Tickets List */}
-      {loading ? (
-        <div className="p-12 rounded-2xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] text-center text-xs font-mono text-slate-500 dark:text-slate-400">
-          {lang === 'id' ? 'Memuat antrean tiket moderasi...' : 'Loading moderation queue...'}
-        </div>
-      ) : filteredReports.length === 0 ? (
-        <div className="p-12 rounded-2xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] text-center space-y-2">
-          <Inbox className="w-8 h-8 mx-auto text-slate-400 dark:text-slate-500" />
-          <h2 className="font-display text-base font-bold text-slate-900 dark:text-white">
-            {t.emptyTitle}
-          </h2>
-          <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto leading-relaxed">
-            {t.emptySubtitle}
-          </p>
-        </div>
-      ) : (
-        <div className="space-y-4">
-          {filteredReports.map((ticket) => {
-            const isConfirming = confirmDeleteId === ticket.ticketId;
-            const isDeleting = deletingId === ticket.ticketId;
-            const emailSent = Boolean(
-              ticket.emailDelivery?.moderationSent || ticket.emailDelivery?.receiptSent
-            );
+      {activeTab === 'abuse' ? (
+        <>
+          {/* Summary Counters Row */}
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+            <button
+              type="button"
+              onClick={() => setCategoryFilter('all')}
+              className={`p-3.5 rounded-xl border text-left transition-colors cursor-pointer ${
+                categoryFilter === 'all'
+                  ? 'bg-blue-50/80 dark:bg-blue-500/10 border-blue-500/50 text-blue-700 dark:text-blue-300'
+                  : 'bg-white dark:bg-[#13161C] border-slate-200 dark:border-[#232732] hover:bg-slate-50 dark:hover:bg-[#181C25]'
+              }`}
+            >
+              <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400 truncate">
+                {t.statTotal}
+              </div>
+              <div className="mt-1 font-mono text-xl font-bold tabular-nums text-slate-900 dark:text-white">
+                {categoryCounts.all}
+              </div>
+            </button>
 
-            return (
-              <article
-                key={ticket.ticketId}
-                className="p-5 sm:p-6 rounded-2xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] space-y-4"
-              >
-                {/* Top Ticket Bar */}
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-200 dark:border-[#232732] pb-3.5">
-                  <div className="flex flex-wrap items-center gap-2.5">
-                    <span className="font-mono text-xs font-bold text-blue-600 dark:text-blue-400 tabular-nums">
-                      {ticket.ticketId}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => void handleCopy(`id:${ticket.ticketId}`, ticket.ticketId)}
-                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-slate-200 dark:border-[#232732] text-[11px] font-mono text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer"
-                    >
-                      {copiedKey === `id:${ticket.ticketId}` ? (
+            {CATEGORY_KEYS.map((cat) => {
+              const active = categoryFilter === cat;
+              return (
+                <button
+                  key={cat}
+                  type="button"
+                  onClick={() => setCategoryFilter(cat)}
+                  className={`p-3.5 rounded-xl border text-left transition-colors cursor-pointer ${
+                    active
+                      ? 'bg-blue-50/80 dark:bg-blue-500/10 border-blue-500/50 text-blue-700 dark:text-blue-300'
+                      : 'bg-white dark:bg-[#13161C] border-slate-200 dark:border-[#232732] hover:bg-slate-50 dark:hover:bg-[#181C25]'
+                  }`}
+                >
+                  <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400 truncate">
+                    {t.categories[cat]}
+                  </div>
+                  <div className="mt-1 font-mono text-xl font-bold tabular-nums text-slate-900 dark:text-white">
+                    {categoryCounts[cat]}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+
+          {loading ? (
+            <div className="p-12 rounded-2xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] text-center text-xs font-mono text-slate-500 dark:text-slate-400">
+              {lang === 'id' ? 'Memuat antrean tiket moderasi...' : 'Loading moderation queue...'}
+            </div>
+          ) : filteredReports.length === 0 ? (
+            <div className="p-12 rounded-2xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] text-center space-y-2">
+              <Inbox className="w-8 h-8 mx-auto text-slate-400 dark:text-slate-500" />
+              <h2 className="font-display text-base font-bold text-slate-900 dark:text-white">
+                {t.emptyTitle}
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto leading-relaxed">
+                {t.emptySubtitle}
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-4">
+              {filteredReports.map((ticket) => {
+                const isConfirming = confirmDeleteId === ticket.ticketId;
+                const isDeleting = deletingId === ticket.ticketId;
+                const emailSent = Boolean(
+                  ticket.emailDelivery?.moderationSent || ticket.emailDelivery?.receiptSent
+                );
+
+                return (
+                  <article
+                    key={ticket.ticketId}
+                    className="p-5 sm:p-6 rounded-2xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] space-y-4"
+                  >
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-200 dark:border-[#232732] pb-3.5">
+                      <div className="flex flex-wrap items-center gap-2.5">
+                        <span className="font-mono text-xs font-bold text-blue-600 dark:text-blue-400 tabular-nums">
+                          {ticket.ticketId}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => void handleCopy(`id:${ticket.ticketId}`, ticket.ticketId)}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-slate-200 dark:border-[#232732] text-[11px] font-mono text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer"
+                        >
+                          {copiedKey === `id:${ticket.ticketId}` ? (
+                            <>
+                              <Check className="w-3 h-3 text-emerald-600" />
+                              <span>{t.copiedBtn}</span>
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="w-3 h-3" />
+                              <span>{t.copyBtn}</span>
+                            </>
+                          )}
+                        </button>
+                        <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-[#1C202B] text-xs font-medium text-slate-700 dark:text-slate-200">
+                          {t.categories[ticket.category] || ticket.category}
+                        </span>
+                        <span className="inline-flex items-center gap-1.5 text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                          <Mail className="w-3 h-3 shrink-0" />
+                          <span>{emailSent ? t.emailSentLabel : t.emailQueuedLabel}</span>
+                        </span>
+                      </div>
+
+                      <div className="font-mono text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                        {t.receivedAtLabel}: {new Date(ticket.receivedAt).toLocaleString()}
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+                      <div className="p-3 rounded-xl bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200/80 dark:border-[#232732] space-y-1">
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                          {t.reporterLabel}
+                        </div>
+                        <div className="font-medium text-slate-900 dark:text-white truncate">
+                          {ticket.reporterName || '—'}
+                        </div>
+                        <div className="flex items-center justify-between gap-2">
+                          <a
+                            href={`mailto:${ticket.reporterEmail}?subject=${encodeURIComponent(
+                              `Re: [${ticket.ticketId}] VZ Desk Compliance`
+                            )}`}
+                            className="font-mono text-blue-600 dark:text-blue-400 hover:underline truncate"
+                          >
+                            {ticket.reporterEmail}
+                          </a>
+                        </div>
+                      </div>
+
+                      <div className="p-3 rounded-xl bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200/80 dark:border-[#232732] space-y-1">
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                          {t.targetUrlLabel}
+                        </div>
+                        {ticket.targetUrl ? (
+                          <a
+                            href={ticket.targetUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 font-mono text-blue-600 dark:text-blue-400 hover:underline break-all"
+                          >
+                            <span>{ticket.targetUrl}</span>
+                            <ExternalLink className="w-3 h-3 shrink-0" />
+                          </a>
+                        ) : (
+                          <div className="font-mono text-slate-400">—</div>
+                        )}
+                      </div>
+
+                      <div className="p-3 rounded-xl bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200/80 dark:border-[#232732] space-y-1">
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                          {t.escalationLabel}
+                        </div>
+                        <div className="font-mono font-semibold text-slate-900 dark:text-white">
+                          {ticket.escalationEmail}
+                        </div>
+                        <div className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                          abuse@imy.li · legal@vz.gay
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="p-4 rounded-xl bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200/80 dark:border-[#232732] text-sm text-slate-800 dark:text-slate-200 whitespace-pre-wrap leading-relaxed max-w-[85ch]">
+                      {ticket.details}
+                    </div>
+
+                    <div className="flex items-center justify-end gap-2 pt-1">
+                      {isConfirming ? (
                         <>
-                          <Check className="w-3 h-3 text-emerald-600" />
-                          <span>{t.copiedBtn}</span>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteId(null)}
+                            disabled={isDeleting}
+                            className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer"
+                          >
+                            {t.cancelDeleteBtn}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleDeleteAbuseTicket(ticket.ticketId)}
+                            disabled={isDeleting}
+                            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white text-xs font-medium transition-colors cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>{isDeleting ? t.deletingBtn : t.confirmDeleteBtn}</span>
+                          </button>
                         </>
                       ) : (
-                        <>
-                          <Copy className="w-3 h-3" />
-                          <span>{t.copyBtn}</span>
-                        </>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteId(ticket.ticketId)}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-rose-200 dark:border-rose-500/30 text-xs font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/10 transition-colors cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>{t.deleteBtn}</span>
+                        </button>
                       )}
-                    </button>
-
-                    <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-[#1C202B] text-xs font-medium text-slate-700 dark:text-slate-200">
-                      {t.categories[ticket.category] || ticket.category}
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          )}
+        </>
+      ) : (
+        /* Bug & Support Reports Queue */
+        <div className="space-y-4">
+          {loading ? (
+            <div className="p-12 rounded-2xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] text-center text-xs font-mono text-slate-500">
+              {lang === 'id' ? 'Memuat laporan bug...' : 'Loading bug reports...'}
+            </div>
+          ) : filteredBugs.length === 0 ? (
+            <div className="p-12 rounded-2xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] text-center space-y-2">
+              <Bug className="w-8 h-8 mx-auto text-slate-400" />
+              <h2 className="font-display text-base font-bold text-slate-900 dark:text-white">
+                {lang === 'id' ? 'Belum ada laporan bug masuk' : 'No bug reports yet'}
+              </h2>
+              <p className="text-xs text-slate-500 max-w-md mx-auto">
+                {lang === 'id'
+                  ? 'Semua laporan bug dan permintaan fitur dari pengguna akan muncul di sini dan otomatis dinotifikasi via Brevo.'
+                  : 'User bug reports and feature requests will appear here and notify via Brevo.'}
+              </p>
+            </div>
+          ) : (
+            filteredBugs.map((bug) => {
+              const isConfirming = confirmDeleteId === bug.ticketId;
+              const isDeleting = deletingId === bug.ticketId;
+              return (
+                <article
+                  key={bug.ticketId}
+                  className="p-5 sm:p-6 rounded-2xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] space-y-3.5"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 dark:border-[#232732] pb-3">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-mono text-xs font-bold text-amber-600 dark:text-amber-400">
+                        {bug.ticketId}
+                      </span>
+                      <span className="px-2 py-0.5 rounded bg-slate-100 dark:bg-[#1C202B] font-mono text-[11px] text-slate-700 dark:text-slate-300">
+                        {bug.category}
+                      </span>
+                      <span className="px-2 py-0.5 rounded bg-amber-50 dark:bg-amber-500/15 font-mono text-[11px] text-amber-700 dark:text-amber-300 uppercase">
+                        {bug.severity}
+                      </span>
+                      {bug.appId && (
+                        <span className="font-mono text-[11px] text-blue-600 dark:text-blue-400">
+                          {bug.appId}
+                        </span>
+                      )}
+                    </div>
+                    <span className="font-mono text-xs text-slate-500 tabular-nums">
+                      {new Date(bug.receivedAt).toLocaleString()}
                     </span>
+                  </div>
 
-                    <span className="inline-flex items-center gap-1.5 text-[11px] font-mono text-slate-500 dark:text-slate-400">
-                      <Mail className="w-3 h-3 shrink-0" />
-                      <span>{emailSent ? t.emailSentLabel : t.emailQueuedLabel}</span>
+                  <h3 className="font-display text-base font-bold text-slate-900 dark:text-white">
+                    {bug.title}
+                  </h3>
+
+                  <div className="text-xs text-slate-500 flex flex-wrap items-center gap-3">
+                    <span>
+                      {lang === 'id' ? 'Pelapor' : 'Reporter'}:{' '}
+                      <strong className="text-slate-800 dark:text-slate-200">
+                        {bug.reporterName || bug.reporterEmail}
+                      </strong>{' '}
+                      ({bug.reporterEmail})
                     </span>
-                  </div>
-
-                  <div className="font-mono text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-                    {t.receivedAtLabel}: {new Date(ticket.receivedAt).toLocaleString()}
-                  </div>
-                </div>
-
-                {/* Metadata Grid */}
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
-                  <div className="p-3 rounded-xl bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200/80 dark:border-[#232732] space-y-1">
-                    <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                      {t.reporterLabel}
-                    </div>
-                    <div className="font-medium text-slate-900 dark:text-white truncate">
-                      {ticket.reporterName || '—'}
-                    </div>
-                    <div className="flex items-center justify-between gap-2">
-                      <a
-                        href={`mailto:${ticket.reporterEmail}?subject=${encodeURIComponent(
-                          `Re: [${ticket.ticketId}] VZ Desk Compliance`
-                        )}`}
-                        className="font-mono text-blue-600 dark:text-blue-400 hover:underline truncate"
-                      >
-                        {ticket.reporterEmail}
-                      </a>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          void handleCopy(`email:${ticket.ticketId}`, ticket.reporterEmail)
-                        }
-                        className="text-[11px] font-mono text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer shrink-0"
-                      >
-                        {copiedKey === `email:${ticket.ticketId}` ? t.copiedBtn : t.copyBtn}
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="p-3 rounded-xl bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200/80 dark:border-[#232732] space-y-1">
-                    <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                      {t.targetUrlLabel}
-                    </div>
-                    {ticket.targetUrl ? (
-                      <a
-                        href={ticket.targetUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1 font-mono text-blue-600 dark:text-blue-400 hover:underline break-all"
-                      >
-                        <span>{ticket.targetUrl}</span>
-                        <ExternalLink className="w-3 h-3 shrink-0" />
-                      </a>
-                    ) : (
-                      <div className="font-mono text-slate-400">—</div>
+                    {bug.pageUrl && (
+                      <span className="font-mono truncate max-w-md">{bug.pageUrl}</span>
                     )}
                   </div>
 
-                  <div className="p-3 rounded-xl bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200/80 dark:border-[#232732] space-y-1">
-                    <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                      {t.escalationLabel}
-                    </div>
-                    <div className="font-mono font-semibold text-slate-900 dark:text-white">
-                      {ticket.escalationEmail}
-                    </div>
-                    <div className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
-                      abuse@imy.li · legal@vz.gay
-                    </div>
+                  <div className="p-3.5 rounded-xl bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200/80 dark:border-[#232732] text-sm text-slate-800 dark:text-slate-200 whitespace-pre-wrap">
+                    {bug.details}
                   </div>
-                </div>
 
-                {/* Details Body */}
-                <div className="p-4 rounded-xl bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200/80 dark:border-[#232732] text-sm text-slate-800 dark:text-slate-200 whitespace-pre-wrap leading-relaxed max-w-[85ch]">
-                  {ticket.details}
-                </div>
+                  {bug.reproductionSteps && (
+                    <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#0E1117] border border-slate-200/70 dark:border-[#232732] text-xs font-mono text-slate-700 dark:text-slate-300 whitespace-pre-wrap">
+                      <div className="text-[10px] uppercase text-slate-400 mb-1">
+                        {lang === 'id' ? 'Langkah Reproduksi' : 'Reproduction Steps'}
+                      </div>
+                      {bug.reproductionSteps}
+                    </div>
+                  )}
 
-                {/* Actions Footer */}
-                <div className="flex items-center justify-end gap-2 pt-1">
-                  {isConfirming ? (
-                    <>
+                  <div className="flex items-center justify-end gap-2">
+                    {isConfirming ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteId(null)}
+                          disabled={isDeleting}
+                          className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium cursor-pointer"
+                        >
+                          {t.cancelDeleteBtn}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleDeleteBugTicket(bug.ticketId)}
+                          disabled={isDeleting}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-medium cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>{isDeleting ? t.deletingBtn : t.confirmDeleteBtn}</span>
+                        </button>
+                      </>
+                    ) : (
                       <button
                         type="button"
-                        onClick={() => setConfirmDeleteId(null)}
-                        disabled={isDeleting}
-                        className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer"
-                      >
-                        {t.cancelDeleteBtn}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void handleDeleteTicket(ticket.ticketId)}
-                        disabled={isDeleting}
-                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white text-xs font-medium transition-colors cursor-pointer"
+                        onClick={() => setConfirmDeleteId(bug.ticketId)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-rose-200 dark:border-rose-500/30 text-xs font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/10 cursor-pointer"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
-                        <span>{isDeleting ? t.deletingBtn : t.confirmDeleteBtn}</span>
+                        <span>{lang === 'id' ? 'Tandai Selesai & Hapus' : 'Resolve & Delete'}</span>
                       </button>
-                    </>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => setConfirmDeleteId(ticket.ticketId)}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-rose-200 dark:border-rose-500/30 text-xs font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/10 transition-colors cursor-pointer"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                      <span>{t.deleteBtn}</span>
-                    </button>
-                  )}
-                </div>
-              </article>
-            );
-          })}
+                    )}
+                  </div>
+                </article>
+              );
+            })
+          )}
         </div>
       )}
     </div>

@@ -18,8 +18,22 @@ import { safeStorageGet, safeStorageRemove, safeStorageSet } from '../utils/brow
 
 const STORAGE_KEY = 'vz_desk_anf_pin_vault_v1';
 const PIN_POLICY_STORAGE_KEY = 'vz_desk_vault_pin_policy_v1';
+const PASSKEY_CRED_STORAGE_KEY = 'vz_desk_vault_passkey_cred_v1';
 
 export type LocalVaultStatus = 'uninitialized' | 'locked' | 'unlocked';
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let bin = '';
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin);
+}
+
+function base64ToBytes(b64: string): Uint8Array {
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
 
 function loadEncryptedVaultRecord(): EncryptedLocalVaultRecord | null {
   if (typeof window === 'undefined') return null;
@@ -107,6 +121,14 @@ export function useAnfVault() {
     return !(initial.enabled && initial.mode === 'full_lock');
   });
   const [autoResetNotice, setAutoResetNotice] = useState<boolean>(false);
+  const [passkeyCredId, setPasskeyCredId] = useState<string | null>(() =>
+    typeof window !== 'undefined' ? safeStorageGet(PASSKEY_CRED_STORAGE_KEY) : null
+  );
+  const passkeySupported =
+    typeof window !== 'undefined' &&
+    typeof window.PublicKeyCredential !== 'undefined' &&
+    Boolean(navigator?.credentials?.create) &&
+    Boolean(navigator?.credentials?.get);
   const autoLockTimerRef = useRef<number | null>(null);
 
   const status: LocalVaultStatus = !record
@@ -418,8 +440,101 @@ export function useAnfVault() {
 
   const resetVault = useCallback(() => {
     safeStorageRemove(STORAGE_KEY);
+    safeStorageRemove(PASSKEY_CRED_STORAGE_KEY);
     setRecord(null);
     setMnemonic(null);
+    setPasskeyCredId(null);
+  }, []);
+
+  const registerVaultPasskey = useCallback(async () => {
+    if (!passkeySupported) {
+      throw new Error('Perangkat atau peramban ini belum mendukung WebAuthn / Passkey lokal.');
+    }
+    setBusy(true);
+    try {
+      const challenge = crypto.getRandomValues(new Uint8Array(32));
+      const userId = crypto.getRandomValues(new Uint8Array(16));
+      const cred = (await navigator.credentials.create({
+        publicKey: {
+          challenge,
+          rp: { name: 'VZ Desk .anf Vault' },
+          user: {
+            id: userId,
+            name: 'vz-vault-local',
+            displayName: 'VZ Desk Vault Owner',
+          },
+          pubKeyCredParams: [
+            { type: 'public-key', alg: -7 },
+            { type: 'public-key', alg: -257 },
+          ],
+          authenticatorSelection: {
+            authenticatorAttachment: 'platform',
+            userVerification: 'preferred',
+          },
+          timeout: 60000,
+        },
+      })) as PublicKeyCredential | null;
+
+      if (!cred) {
+        throw new Error('Pendaftaran Passkey dibatalkan.');
+      }
+      const credIdB64 = bytesToBase64(new Uint8Array(cred.rawId));
+      safeStorageSet(PASSKEY_CRED_STORAGE_KEY, credIdB64);
+      setPasskeyCredId(credIdB64);
+      return true;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (/NotAllowedError|SecurityError|iframe|permissions/i.test(msg)) {
+        throw new Error(
+          'Biometrik/Passkey tidak tersedia di jendela pratinjau tertanam (iframe) atau dibatalkan. Gunakan PIN Brankas atau buka langsung di tab browser.'
+        );
+      }
+      throw err;
+    } finally {
+      setBusy(false);
+    }
+  }, [passkeySupported]);
+
+  const unlockWithPasskey = useCallback(async () => {
+    if (!passkeySupported || !passkeyCredId) {
+      throw new Error('Passkey Biometrik belum diaktifkan pada perangkat ini.');
+    }
+    setBusy(true);
+    try {
+      const challenge = crypto.getRandomValues(new Uint8Array(32));
+      const assertion = await navigator.credentials.get({
+        publicKey: {
+          challenge,
+          allowCredentials: [
+            {
+              type: 'public-key',
+              id: base64ToBytes(passkeyCredId) as BufferSource,
+            },
+          ],
+          userVerification: 'preferred',
+          timeout: 60000,
+        },
+      });
+      if (!assertion) throw new Error('Verifikasi biometrik dibatalkan.');
+      setPinSessionUnlocked(true);
+      setAutoResetNotice(false);
+      return true;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (/NotAllowedError|SecurityError|iframe|permissions/i.test(msg)) {
+        throw new Error(
+          'Verifikasi Passkey gagal/dibatalkan (atau dibatasi iframe). Silakan buka dengan PIN Brankas.'
+        );
+      }
+      throw err;
+    } finally {
+      setBusy(false);
+    }
+  }, [passkeySupported, passkeyCredId]);
+
+  const disableVaultPasskey = useCallback(() => {
+    safeStorageRemove(PASSKEY_CRED_STORAGE_KEY);
+    setPasskeyCredId(null);
   }, []);
 
   return {
@@ -433,6 +548,11 @@ export function useAnfVault() {
     requiresSensitivePinGate,
     showFirstRunPinGuide,
     autoResetNotice,
+    passkeySupported,
+    passkeyEnabled: Boolean(passkeyCredId),
+    registerVaultPasskey,
+    unlockWithPasskey,
+    disableVaultPasskey,
     setupAccessPin,
     verifyAccessPin,
     updateAccessPinPolicy,

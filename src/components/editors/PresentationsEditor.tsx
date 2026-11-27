@@ -24,12 +24,18 @@ import type {
   Language,
   PresentationData,
   SlideTheme,
+  UserCustomFont,
 } from '../../types/desk';
 import {
   DEFAULT_DOC_RICH_SETTINGS,
   formatInTextCitation,
   generateBibliographyMarkdown,
 } from '../../utils/citationEngine';
+import {
+  BUILTIN_DESK_FONTS,
+  loadUserCustomFonts,
+  resolveFontFamilyCss,
+} from '../../utils/customFonts';
 import { downloadTextFile, slugifyFilename } from '../../utils/download';
 import { presentationToOdpXml } from '../../utils/exportFormats';
 import { markdownToWordHtml, splitSlides } from '../../utils/markdownEngine';
@@ -39,11 +45,12 @@ import {
   MAX_MEDIA_RAW_UPLOAD_BYTES,
   type NextGenImageTarget,
 } from '../../utils/mediaCompressor';
+import type { PrintExportOptions } from '../../utils/pdfPrintEngine';
 import { detectEmbeddedMediaInDoc, formatStorageBytes } from '../../utils/storageMeter';
 import { CitationManagerModal } from '../CitationManagerModal';
+import { ColorPickerPopover } from '../ColorPickerPopover';
 import { PrintExportButtons } from '../PrintExportButtons';
 import { TemplatesModal } from '../TemplatesModal';
-import type { PrintExportOptions } from '../../utils/pdfPrintEngine';
 import { MarkdownRenderer } from './MarkdownRenderer';
 
 interface PresentationsEditorProps {
@@ -96,11 +103,24 @@ export function PresentationsEditor({
   );
   const [mediaTarget, setMediaTarget] = useState<NextGenImageTarget>('webp');
   const [mediaStatus, setMediaStatus] = useState<string | null>(null);
+  const [customFonts, setCustomFonts] = useState<UserCustomFont[]>(() => loadUserCustomFonts());
   const mediaInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    const sync = () => setCustomFonts(loadUserCustomFonts());
+    window.addEventListener('vz:custom-fonts-updated', sync);
+    return () => window.removeEventListener('vz:custom-fonts-updated', sync);
+  }, []);
 
   const safeIndex = Math.min(activeIndex, slides.length - 1);
   const currentSlide = slides[safeIndex];
   const themeStyle = THEME_STYLES[data.theme] ?? THEME_STYLES.editorial;
+  const customStageStyle: React.CSSProperties = {
+    ...(data.bgColor ? { backgroundColor: data.bgColor } : {}),
+    ...(data.textColor ? { color: data.textColor } : {}),
+    ...(data.accentColor ? { borderColor: data.accentColor } : {}),
+    ...(data.fontFamily ? { fontFamily: resolveFontFamilyCss(data.fontFamily) } : {}),
+  };
   const hasEmbeddedMedia = detectEmbeddedMediaInDoc(doc);
   const isMdLocked = hasEmbeddedMedia || slides.length > 1;
 
@@ -223,6 +243,7 @@ export function PresentationsEditor({
 
         <div className="flex-1 flex items-center justify-center py-6">
           <div
+            style={customStageStyle}
             className={`w-full max-w-5xl aspect-video rounded-2xl border p-10 sm:p-16 flex flex-col justify-between shadow-2xl ${themeStyle.stage}`}
           >
             <div className="my-auto">
@@ -291,7 +312,14 @@ export function PresentationsEditor({
               <button
                 key={opt.id}
                 type="button"
-                onClick={() => onChangePresentation({ ...data, theme: opt.id })}
+                onClick={() =>
+                  onChangePresentation({
+                    ...data,
+                    theme: opt.id,
+                    bgColor: undefined,
+                    textColor: undefined,
+                  })
+                }
                 className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
                   data.theme === opt.id
                     ? 'bg-white dark:bg-[#262C3B] text-slate-900 dark:text-white shadow-xs'
@@ -302,6 +330,38 @@ export function PresentationsEditor({
               </button>
             ))}
           </div>
+
+          <ColorPickerPopover
+            label={lang === 'id' ? 'Latar' : 'BG'}
+            value={data.bgColor || (themeStyle.inverted ? '#0f131b' : '#ffffff')}
+            onChange={(bgColor) => onChangePresentation({ ...data, bgColor })}
+            compact
+          />
+          <ColorPickerPopover
+            label={lang === 'id' ? 'Teks' : 'Text'}
+            value={data.textColor || (themeStyle.inverted ? '#ffffff' : '#0f172a')}
+            onChange={(textColor) => onChangePresentation({ ...data, textColor })}
+            compact
+          />
+          <ColorPickerPopover
+            label={lang === 'id' ? 'Aksen' : 'Accent'}
+            value={data.accentColor || '#2563eb'}
+            onChange={(accentColor) => onChangePresentation({ ...data, accentColor })}
+            compact
+          />
+          <select
+            aria-label="Font slide"
+            value={data.fontFamily || 'sans'}
+            onChange={(e) => onChangePresentation({ ...data, fontFamily: e.target.value })}
+            className="px-2 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#0B0D11] text-xs max-w-[120px]"
+          >
+            {BUILTIN_DESK_FONTS.map((f) => (
+              <option key={f.id} value={f.id}>{f.label}</option>
+            ))}
+            {customFonts.map((f) => (
+              <option key={f.id} value={f.familyName}>{f.familyName}</option>
+            ))}
+          </select>
 
           <button
             type="button"
@@ -485,6 +545,7 @@ export function PresentationsEditor({
         <div className="flex-1 min-h-0 flex flex-col overflow-y-auto bg-[#F4F6F9] dark:bg-[#0B0D11] p-4 sm:p-6 gap-5">
           <div className="w-full max-w-4xl mx-auto">
             <div
+              style={customStageStyle}
               className={`aspect-video rounded-xl border p-6 sm:p-10 flex flex-col justify-between shadow-sm overflow-y-auto ${themeStyle.stage}`}
             >
               <div className="my-auto">

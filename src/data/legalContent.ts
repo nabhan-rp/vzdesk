@@ -81,7 +81,7 @@ export const PARTNER_CREDITS = [
 
 export const LEGAL_CONTENT: Record<Language, LegalRegistryCopy> = {
   id: {
-    lastUpdated: '25 November 2026',
+    lastUpdated: '27 November 2026',
     operatorName: 'PT Galeri Langkah Bahagia Yuwana',
     operatorShort: 'galbay',
     contacts: LEGAL_CONTACTS,
@@ -92,12 +92,16 @@ export const LEGAL_CONTENT: Record<Language, LegalRegistryCopy> = {
         title: 'Identitas Operator & Ruang Lingkup Layanan VZ Desk',
         summary: 'Badan hukum pengelola ekosistem vz.gay dan cakupan layanan hybrid VZ Desk.',
         paragraphs: [
-          'VZ Desk (desk.vz.gay), 17 subdomain aplikasi khusus (docs.vz.gay hingga contacts.vz.gay), serta kanal publikasi konten pengguna view.vz.gay dan alias pub.vz.gay dikembangkan dan dioperasikan oleh PT Galeri Langkah Bahagia Yuwana ("galbay") yang berkedudukan di Republik Indonesia.',
-          'Dengan mengakses, membuat akun, menyunting berkas, membagikan tautan, atau mempublikasikan konten melalui VZ Desk maupun layanan terhubung dalam ekosistem vz.gay (VZ Mail di mail.vz.gay, VZ Links di links.vz.gay, dan VZ Files di files.vz.gay), Anda menyatakan sepakat untuk terikat pada Syarat & Ketentuan ini.',
+          'VZ Desk (desk.vz.gay), 17 subdomain aplikasi khusus (docs.vz.gay hingga contacts.vz.gay), manajer referensi VZ Cite (cite.vz.gay), serta kanal publikasi konten pengguna view.vz.gay dan alias pub.vz.gay dikembangkan dan dioperasikan oleh PT Galeri Langkah Bahagia Yuwana ("galbay") yang berkedudukan di Republik Indonesia.',
+          'Dengan mengakses, membuat akun, menyunting berkas, membagikan tautan, atau mempublikasikan konten melalui VZ Desk maupun layanan terhubung dalam ekosistem vz.gay (VZ Mail di mail.vz.gay, VZ Links di links.vz.gay, dan VZ Files di files.vz.gay), Anda menyatakan sepakat untuk terikat pada Syarat & Ketentuan ini serta ketentuan payung ekosistem di https://vz.gay/terms.',
         ],
         bullets: [
           'Status Layanan Saat Ini: VZ Desk sedang berada pada tahap pengembangan aktif (Under Development). Fitur, layanan penyimpanan, serta integrasi ekosistem vz.gay masih terus disempurnakan.',
           'Dukungan Infrastruktur: Operasional ekosistem didukung oleh sponsor infrastruktur global JajanServer (jajanserver.com) serta jaringan edge Cloudflare.',
+          'Recycle Bin 14 Hari & Ember Bersama: Berkas yang dihapus di VZ Desk dipindahkan ke Recycle Bin selama 14 hari sebelum dibersihkan otomatis. Ruang kolaborasi Ember Bersama (Shared Buckets) dan matriks izin berbagi 2×3 (Unduh/Salin/Pintasan) tunduk pada kontrol pemilik berkas.',
+        ],
+        externalLinks: [
+          { label: 'Syarat & Ketentuan Payung Ekosistem (vz.gay/terms)', href: 'https://vz.gay/terms' },
         ],
       },
       {
@@ -218,11 +222,11 @@ export const LEGAL_CONTENT: Record<Language, LegalRegistryCopy> = {
       {
         id: 'zero-knowledge-vault',
         code: '04',
-        title: 'Enkripsi Zero-Knowledge (.anf Advanced/Archival Neural File) & Penyimpanan Lokal Peramban',
-        summary: 'Frasa 12-kata dan passphrase enkripsi tidak pernah dikirim ke server PT Galeri Langkah Bahagia Yuwana.',
+        title: 'Enkripsi Zero-Knowledge (.anf) & Enkripsi Komunikasi (Chat/Groups/Contacts)',
+        summary: 'Frasa 12-kata tidak pernah dikirim ke server; data komunikasi internal dilindungi enkripsi saat disimpan.',
         paragraphs: [
-          'Fitur Brankas Enkripsi Universal (.anf) di VZ Desk mengenkripsi seluruh 17 jenis dokumen, arsip ZIP ganda, maupun kontainer Polyglot langsung di dalam peramban Anda menggunakan Web Crypto API (AES-256-GCM dengan PBKDF2-SHA256 200.000 iterasi). Frasa 12-kata maupun passphrase kustom tidak pernah dikirimkan ke server maupun basis data kami.',
-          'Frasa 12-kata lokal hanya disimpan dalam bentuk terenkripsi PIN (AES-256-GCM) di perangkat Anda. Jika Anda kehilangan frasa 12-kata atau passphrase berkas .anf/.cvp/.enc, kami tidak memiliki cara teknis untuk memulihkannya.',
+          'Fitur Brankas Enkripsi Universal (.anf) di VZ Desk mengenkripsi seluruh 17 jenis dokumen, arsip ZIP ganda, maupun kontainer Polyglot langsung di dalam peramban Anda menggunakan Web Crypto API (AES-256-GCM dengan PBKDF2-SHA256 200.000 iterasi) serta mendukung pembukaan cepat Passkey/Biometrik lokal opsional. Frasa 12-kata maupun passphrase kustom tidak pernah dikirimkan ke server maupun basis data kami.',
+          'Data komunikasi internal VZ Chat, VZ Groups, dan VZ Contacts dilindungi dengan isolasi kepemilikan akun serta enkripsi AES-256-GCM saat disimpan di basis data (encryption at rest) apabila kunci layanan diaktifkan pada edge Worker.',
         ],
       },
       {
@@ -336,7 +340,7 @@ export const LEGAL_CONTENT: Record<Language, LegalRegistryCopy> = {
     ],
   },
   en: {
-    lastUpdated: 'November 25, 2026',
+    lastUpdated: 'November 27, 2026',
     operatorName: 'PT Galeri Langkah Bahagia Yuwana',
     operatorShort: 'galbay',
     contacts: LEGAL_CONTACTS,
@@ -347,12 +351,16 @@ export const LEGAL_CONTENT: Record<Language, LegalRegistryCopy> = {
         title: 'Platform Operator Identity & VZ Desk Service Scope',
         summary: 'Legal entity operating the vz.gay ecosystem and the hybrid VZ Desk suite.',
         paragraphs: [
-          'VZ Desk (desk.vz.gay), its 17 dedicated application subdomains (docs.vz.gay through contacts.vz.gay), and the user-generated publishing hosts view.vz.gay and pub.vz.gay are developed and operated by PT Galeri Langkah Bahagia Yuwana ("galbay"), established in the Republic of Indonesia.',
-          'By accessing, signing in, editing files, sharing links, or publishing content through VZ Desk or connected vz.gay ecosystem services (VZ Mail at mail.vz.gay, VZ Links at links.vz.gay, and VZ Files at files.vz.gay), you agree to be bound by these Terms of Service.',
+          'VZ Desk (desk.vz.gay), its 17 dedicated application subdomains (docs.vz.gay through contacts.vz.gay), the VZ Cite reference manager (cite.vz.gay), and the user-generated publishing hosts view.vz.gay and pub.vz.gay are developed and operated by PT Galeri Langkah Bahagia Yuwana ("galbay"), established in the Republic of Indonesia.',
+          'By accessing, signing in, editing files, sharing links, or publishing content through VZ Desk or connected vz.gay ecosystem services (VZ Mail at mail.vz.gay, VZ Links at links.vz.gay, and VZ Files at files.vz.gay), you agree to be bound by these Terms of Service and the overarching ecosystem terms at https://vz.gay/terms.',
         ],
         bullets: [
           'Active Development Status: VZ Desk is currently Under Development. Features, storage services, and vz.gay ecosystem integrations continue to be refined.',
           'Infrastructure Sponsorship: Global infrastructure and network sponsorship for the ecosystem is supported by JajanServer (jajanserver.com) alongside the Cloudflare edge network.',
+          '14-Day Recycle Bin & Shared Buckets: Deleted VZ Desk files remain recoverable in the Recycle Bin for 14 days before automatic purge. Shared Buckets and the 2×3 sharing permissions matrix (Download/Copy/Shortcut) follow explicit owner access controls.',
+        ],
+        externalLinks: [
+          { label: 'Overarching Ecosystem Terms (vz.gay/terms)', href: 'https://vz.gay/terms' },
         ],
       },
       {
@@ -473,11 +481,11 @@ export const LEGAL_CONTENT: Record<Language, LegalRegistryCopy> = {
       {
         id: 'zero-knowledge-vault',
         code: '04',
-        title: 'Zero-Knowledge Client Encryption (.anf Advanced/Archival Neural File) & Local Browser Storage',
-        summary: 'Your 12-word master phrase and encryption passphrases never leave your device.',
+        title: 'Zero-Knowledge Encryption (.anf) & Protected Communication Storage',
+        summary: 'Your 12-word phrase never leaves your device; internal chat, group, and contact records support encryption at rest.',
         paragraphs: [
-          'The Universal .anf Vault encrypts all 17 VZ Desk document types, double-encrypted ZIP archives, and Polyglot containers entirely in your browser using the Web Crypto API (AES-256-GCM + 200,000-iteration PBKDF2-SHA256). Recovery phrases and passphrases are never transmitted to our servers or databases.',
-          'Local 12-word phrases are stored exclusively as PIN-encrypted AES-256-GCM blobs on your device. If you lose your 12-word phrase or passphrase for .anf/.cvp/.enc files, PT Galeri Langkah Bahagia Yuwana cannot recover the encrypted payload.',
+          'The Universal .anf Vault encrypts all 17 VZ Desk document types, double-encrypted ZIP archives, and Polyglot containers entirely in your browser using the Web Crypto API (AES-256-GCM + 200,000-iteration PBKDF2-SHA256) with optional local Passkey/Biometric quick unlock. Recovery phrases and passphrases are never transmitted to our servers or databases.',
+          'VZ Chat, VZ Groups, and VZ Contacts records are scoped per owner and protected with AES-256-GCM encryption at rest on the edge database when the service encryption key is configured.',
         ],
       },
       {

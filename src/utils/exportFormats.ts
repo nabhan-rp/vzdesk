@@ -54,6 +54,7 @@ import {
   applyMailMergeToMarkdown,
   buildFormattedBibliographyMarkdown,
 } from './citationEngine';
+import { formatDocPageNumber } from './pdfPrintEngine';
 
 function buildFullRichMarkdownForExport(
   title: string,
@@ -74,8 +75,19 @@ function buildFullRichMarkdownForExport(
     );
   }
 
-  if (settings?.pageLayout?.headerText?.trim()) {
-    blocks.push(`> [Header] ${settings.pageLayout.headerText.trim()}`);
+  const layout = settings?.pageLayout;
+  const pageNumPos = layout?.pageNumberPosition || 'none';
+  const pageNumFmt = layout?.pageNumberFormat || 'page_x_of_y';
+  const titlePlace = layout?.printTitlePlacement ?? 'footer';
+  const samplePageNum =
+    pageNumPos !== 'none' ? formatDocPageNumber(1, 1, pageNumFmt, 'id') : '';
+
+  const headerParts = [
+    layout?.headerText?.trim() || (titlePlace === 'header' ? title : ''),
+    pageNumPos.startsWith('top-') ? samplePageNum : '',
+  ].filter(Boolean);
+  if (headerParts.length > 0) {
+    blocks.push(`> [Header] ${headerParts.join(' · ')}`);
   }
 
   const mergedBody = applyMailMergeToMarkdown(markdown || '', settings?.mailMerge);
@@ -90,16 +102,12 @@ function buildFullRichMarkdownForExport(
     blocks.push('', buildFormattedBibliographyMarkdown(settings.citations.items, settings.citations.style, 'id'));
   }
 
-  if (settings?.pageLayout?.footerText?.trim() || (settings?.pageLayout?.pageNumberPosition && settings.pageLayout.pageNumberPosition !== 'none')) {
-    const footerParts = [
-      settings?.pageLayout?.footerText?.trim(),
-      settings?.pageLayout?.pageNumberPosition !== 'none'
-        ? `Nomor Halaman: ${settings?.pageLayout?.pageNumberPosition}`
-        : '',
-    ].filter(Boolean);
-    if (footerParts.length > 0) {
-      blocks.push('', `> [Footer] ${footerParts.join(' · ')}`);
-    }
+  const footerParts = [
+    layout?.footerText?.trim() || (titlePlace === 'footer' ? title : ''),
+    pageNumPos.startsWith('bottom-') ? samplePageNum : '',
+  ].filter(Boolean);
+  if (footerParts.length > 0) {
+    blocks.push('', `> [Footer] ${footerParts.join(' · ')}`);
   }
 
   return blocks.filter((b) => b !== '').join('\n\n');
@@ -299,28 +307,34 @@ export function richDocToWordHtml(
       </div>`
     : '';
 
-  const headerHtml = layout?.headerText?.trim()
-    ? `<div style="border-bottom:1px solid #cbd5e1;padding-bottom:6px;margin-bottom:18px;font-size:9.5pt;color:#64748b;display:flex;justify-content:space-between;">
-        <span>${escapeXml(layout.headerText.trim())}</span>
-        ${
-          layout.pageNumberPosition === 'top-right'
-            ? '<span>Halaman 1</span>'
-            : ''
-        }
+  const pageNumPos = layout?.pageNumberPosition || 'none';
+  const pageNumFmt = layout?.pageNumberFormat || 'page_x_of_y';
+  const titlePlace = layout?.printTitlePlacement ?? 'footer';
+  const pageNumLabel =
+    pageNumPos !== 'none' ? escapeXml(formatDocPageNumber(1, 1, pageNumFmt, 'id')) : '';
+
+  const headerTitleText = escapeXml(
+    layout?.headerText?.trim() || (titlePlace === 'header' ? title : '')
+  );
+  const footerTitleText = escapeXml(
+    layout?.footerText?.trim() || (titlePlace === 'footer' ? title : '')
+  );
+
+  const headerHtml =
+    headerTitleText || pageNumPos.startsWith('top-')
+      ? `<div style="border-bottom:1px solid #cbd5e1;padding-bottom:6px;margin-bottom:18px;font-size:9.5pt;color:#64748b;display:flex;justify-content:space-between;align-items:center;">
+        <span>${pageNumPos === 'top-left' ? pageNumLabel : headerTitleText}</span>
+        <span>${pageNumPos === 'top-center' ? pageNumLabel : ''}</span>
+        <span>${pageNumPos === 'top-right' ? pageNumLabel : pageNumPos === 'top-left' ? headerTitleText : ''}</span>
       </div>`
-    : '';
+      : '';
 
   const footerHtml =
-    layout?.footerText?.trim() || (layout?.pageNumberPosition && layout.pageNumberPosition !== 'none')
-      ? `<div style="border-top:1px solid #cbd5e1;padding-top:6px;margin-top:24px;font-size:9.5pt;color:#64748b;display:flex;justify-content:space-between;">
-          <span>${escapeXml(layout?.footerText?.trim() || '')}</span>
-          <span>${
-            layout?.pageNumberPosition && layout.pageNumberPosition !== 'none'
-              ? layout.pageNumberFormat === 'page_x_of_y'
-                ? 'Halaman 1 dari 1'
-                : '1'
-              : ''
-          }</span>
+    footerTitleText || pageNumPos.startsWith('bottom-')
+      ? `<div style="border-top:1px solid #cbd5e1;padding-top:6px;margin-top:24px;font-size:9.5pt;color:#64748b;display:flex;justify-content:space-between;align-items:center;">
+          <span>${pageNumPos === 'bottom-left' ? pageNumLabel : footerTitleText}</span>
+          <span>${pageNumPos === 'bottom-center' ? pageNumLabel : ''}</span>
+          <span>${pageNumPos === 'bottom-right' ? pageNumLabel : pageNumPos === 'bottom-left' ? footerTitleText : ''}</span>
         </div>`
       : '';
 

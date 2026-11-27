@@ -20,6 +20,62 @@ function renderInline(text: string, inverted?: boolean) {
     if (tok.type === 'italic') {
       return <em key={i}>{tok.value}</em>;
     }
+    if (tok.type === 'underline') {
+      return <u key={i}>{tok.value}</u>;
+    }
+    if (tok.type === 'strike') {
+      return (
+        <del key={i} className="opacity-80">
+          {tok.value}
+        </del>
+      );
+    }
+    if (tok.type === 'doubleStrike') {
+      return (
+        <span key={i} className="line-through decoration-double">
+          {tok.value}
+        </span>
+      );
+    }
+    if (tok.type === 'highlight') {
+      return (
+        <mark
+          key={i}
+          style={{ backgroundColor: tok.color }}
+          className="px-1 rounded-xs text-slate-900"
+        >
+          {tok.value}
+        </mark>
+      );
+    }
+    if (tok.type === 'latex') {
+      return (
+        <span
+          key={i}
+          className={`inline-block px-2 py-0.5 my-0.5 rounded-md font-mono text-[0.9em] border ${
+            inverted
+              ? 'bg-white/10 border-white/25 text-white'
+              : 'bg-slate-100 dark:bg-[#1C202B] border-slate-200 dark:border-[#2A303E] text-slate-900 dark:text-slate-100'
+          }`}
+        >
+          ∑ {tok.value}
+        </span>
+      );
+    }
+    if (tok.type === 'cite') {
+      return (
+        <span
+          key={i}
+          className={`inline-block px-1.5 py-0.5 rounded font-mono text-[0.82em] border ${
+            inverted
+              ? 'bg-blue-400/20 border-blue-300/30 text-blue-100'
+              : 'bg-blue-50 dark:bg-blue-500/15 border-blue-200 dark:border-blue-500/30 text-blue-700 dark:text-blue-300'
+          }`}
+        >
+          [{tok.key}]
+        </span>
+      );
+    }
     if (tok.type === 'code') {
       return (
         <code

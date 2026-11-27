@@ -54,9 +54,29 @@ import {
   decodeAnfBase64ToBytes,
   validateDeskGeneratedAnfForCloudBackup,
 } from './src/utils/vaultCrypto';
+import {
+  buildSoftDeleteTimestamps,
+  collectOwnerScopedGroupMemberEmails,
+  evaluateSharePermissionsMatrix,
+  isExpiredRecycleBinItem,
+  isUserInSharedBucket,
+  isValidEmptyTrashConfirmation,
+  normalizeSharePermissions,
+  protectCommDocumentForStorage,
+  unprotectCommDocumentFromStorage,
+  validateFormFileUpload,
+  validateFormResponseFields,
+} from './src/utils/securityPolicy';
+import {
+  BUG_TICKET_PATTERN,
+  sendBrevoBugNotifications,
+  validateBugReportPayload,
+} from './src/utils/bugReportHelper';
+import { renderAppIconSvg, renderOgCardSvg } from './src/utils/ogSvgGenerator';
 import type {
   AbuseReportRecord,
   Auth0PublicConfig,
+  BugReportRecord,
   CloudAnfBackupItem,
   CollaboratorPresence,
   DeskDocType,
@@ -66,6 +86,7 @@ import type {
   EcosystemShortlink,
   EcosystemSyncResponse,
   FormResponseRecord,
+  SharedBucket,
   SharePolicy,
   ShareRole,
   ShareVisibility,
@@ -90,6 +111,8 @@ const DATA_DIR = path.resolve(process.cwd(), '.vz-desk-data');
 const DATA_FILE = path.join(DATA_DIR, 'workspace.store');
 const LINKS_CACHE_FILE = path.join(DATA_DIR, 'ecosystem-links.store');
 const ABUSE_REPORTS_FILE = path.join(DATA_DIR, 'abuse-reports.store');
+const BUG_REPORTS_FILE = path.join(DATA_DIR, 'bug-reports.store');
+const SHARED_BUCKETS_FILE = path.join(DATA_DIR, 'shared-buckets.store');
 const VAULT_BACKUPS_FILE = path.join(DATA_DIR, 'vault-backups.store');
 
 function ensureSharePolicy(doc: DeskDocument, seedById?: Map<string, DeskDocument>): DeskDocument {
@@ -153,14 +176,36 @@ function loadDocumentsFromStore(): Map<string, DeskDocument> {
   return map;
 }
 
+function resolveServerCommSecret(): string {
+  return (process.env.DESK_COMM_AT_REST_KEY || '').trim();
+}
+
+let persistDocsQueue: Promise<void> = Promise.resolve();
+
 function persistDocumentsToStore(docs: Map<string, DeskDocument>): void {
-  try {
-    if (!fs.existsSync(DATA_DIR)) {
-      fs.mkdirSync(DATA_DIR, { recursive: true });
-    }
-    fs.writeFileSync(DATA_FILE, JSON.stringify(Array.from(docs.values()), null, 2), 'utf8');
-  } catch {
-    // Ignore read-only filesystem errors gracefully
+  const snapshot = Array.from(docs.values());
+  const commSecret = resolveServerCommSecret();
+  persistDocsQueue = persistDocsQueue
+    .then(async () => {
+      if (!fs.existsSync(DATA_DIR)) {
+        fs.mkdirSync(DATA_DIR, { recursive: true });
+      }
+      const toWrite = commSecret
+        ? await Promise.all(snapshot.map((d) => protectCommDocumentForStorage(d, commSecret)))
+        : snapshot;
+      fs.writeFileSync(DATA_FILE, JSON.stringify(toWrite, null, 2), 'utf8');
+    })
+    .catch(() => {
+      // Ignore read-only filesystem errors gracefully
+    });
+}
+
+async function hydrateEncryptedCommDocsInStore(docs: Map<string, DeskDocument>): Promise<void> {
+  const commSecret = resolveServerCommSecret();
+  if (!commSecret) return;
+  for (const [id, doc] of Array.from(docs.entries())) {
+    const plain = await unprotectCommDocumentFromStorage(doc, commSecret);
+    docs.set(id, plain);
   }
 }
 
@@ -237,10 +282,54 @@ function saveAbuseReports(reports: AbuseReportRecord[]): void {
   }
 }
 
+function loadBugReports(): BugReportRecord[] {
+  try {
+    if (fs.existsSync(BUG_REPORTS_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(BUG_REPORTS_FILE, 'utf8')) as BugReportRecord[];
+      if (Array.isArray(parsed)) return parsed.slice(0, 500);
+    }
+  } catch {
+    // ignore
+  }
+  return [];
+}
+
+function saveBugReports(reports: BugReportRecord[]): void {
+  try {
+    if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
+    fs.writeFileSync(BUG_REPORTS_FILE, JSON.stringify(reports.slice(0, 500), null, 2), 'utf8');
+  } catch {
+    // ignore
+  }
+}
+
+function loadSharedBuckets(): SharedBucket[] {
+  try {
+    if (fs.existsSync(SHARED_BUCKETS_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(SHARED_BUCKETS_FILE, 'utf8')) as SharedBucket[];
+      if (Array.isArray(parsed)) return parsed.slice(0, 200);
+    }
+  } catch {
+    // ignore
+  }
+  return [];
+}
+
+function saveSharedBuckets(buckets: SharedBucket[]): void {
+  try {
+    if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
+    fs.writeFileSync(SHARED_BUCKETS_FILE, JSON.stringify(buckets.slice(0, 200), null, 2), 'utf8');
+  } catch {
+    // ignore
+  }
+}
+
 const documentsStore = loadDocumentsFromStore();
 let localShortlinksStore: OwnedShortlinkRecord[] = loadLocalShortlinks();
 let localVaultBackupsStore: StoredCloudAnfBackup[] = loadVaultBackups();
 const abuseReportsStore = loadAbuseReports();
+const bugReportsStore = loadBugReports();
+let sharedBucketsStore = loadSharedBuckets();
 const abuseRateWindow = new Map<string, number[]>();
 const formRateWindow = new Map<string, number[]>();
 
@@ -389,18 +478,6 @@ async function resolveCallerFromRequest(req: express.Request): Promise<{
   return { rawBearer: auth.rawToken ?? undefined };
 }
 
-function collectGroupMemberEmails(): Record<string, string[]> {
-  const map: Record<string, string[]> = {};
-  for (const doc of documentsStore.values()) {
-    if (doc.type === 'groups' && doc.groupsData) {
-      for (const grp of doc.groupsData.groups) {
-        map[grp.id] = grp.members.map((m) => normalizeSsoEmail(m.email));
-      }
-    }
-  }
-  return map;
-}
-
 function isStarterSeedDocument(doc: DeskDocument): boolean {
   const ownerEmail = normalizeSsoEmail(doc.ownerEmail || '');
   return (
@@ -424,15 +501,23 @@ function getTrustedCallerEmail(caller: AuthCaller): string | undefined {
 }
 
 function canCallerReadDoc(doc: DeskDocument, caller: AuthCaller): boolean {
+  if (doc.deletedAt) return canCallerManageDoc(doc, caller);
   if (isStarterSeedDocument(doc)) return true;
   if (doc.sharing.visibility === 'published') return true;
   if (caller.provider !== 'auth0' || !caller.sub) return false;
   const trustedEmail = getTrustedCallerEmail(caller);
   if (isOwnerSsoEmail(trustedEmail, process.env.ADMIN_OWNER_EMAIL)) return true;
+  const allDocs = Array.from(documentsStore.values());
+  if (doc.sharedBucketId) {
+    const bucket = sharedBucketsStore.find((b) => b.id === doc.sharedBucketId);
+    if (isUserInSharedBucket(bucket, { sub: caller.sub, email: trustedEmail }, allDocs)) {
+      return true;
+    }
+  }
   const access = evaluateDocumentAccess(doc, {
     sub: caller.sub,
     email: trustedEmail,
-    groupMemberEmails: collectGroupMemberEmails(),
+    groupMemberEmails: collectOwnerScopedGroupMemberEmails(doc, allDocs),
   });
   return access.allowed;
 }
@@ -473,12 +558,21 @@ function sanitizeDocumentForCaller(doc: DeskDocument, caller: AuthCaller): DeskD
 
 function canCallerWriteDoc(doc: DeskDocument, caller: AuthCaller): boolean {
   if (caller.provider !== 'auth0' || !caller.sub) return false;
+  if (doc.deletedAt) return false;
   const trustedEmail = getTrustedCallerEmail(caller);
-  if (isStarterSeedDocument(doc) || isOwnerSsoEmail(trustedEmail, process.env.ADMIN_OWNER_EMAIL)) return true;
+  if (isOwnerSsoEmail(trustedEmail, process.env.ADMIN_OWNER_EMAIL)) return true;
+  if (isStarterSeedDocument(doc)) return false;
+  const allDocs = Array.from(documentsStore.values());
+  if (doc.sharedBucketId) {
+    const bucket = sharedBucketsStore.find((b) => b.id === doc.sharedBucketId);
+    if (isUserInSharedBucket(bucket, { sub: caller.sub, email: trustedEmail }, allDocs)) {
+      return true;
+    }
+  }
   const access = evaluateDocumentAccess(doc, {
     sub: caller.sub,
     email: trustedEmail,
-    groupMemberEmails: collectGroupMemberEmails(),
+    groupMemberEmails: collectOwnerScopedGroupMemberEmails(doc, allDocs),
   });
   return access.allowed && (access.role === 'owner' || access.role === 'editor');
 }
@@ -647,6 +741,7 @@ function applyDocumentPayloadPatch(
 }
 
 async function startServer() {
+  await hydrateEncryptedCommDocsInStore(documentsStore);
   const app = express();
   app.disable('x-powered-by');
   app.use(express.json({ limit: '3mb' }));
@@ -703,7 +798,25 @@ async function startServer() {
 
   app.get('/sitemap.xml', (_req, res) => {
     res.setHeader('Content-Type', 'application/xml; charset=utf-8');
-    res.send(buildSitemapXml(Array.from(documentsStore.values())));
+    res.send(buildSitemapXml(Array.from(documentsStore.values()).filter((d) => !d.deletedAt)));
+  });
+
+  app.get('/api/app-icon.svg', (req, res) => {
+    res.setHeader('Content-Type', 'image/svg+xml; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.send(renderAppIconSvg(String(req.query.app || 'hub')));
+  });
+
+  app.get('/api/og-card.svg', (req, res) => {
+    res.setHeader('Content-Type', 'image/svg+xml; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    res.send(
+      renderOgCardSvg({
+        app: String(req.query.app || 'hub'),
+        title: typeof req.query.title === 'string' ? req.query.title : undefined,
+        subtitle: typeof req.query.subtitle === 'string' ? req.query.subtitle : undefined,
+      })
+    );
   });
 
   app.get('/api/auth/config', (req, res) => {
@@ -802,18 +915,184 @@ async function startServer() {
     });
   });
 
-  // Document listing (authenticated & ACL-filtered)
+  // Empty Recycle Bin permanently (requires typed phrase HAPUS SEMUA / DELETE ALL)
+  app.delete('/api/trash/empty', authGuard, async (req, res) => {
+    const caller = await resolveCallerFromRequest(req);
+    if (caller.provider !== 'auth0' || !caller.sub) {
+      res.status(401).json({ error: 'Auth0 SSO sign-in required.' });
+      return;
+    }
+    const body = (req.body || {}) as { confirmText?: string };
+    if (!isValidEmptyTrashConfirmation(body.confirmText || '')) {
+      res.status(400).json({
+        error: 'Ketik "HAPUS SEMUA" atau "DELETE ALL" untuk menghapus permanen seluruh berkas di Recycle Bin.',
+      });
+      return;
+    }
+    let purgedCount = 0;
+    for (const [id, doc] of Array.from(documentsStore.entries())) {
+      if (doc.deletedAt && canCallerManageDoc(doc, caller)) {
+        documentsStore.delete(id);
+        purgedCount++;
+      }
+    }
+    if (purgedCount > 0) persistDocumentsToStore(documentsStore);
+    res.json({ emptied: true, purgedCount });
+  });
+
+  // Shared Buckets (Ember Bersama) CRUD
+  app.get('/api/buckets', authGuard, async (req, res) => {
+    const caller = await resolveCallerFromRequest(req);
+    if (caller.provider !== 'auth0' || !caller.sub) {
+      res.status(401).json({ error: 'Auth0 SSO sign-in required.' });
+      return;
+    }
+    const trustedEmail = getTrustedCallerEmail(caller);
+    const allDocs = Array.from(documentsStore.values());
+    const visible = sharedBucketsStore.filter(
+      (b) =>
+        isOwnerSsoEmail(trustedEmail, process.env.ADMIN_OWNER_EMAIL) ||
+        isUserInSharedBucket(b, { sub: caller.sub, email: trustedEmail }, allDocs)
+    );
+    res.json({ buckets: visible });
+  });
+
+  app.post('/api/buckets', authGuard, async (req, res) => {
+    const caller = await resolveCallerFromRequest(req);
+    if (caller.provider !== 'auth0' || !caller.sub) {
+      res.status(401).json({ error: 'Auth0 SSO sign-in required.' });
+      return;
+    }
+    const body = (req.body || {}) as Partial<SharedBucket>;
+    const name = typeof body.name === 'string' ? body.name.trim().slice(0, 80) : '';
+    if (!name) {
+      res.status(400).json({ error: 'Nama Ember Bersama wajib diisi.' });
+      return;
+    }
+    const now = new Date().toISOString();
+    const bucket: SharedBucket = {
+      id: `bkt-${crypto.randomBytes(5).toString('hex')}`,
+      name,
+      description: typeof body.description === 'string' ? body.description.trim().slice(0, 240) : '',
+      color:
+        typeof body.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(body.color)
+          ? body.color
+          : '#2563eb',
+      ownerSub: caller.sub,
+      ownerName: caller.name || caller.email || 'Pengguna SSO',
+      ownerEmail: getTrustedCallerEmail(caller) || caller.email || '',
+      memberEmails: Array.isArray(body.memberEmails)
+        ? body.memberEmails
+            .filter((e): e is string => typeof e === 'string' && isValidEmailFormat(e))
+            .map((e) => normalizeSsoEmail(e))
+            .slice(0, 100)
+        : [],
+      memberGroupIds: Array.isArray(body.memberGroupIds)
+        ? body.memberGroupIds.filter((g): g is string => typeof g === 'string' && ID_PATTERN.test(g)).slice(0, 30)
+        : [],
+      createdAt: now,
+      updatedAt: now,
+    };
+    sharedBucketsStore = [bucket, ...sharedBucketsStore];
+    saveSharedBuckets(sharedBucketsStore);
+    res.status(201).json({ bucket });
+  });
+
+  app.put('/api/buckets/:id', authGuard, async (req, res) => {
+    const caller = await resolveCallerFromRequest(req);
+    if (caller.provider !== 'auth0' || !caller.sub) {
+      res.status(401).json({ error: 'Auth0 SSO sign-in required.' });
+      return;
+    }
+    const existing = sharedBucketsStore.find((b) => b.id === req.params.id);
+    if (!existing) {
+      res.status(404).json({ error: 'Ember Bersama tidak ditemukan.' });
+      return;
+    }
+    const trustedEmail = getTrustedCallerEmail(caller);
+    const isBucketOwner =
+      isOwnerSsoEmail(trustedEmail, process.env.ADMIN_OWNER_EMAIL) ||
+      existing.ownerSub === caller.sub ||
+      (trustedEmail && existing.ownerEmail.toLowerCase() === trustedEmail.toLowerCase());
+    if (!isBucketOwner) {
+      res.status(403).json({ error: 'Hanya pemilik Ember Bersama yang dapat mengubahnya.' });
+      return;
+    }
+    const body = (req.body || {}) as Partial<SharedBucket>;
+    const updated: SharedBucket = {
+      ...existing,
+      name: typeof body.name === 'string' && body.name.trim() ? body.name.trim().slice(0, 80) : existing.name,
+      description: typeof body.description === 'string' ? body.description.trim().slice(0, 240) : existing.description,
+      color: typeof body.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(body.color) ? body.color : existing.color,
+      memberEmails: Array.isArray(body.memberEmails)
+        ? body.memberEmails
+            .filter((e): e is string => typeof e === 'string' && isValidEmailFormat(e))
+            .map((e) => normalizeSsoEmail(e))
+            .slice(0, 100)
+        : existing.memberEmails,
+      memberGroupIds: Array.isArray(body.memberGroupIds)
+        ? body.memberGroupIds.filter((g): g is string => typeof g === 'string' && ID_PATTERN.test(g)).slice(0, 30)
+        : existing.memberGroupIds,
+      updatedAt: new Date().toISOString(),
+    };
+    sharedBucketsStore = sharedBucketsStore.map((b) => (b.id === updated.id ? updated : b));
+    saveSharedBuckets(sharedBucketsStore);
+    res.json({ bucket: updated });
+  });
+
+  app.delete('/api/buckets/:id', authGuard, async (req, res) => {
+    const caller = await resolveCallerFromRequest(req);
+    if (caller.provider !== 'auth0' || !caller.sub) {
+      res.status(401).json({ error: 'Auth0 SSO sign-in required.' });
+      return;
+    }
+    const existing = sharedBucketsStore.find((b) => b.id === req.params.id);
+    if (!existing) {
+      res.status(404).json({ error: 'Ember Bersama tidak ditemukan.' });
+      return;
+    }
+    const trustedEmail = getTrustedCallerEmail(caller);
+    const isBucketOwner =
+      isOwnerSsoEmail(trustedEmail, process.env.ADMIN_OWNER_EMAIL) ||
+      existing.ownerSub === caller.sub ||
+      (trustedEmail && existing.ownerEmail.toLowerCase() === trustedEmail.toLowerCase());
+    if (!isBucketOwner) {
+      res.status(403).json({ error: 'Hanya pemilik Ember Bersama yang dapat menghapusnya.' });
+      return;
+    }
+    sharedBucketsStore = sharedBucketsStore.filter((b) => b.id !== existing.id);
+    saveSharedBuckets(sharedBucketsStore);
+    res.json({ deleted: true, id: existing.id });
+  });
+
+  // Document listing (authenticated & ACL-filtered + 14-day auto-purge)
   app.get('/api/documents', authGuard, async (req, res) => {
     const caller = await resolveCallerFromRequest(req);
     if (caller.provider !== 'auth0' || !caller.sub) {
       res.status(401).json({ error: 'Auth0 SSO sign-in required.' });
       return;
     }
+    // Auto-purge expired Recycle Bin entries
+    const nowMs = Date.now();
+    let purgedExpired = false;
+    for (const [id, d] of Array.from(documentsStore.entries())) {
+      if (isExpiredRecycleBinItem(d, nowMs)) {
+        documentsStore.delete(id);
+        purgedExpired = true;
+      }
+    }
+    if (purgedExpired) persistDocumentsToStore(documentsStore);
+
     const typeFilter = typeof req.query.type === 'string' ? req.query.type : '';
     const q = typeof req.query.q === 'string' ? req.query.q.trim().toLowerCase() : '';
     const starredOnly = req.query.starred === 'true';
+    const includeTrash = req.query.includeTrash === 'true';
 
-    let list = Array.from(documentsStore.values()).filter((d) => canCallerReadDoc(d, caller));
+    let list = Array.from(documentsStore.values()).filter((d) => {
+      if (d.deletedAt && !includeTrash) return false;
+      if (d.deletedAt) return canCallerManageDoc(d, caller);
+      return canCallerReadDoc(d, caller);
+    });
     if (typeFilter && isValidDocType(typeFilter)) {
       list = list.filter((d) => d.type === typeFilter);
     }
@@ -862,7 +1141,7 @@ async function startServer() {
     const access = evaluateDocumentAccess(doc, {
       sub: caller.sub,
       email: getTrustedCallerEmail(caller),
-      groupMemberEmails: collectGroupMemberEmails(),
+      groupMemberEmails: collectOwnerScopedGroupMemberEmails(doc, Array.from(documentsStore.values())),
     });
     res.json({
       document: sanitizeDocumentForCaller(doc, caller),
@@ -894,6 +1173,24 @@ async function startServer() {
         ? body.folder.trim().slice(0, 80)
         : 'Workspace';
 
+    const rawBucketId =
+      typeof body.sharedBucketId === 'string' && ID_PATTERN.test(body.sharedBucketId)
+        ? body.sharedBucketId
+        : undefined;
+    let sharedBucketId: string | undefined;
+    if (rawBucketId) {
+      const targetBucket = sharedBucketsStore.find((b) => b.id === rawBucketId);
+      const trustedEmail = getTrustedCallerEmail(caller);
+      const allDocs = Array.from(documentsStore.values());
+      if (
+        targetBucket &&
+        (isOwnerSsoEmail(trustedEmail, process.env.ADMIN_OWNER_EMAIL) ||
+          isUserInSharedBucket(targetBucket, { sub: caller.sub, email: trustedEmail }, allDocs))
+      ) {
+        sharedBucketId = rawBucketId;
+      }
+    }
+
     const now = new Date().toISOString();
     const id = `${type.slice(0, 4)}-${crypto.randomUUID().slice(0, 8)}`;
     const defaults = createDefaultPayloadForType(type, title);
@@ -910,7 +1207,11 @@ async function startServer() {
       ownerEmail: caller.email || '',
       createdAt: now,
       updatedAt: now,
-      sharing: createDefaultSharePolicy(`tok_${crypto.randomBytes(10).toString('hex')}`),
+      sharedBucketId,
+      sharing: {
+        ...createDefaultSharePolicy(`tok_${crypto.randomBytes(10).toString('hex')}`),
+        permissions: normalizeSharePermissions(null),
+      },
       ...defaults,
     };
 
@@ -1153,6 +1454,7 @@ async function startServer() {
         typeof body.unlistedCanEdit === 'boolean'
           ? body.unlistedCanEdit
           : existing.sharing.unlistedCanEdit,
+      permissions: normalizeSharePermissions(body.permissions ?? existing.sharing.permissions),
       publish,
     };
 
@@ -1222,17 +1524,151 @@ async function startServer() {
       res.status(403).json({ error: 'Forbidden — only the document owner can delete this file.' });
       return;
     }
-    documentsStore.delete(id);
+    const permanent = req.query.permanent === 'true' || Boolean(existing.deletedAt);
+    if (permanent) {
+      documentsStore.delete(id);
+      persistDocumentsToStore(documentsStore);
+      broadcastToRoom(id, { type: 'doc:deleted', docId: id });
+      res.json({ deleted: true, permanent: true, id });
+      return;
+    }
+    const { deletedAt, purgeAt } = buildSoftDeleteTimestamps();
+    documentsStore.set(id, { ...existing, deletedAt, purgeAt, updatedAt: deletedAt });
     persistDocumentsToStore(documentsStore);
-    broadcastToRoom(id, { type: 'doc:deleted', docId: id });
-    res.json({ deleted: true, id });
+    res.json({ deleted: true, permanent: false, trashed: true, id, purgeAt });
+  });
+
+  app.post('/api/documents/:id/restore', authGuard, async (req, res) => {
+    const { id } = req.params;
+    const caller = await resolveCallerFromRequest(req);
+    if (caller.provider !== 'auth0' || !caller.sub) {
+      res.status(401).json({ error: 'Auth0 SSO sign-in required.' });
+      return;
+    }
+    const existing = documentsStore.get(id);
+    if (!existing) {
+      res.status(404).json({ error: 'Document not found.' });
+      return;
+    }
+    if (!canCallerManageDoc(existing, caller)) {
+      res.status(403).json({ error: 'Forbidden.' });
+      return;
+    }
+    const { deletedAt: _d, purgeAt: _p, ...rest } = existing;
+    const restored: DeskDocument = { ...rest, updatedAt: new Date().toISOString() };
+    documentsStore.set(id, restored);
+    persistDocumentsToStore(documentsStore);
+    res.json({ restored: true, document: restored });
+  });
+
+  app.post('/api/documents/:id/copy', authGuard, async (req, res) => {
+    const { id } = req.params;
+    const caller = await resolveCallerFromRequest(req);
+    if (caller.provider !== 'auth0' || !caller.sub) {
+      res.status(401).json({ error: 'Auth0 SSO sign-in required.' });
+      return;
+    }
+    const source = documentsStore.get(id);
+    if (!source || source.deletedAt) {
+      res.status(404).json({ error: 'Document not found.' });
+      return;
+    }
+    const token = typeof req.query.token === 'string' ? req.query.token : '';
+    const allowedViaToken =
+      Boolean(token) && source.sharing.visibility === 'unlisted' && source.sharing.unlistedToken === token;
+    if (!allowedViaToken && !canCallerReadDoc(source, caller)) {
+      res.status(403).json({ error: 'Forbidden.' });
+      return;
+    }
+    const role = canCallerManageDoc(source, caller) ? 'owner' : 'viewer';
+    if (!evaluateSharePermissionsMatrix(source, role).canCopy) {
+      res.status(403).json({ error: 'Pemilik berkas menonaktifkan izin Salin ke Berkas Pribadi.' });
+      return;
+    }
+    const now = new Date().toISOString();
+    const { deletedAt: _d, purgeAt: _p, sharedBucketId: _b, isShortcutToDocId: _s, ...sourceRest } = source;
+    const copyDoc: DeskDocument = {
+      ...sourceRest,
+      id: `${source.type.slice(0, 4)}-${crypto.randomUUID().slice(0, 8)}`,
+      title: `Salinan — ${source.title}`.slice(0, 140),
+      folder: 'Berkas Pribadi',
+      starred: false,
+      version: 1,
+      ownerSub: caller.sub,
+      ownerName: caller.name || caller.email || 'Pengguna SSO',
+      ownerEmail: caller.email || '',
+      createdAt: now,
+      updatedAt: now,
+      sharing: {
+        ...createDefaultSharePolicy(`tok_${crypto.randomBytes(10).toString('hex')}`),
+        permissions: normalizeSharePermissions(null),
+      },
+    };
+    documentsStore.set(copyDoc.id, copyDoc);
+    persistDocumentsToStore(documentsStore);
+    res.status(201).json({ document: copyDoc });
+  });
+
+  app.post('/api/documents/:id/shortcut', authGuard, async (req, res) => {
+    const { id } = req.params;
+    const caller = await resolveCallerFromRequest(req);
+    if (caller.provider !== 'auth0' || !caller.sub) {
+      res.status(401).json({ error: 'Auth0 SSO sign-in required.' });
+      return;
+    }
+    const source = documentsStore.get(id);
+    if (!source || source.deletedAt) {
+      res.status(404).json({ error: 'Document not found.' });
+      return;
+    }
+    const token = typeof req.query.token === 'string' ? req.query.token : '';
+    const allowedViaToken =
+      Boolean(token) && source.sharing.visibility === 'unlisted' && source.sharing.unlistedToken === token;
+    if (!allowedViaToken && !canCallerReadDoc(source, caller)) {
+      res.status(403).json({ error: 'Forbidden.' });
+      return;
+    }
+    const role = canCallerManageDoc(source, caller) ? 'owner' : 'viewer';
+    if (!evaluateSharePermissionsMatrix(source, role).canCreateShortcut) {
+      res.status(403).json({ error: 'Pemilik berkas menonaktifkan izin Tambah Pintasan.' });
+      return;
+    }
+    const now = new Date().toISOString();
+    const shortcutDoc: DeskDocument = {
+      id: `shrt-${crypto.randomUUID().slice(0, 8)}`,
+      type: source.type,
+      title: `Pintasan: ${source.title}`.slice(0, 140),
+      folder: 'Pintasan',
+      starred: false,
+      version: 1,
+      ownerSub: caller.sub,
+      ownerName: caller.name || caller.email || 'Pengguna SSO',
+      ownerEmail: caller.email || '',
+      createdAt: now,
+      updatedAt: now,
+      isShortcutToDocId: source.id,
+      shortcutSourceOwner: source.ownerName,
+      sharing: {
+        ...createDefaultSharePolicy(`tok_${crypto.randomBytes(10).toString('hex')}`),
+        permissions: normalizeSharePermissions(null),
+      },
+    };
+    documentsStore.set(shortcutDoc.id, shortcutDoc);
+    persistDocumentsToStore(documentsStore);
+    res.status(201).json({ document: shortcutDoc });
   });
 
   // Public UGC Directory & Reader endpoints (view.vz.gay & pub.vz.gay)
   app.get('/api/public/ugc', (_req, res) => {
     res.setHeader('X-Robots-Tag', 'index, follow');
     const published = Array.from(documentsStore.values())
-      .filter((d) => d.sharing.visibility === 'published' && d.sharing.publish?.slug)
+      .filter(
+        (d) =>
+          !d.deletedAt &&
+          !isExpiredRecycleBinItem(d) &&
+          d.sharing.visibility === 'published' &&
+          d.sharing.publish?.slug
+      )
       .sort((a, b) =>
         (b.sharing.publish?.publishedAt || b.updatedAt).localeCompare(
           a.sharing.publish?.publishedAt || a.updatedAt
@@ -1253,7 +1689,11 @@ async function startServer() {
   app.get('/api/public/ugc/:slug', (req, res) => {
     const slug = sanitizeSlug(req.params.slug);
     const found = Array.from(documentsStore.values()).find(
-      (d) => d.sharing.visibility === 'published' && d.sharing.publish?.slug === slug
+      (d) =>
+        !d.deletedAt &&
+        !isExpiredRecycleBinItem(d) &&
+        d.sharing.visibility === 'published' &&
+        d.sharing.publish?.slug === slug
     );
     if (!found || !found.sharing.publish) {
       res.status(404).json({ error: 'Published UGC document not found on view.vz.gay.' });
@@ -1285,7 +1725,11 @@ async function startServer() {
     }
 
     const found = Array.from(documentsStore.values()).find(
-      (d) => d.sharing.visibility === 'unlisted' && d.sharing.unlistedToken === token
+      (d) =>
+        !d.deletedAt &&
+        !isExpiredRecycleBinItem(d) &&
+        d.sharing.visibility === 'unlisted' &&
+        d.sharing.unlistedToken === token
     );
     if (!found) {
       res.status(404).json({ error: 'Unlisted share link not found or revoked.' });
@@ -1319,7 +1763,13 @@ async function startServer() {
     formRateWindow.set(ipKey, recent);
 
     const existing = documentsStore.get(id);
-    if (!existing || existing.type !== 'forms' || !existing.formData) {
+    if (
+      !existing ||
+      existing.deletedAt ||
+      isExpiredRecycleBinItem(existing) ||
+      existing.type !== 'forms' ||
+      !existing.formData
+    ) {
       res.status(404).json({ error: 'Form document not found.' });
       return;
     }
@@ -1346,20 +1796,16 @@ async function startServer() {
     const body = req.body as { respondent?: string; values?: Record<string, string> };
     const values = body.values && typeof body.values === 'object' ? body.values : {};
 
-    for (const field of existing.formData.fields) {
-      if (field.required) {
-        const val = typeof values[field.id] === 'string' ? values[field.id].trim() : '';
-        if (!val) {
-          res.status(400).json({ error: `Field "${field.label}" is required.` });
-          return;
-        }
-      }
+    const formCheck = validateFormResponseFields(existing.formData.fields, values);
+    if (!formCheck.ok) {
+      res.status(400).json({ error: formCheck.error });
+      return;
     }
 
     const sanitizedValues: Record<string, string> = {};
     for (const field of existing.formData.fields) {
       const val = values[field.id];
-      sanitizedValues[field.id] = typeof val === 'string' ? val.trim().slice(0, 1000) : '';
+      sanitizedValues[field.id] = typeof val === 'string' ? val.trim().slice(0, 1500) : '';
     }
 
     const record: FormResponseRecord = {
@@ -1870,6 +2316,78 @@ async function startServer() {
       saveAbuseReports(abuseReportsStore);
     }
 
+    res.json({ deleted: true, ticketId });
+  });
+
+  // User Bug Reports & Support Intake (displayed side-by-side with Abuse Reports in Owner Moderation Panel)
+  app.post('/api/support/bug-report', async (req, res) => {
+    const ipKey = `bug:${(req.ip || req.socket.remoteAddress || 'unknown').slice(0, 64)}`;
+    const now = Date.now();
+    const recent = (abuseRateWindow.get(ipKey) || []).filter((ts) => now - ts < 15 * 60 * 1000);
+    if (recent.length >= 12) {
+      res.status(429).json({
+        error: 'Terlalu banyak pengiriman laporan bug dalam 15 menit. Silakan coba lagi nanti.',
+      });
+      return;
+    }
+    const validated = validateBugReportPayload(req.body);
+    if (!validated.ok) {
+      res.status(400).json({ error: validated.error });
+      return;
+    }
+    recent.push(now);
+    abuseRateWindow.set(ipKey, recent);
+    const report: BugReportRecord = {
+      ...validated.data,
+      ticketId: `VZ-BUG-${crypto.randomBytes(4).toString('hex').toUpperCase()}`,
+      receivedAt: new Date().toISOString(),
+      status: 'open',
+    };
+    report.emailDelivery = await sendBrevoBugNotifications(report, {
+      apiKey: process.env.BREVO_API_KEY,
+      senderEmail: process.env.BREVO_SENDER_EMAIL,
+      senderName: process.env.BREVO_SENDER_NAME,
+      supportRecipients: process.env.BREVO_MODERATION_RECIPIENTS,
+    });
+    bugReportsStore.unshift(report);
+    if (bugReportsStore.length > 500) bugReportsStore.length = 500;
+    saveBugReports(bugReportsStore);
+    res.status(201).json({ report });
+  });
+
+  app.get('/api/admin/bug-reports', authGuard, async (req, res) => {
+    const caller = await resolveCallerFromRequest(req);
+    if (caller.provider !== 'auth0' || !caller.sub) {
+      res.status(401).json({ error: 'Auth0 SSO sign-in required.' });
+      return;
+    }
+    if (!isOwnerSsoEmail(getTrustedCallerEmail(caller), process.env.ADMIN_OWNER_EMAIL)) {
+      res.status(403).json({ error: 'Forbidden — Owner SSO access required.' });
+      return;
+    }
+    res.json({ reports: bugReportsStore });
+  });
+
+  app.delete('/api/admin/bug-reports/:ticketId', authGuard, async (req, res) => {
+    const caller = await resolveCallerFromRequest(req);
+    if (caller.provider !== 'auth0' || !caller.sub) {
+      res.status(401).json({ error: 'Auth0 SSO sign-in required.' });
+      return;
+    }
+    if (!isOwnerSsoEmail(getTrustedCallerEmail(caller), process.env.ADMIN_OWNER_EMAIL)) {
+      res.status(403).json({ error: 'Forbidden — Owner SSO access required.' });
+      return;
+    }
+    const ticketId = String(req.params.ticketId || '').toUpperCase();
+    if (!BUG_TICKET_PATTERN.test(ticketId)) {
+      res.status(400).json({ error: 'Invalid bug ticket ID format.' });
+      return;
+    }
+    const idx = bugReportsStore.findIndex((r) => r.ticketId === ticketId);
+    if (idx !== -1) {
+      bugReportsStore.splice(idx, 1);
+      saveBugReports(bugReportsStore);
+    }
     res.json({ deleted: true, ticketId });
   });
 

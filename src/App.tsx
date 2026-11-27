@@ -5,8 +5,10 @@ import { AnfVaultView } from './components/AnfVaultView';
 import { Auth0Gate } from './components/Auth0Gate';
 import { Auth0Modal } from './components/Auth0Modal';
 import { BrandFooter } from './components/BrandFooter';
+import { BugReportModal } from './components/BugReportModal';
 import { ChangelogView } from './components/ChangelogView';
 import { CiteWorkspaceView } from './components/CiteWorkspaceView';
+import { CustomFontManagerModal } from './components/CustomFontManagerModal';
 import { DocumentActivityPanel } from './components/DocumentActivityPanel';
 import { EcosystemSyncView } from './components/EcosystemSyncView';
 import { InAppBrowserBanner } from './components/InAppBrowserBanner';
@@ -15,7 +17,9 @@ import { MobileBottomNav } from './components/MobileBottomNav';
 import { NewDocumentModal } from './components/NewDocumentModal';
 import { PrintPreviewModal } from './components/PrintPreviewModal';
 import { PublicViewerPage } from './components/PublicViewerPage';
+import { RecycleBinView } from './components/RecycleBinView';
 import { SharePublishModal } from './components/SharePublishModal';
+import { SharedBucketsView } from './components/SharedBucketsView';
 import { ShortcutsModal } from './components/ShortcutsModal';
 import { Sidebar } from './components/Sidebar';
 import { SuiteHubView } from './components/SuiteHubView';
@@ -80,6 +84,7 @@ import type {
   PresentationData,
   PressData,
   SharePolicy,
+  SharedBucket,
   SheetData,
   TeamGroup,
   WorkspaceView,
@@ -96,6 +101,7 @@ import {
   createDefaultDocRichSettings,
   formatInTextCitation,
 } from './utils/citationEngine';
+import { hydrateAllCustomFonts } from './utils/customFonts';
 import {
   ALL_DESK_DOC_TYPES,
   buildLegalOrChangelogPath,
@@ -112,9 +118,11 @@ import {
   OFFICE_AUTO_CONVERT_ACCEPT,
 } from './utils/officeConverter';
 import type { PrintExportOptions } from './utils/pdfPrintEngine';
+import { computeRecycleBinPurgeDate } from './utils/securityPolicy';
 import { applyClientSeoMeta, buildSubdomainSeoMeta } from './utils/seoManager';
 import { formatCellRef } from './utils/sheetEngine';
 import { formatComboInline } from './utils/shortcuts';
+import { isStarterWorkspaceSeed } from './utils/storageMeter';
 import type { RestoredDeskDocument } from './utils/vaultCrypto';
 
 function readCurrentHostContext(): HostContext {
@@ -145,6 +153,8 @@ export default function App() {
 
   const [hostContext, setHostContext] = useState<HostContext>(() => readCurrentHostContext());
   const [documents, setDocuments] = useState<DeskDocument[]>([]);
+  const [trashedDocuments, setTrashedDocuments] = useState<DeskDocument[]>([]);
+  const [sharedBuckets, setSharedBuckets] = useState<SharedBucket[]>([]);
   const [activeCollaborators, setActiveCollaborators] = useState<Record<string, number>>({});
   const [loading, setLoading] = useState(true);
   const [activeView, setActiveView] = useState<WorkspaceView>(() => {
@@ -166,6 +176,23 @@ export default function App() {
   const [saveState, setSaveState] = useState<'saved' | 'saving'>('saved');
 
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [canvasZoom, setCanvasZoom] = useState(100);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [isOffline, setIsOffline] = useState(() =>
+    typeof navigator !== 'undefined' ? !navigator.onLine : false
+  );
+  const [customFolders, setCustomFolders] = useState<string[]>(() => {
+    try {
+      const raw = window.localStorage.getItem('vz_desk_custom_folders');
+      const parsed = raw ? (JSON.parse(raw) as unknown) : [];
+      return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
+    } catch {
+      return [];
+    }
+  });
+  const [customFontsModalOpen, setCustomFontsModalOpen] = useState(false);
+  const [bugReportModalOpen, setBugReportModalOpen] = useState(false);
   const [aiOpen, setAiOpen] = useState(false);
   const [activityOpen, setActivityOpen] = useState(false);
   const [shortcutsModalOpen, setShortcutsModalOpen] = useState(false);
@@ -180,10 +207,15 @@ export default function App() {
   });
   const [shareDocId, setShareDocId] = useState<string | null>(null);
   const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [historyTick, setHistoryTick] = useState(0);
 
-  // Cursor-safe serialized per-document autosave refs
+  // Cursor-safe serialized per-document autosave & undo/redo history refs
   const editSeqRef = useRef<Record<string, number>>({});
   const lastLocalEditAtRef = useRef<Record<string, number>>({});
+  const lastHistoryPushAtRef = useRef<Record<string, number>>({});
+  const undoStackRef = useRef<Record<string, DeskDocument[]>>({});
+  const redoStackRef = useRef<Record<string, DeskDocument[]>>({});
+  const documentsRef = useRef<DeskDocument[]>([]);
   const pendingPatchesRef = useRef<Map<string, Partial<DeskDocument>>>(new Map());
   const inFlightSaveRef = useRef<Set<string>>(new Set());
   const saveTimersRef = useRef<Map<string, number>>(new Map());
@@ -196,6 +228,51 @@ export default function App() {
   useEffect(() => {
     activeDocIdRef.current = activeDocId;
   }, [activeDocId]);
+
+  useEffect(() => {
+    documentsRef.current = documents;
+  }, [documents]);
+
+  // Hydrate shared custom fonts once on mount
+  useEffect(() => {
+    void hydrateAllCustomFonts();
+  }, []);
+
+  // Track Fullscreen API state cleanly
+  useEffect(() => {
+    const onFsChange = () => {
+      setIsFullscreen(Boolean(document.fullscreenElement));
+    };
+    document.addEventListener('fullscreenchange', onFsChange);
+    return () => document.removeEventListener('fullscreenchange', onFsChange);
+  }, []);
+
+  const handleToggleFullscreen = useCallback(async () => {
+    try {
+      if (!document.fullscreenElement) {
+        await document.documentElement.requestFullscreen();
+      } else {
+        await document.exitFullscreen();
+      }
+    } catch {
+      // Fullscreen may be blocked by iframe sandbox
+    }
+  }, []);
+
+  const handleCreateFolder = useCallback((folderName: string) => {
+    const clean = folderName.trim().slice(0, 60);
+    if (!clean) return;
+    setCustomFolders((prev) => {
+      if (prev.includes(clean)) return prev;
+      const next = [...prev, clean];
+      try {
+        window.localStorage.setItem('vz_desk_custom_folders', JSON.stringify(next));
+      } catch {
+        // Ignore
+      }
+      return next;
+    });
+  }, []);
 
   const activeDoc = useMemo(
     () => documents.find((d) => d.id === activeDocId) ?? null,
@@ -558,6 +635,61 @@ export default function App() {
           if (latestSeq === sentSeq && !pendingPatchesRef.current.has(docId)) {
             clearDraftFromLocalStorage(docId);
           }
+        } else if (res.status === 403 && !isOwner) {
+          // Starter seed docs are read-only for non-admin users — seamlessly fork into a personal copy!
+          const currentDoc = documentsRef.current.find((d) => d.id === docId);
+          if (currentDoc && isStarterWorkspaceSeed(currentDoc) && user) {
+            const forkedDoc = { ...currentDoc, ...queued };
+            const forkRes = await fetch('/api/documents', {
+              method: 'POST',
+              headers,
+              body: JSON.stringify({
+                type: forkedDoc.type,
+                title: `${forkedDoc.title} (${lang === 'id' ? 'Salinan Saya' : 'My Copy'})`,
+                folder: forkedDoc.folder || 'Workspace',
+                ownerName: user.name,
+                ownerEmail: user.email,
+                ownerColor: user.color,
+                docContent: forkedDoc.docContent,
+                docSettings: forkedDoc.docSettings,
+                sheetData: forkedDoc.sheetData,
+                presentationData: forkedDoc.presentationData,
+                flowchartData: forkedDoc.flowchartData,
+                formData: forkedDoc.formData,
+                diaryData: forkedDoc.diaryData,
+                pressData: forkedDoc.pressData,
+                drawData: forkedDoc.drawData,
+                craftData: forkedDoc.craftData,
+                designData: forkedDoc.designData,
+                motionData: forkedDoc.motionData,
+                mathData: forkedDoc.mathData,
+                ekonometricsData: forkedDoc.ekonometricsData,
+                metricsData: forkedDoc.metricsData,
+                chatData: forkedDoc.chatData,
+                groupsData: forkedDoc.groupsData,
+                contactsData: forkedDoc.contactsData,
+              }),
+            });
+            if (forkRes.ok) {
+              const forked = (await forkRes.json()) as { document: DeskDocument };
+              clearDraftFromLocalStorage(docId);
+              setDocuments((prev) => [forked.document, ...prev]);
+              if (activeDocIdRef.current === docId) {
+                setActiveDocId(forked.document.id);
+              }
+              showActionToast(
+                lang === 'id'
+                  ? 'Berkas contoh bersifat baca-saja — salinan pribadi Anda telah dibuat otomatis.'
+                  : 'Sample document is read-only — a personal copy was automatically created for you.'
+              );
+              return;
+            }
+          }
+          showActionToast(
+            lang === 'id'
+              ? 'Perubahan gagal disimpan ke server (draf aman di peramban). Periksa hak akses Anda.'
+              : 'Failed to save changes to server (draft kept locally). Please check your permissions.'
+          );
         } else if (res.status >= 500 && (options?.retryAttempt || 0) < 1) {
           // Re-queue failed patch behind any newer edits and retry once automatically
           const newer = pendingPatchesRef.current.get(docId) || {};
@@ -601,13 +733,32 @@ export default function App() {
         }
       }
     },
-    [bearerToken, clearDraftFromLocalStorage, getAuth0AccessToken, lang, showActionToast, user]
+    [bearerToken, clearDraftFromLocalStorage, getAuth0AccessToken, isOwner, lang, showActionToast, user]
   );
 
-  // Load workspace documents from server only after Auth0 SSO authentication (+ recover newer local crash drafts)
+  // Offline / Online awareness — automatically sync pending local drafts when reconnected
+  useEffect(() => {
+    const onOffline = () => setIsOffline(true);
+    const onOnline = () => {
+      setIsOffline(false);
+      for (const docId of Array.from(pendingPatchesRef.current.keys())) {
+        void flushDocumentSave(docId);
+      }
+    };
+    window.addEventListener('offline', onOffline);
+    window.addEventListener('online', onOnline);
+    return () => {
+      window.removeEventListener('offline', onOffline);
+      window.removeEventListener('online', onOnline);
+    };
+  }, [flushDocumentSave]);
+
+  // Load workspace documents (active + 14-day Recycle Bin) and Shared Buckets after Auth0 SSO
   const fetchDocuments = useCallback(async () => {
     if (!auth0Authenticated) {
       setDocuments([]);
+      setTrashedDocuments([]);
+      setSharedBuckets([]);
       setLoading(false);
       return;
     }
@@ -616,35 +767,53 @@ export default function App() {
       const token = bearerToken || (await getAuth0AccessToken());
       const headers: Record<string, string> = {};
       if (token) headers.Authorization = `Bearer ${token}`;
-      const res = await fetch('/api/documents', { headers });
-      if (!res.ok) return;
-      const data = (await res.json()) as {
+      const [docsRes, bucketsRes] = await Promise.all([
+        fetch('/api/documents?includeTrash=true', { headers }),
+        fetch('/api/buckets', { headers }).catch(() => null),
+      ]);
+      if (bucketsRes && bucketsRes.ok) {
+        const bData = (await bucketsRes.json()) as { buckets?: SharedBucket[] };
+        setSharedBuckets(bData.buckets || []);
+      }
+      if (!docsRes.ok) return;
+      const data = (await docsRes.json()) as {
         documents: DeskDocument[];
         activeCollaborators?: Record<string, number>;
       };
 
       const recoveredIds: string[] = [];
-      const hydrated = (data.documents || []).map((doc) => {
+      const activeList: DeskDocument[] = [];
+      const trashList: DeskDocument[] = [];
+
+      for (const rawDoc of data.documents || []) {
+        if (rawDoc.deletedAt) {
+          trashList.push(rawDoc);
+          continue;
+        }
+        let hydratedDoc = rawDoc;
         try {
-          const rawDraft = window.localStorage.getItem(serializeDraftKey(doc.id));
-          if (!rawDraft) return doc;
-          const parsed = JSON.parse(rawDraft) as LocalDraftPayload;
-          if (isDraftNewerThanDoc(parsed, doc)) {
-            pendingPatchesRef.current.set(doc.id, {
-              ...(pendingPatchesRef.current.get(doc.id) || {}),
-              ...parsed.patch,
-            });
-            recoveredIds.push(doc.id);
-            return { ...doc, ...parsed.patch, updatedAt: parsed.savedAt };
+          const rawDraft = window.localStorage.getItem(serializeDraftKey(rawDoc.id));
+          if (rawDraft) {
+            const parsed = JSON.parse(rawDraft) as LocalDraftPayload;
+            if (isDraftNewerThanDoc(parsed, rawDoc)) {
+              pendingPatchesRef.current.set(rawDoc.id, {
+                ...(pendingPatchesRef.current.get(rawDoc.id) || {}),
+                ...parsed.patch,
+              });
+              recoveredIds.push(rawDoc.id);
+              hydratedDoc = { ...rawDoc, ...parsed.patch, updatedAt: parsed.savedAt };
+            } else {
+              clearDraftFromLocalStorage(rawDoc.id);
+            }
           }
-          clearDraftFromLocalStorage(doc.id);
         } catch {
           // Ignore malformed draft
         }
-        return doc;
-      });
+        activeList.push(hydratedDoc);
+      }
 
-      setDocuments(hydrated);
+      setDocuments(activeList);
+      setTrashedDocuments(trashList);
       if (data.activeCollaborators) {
         setActiveCollaborators(data.activeCollaborators);
       }
@@ -790,16 +959,29 @@ export default function App() {
     clientIdRef.current = clientId;
   }, [clientId]);
 
-  // Optimistic local edit + cursor-safe serialized autosave (650ms debounce + localStorage crash draft)
+  // Optimistic local edit + cursor-safe serialized autosave + per-document Undo/Redo history
   const patchActiveDocument = useCallback(
-    (patch: Partial<DeskDocument>) => {
+    (patch: Partial<DeskDocument>, options?: { skipHistory?: boolean }) => {
       if (!activeDocId) return;
       const docId = activeDocId;
-      setSaveState('saving');
-      const nowIso = new Date().toISOString();
+      const nowMs = Date.now();
+      const nowIso = new Date(nowMs).toISOString();
 
+      if (!options?.skipHistory) {
+        const currentSnapshot = documentsRef.current.find((d) => d.id === docId);
+        const lastPush = lastHistoryPushAtRef.current[docId] || 0;
+        if (currentSnapshot && nowMs - lastPush > 750) {
+          const stack = undoStackRef.current[docId] || [];
+          undoStackRef.current[docId] = [...stack.slice(-29), currentSnapshot];
+          redoStackRef.current[docId] = [];
+          lastHistoryPushAtRef.current[docId] = nowMs;
+          setHistoryTick((t) => t + 1);
+        }
+      }
+
+      setSaveState('saving');
       editSeqRef.current[docId] = (editSeqRef.current[docId] || 0) + 1;
-      lastLocalEditAtRef.current[docId] = Date.now();
+      lastLocalEditAtRef.current[docId] = nowMs;
 
       const mergedPending = {
         ...(pendingPatchesRef.current.get(docId) || {}),
@@ -824,6 +1006,94 @@ export default function App() {
       saveTimersRef.current.set(docId, timerId);
     },
     [activeDocId, flushDocumentSave, persistDraftToLocalStorage]
+  );
+
+  const handleUndo = useCallback(() => {
+    if (!activeDocId) return;
+    const stack = undoStackRef.current[activeDocId] || [];
+    if (stack.length === 0) return;
+    const previous = stack[stack.length - 1];
+    undoStackRef.current[activeDocId] = stack.slice(0, -1);
+    const current = documentsRef.current.find((d) => d.id === activeDocId);
+    if (current) {
+      const rStack = redoStackRef.current[activeDocId] || [];
+      redoStackRef.current[activeDocId] = [...rStack.slice(-29), current];
+    }
+    setHistoryTick((t) => t + 1);
+    patchActiveDocument(
+      {
+        title: previous.title,
+        docContent: previous.docContent,
+        docSettings: previous.docSettings,
+        sheetData: previous.sheetData,
+        presentationData: previous.presentationData,
+        flowchartData: previous.flowchartData,
+        formData: previous.formData,
+        diaryData: previous.diaryData,
+        pressData: previous.pressData,
+        drawData: previous.drawData,
+        craftData: previous.craftData,
+        designData: previous.designData,
+        motionData: previous.motionData,
+        mathData: previous.mathData,
+        ekonometricsData: previous.ekonometricsData,
+        metricsData: previous.metricsData,
+        chatData: previous.chatData,
+        groupsData: previous.groupsData,
+        contactsData: previous.contactsData,
+      },
+      { skipHistory: true }
+    );
+  }, [activeDocId, patchActiveDocument]);
+
+  const handleRedo = useCallback(() => {
+    if (!activeDocId) return;
+    const rStack = redoStackRef.current[activeDocId] || [];
+    if (rStack.length === 0) return;
+    const nextSnap = rStack[rStack.length - 1];
+    redoStackRef.current[activeDocId] = rStack.slice(0, -1);
+    const current = documentsRef.current.find((d) => d.id === activeDocId);
+    if (current) {
+      const uStack = undoStackRef.current[activeDocId] || [];
+      undoStackRef.current[activeDocId] = [...uStack.slice(-29), current];
+    }
+    setHistoryTick((t) => t + 1);
+    patchActiveDocument(
+      {
+        title: nextSnap.title,
+        docContent: nextSnap.docContent,
+        docSettings: nextSnap.docSettings,
+        sheetData: nextSnap.sheetData,
+        presentationData: nextSnap.presentationData,
+        flowchartData: nextSnap.flowchartData,
+        formData: nextSnap.formData,
+        diaryData: nextSnap.diaryData,
+        pressData: nextSnap.pressData,
+        drawData: nextSnap.drawData,
+        craftData: nextSnap.craftData,
+        designData: nextSnap.designData,
+        motionData: nextSnap.motionData,
+        mathData: nextSnap.mathData,
+        ekonometricsData: nextSnap.ekonometricsData,
+        metricsData: nextSnap.metricsData,
+        chatData: nextSnap.chatData,
+        groupsData: nextSnap.groupsData,
+        contactsData: nextSnap.contactsData,
+      },
+      { skipHistory: true }
+    );
+  }, [activeDocId, patchActiveDocument]);
+
+  const canUndo = useMemo(
+    () => Boolean(activeDocId && (undoStackRef.current[activeDocId]?.length || 0) > 0),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [activeDocId, historyTick]
+  );
+
+  const canRedo = useMemo(
+    () => Boolean(activeDocId && (redoStackRef.current[activeDocId]?.length || 0) > 0),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [activeDocId, historyTick]
   );
 
   const handleSaveSnapshot = useCallback(
@@ -1089,12 +1359,17 @@ export default function App() {
     });
   };
 
+  // Soft-delete moves document into 14-day Recycle Bin
   const handleDeleteDocument = async (doc: DeskDocument) => {
     const prevDocs = documents;
+    const prevTrashed = trashedDocuments;
     const prevActiveId = activeDocId;
     const prevActiveView = activeView;
+    const deletedAt = new Date().toISOString();
+    const purgeAt = computeRecycleBinPurgeDate(deletedAt);
 
     setDocuments((prev) => prev.filter((d) => d.id !== doc.id));
+    setTrashedDocuments((prev) => [{ ...doc, deletedAt, purgeAt }, ...prev]);
     if (activeDocId === doc.id) {
       setActiveDocId(null);
       setActiveView('home');
@@ -1108,16 +1383,166 @@ export default function App() {
       if (!res.ok) {
         throw new Error('Delete failed');
       }
+      showActionToast(
+        lang === 'id'
+          ? 'Dokumen dipindahkan ke Recycle Bin (disimpan 14 hari sebelum dihapus permanen).'
+          : 'Document moved to Recycle Bin (kept for 14 days before permanent removal).'
+      );
     } catch {
       setDocuments(prevDocs);
+      setTrashedDocuments(prevTrashed);
       setActiveDocId(prevActiveId);
       setActiveView(prevActiveView);
       showActionToast(
         lang === 'id'
-          ? 'Gagal menghapus dokumen. Periksa hak akses atau koneksi Anda.'
-          : 'Failed to delete document. Please check your permissions or connection.'
+          ? 'Gagal memindahkan dokumen ke Recycle Bin. Periksa hak akses atau koneksi Anda.'
+          : 'Failed to move document to Recycle Bin. Please check permissions or connection.'
       );
     }
+  };
+
+  const handleRestoreTrashedDoc = async (docId: string) => {
+    const token = bearerToken || (await getAuth0AccessToken());
+    const headers: Record<string, string> = {};
+    if (token) headers.Authorization = `Bearer ${token}`;
+    const res = await fetch(`/api/documents/${docId}/restore`, { method: 'POST', headers });
+    if (!res.ok) {
+      showActionToast(lang === 'id' ? 'Gagal memulihkan dokumen.' : 'Failed to restore document.');
+      return;
+    }
+    const data = (await res.json()) as { document?: DeskDocument };
+    const restored = data.document || trashedDocuments.find((d) => d.id === docId);
+    setTrashedDocuments((prev) => prev.filter((d) => d.id !== docId));
+    if (restored) {
+      const clean = { ...restored, deletedAt: undefined, purgeAt: undefined };
+      setDocuments((prev) => [clean, ...prev.filter((d) => d.id !== docId)]);
+    }
+    showActionToast(lang === 'id' ? 'Dokumen berhasil dipulihkan.' : 'Document restored.');
+  };
+
+  const handlePermanentDeleteDoc = async (docId: string) => {
+    const token = bearerToken || (await getAuth0AccessToken());
+    const headers: Record<string, string> = {};
+    if (token) headers.Authorization = `Bearer ${token}`;
+    const res = await fetch(`/api/documents/${docId}?permanent=true`, { method: 'DELETE', headers });
+    if (!res.ok) {
+      showActionToast(lang === 'id' ? 'Gagal menghapus permanen.' : 'Failed to permanently delete.');
+      return;
+    }
+    setTrashedDocuments((prev) => prev.filter((d) => d.id !== docId));
+    showActionToast(lang === 'id' ? 'Dokumen dihapus secara permanen.' : 'Document permanently deleted.');
+  };
+
+  const handleEmptyTrash = async (confirmation: string) => {
+    const token = bearerToken || (await getAuth0AccessToken());
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (token) headers.Authorization = `Bearer ${token}`;
+    const res = await fetch('/api/trash/empty', {
+      method: 'DELETE',
+      headers,
+      body: JSON.stringify({ confirmation }),
+    });
+    if (!res.ok) {
+      const err = (await res.json().catch(() => ({}))) as { error?: string };
+      throw new Error(err.error || 'Gagal mengosongkan Recycle Bin.');
+    }
+    setTrashedDocuments([]);
+    showActionToast(lang === 'id' ? 'Recycle Bin telah dikosongkan.' : 'Recycle Bin emptied.');
+  };
+
+  const handleMoveDocToFolder = async (doc: DeskDocument, folder: string) => {
+    setDocuments((prev) => prev.map((d) => (d.id === doc.id ? { ...d, folder } : d)));
+    const token = bearerToken || (await getAuth0AccessToken());
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (token) headers.Authorization = `Bearer ${token}`;
+    const res = await fetch(`/api/documents/${doc.id}`, {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify({ folder }),
+    });
+    if (!res.ok) {
+      showActionToast(lang === 'id' ? 'Gagal memindahkan folder.' : 'Failed to move folder.');
+    } else {
+      handleCreateFolder(folder);
+    }
+  };
+
+  const handleCopySharedDocument = async (doc: DeskDocument) => {
+    const token = bearerToken || (await getAuth0AccessToken());
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (token) headers.Authorization = `Bearer ${token}`;
+    const res = await fetch(`/api/documents/${doc.id}/copy`, { method: 'POST', headers });
+    const data = (await res.json().catch(() => ({}))) as { document?: DeskDocument; error?: string };
+    if (!res.ok || !data.document) {
+      showActionToast(
+        data.error || (lang === 'id' ? 'Penyalinan berkas dibatasi oleh pemilik.' : 'Copying is disabled by owner.')
+      );
+      return;
+    }
+    setDocuments((prev) => [data.document!, ...prev]);
+    showActionToast(
+      lang === 'id' ? 'Salinan pribadi berhasil dibuat di Semua Berkas.' : 'Personal copy created in All Files.'
+    );
+  };
+
+  const handleAddShortcutSharedDocument = async (doc: DeskDocument) => {
+    const token = bearerToken || (await getAuth0AccessToken());
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (token) headers.Authorization = `Bearer ${token}`;
+    const res = await fetch(`/api/documents/${doc.id}/shortcut`, { method: 'POST', headers });
+    const data = (await res.json().catch(() => ({}))) as { document?: DeskDocument; error?: string };
+    if (!res.ok || !data.document) {
+      showActionToast(
+        data.error || (lang === 'id' ? 'Pintasan dibatasi oleh pemilik.' : 'Shortcuts are disabled by owner.')
+      );
+      return;
+    }
+    setDocuments((prev) => [data.document!, ...prev]);
+    showActionToast(
+      lang === 'id' ? 'Pintasan ditambahkan ke ruang kerja Anda.' : 'Shortcut added to your workspace.'
+    );
+  };
+
+  const handleCreateBucket = async (payload: {
+    name: string;
+    description: string;
+    color: string;
+    memberEmails: string[];
+    memberGroupIds: string[];
+  }) => {
+    const token = bearerToken || (await getAuth0AccessToken());
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (token) headers.Authorization = `Bearer ${token}`;
+    const res = await fetch('/api/buckets', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) {
+      showActionToast(lang === 'id' ? 'Gagal membuat Ember Bersama.' : 'Failed to create Shared Bucket.');
+      return;
+    }
+    const data = (await res.json()) as { bucket: SharedBucket };
+    setSharedBuckets((prev) => [data.bucket, ...prev]);
+    showActionToast(lang === 'id' ? 'Ember Bersama dibuat.' : 'Shared Bucket created.');
+  };
+
+  const handleDeleteBucket = async (bucketId: string) => {
+    const token = bearerToken || (await getAuth0AccessToken());
+    const headers: Record<string, string> = {};
+    if (token) headers.Authorization = `Bearer ${token}`;
+    const res = await fetch(`/api/buckets/${bucketId}`, { method: 'DELETE', headers });
+    if (res.ok) {
+      setSharedBuckets((prev) => prev.filter((b) => b.id !== bucketId));
+    }
+  };
+
+  const handleCreateDocInBucket = async (bucketId: string, type: DeskDocType) => {
+    const bucket = sharedBuckets.find((b) => b.id === bucketId);
+    await handleCreateDocument(type, undefined, {
+      sharedBucketId: bucketId,
+      folder: bucket ? `Ember: ${bucket.name}` : 'Ember Bersama',
+    });
   };
 
   const handleSaveSharing = async (docId: string, policy: SharePolicy): Promise<DeskDocument> => {
@@ -1256,6 +1681,19 @@ export default function App() {
     () => documents.filter((d) => d.sharing.visibility === 'published'),
     [documents]
   );
+
+  const sharedWithMeDocs = useMemo(() => {
+    const myEmail = (user?.email || '').trim().toLowerCase();
+    const mySub = (user?.sub || '').trim();
+    return documents.filter((d) => {
+      if (isStarterWorkspaceSeed(d)) return false;
+      const docEmail = (d.ownerEmail || '').trim().toLowerCase();
+      const ownedByMe =
+        (Boolean(mySub) && Boolean(d.ownerSub) && d.ownerSub === mySub) ||
+        (Boolean(myEmail) && Boolean(docEmail) && docEmail === myEmail);
+      return !ownedByMe;
+    });
+  }, [documents, user?.email, user?.sub]);
 
   // Aggregate VZ Contacts & VZ Groups for the SharePublishModal SSO email picker
   const allContacts: ContactEntry[] = useMemo(
@@ -1448,6 +1886,10 @@ export default function App() {
         homeFilter={homeFilter}
         counts={counts}
         publishedCount={publishedDocs.length}
+        sharedWithMeCount={sharedWithMeDocs.length}
+        sharedBucketsCount={sharedBuckets.length}
+        trashCount={trashedDocuments.length}
+        collapsed={sidebarCollapsed}
         mobileOpen={mobileMenuOpen}
         onCloseMobile={() => setMobileMenuOpen(false)}
         onSelectHomeFilter={(nextFilter) => {
@@ -1492,6 +1934,8 @@ export default function App() {
         onExitSubdomainMode={() => navigateToHost(DESK_HUB_HOST)}
         onSwitchHost={navigateToHost}
         onOpenAuthPanel={() => setAuthModalOpen(true)}
+        onOpenCustomFonts={() => setCustomFontsModalOpen(true)}
+        onOpenBugReport={() => setBugReportModalOpen(true)}
         isOwner={isOwner}
       />
 
@@ -1512,6 +1956,8 @@ export default function App() {
           }}
           onTitleChange={(title) => patchActiveDocument({ title })}
           saveState={saveState}
+          isOffline={isOffline}
+          hasLocalDraft={pendingPatchesRef.current.size > 0}
           snapshotSavedFlash={snapshotSavedFlash}
           realtimeStatus={realtimeStatus}
           collaborators={collaborators}
@@ -1533,19 +1979,35 @@ export default function App() {
           onOpenShare={() => activeDoc && setShareDocId(activeDoc.id)}
           onOpenAuth={() => setAuthModalOpen(true)}
           onOpenMobileMenu={() => setMobileMenuOpen(true)}
+          sidebarCollapsed={sidebarCollapsed}
+          onToggleSidebarCollapse={() => setSidebarCollapsed((c) => !c)}
+          canUndo={canUndo}
+          canRedo={canRedo}
+          onUndo={handleUndo}
+          onRedo={handleRedo}
+          canvasZoom={canvasZoom}
+          onChangeCanvasZoom={setCanvasZoom}
+          isFullscreen={isFullscreen}
+          onToggleFullscreen={() => void handleToggleFullscreen()}
         />
 
         <main className="flex-1 min-w-0 max-w-full overflow-x-hidden">
-          {activeView === 'home' && (
+          {(activeView === 'home' || activeView === 'shared_with_me') && (
             <WorkspaceHome
               lang={lang}
+              mode={activeView === 'shared_with_me' ? 'shared_with_me' : 'all'}
               hostContext={hostContext}
-              documents={documents}
+              documents={activeView === 'shared_with_me' ? sharedWithMeDocs : documents}
               user={user}
               loading={loading}
-              filter={homeFilter}
+              filter={activeView === 'shared_with_me' ? 'all' : homeFilter}
               searchQuery={searchQuery}
               activeCollaborators={activeCollaborators}
+              customFolders={customFolders}
+              onCreateFolder={handleCreateFolder}
+              onMoveDocToFolder={(doc, folder) => void handleMoveDocToFolder(doc, folder)}
+              onCopySharedDocument={(doc) => void handleCopySharedDocument(doc)}
+              onAddShortcutSharedDocument={(doc) => void handleAddShortcutSharedDocument(doc)}
               onFilterChange={setHomeFilter}
               onSearchChange={setSearchQuery}
               onCreateDocument={(type) => void handleCreateDocument(type)}
@@ -1560,6 +2022,29 @@ export default function App() {
               onOpenVaultDecrypt={() => setVaultState({ open: true, tab: 'decrypt' })}
               onSwitchHost={navigateToHost}
               searchInputRef={homeSearchInputRef}
+            />
+          )}
+
+          {activeView === 'trash' && (
+            <RecycleBinView
+              trashedDocs={trashedDocuments}
+              lang={lang}
+              onRestore={handleRestoreTrashedDoc}
+              onDeletePermanent={handlePermanentDeleteDoc}
+              onEmptyTrash={handleEmptyTrash}
+            />
+          )}
+
+          {activeView === 'shared_buckets' && (
+            <SharedBucketsView
+              buckets={sharedBuckets}
+              documents={documents}
+              availableGroups={allGroups}
+              lang={lang}
+              onCreateBucket={handleCreateBucket}
+              onDeleteBucket={handleDeleteBucket}
+              onOpenDoc={handleOpenDocument}
+              onCreateDocInBucket={handleCreateDocInBucket}
             />
           )}
 
@@ -1643,6 +2128,7 @@ export default function App() {
                 setActiveView('home');
               }}
               onOpenAbuseForm={() => navigateToLegal('abuse')}
+              onOpenBugReport={() => setBugReportModalOpen(true)}
             />
           )}
 
@@ -1672,7 +2158,7 @@ export default function App() {
           )}
 
           {activeView === 'editor' && activeDoc && (
-            <>
+            <div style={canvasZoom !== 100 ? { zoom: canvasZoom / 100 } : undefined}>
               {activeDoc.type === 'docs' && (
                 <DocsEditor
                   doc={activeDoc}
@@ -1712,6 +2198,7 @@ export default function App() {
               {activeDoc.type === 'flowcharts' && (
                 <FlowchartsEditor
                   doc={activeDoc}
+                  documents={documents}
                   lang={lang}
                   onChangeFlowchart={(flowchartData: FlowchartData) =>
                     patchActiveDocument({ flowchartData })
@@ -1761,6 +2248,7 @@ export default function App() {
               {activeDoc.type === 'draw' && (
                 <DrawEditor
                   doc={activeDoc}
+                  documents={documents}
                   lang={lang}
                   onChangeDraw={(drawData: DrawData) => patchActiveDocument({ drawData })}
                   onOpenPrintPreview={handleOpenPrintPreview}
@@ -1770,6 +2258,7 @@ export default function App() {
               {activeDoc.type === 'craft' && (
                 <CraftEditor
                   doc={activeDoc}
+                  documents={documents}
                   lang={lang}
                   onChangeCraft={(craftData: CraftData) => patchActiveDocument({ craftData })}
                   onOpenPrintPreview={handleOpenPrintPreview}
@@ -1780,6 +2269,7 @@ export default function App() {
                 <DesignEditor
                   doc={activeDoc}
                   lang={lang}
+                  documents={documents}
                   onChangeDesign={(designData: DesignData) => patchActiveDocument({ designData })}
                   onOpenPrintPreview={handleOpenPrintPreview}
                 />
@@ -1789,6 +2279,7 @@ export default function App() {
                 <MotionEditor
                   doc={activeDoc}
                   lang={lang}
+                  documents={documents}
                   onChangeMotion={(motionData: MotionData) => patchActiveDocument({ motionData })}
                   onOpenPrintPreview={handleOpenPrintPreview}
                 />
@@ -1819,6 +2310,7 @@ export default function App() {
                   doc={activeDoc}
                   lang={lang}
                   publishedDocs={publishedDocs}
+                  documents={documents}
                   onChangeMetrics={(metricsData: MetricsData) =>
                     patchActiveDocument({ metricsData })
                   }
@@ -1855,7 +2347,7 @@ export default function App() {
                   onOpenPrintPreview={handleOpenPrintPreview}
                 />
               )}
-            </>
+            </div>
           )}
         </main>
 
@@ -1997,6 +2489,29 @@ export default function App() {
         lang={lang}
         initialOverrides={printPreviewRequest?.overrides}
         onClose={() => setPrintPreviewRequest(null)}
+      />
+
+      <CustomFontManagerModal
+        open={customFontsModalOpen}
+        onClose={() => setCustomFontsModalOpen(false)}
+        lang={lang}
+      />
+
+      <BugReportModal
+        open={bugReportModalOpen}
+        onClose={() => setBugReportModalOpen(false)}
+        lang={lang}
+        defaultEmail={user?.email || ''}
+        defaultName={user?.name || ''}
+        activeAppType={
+          activeView === 'editor' && activeDoc
+            ? activeDoc.type
+            : activeView === 'cite'
+            ? 'cite'
+            : activeView === 'vault'
+            ? 'vault'
+            : 'hub'
+        }
       />
 
       <Auth0Modal

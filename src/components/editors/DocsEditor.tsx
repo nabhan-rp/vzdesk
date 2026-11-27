@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookOpen,
   Bold,
@@ -21,22 +21,25 @@ import {
   Mail,
   PenLine,
   Plus,
-  Printer,
   Quote,
   Replace,
   Search,
+  Sigma,
   SlidersHorizontal,
   Sparkles,
+  Strikethrough,
   Table,
-  Trash2,
+  Underline,
   X,
 } from 'lucide-react';
 import { DESK_COPY } from '../../data/i18n';
+import { useBufferedTextEditor } from '../../hooks/useBufferedTextEditor';
 import type {
   ContactEntry,
   DeskDocument,
   DocCitationsConfig,
   DocCoverPageConfig,
+  DocEditorMode,
   DocMailMergeConfig,
   DocMarginPreset,
   DocPageLayoutConfig,
@@ -46,8 +49,8 @@ import type {
   DocPaperSize,
   DocRichSettings,
   Language,
+  UserCustomFont,
 } from '../../types/desk';
-import { triggerPrintDialog } from '../../utils/browserCompat';
 import {
   analyzeDocComplexityForMdLock,
   applyMailMergeToMarkdown,
@@ -58,21 +61,33 @@ import {
   paginateDocumentMarkdown,
   STARTER_MENDELEY_CITE_LIBRARY,
 } from '../../utils/citationEngine';
+import {
+  BUILTIN_DESK_FONTS,
+  loadUserCustomFonts,
+  resolveFontFamilyCss,
+} from '../../utils/customFonts';
 import { downloadTextFile, slugifyFilename } from '../../utils/download';
 import {
   downloadOdt,
   downloadRtf,
   richDocToWordHtml,
 } from '../../utils/exportFormats';
-import { countCharacters, countWords, markdownToSafeHtml } from '../../utils/markdownEngine';
+import {
+  cleanDomElementToMarkdown,
+  countCharacters,
+  countWords,
+  markdownToSafeHtml,
+} from '../../utils/markdownEngine';
 import {
   compressUploadedImageFile,
   type NextGenImageFormat,
 } from '../../utils/mediaCompressor';
+import { formatDocPageNumber, type PrintExportOptions } from '../../utils/pdfPrintEngine';
 import { CitationManagerModal } from '../CitationManagerModal';
+import { ColorPickerPopover } from '../ColorPickerPopover';
+import { EmojiSymbolPicker } from '../EmojiSymbolPicker';
 import { PrintExportButtons } from '../PrintExportButtons';
 import { TemplatesModal } from '../TemplatesModal';
-import type { PrintExportOptions } from '../../utils/pdfPrintEngine';
 
 interface DocsEditorProps {
   doc: DeskDocument;
@@ -85,7 +100,7 @@ interface DocsEditorProps {
 }
 
 type ViewMode = 'write' | 'split' | 'preview';
-type RibbonPanel = 'none' | 'page_layout' | 'cover' | 'mailings' | 'media';
+type RibbonTab = 'home' | 'insert' | 'layout' | 'references' | 'mailings' | 'export';
 
 export function DocsEditor({
   doc,
@@ -97,7 +112,7 @@ export function DocsEditor({
   onOpenPrintPreview,
 }: DocsEditorProps) {
   const t = DESK_COPY[lang].editors.docs;
-  const content = doc.docContent ?? '';
+  const externalContent = doc.docContent ?? '';
   const settings: DocRichSettings = doc.docSettings ?? {};
   const pageLayout: DocPageLayoutConfig = {
     ...DEFAULT_DOC_PAGE_LAYOUT,
@@ -118,12 +133,52 @@ export function DocsEditor({
     ...(settings.mailMerge || {}),
   };
 
+  // Cursor-safe buffered text editor eliminates caret jumps during autosave & remote sync
+  const {
+    textareaRef,
+    value: content,
+    handleChange: handleBufferedChange,
+    applyProgrammaticEdit,
+  } = useBufferedTextEditor({
+    docId: doc.id,
+    externalValue: externalContent,
+    onCommit: onChangeContent,
+    debounceMs: 160,
+  });
+
+  const editorMode: DocEditorMode =
+    pageLayout.editorMode || (externalContent.trim().startsWith('#') ? 'markdown' : 'clean');
   const [mode, setMode] = useState<ViewMode>(() =>
     typeof window !== 'undefined' && window.innerWidth < 768 ? 'write' : 'split'
   );
-  const [ribbonPanel, setRibbonPanel] = useState<RibbonPanel>('none');
+  const [activeRibbonTab, setActiveRibbonTab] = useState<RibbonTab>('home');
   const [templatesModalOpen, setTemplatesModalOpen] = useState(false);
   const [citationModalOpen, setCitationModalOpen] = useState(false);
+  const [customFonts, setCustomFonts] = useState<UserCustomFont[]>(() => loadUserCustomFonts());
+  const cleanEditableRef = useRef<HTMLDivElement | null>(null);
+  const [cleanHydrateTick, setCleanHydrateTick] = useState(0);
+  const isCleanLocalInputRef = useRef(false);
+
+  // Hydrate Clean Paper rendered surface on doc switch, mode switch into clean, or programmatic edits (never on user typing)
+  useEffect(() => {
+    if (editorMode !== 'clean') return;
+    if (isCleanLocalInputRef.current) {
+      isCleanLocalInputRef.current = false;
+      return;
+    }
+    const el = cleanEditableRef.current;
+    if (!el) return;
+    const html = content.trim() ? markdownToSafeHtml(content) : '';
+    if (el.innerHTML !== html) {
+      el.innerHTML = html;
+    }
+  }, [doc.id, editorMode, cleanHydrateTick, content]);
+
+  useEffect(() => {
+    const syncFonts = () => setCustomFonts(loadUserCustomFonts());
+    window.addEventListener('vz:custom-fonts-updated', syncFonts);
+    return () => window.removeEventListener('vz:custom-fonts-updated', syncFonts);
+  }, []);
 
   // LibreOffice / Word / Google Docs productivity tools
   const [showOutline, setShowOutline] = useState(false);
@@ -137,8 +192,6 @@ export function DocsEditor({
   const [mediaCompressionBadge, setMediaCompressionBadge] = useState<string | null>(null);
   const [mediaError, setMediaError] = useState<string | null>(null);
   const [compressingMedia, setCompressingMedia] = useState(false);
-
-  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   const headingsOutline = useMemo(() => {
     const lines = content.split(/\r?\n/);
@@ -175,7 +228,7 @@ export function DocsEditor({
       setReplaceFeedback(lang === 'id' ? 'Tidak ditemukan kecocokan.' : 'No matches found.');
       return;
     }
-    onChangeContent(content.replace(regex, replaceQuery));
+    applyProgrammaticEdit(content.replace(regex, replaceQuery));
     setReplaceFeedback(
       lang === 'id'
         ? `${matches.length} teks berhasil diganti.`
@@ -202,6 +255,25 @@ export function DocsEditor({
         ...patch,
       },
     });
+  };
+
+  const switchEditorMode = (nextMode: DocEditorMode) => {
+    updatePageLayout({ editorMode: nextMode });
+    if (nextMode === 'markdown') {
+      if (!content.trim()) {
+        applyProgrammaticEdit(
+          lang === 'id'
+            ? `# ${doc.title || 'Berkas Baru VZ Docs'}\n\nMulai menulis dokumen kolaboratif Anda di sini.\n\n## Poin Utama\n\n- Kolaborasi real-time bersama tim dari browser\n- Berbagi terbatas lewat email SSO atau publikasi terindeks di \`view.vz.gay\`\n`
+            : `# ${doc.title || 'New VZ Docs Document'}\n\nStart writing your collaborative document here.\n\n## Key Points\n\n- Real-time team collaboration right in the browser\n- Restricted sharing via SSO email or indexed publishing on \`view.vz.gay\`\n`
+        );
+      }
+      if (mode === 'write' && typeof window !== 'undefined' && window.innerWidth >= 768) {
+        setMode('split');
+      }
+    } else {
+      isCleanLocalInputRef.current = false;
+      setCleanHydrateTick((n) => n + 1);
+    }
   };
 
   const updateCoverPage = (patch: Partial<DocCoverPageConfig>) => {
@@ -269,21 +341,28 @@ export function DocsEditor({
   const chars = useMemo(() => countCharacters(content), [content]);
 
   const insertSnippet = (prefix: string, suffix = '', fallback = 'Teks') => {
+    if (editorMode === 'clean') {
+      const sel = typeof window !== 'undefined' ? window.getSelection() : null;
+      const selectedText = sel && sel.toString().trim() ? sel.toString().trim() : fallback;
+      const base = content.trimEnd();
+      const sep = base ? '\n\n' : '';
+      const next = `${base}${sep}${prefix}${selectedText}${suffix}`;
+      isCleanLocalInputRef.current = false;
+      applyProgrammaticEdit(next);
+      setCleanHydrateTick((n) => n + 1);
+      return;
+    }
     const el = textareaRef.current;
     if (!el) {
-      onChangeContent(`${content}\n${prefix}${fallback}${suffix}`);
+      applyProgrammaticEdit(`${content}\n${prefix}${fallback}${suffix}`);
       return;
     }
     const start = el.selectionStart;
     const end = el.selectionEnd;
     const selected = content.slice(start, end) || fallback;
     const next = `${content.slice(0, start)}${prefix}${selected}${suffix}${content.slice(end)}`;
-    onChangeContent(next);
-    requestAnimationFrame(() => {
-      el.focus();
-      const cursor = start + prefix.length + selected.length + suffix.length;
-      el.setSelectionRange(cursor, cursor);
-    });
+    const cursor = start + prefix.length + selected.length + suffix.length;
+    applyProgrammaticEdit(next, cursor);
   };
 
   const handleUploadCompressedImage = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -343,13 +422,11 @@ export function DocsEditor({
 
   const formatPageNumberLabel = (pageIdx1Based: number, totalPages: number): string => {
     if (pageLayout.pageNumberPosition === 'none') return '';
-    if (pageLayout.pageNumberFormat === 'page_x_of_y') {
-      return lang === 'id'
-        ? `Halaman ${pageIdx1Based} dari ${totalPages}`
-        : `Page ${pageIdx1Based} of ${totalPages}`;
-    }
-    return `${pageIdx1Based}`;
+    return formatDocPageNumber(pageIdx1Based, totalPages, pageLayout.pageNumberFormat, lang);
   };
+
+  const activeFontCss = resolveFontFamilyCss(pageLayout.fontFamily || 'sans');
+  const activeFontSizePt = pageLayout.fontSizePt || 12;
 
   const marginPaddingClass =
     pageLayout.margins === 'narrow'
@@ -365,223 +442,100 @@ export function DocsEditor({
       ? 'max-w-3xl'
       : 'max-w-[816px]';
 
+  const customPaperStyle =
+    pageLayout.paperSize === 'custom' && pageLayout.customWidthMm
+      ? { maxWidth: `${Math.max(120, Math.min(420, pageLayout.customWidthMm)) * 3.2}px` }
+      : undefined;
+
   return (
     <div className="flex flex-col h-[calc(100dvh-3.5rem)] max-w-full overflow-x-hidden">
-      {/* Primary Toolbar */}
-      <div className="px-3 sm:px-6 py-2 bg-white dark:bg-[#13161C] border-b border-slate-200 dark:border-[#232732] mobile-toolbar-scroll flex md:flex-wrap items-center justify-between gap-2 no-print">
-        <div className="flex items-center gap-1.5 shrink-0">
-          {/* View Mode Segmented Control */}
-          <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-[#1C202B] shrink-0">
-            {(
-              [
-                { id: 'write', label: t.writeMode, icon: PenLine },
-                { id: 'split', label: t.splitMode, icon: Columns },
-                { id: 'preview', label: t.previewMode, icon: Eye },
-              ] as const
-            ).map(({ id, label, icon: Icon }) => (
-              <button
-                key={id}
-                type="button"
-                onClick={() => setMode(id)}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer ${
-                  mode === id
-                    ? 'bg-white dark:bg-[#262C3B] text-slate-900 dark:text-white shadow-xs'
-                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                }`}
-              >
-                <Icon className="w-3.5 h-3.5" />
-                <span>{label}</span>
-              </button>
-            ))}
-          </div>
-
-          <div className="h-4 w-px bg-slate-200 dark:bg-[#232732] mx-1" />
-
-          {/* Markdown Formatting Quick Actions */}
-          <div className="flex items-center gap-0.5 shrink-0">
+      {/* Categorized Office / Google Docs Ribbon Tabs */}
+      <div className="px-3 sm:px-6 pt-1.5 bg-white dark:bg-[#13161C] border-b border-slate-200 dark:border-[#232732] flex flex-wrap items-center justify-between gap-2 no-print">
+        <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
+          {(
+            [
+              { id: 'home', idLabel: 'Beranda', enLabel: 'Home' },
+              { id: 'insert', idLabel: 'Sisipkan', enLabel: 'Insert' },
+              { id: 'layout', idLabel: 'Tata Letak', enLabel: 'Page Layout' },
+              { id: 'references', idLabel: 'Referensi', enLabel: 'References' },
+              { id: 'mailings', idLabel: 'Surat Massal', enLabel: 'Mailings' },
+              { id: 'export', idLabel: 'Ekspor & Cetak', enLabel: 'Export & Print' },
+            ] as const
+          ).map((tabItem) => (
             <button
+              key={tabItem.id}
               type="button"
-              onClick={() => insertSnippet('# ', '', 'Judul Utama')}
-              title="Heading 1"
-              className="p-1.5 rounded-md text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer"
-            >
-              <Heading1 className="w-4 h-4" />
-            </button>
-            <button
-              type="button"
-              onClick={() => insertSnippet('## ', '', 'Subjudul')}
-              title="Heading 2"
-              className="p-1.5 rounded-md text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer"
-            >
-              <Heading2 className="w-4 h-4" />
-            </button>
-            <button
-              type="button"
-              onClick={() => insertSnippet('**', '**', 'teks tebal')}
-              title="Bold"
-              className="p-1.5 rounded-md text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer"
-            >
-              <Bold className="w-4 h-4" />
-            </button>
-            <button
-              type="button"
-              onClick={() => insertSnippet('*', '*', 'teks miring')}
-              title="Italic"
-              className="p-1.5 rounded-md text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer"
-            >
-              <Italic className="w-4 h-4" />
-            </button>
-            <button
-              type="button"
-              onClick={() => insertSnippet('- ', '', 'Butir daftar')}
-              title="Bullet List"
-              className="p-1.5 rounded-md text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer"
-            >
-              <List className="w-4 h-4" />
-            </button>
-            <button
-              type="button"
-              onClick={() => insertSnippet('> ', '', 'Kutipan penting')}
-              title="Quote"
-              className="p-1.5 rounded-md text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer"
-            >
-              <Quote className="w-4 h-4" />
-            </button>
-            <button
-              type="button"
-              onClick={() => insertSnippet('`', '`', 'kode')}
-              title="Inline Code"
-              className="p-1.5 rounded-md text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer"
-            >
-              <Code className="w-4 h-4" />
-            </button>
-            <button
-              type="button"
-              onClick={() =>
-                insertSnippet(
-                  '\n| Kolom A | Kolom B | Kolom C |\n| :--- | :--- | :--- |\n| Data 1 | Data 2 | Data 3 |\n',
-                  '',
-                  ''
-                )
-              }
-              title={lang === 'id' ? 'Sisipkan Tabel Markdown' : 'Insert Markdown Table'}
-              className="p-1.5 rounded-md text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer"
-            >
-              <Table className="w-4 h-4" />
-            </button>
-            <button
-              type="button"
-              onClick={() =>
-                insertSnippet(
-                  '[^1]\n\n[^1]: ',
-                  '',
-                  lang === 'id' ? 'Catatan kaki referensi' : 'Footnote reference note'
-                )
-              }
-              title={lang === 'id' ? 'Sisipkan Catatan Kaki (Footnote)' : 'Insert Footnote'}
-              className="px-1.5 py-1 rounded-md text-[11px] font-mono font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer"
-            >
-              fn¹
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowOutline((v) => !v)}
-              title={lang === 'id' ? 'Garis Besar Dokumen / Daftar Isi (Outline)' : 'Document Outline (TOC)'}
-              className={`p-1.5 rounded-md cursor-pointer ${
-                showOutline
-                  ? 'bg-blue-100 dark:bg-blue-500/20 text-blue-700 dark:text-blue-300'
-                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1C202B]'
+              onClick={() => setActiveRibbonTab(tabItem.id)}
+              className={`px-3 py-1.5 text-xs font-semibold rounded-t-lg border-b-2 transition-colors whitespace-nowrap cursor-pointer ${
+                activeRibbonTab === tabItem.id
+                  ? 'border-blue-600 text-blue-600 dark:text-blue-400 bg-blue-50/40 dark:bg-blue-500/10'
+                  : 'border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
               }`}
             >
-              <ListTree className="w-4 h-4" />
+              {lang === 'id' ? tabItem.idLabel : tabItem.enLabel}
             </button>
-            <button
-              type="button"
-              onClick={() => setShowFindReplace((v) => !v)}
-              title={lang === 'id' ? 'Cari & Ganti Teks (Find & Replace)' : 'Find & Replace'}
-              className={`p-1.5 rounded-md cursor-pointer ${
-                showFindReplace
-                  ? 'bg-blue-100 dark:bg-blue-500/20 text-blue-700 dark:text-blue-300'
-                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1C202B]'
-              }`}
-            >
-              <Replace className="w-4 h-4" />
-            </button>
-          </div>
+          ))}
         </div>
 
-        {/* Right: Stats & Export Formats (with Smart .md Lock!) */}
-        <div className="flex items-center gap-1.5 shrink-0">
-          <div className="hidden xl:flex items-center gap-3 text-xs font-mono text-slate-500 dark:text-slate-400 tabular-nums mr-1">
-            <span>
-              {words} {t.words} · ~{Math.max(1, Math.ceil(words / 200))}m
-            </span>
-            <span>·</span>
-            <span>
-              {chars} {t.chars}
-            </span>
+        <div className="flex items-center gap-2 pb-1.5 shrink-0">
+          {/* Clean Paper Editor vs Markdown (MD) Mode Switcher */}
+          <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-[#1C202B] text-[11px] font-semibold">
+            <button
+              type="button"
+              onClick={() => switchEditorMode('clean')}
+              className={`px-2 py-1 rounded-md cursor-pointer transition-colors ${
+                editorMode === 'clean'
+                  ? 'bg-white dark:bg-[#262C3B] text-slate-900 dark:text-white shadow-xs'
+                  : 'text-slate-500 dark:text-slate-400'
+              }`}
+            >
+              {lang === 'id' ? 'Kertas Bersih' : 'Clean Paper'}
+            </button>
+            <button
+              type="button"
+              onClick={() => switchEditorMode('markdown')}
+              className={`px-2 py-1 rounded-md cursor-pointer transition-colors ${
+                editorMode === 'markdown'
+                  ? 'bg-white dark:bg-[#262C3B] text-slate-900 dark:text-white shadow-xs'
+                  : 'text-slate-500 dark:text-slate-400'
+              }`}
+            >
+              Markdown (MD)
+            </button>
           </div>
 
-          <button
-            type="button"
-            onClick={() => downloadOdt(doc.title, content, settings)}
-            title="LibreOffice / OpenDocument Text (.odt)"
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50/70 dark:bg-emerald-500/10 text-xs font-medium text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-500/20 cursor-pointer whitespace-nowrap"
-          >
-            <FileSpreadsheet className="w-3.5 h-3.5" />
-            <span>.odt</span>
-          </button>
+          {/* Preview & Split buttons ONLY in Markdown mode */}
+          {editorMode === 'markdown' && (
+            <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-[#1C202B] shrink-0">
+              {(
+                [
+                  { id: 'write', label: t.writeMode, icon: PenLine },
+                  { id: 'split', label: t.splitMode, icon: Columns },
+                  { id: 'preview', label: t.previewMode, icon: Eye },
+                ] as const
+              ).map(({ id, label, icon: Icon }) => (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setMode(id)}
+                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer ${
+                    mode === id
+                      ? 'bg-white dark:bg-[#262C3B] text-slate-900 dark:text-white shadow-xs'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  <Icon className="w-3 h-3" />
+                  <span className="hidden sm:inline">{label}</span>
+                </button>
+              ))}
+            </div>
+          )}
 
-          <button
-            type="button"
-            onClick={handleExportWordDoc}
-            title="Microsoft Word (.doc)"
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-blue-200 dark:border-blue-500/30 bg-blue-50/70 dark:bg-blue-500/10 text-xs font-medium text-blue-700 dark:text-blue-300 hover:bg-blue-100 cursor-pointer whitespace-nowrap"
-          >
-            <FileText className="w-3.5 h-3.5" />
-            <span>.doc</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => downloadRtf(doc.title, content, settings)}
-            title="Rich Text Format (.rtf)"
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer whitespace-nowrap"
-          >
-            <FileCode2 className="w-3.5 h-3.5" />
-            <span>.rtf</span>
-          </button>
-
-          {/* Smart .md Export Button: Automatically locked when complex Word/Office features are active */}
-          <button
-            type="button"
-            disabled={complexity.isComplexLockMd}
-            onClick={handleExportMd}
-            data-testid="docs-export-md-btn"
-            title={
-              complexity.isComplexLockMd
-                ? lang === 'id'
-                  ? `Dikunci: Dokumen memakai fitur kompleks (${complexity.reasonsId.join(
-                      ', '
-                    )}). Unduh dalam bentuk Office (.doc), OpenDocument (.odt), .rtf, atau Ekspor PDF.`
-                  : `Locked: Document uses complex layout features (${complexity.reasonsEn.join(
-                      ', '
-                    )}). Download as Office (.doc), OpenDocument (.odt), .rtf, or Export PDF.`
-                : 'Markdown (.md)'
-            }
-            className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs font-medium whitespace-nowrap ${
-              complexity.isComplexLockMd
-                ? 'border-amber-300/80 dark:border-amber-500/30 bg-amber-50/70 dark:bg-amber-500/10 text-amber-800 dark:text-amber-300 opacity-75 cursor-not-allowed'
-                : 'border-slate-200 dark:border-[#232732] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer'
-            }`}
-          >
-            {complexity.isComplexLockMd ? (
-              <Lock className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
-            ) : (
-              <Download className="w-3.5 h-3.5" />
-            )}
-            <span>.md</span>
-          </button>
+          <div className="hidden xl:flex items-center gap-2 text-[11px] font-mono text-slate-500 dark:text-slate-400 tabular-nums">
+            <span>{words} {t.words}</span>
+            <span>·</span>
+            <span>{chars} {t.chars}</span>
+          </div>
 
           <PrintExportButtons
             doc={doc}
@@ -591,153 +545,227 @@ export function DocsEditor({
         </div>
       </div>
 
-      {/* Secondary Office Ribbon Bar: Dedicated Template Popup Tab + Page Layout + Cover + References (cite.vz.gay) + Mailings + Compressed Media */}
-      <div className="px-3 sm:px-6 py-1.5 bg-[#FAFAFA] dark:bg-[#0E1117] border-b border-slate-200 dark:border-[#232732] mobile-toolbar-scroll flex items-center justify-between gap-2 no-print">
-        <div className="flex items-center gap-1.5 shrink-0">
-          {/* 1. Dedicated Template Tab -> Opens Popup Modal */}
-          <button
-            type="button"
-            onClick={() => setTemplatesModalOpen(true)}
-            data-testid="open-templates-modal-btn"
-            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium cursor-pointer whitespace-nowrap"
-          >
-            <LayoutTemplate className="w-3.5 h-3.5" />
-            <span>{lang === 'id' ? 'Galeri Template' : 'Template Gallery'}</span>
-          </button>
+      {/* Active Ribbon Tab Controls */}
+      <div className="px-3 sm:px-6 py-2 bg-[#FAFAFA] dark:bg-[#0E1117] border-b border-slate-200 dark:border-[#232732] text-xs no-print">
+        {activeRibbonTab === 'home' && (
+          <div className="flex flex-wrap items-center gap-1.5">
+            {/* Font Family (Built-in + Shared Custom Fonts) */}
+            <select
+              aria-label="Jenis Font"
+              value={pageLayout.fontFamily || 'sans'}
+              onChange={(e) => updatePageLayout({ fontFamily: e.target.value })}
+              className="px-2 py-1 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] text-xs max-w-[140px]"
+            >
+              <optgroup label="Font Bawaan">
+                {BUILTIN_DESK_FONTS.map((f) => (
+                  <option key={f.id} value={f.id}>
+                    {f.label}
+                  </option>
+                ))}
+              </optgroup>
+              {customFonts.length > 0 && (
+                <optgroup label="Font Kustom Saya">
+                  {customFonts.map((f) => (
+                    <option key={f.id} value={f.familyName}>
+                      {f.familyName} (.{f.format})
+                    </option>
+                  ))}
+                </optgroup>
+              )}
+            </select>
 
-          {/* 2. Page Layout & Page Numbers */}
-          <button
-            type="button"
-            onClick={() =>
-              updatePageLayout({
-                pageNumberPosition:
-                  pageLayout.pageNumberPosition === 'none' ? 'bottom-right' : 'none',
-              })
-            }
-            data-testid="toggle-page-numbers-btn"
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-medium cursor-pointer whitespace-nowrap ${
-              pageLayout.pageNumberPosition !== 'none'
-                ? 'border-emerald-500/70 bg-emerald-50/80 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                : 'border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-slate-700 dark:text-slate-200 hover:border-blue-500'
-            }`}
-          >
-            <Hash className="w-3.5 h-3.5" />
-            <span>
-              {pageLayout.pageNumberPosition !== 'none'
-                ? lang === 'id'
-                  ? 'Nomor Halaman: Aktif'
-                  : 'Page Numbers: On'
-                : lang === 'id'
-                ? 'Tanpa Halaman (Pageless)'
-                : 'No Page Numbers'}
-            </span>
-          </button>
+            {/* Font Size */}
+            <select
+              aria-label="Ukuran Font"
+              value={activeFontSizePt}
+              onChange={(e) => updatePageLayout({ fontSizePt: Number(e.target.value) })}
+              className="px-2 py-1 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] text-xs font-mono"
+            >
+              {[10, 11, 12, 13, 14, 16, 18, 20, 24, 28, 36].map((pt) => (
+                <option key={pt} value={pt}>
+                  {pt}pt
+                </option>
+              ))}
+            </select>
 
-          <button
-            type="button"
-            onClick={() =>
-              setRibbonPanel((prev) => (prev === 'page_layout' ? 'none' : 'page_layout'))
-            }
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-medium cursor-pointer whitespace-nowrap ${
-              ribbonPanel === 'page_layout'
-                ? 'border-blue-500 bg-blue-50/80 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300'
-                : 'border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-slate-700 dark:text-slate-200 hover:border-blue-500'
-            }`}
-          >
-            <SlidersHorizontal className="w-3.5 h-3.5" />
-            <span>
-              {lang === 'id' ? 'Tata Letak & Tipografi' : 'Page Layout & Typography'}
-            </span>
-          </button>
+            <div className="h-4 w-px bg-slate-200 dark:bg-[#232732] mx-0.5" />
 
-          {/* 3. Cover Page */}
-          <button
-            type="button"
-            onClick={() => setRibbonPanel((prev) => (prev === 'cover' ? 'none' : 'cover'))}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-medium cursor-pointer whitespace-nowrap ${
-              ribbonPanel === 'cover' || coverPage.enabled
-                ? 'border-blue-500 bg-blue-50/80 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300'
-                : 'border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-slate-700 dark:text-slate-200 hover:border-blue-500'
-            }`}
-          >
-            <Sparkles className="w-3.5 h-3.5" />
-            <span>
-              {lang === 'id' ? 'Halaman Sampul (Cover)' : 'Cover Page'}
-              {coverPage.enabled ? ' ✓' : ''}
-            </span>
-          </button>
+            <button type="button" onClick={() => insertSnippet('# ', '', 'Judul Utama')} title="Heading 1" className="p-1.5 rounded-md text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-[#1C202B] cursor-pointer"><Heading1 className="w-3.5 h-3.5" /></button>
+            <button type="button" onClick={() => insertSnippet('## ', '', 'Subjudul')} title="Heading 2" className="p-1.5 rounded-md text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-[#1C202B] cursor-pointer"><Heading2 className="w-3.5 h-3.5" /></button>
+            <button type="button" onClick={() => insertSnippet('**', '**', 'teks tebal')} title="Tebal (Bold)" className="p-1.5 rounded-md text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-[#1C202B] cursor-pointer"><Bold className="w-3.5 h-3.5" /></button>
+            <button type="button" onClick={() => insertSnippet('*', '*', 'teks miring')} title="Miring (Italic)" className="p-1.5 rounded-md text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-[#1C202B] cursor-pointer"><Italic className="w-3.5 h-3.5" /></button>
+            <button type="button" onClick={() => insertSnippet('<u>', '</u>', 'garis bawah')} title="Garis Bawah (Underline)" className="p-1.5 rounded-md text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-[#1C202B] cursor-pointer"><Underline className="w-3.5 h-3.5" /></button>
+            <button type="button" onClick={() => insertSnippet('~~', '~~', 'coret')} title="Coret (Strikethrough)" className="p-1.5 rounded-md text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-[#1C202B] cursor-pointer"><Strikethrough className="w-3.5 h-3.5" /></button>
+            <button
+              type="button"
+              onClick={() => insertSnippet('<span style="text-decoration:line-through double">', '</span>', 'coret ganda')}
+              title={lang === 'id' ? 'Coret Ganda (Double Strikethrough)' : 'Double Strikethrough'}
+              className="px-1.5 py-1 rounded-md text-[11px] font-mono font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-[#1C202B] cursor-pointer line-through decoration-double"
+            >
+              S═
+            </button>
+            <button type="button" onClick={() => insertSnippet('- ', '', 'Butir daftar')} title="Daftar Poin" className="p-1.5 rounded-md text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-[#1C202B] cursor-pointer"><List className="w-3.5 h-3.5" /></button>
+            <button type="button" onClick={() => insertSnippet('> ', '', 'Kutipan penting')} title="Kutipan" className="p-1.5 rounded-md text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-[#1C202B] cursor-pointer"><Quote className="w-3.5 h-3.5" /></button>
+            <button type="button" onClick={() => insertSnippet('`', '`', 'kode')} title="Kode Inline" className="p-1.5 rounded-md text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-[#1C202B] cursor-pointer"><Code className="w-3.5 h-3.5" /></button>
 
-          {/* 4. References & Mendeley / cite.vz.gay */}
-          <button
-            type="button"
-            onClick={() => setCitationModalOpen(true)}
-            data-testid="open-citation-modal-btn"
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-medium cursor-pointer whitespace-nowrap ${
-              settings.citations && settings.citations.items.length > 0
-                ? 'border-emerald-500/60 bg-emerald-50/80 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                : 'border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-slate-700 dark:text-slate-200 hover:border-blue-500'
-            }`}
-          >
-            <BookOpen className="w-3.5 h-3.5" />
-            <span>
-              {lang === 'id'
-                ? 'Referensi & Mendeley (cite.vz.gay)'
-                : 'References & Mendeley (cite.vz.gay)'}
-            </span>
-          </button>
+            <div className="h-4 w-px bg-slate-200 dark:bg-[#232732] mx-0.5" />
 
-          {/* 5. Mailings / Mail Merge */}
-          <button
-            type="button"
-            onClick={() =>
-              setRibbonPanel((prev) => (prev === 'mailings' ? 'none' : 'mailings'))
-            }
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-medium cursor-pointer whitespace-nowrap ${
-              ribbonPanel === 'mailings' || mailMerge.enabled
-                ? 'border-blue-500 bg-blue-50/80 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300'
-                : 'border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-slate-700 dark:text-slate-200 hover:border-blue-500'
-            }`}
-          >
-            <Mail className="w-3.5 h-3.5" />
-            <span>
-              {lang === 'id' ? 'Surat Massal (Mailings)' : 'Mailings (Mail Merge)'}
-              {mailMerge.enabled ? ' ✓' : ''}
-            </span>
-          </button>
+            {/* Text Color & Highlight Color (HEX/RGB/CMYK + Eyedropper) */}
+            <ColorPickerPopover
+              label={lang === 'id' ? 'Teks' : 'Text'}
+              value={pageLayout.textColor || '#0f172a'}
+              onChange={(color) => {
+                updatePageLayout({ textColor: color });
+              }}
+              compact
+            />
+            <ColorPickerPopover
+              label={lang === 'id' ? 'Sorot' : 'Highlight'}
+              value={pageLayout.highlightColor || '#fef08a'}
+              onChange={(color) => {
+                updatePageLayout({ highlightColor: color });
+                insertSnippet(`<mark style="background:${color};padding:0 3px;border-radius:3px">`, '</mark>', 'sorotan');
+              }}
+              compact
+            />
 
-          {/* 6. Compressed Media (WebP / AVIF / JPEG XL) */}
-          <button
-            type="button"
-            onClick={() => setRibbonPanel((prev) => (prev === 'media' ? 'none' : 'media'))}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-medium cursor-pointer whitespace-nowrap ${
-              ribbonPanel === 'media'
-                ? 'border-blue-500 bg-blue-50/80 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300'
-                : 'border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-slate-700 dark:text-slate-200 hover:border-blue-500'
-            }`}
-          >
-            <ImageIcon className="w-3.5 h-3.5" />
-            <span>
-              {lang === 'id' ? 'Media Hemat R2 (AVIF/WebP/JXL)' : 'R2 Media (AVIF/WebP/JXL)'}
-            </span>
-          </button>
-        </div>
+            <div className="h-4 w-px bg-slate-200 dark:bg-[#232732] mx-0.5" />
 
-        {complexity.isComplexLockMd && (
-          <div className="hidden lg:inline-flex items-center gap-1.5 font-mono text-[11px] text-amber-700 dark:text-amber-300 shrink-0">
-            <Lock className="w-3 h-3" />
-            <span>
-              {lang === 'id'
-                ? '.md dikunci (Format Kompleks Aktif → Unduh .odt / .doc / .rtf / PDF)'
-                : '.md locked (Complex Layout Active → Use .odt / .doc / .rtf / PDF)'}
-            </span>
+            <button
+              type="button"
+              onClick={() => setShowOutline((v) => !v)}
+              title={lang === 'id' ? 'Garis Besar Dokumen (Outline)' : 'Document Outline'}
+              className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium cursor-pointer ${
+                showOutline
+                  ? 'bg-blue-100 dark:bg-blue-500/20 text-blue-700 dark:text-blue-300'
+                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-[#1C202B]'
+              }`}
+            >
+              <ListTree className="w-3.5 h-3.5" />
+              <span>Outline</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowFindReplace((v) => !v)}
+              title={lang === 'id' ? 'Cari & Ganti' : 'Find & Replace'}
+              className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium cursor-pointer ${
+                showFindReplace
+                  ? 'bg-blue-100 dark:bg-blue-500/20 text-blue-700 dark:text-blue-300'
+                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-[#1C202B]'
+              }`}
+            >
+              <Replace className="w-3.5 h-3.5" />
+              <span>{lang === 'id' ? 'Cari & Ganti' : 'Find'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setTemplatesModalOpen(true)}
+              data-testid="open-templates-modal-btn"
+              className="ml-auto inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium cursor-pointer whitespace-nowrap"
+            >
+              <LayoutTemplate className="w-3.5 h-3.5" />
+              <span>{lang === 'id' ? 'Galeri Template' : 'Templates'}</span>
+            </button>
           </div>
         )}
-      </div>
 
-      {/* Expandable Ribbon Configuration Drawer */}
-      {ribbonPanel !== 'none' && (
-        <div className="px-3 sm:px-6 py-3 bg-white dark:bg-[#13161C] border-b border-slate-200 dark:border-[#232732] text-xs no-print">
-          {ribbonPanel === 'page_layout' && (
+        {activeRibbonTab === 'insert' && (
+          <div className="space-y-2.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() =>
+                  insertSnippet(
+                    '\n| Kolom A | Kolom B | Kolom C |\n| :--- | :--- | :--- |\n| Data 1 | Data 2 | Data 3 |\n',
+                    '',
+                    ''
+                  )
+                }
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] hover:border-blue-500 cursor-pointer"
+              >
+                <Table className="w-3.5 h-3.5 text-blue-600" />
+                <span>{lang === 'id' ? 'Tabel' : 'Table'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => insertSnippet('\n$$\n', '\n$$\n', '\\int_{0}^{\\infty} e^{-x^2} dx = \\frac{\\sqrt{\\pi}}{2}')}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] hover:border-blue-500 cursor-pointer"
+              >
+                <Sigma className="w-3.5 h-3.5 text-indigo-600" />
+                <span>{lang === 'id' ? 'Rumus LaTeX (Math)' : 'LaTeX Math Box'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => insertSnippet('\\cite{', '}', citations.items[0]?.bibtexKey || 'yuwana2026')}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50/70 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 cursor-pointer"
+              >
+                <BookOpen className="w-3.5 h-3.5" />
+                <span>LaTeX \cite{'{key}'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => insertSnippet('[^1]\n\n[^1]: ', '', lang === 'id' ? 'Catatan kaki' : 'Footnote')}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] hover:border-blue-500 font-mono cursor-pointer"
+              >
+                fn¹ {lang === 'id' ? 'Catatan Kaki' : 'Footnote'}
+              </button>
+              <button
+                type="button"
+                onClick={() => insertSnippet('\n\n<!-- pagebreak -->\n\n', '', '')}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] hover:border-blue-500 cursor-pointer"
+              >
+                + Page Break
+              </button>
+              <EmojiSymbolPicker
+                initialTab="emoji"
+                buttonLabel="Emoji"
+                onInsert={(txt) => insertSnippet(txt, '', '')}
+              />
+              <EmojiSymbolPicker
+                initialTab="symbol"
+                buttonLabel={lang === 'id' ? 'Simbol & ASCII' : 'Symbols & ASCII'}
+                onInsert={(txt) => insertSnippet(txt, '', '')}
+              />
+            </div>
+
+            {/* R2 Compressed Media Upload Bar (10 MB -> <=450 KB) */}
+            <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-200/80 dark:border-[#232732]">
+              <span className="font-semibold text-slate-800 dark:text-slate-200">
+                {lang === 'id'
+                  ? 'Media Hemat R2 (Maks 10 MB → ≤450 KB):'
+                  : 'R2 Compressed Media (Max 10 MB → ≤450 KB):'}
+              </span>
+              <select
+                value={targetImageFormat}
+                onChange={(e) => setTargetImageFormat(e.target.value as NextGenImageFormat)}
+                className="px-2 py-1 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] font-mono text-[11px]"
+              >
+                <option value="avif">AVIF (.avif)</option>
+                <option value="webp">WebP (.webp)</option>
+                <option value="jxl">JPEG XL (.jxl)</option>
+              </select>
+              <label className="px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-medium inline-flex items-center gap-1.5 cursor-pointer">
+                <ImageIcon className="w-3.5 h-3.5" />
+                <span>{compressingMedia ? 'Mengompresi...' : lang === 'id' ? 'Sisipkan Gambar' : 'Insert Image'}</span>
+                <input
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp,image/avif,image/jxl,image/gif"
+                  onChange={handleUploadCompressedImage}
+                  className="hidden"
+                />
+              </label>
+              {mediaCompressionBadge && (
+                <span className="font-mono text-[11px] px-2 py-0.5 rounded bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
+                  ✓ {mediaCompressionBadge}
+                </span>
+              )}
+              {mediaError && <span className="text-rose-600">{mediaError}</span>}
+            </div>
+          </div>
+        )}
+
+        {activeRibbonTab === 'layout' && (
+          <div className="space-y-3">
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-end">
               <div>
                 <label className="block text-[11px] font-medium text-slate-500 mb-1">
@@ -749,28 +777,53 @@ export function DocsEditor({
                     onChange={(e) =>
                       updatePageLayout({ paperSize: e.target.value as DocPaperSize })
                     }
-                    className="flex-1 px-2.5 py-1.5 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732]"
+                    className="flex-1 px-2 py-1.5 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732]"
                   >
                     <option value="a4">A4 (210 × 297 mm)</option>
                     <option value="letter">US Letter</option>
                     <option value="legal">Legal</option>
+                    <option value="custom">{lang === 'id' ? 'Kustom (mm/cm)' : 'Custom (mm/cm)'}</option>
                   </select>
                   <select
                     value={pageLayout.orientation}
                     onChange={(e) =>
                       updatePageLayout({ orientation: e.target.value as DocPageOrientation })
                     }
-                    className="px-2.5 py-1.5 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732]"
+                    className="px-2 py-1.5 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732]"
                   >
                     <option value="portrait">Portrait</option>
                     <option value="landscape">Landscape</option>
                   </select>
                 </div>
+                {pageLayout.paperSize === 'custom' && (
+                  <div className="mt-1.5 flex items-center gap-1.5 text-[11px]">
+                    <input
+                      type="number"
+                      min={100}
+                      max={420}
+                      value={pageLayout.customWidthMm || 210}
+                      onChange={(e) => updatePageLayout({ customWidthMm: Number(e.target.value) })}
+                      className="w-16 px-2 py-1 rounded border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] font-mono"
+                      title="Lebar (mm)"
+                    />
+                    <span>×</span>
+                    <input
+                      type="number"
+                      min={120}
+                      max={594}
+                      value={pageLayout.customHeightMm || 297}
+                      onChange={(e) => updatePageLayout({ customHeightMm: Number(e.target.value) })}
+                      className="w-16 px-2 py-1 rounded border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] font-mono"
+                      title="Tinggi (mm)"
+                    />
+                    <span className="font-mono text-slate-400">mm</span>
+                  </div>
+                )}
               </div>
 
               <div>
                 <label className="block text-[11px] font-medium text-slate-500 mb-1">
-                  {lang === 'id' ? 'Margin & Kolom' : 'Margins & Columns'}
+                  {lang === 'id' ? 'Margin, Kolom & Spasi' : 'Margins, Columns & Spacing'}
                 </label>
                 <div className="flex gap-1.5">
                   <select
@@ -778,42 +831,21 @@ export function DocsEditor({
                     onChange={(e) =>
                       updatePageLayout({ margins: e.target.value as DocMarginPreset })
                     }
-                    className="flex-1 px-2.5 py-1.5 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732]"
+                    className="flex-1 px-2 py-1.5 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732]"
                   >
                     <option value="normal">Normal (2.54 cm)</option>
-                    <option value="narrow">Narrow (1.27 cm)</option>
-                    <option value="wide">Wide (3.18 cm)</option>
+                    <option value="narrow">Sempit (1.27 cm)</option>
+                    <option value="wide">Lebar (3.18 cm)</option>
                   </select>
                   <select
                     value={pageLayout.columns}
                     onChange={(e) =>
                       updatePageLayout({ columns: Number(e.target.value) === 2 ? 2 : 1 })
                     }
-                    className="px-2.5 py-1.5 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732]"
+                    className="px-2 py-1.5 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732]"
                   >
-                    <option value={1}>1 Kolom</option>
-                    <option value={2}>2 Kolom (Jurnal)</option>
-                  </select>
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-medium text-slate-500 mb-1">
-                  {lang === 'id' ? 'Font & Spasi Baris (Word/Writer)' : 'Font & Line Spacing'}
-                </label>
-                <div className="flex gap-1.5">
-                  <select
-                    value={pageLayout.fontFamily || 'sans'}
-                    onChange={(e) =>
-                      updatePageLayout({
-                        fontFamily: e.target.value as 'sans' | 'serif' | 'mono',
-                      })
-                    }
-                    className="flex-1 px-2 py-1.5 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732]"
-                  >
-                    <option value="sans">Sans-Serif (Modern)</option>
-                    <option value="serif">Serif (Skripsi / Jurnal)</option>
-                    <option value="mono">Monospace (Teknis)</option>
+                    <option value={1}>1 Kol</option>
+                    <option value={2}>2 Kol</option>
                   </select>
                   <select
                     value={pageLayout.lineSpacing || '1.5'}
@@ -822,99 +854,100 @@ export function DocsEditor({
                         lineSpacing: e.target.value as '1.0' | '1.15' | '1.5' | '2.0',
                       })
                     }
-                    className="px-2 py-1.5 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732]"
+                    className="px-2 py-1.5 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732]"
                   >
-                    <option value="1.0">Spasi 1.0</option>
-                    <option value="1.15">Spasi 1.15</option>
-                    <option value="1.5">Spasi 1.5</option>
-                    <option value="2.0">Spasi 2.0 (Ganda)</option>
+                    <option value="1.0">1.0</option>
+                    <option value="1.15">1.15</option>
+                    <option value="1.5">1.5</option>
+                    <option value="2.0">2.0</option>
                   </select>
                 </div>
               </div>
 
               <div>
                 <label className="block text-[11px] font-medium text-slate-500 mb-1">
-                  {lang === 'id' ? 'Watermark Halaman (Opsional)' : 'Page Watermark (Optional)'}
-                </label>
-                <input
-                  type="text"
-                  value={pageLayout.watermarkText || ''}
-                  onChange={(e) => updatePageLayout({ watermarkText: e.target.value })}
-                  placeholder={lang === 'id' ? 'Contoh: DRAF / RAHASIA' : 'e.g. DRAFT / CONFIDENTIAL'}
-                  className="w-full px-2.5 py-1.5 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732]"
-                />
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-medium text-slate-500 mb-1">
                   {lang === 'id'
-                    ? 'Nomor Halaman & Tanpa Halaman'
-                    : 'Page Numbers & Page-less Mode'}
+                    ? 'Nomor Halaman (6 Gaya Penomoran)'
+                    : 'Page Numbers (6 Formats)'}
                 </label>
                 <div className="flex gap-1.5">
                   <select
+                    data-testid="toggle-page-numbers-select"
                     value={pageLayout.pageNumberPosition}
                     onChange={(e) =>
                       updatePageLayout({
                         pageNumberPosition: e.target.value as DocPageNumberPosition,
                       })
                     }
-                    className="flex-1 px-2.5 py-1.5 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732]"
+                    className="flex-1 px-2 py-1.5 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732]"
                   >
-                    <option value="none">
-                      {lang === 'id' ? 'Tanpa Nomor Halaman (Pageless)' : 'No Page Numbers'}
-                    </option>
-                    <option value="bottom-right">
-                      {lang === 'id' ? 'Kanan Bawah' : 'Bottom Right'}
-                    </option>
-                    <option value="bottom-center">
-                      {lang === 'id' ? 'Tengah Bawah' : 'Bottom Center'}
-                    </option>
-                    <option value="top-right">
-                      {lang === 'id' ? 'Kanan Atas' : 'Top Right'}
-                    </option>
+                    <option value="none">{lang === 'id' ? 'Tanpa Nomor' : 'None'}</option>
+                    <option value="top-left">{lang === 'id' ? 'Kiri Atas' : 'Top Left'}</option>
+                    <option value="top-center">{lang === 'id' ? 'Tengah Atas' : 'Top Center'}</option>
+                    <option value="top-right">{lang === 'id' ? 'Kanan Atas' : 'Top Right'}</option>
+                    <option value="bottom-left">{lang === 'id' ? 'Kiri Bawah' : 'Bottom Left'}</option>
+                    <option value="bottom-center">{lang === 'id' ? 'Tengah Bawah' : 'Bottom Center'}</option>
+                    <option value="bottom-right">{lang === 'id' ? 'Kanan Bawah' : 'Bottom Right'}</option>
                   </select>
                   <select
+                    aria-label="Format penomoran halaman"
                     value={pageLayout.pageNumberFormat}
                     onChange={(e) =>
                       updatePageLayout({
                         pageNumberFormat: e.target.value as DocPageNumberFormat,
                       })
                     }
-                    className="px-2 py-1.5 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732]"
+                    className="px-2 py-1.5 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732]"
                   >
-                    <option value="page_x_of_y">Hal X dari Y</option>
+                    <option value="page_x_of_y">Hal 1 dari N</option>
+                    <option value="x_slash_y">1 / N</option>
                     <option value="number">1, 2, 3</option>
+                    <option value="roman">i, ii, iii</option>
+                    <option value="dash_x_dash">- 1 -</option>
+                    <option value="alpha">A, B, C</option>
                   </select>
                 </div>
               </div>
 
               <div>
                 <label className="block text-[11px] font-medium text-slate-500 mb-1">
-                  {lang === 'id' ? 'Header / Footer & Pemisah Halaman' : 'Header / Footer & Page Break'}
+                  {lang === 'id' ? 'Header, Footer & Judul Ekspor' : 'Header, Footer & Export Title'}
                 </label>
                 <div className="flex gap-1.5">
                   <input
                     type="text"
                     value={pageLayout.headerText}
                     onChange={(e) => updatePageLayout({ headerText: e.target.value })}
-                    placeholder="Teks Header..."
-                    className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732]"
+                    placeholder="Header..."
+                    className="flex-1 min-w-0 px-2 py-1.5 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732]"
                   />
-                  <button
-                    type="button"
-                    onClick={() => insertSnippet('\n\n<!-- pagebreak -->\n\n', '', '')}
-                    className="px-2.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-medium cursor-pointer whitespace-nowrap"
+                  <input
+                    type="text"
+                    value={pageLayout.footerText}
+                    onChange={(e) => updatePageLayout({ footerText: e.target.value })}
+                    placeholder="Footer..."
+                    className="flex-1 min-w-0 px-2 py-1.5 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732]"
+                  />
+                  <select
+                    aria-label={lang === 'id' ? 'Posisi Judul saat Ekspor/Cetak' : 'Export Title Placement'}
+                    value={pageLayout.printTitlePlacement || 'footer'}
+                    onChange={(e) =>
+                      updatePageLayout({
+                        printTitlePlacement: e.target.value as 'none' | 'header' | 'footer',
+                      })
+                    }
+                    className="px-2 py-1.5 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732]"
                   >
-                    + Page Break
-                  </button>
+                    <option value="footer">{lang === 'id' ? 'Judul: Footer' : 'Title: Footer'}</option>
+                    <option value="header">{lang === 'id' ? 'Judul: Header' : 'Title: Header'}</option>
+                    <option value="none">{lang === 'id' ? 'Tanpa Judul' : 'No Title'}</option>
+                  </select>
                 </div>
               </div>
             </div>
-          )}
 
-          {ribbonPanel === 'cover' && (
-            <div className="space-y-3">
+            {/* Cover Page Quick Toggle & Inputs */}
+            <div className="pt-2 border-t border-slate-200/80 dark:border-[#232732] space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <label className="inline-flex items-center gap-2 font-semibold text-slate-900 dark:text-white cursor-pointer">
                   <input
@@ -923,238 +956,245 @@ export function DocsEditor({
                     onChange={(e) => updateCoverPage({ enabled: e.target.checked })}
                     className="rounded border-slate-300 text-blue-600"
                   />
-                  <span>
-                    {lang === 'id'
-                      ? 'Aktifkan Halaman Sampul (Cover Page) Resmi di Halaman Pertama'
-                      : 'Enable Formal Cover Page on First Page'}
-                  </span>
+                  <Sparkles className="w-3.5 h-3.5 text-blue-600" />
+                  <span>{lang === 'id' ? 'Aktifkan Halaman Sampul (Cover Page)' : 'Enable Cover Page'}</span>
                 </label>
-                <span className="font-mono text-[11px] text-slate-500">
-                  {lang === 'id'
-                    ? 'Disertakan otomatis di ekspor .doc, .odt, .rtf & Cetak PDF'
-                    : 'Automatically included in .doc, .odt, .rtf & Print PDF'}
-                </span>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
-                <input
-                  type="text"
-                  value={coverPage.title}
-                  onChange={(e) => updateCoverPage({ title: e.target.value, enabled: true })}
-                  placeholder={lang === 'id' ? 'Judul Sampul Utama' : 'Cover Title'}
-                  className="px-3 py-1.5 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732]"
-                />
-                <input
-                  type="text"
-                  value={coverPage.subtitle}
-                  onChange={(e) => updateCoverPage({ subtitle: e.target.value, enabled: true })}
-                  placeholder={lang === 'id' ? 'Subjudul / Jenis Laporan' : 'Subtitle'}
-                  className="px-3 py-1.5 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732]"
-                />
-                <input
-                  type="text"
-                  value={coverPage.author}
-                  onChange={(e) => updateCoverPage({ author: e.target.value, enabled: true })}
-                  placeholder={lang === 'id' ? 'Nama Penulis / NIM' : 'Author Name / ID'}
-                  className="px-3 py-1.5 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732]"
-                />
-                <input
-                  type="text"
-                  value={coverPage.institution}
-                  onChange={(e) =>
-                    updateCoverPage({ institution: e.target.value, enabled: true })
+                <button
+                  type="button"
+                  onClick={() =>
+                    updatePageLayout({
+                      pageNumberPosition:
+                        pageLayout.pageNumberPosition === 'none' ? 'bottom-right' : 'none',
+                    })
                   }
-                  placeholder={lang === 'id' ? 'Universitas / Instansi' : 'Institution / Company'}
-                  className="px-3 py-1.5 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732]"
-                />
-                <input
-                  type="date"
-                  value={coverPage.date}
-                  onChange={(e) => updateCoverPage({ date: e.target.value, enabled: true })}
-                  className="px-3 py-1.5 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] font-mono"
-                />
+                  data-testid="toggle-page-numbers-btn"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-xs font-medium cursor-pointer"
+                >
+                  <Hash className="w-3.5 h-3.5 text-emerald-600" />
+                  <span>
+                    {pageLayout.pageNumberPosition !== 'none'
+                      ? lang === 'id' ? 'Matikan Nomor Halaman' : 'Disable Page Numbers'
+                      : lang === 'id' ? 'Aktifkan Nomor Halaman' : 'Enable Page Numbers'}
+                  </span>
+                </button>
               </div>
-            </div>
-          )}
-
-          {ribbonPanel === 'mailings' && (
-            <div className="space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-3 flex-wrap">
-                  <label className="inline-flex items-center gap-2 font-semibold text-slate-900 dark:text-white cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={mailMerge.enabled}
-                      onChange={(e) => updateMailMerge({ enabled: e.target.checked })}
-                      className="rounded border-slate-300 text-blue-600"
-                    />
-                    <span>
-                      {lang === 'id'
-                        ? 'Aktifkan Surat Massal (Mailings / Mail Merge)'
-                        : 'Enable Mail Merge (Mailings)'}
-                    </span>
-                  </label>
-
-                  <div className="flex items-center gap-1">
-                    <span className="text-slate-500">
-                      {lang === 'id' ? 'Sisipkan Field:' : 'Insert Field:'}
-                    </span>
-                    {mailMerge.fields.map((f) => (
-                      <button
-                        key={f}
-                        type="button"
-                        onClick={() => {
-                          updateMailMerge({ enabled: true });
-                          insertSnippet(`{{${f}}}`, '', '');
-                        }}
-                        className="px-2 py-0.5 rounded bg-blue-50 dark:bg-blue-500/15 border border-blue-200 dark:border-blue-500/30 font-mono text-[11px] text-blue-700 dark:text-blue-300 hover:bg-blue-100 cursor-pointer"
-                      >
-                        {`{{${f}}}`}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-2">
-                  {contacts.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={handleImportContactsToMailMerge}
-                      className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-[#232732] hover:border-blue-500 font-medium cursor-pointer"
-                    >
-                      {lang === 'id'
-                        ? `Tarik dari VZ Contacts (${contacts.length})`
-                        : `Pull from VZ Contacts (${contacts.length})`}
-                    </button>
-                  )}
-                  <label className="inline-flex items-center gap-1.5">
-                    <span className="text-slate-500">
-                      {lang === 'id' ? 'Pratinjau Penerima:' : 'Preview Recipient:'}
-                    </span>
-                    <select
-                      value={mailMerge.activeRecipientIndex}
-                      onChange={(e) =>
-                        updateMailMerge({
-                          activeRecipientIndex: Number(e.target.value),
-                          enabled: true,
-                        })
-                      }
-                      className="px-2.5 py-1 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] font-medium"
-                    >
-                      {mailMerge.recipients.map((r, idx) => (
-                        <option key={idx} value={idx}>
-                          #{idx + 1} — {r.Nama || r.Email || `Penerima ${idx + 1}`}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      updateMailMerge({
-                        enabled: true,
-                        recipients: [
-                          ...mailMerge.recipients,
-                          {
-                            Nama: `Penerima Baru ${mailMerge.recipients.length + 1}`,
-                            Email: `mitra${mailMerge.recipients.length + 1}@imy.li`,
-                            Instansi: 'Instansi Mitra',
-                            Jabatan: 'Peserta Undangan',
-                          },
-                        ],
-                        activeRecipientIndex: mailMerge.recipients.length,
-                      })
-                    }
-                    className="px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-medium inline-flex items-center gap-1 cursor-pointer"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>{lang === 'id' ? 'Penerima' : 'Recipient'}</span>
-                  </button>
-                </div>
-              </div>
-
-              {mailMerge.recipients[mailMerge.activeRecipientIndex] && (
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                  {mailMerge.fields.map((fieldKey) => {
-                    const currentRec = mailMerge.recipients[mailMerge.activeRecipientIndex] || {};
-                    return (
-                      <div key={fieldKey}>
-                        <label className="block text-[10px] font-mono text-slate-500 mb-0.5">
-                          {`{{${fieldKey}}}`}
-                        </label>
-                        <input
-                          type="text"
-                          value={currentRec[fieldKey] || ''}
-                          onChange={(e) => {
-                            const nextRecipients = mailMerge.recipients.map((r, i) =>
-                              i === mailMerge.activeRecipientIndex
-                                ? { ...r, [fieldKey]: e.target.value }
-                                : r
-                            );
-                            updateMailMerge({ recipients: nextRecipients, enabled: true });
-                          }}
-                          className="w-full px-2.5 py-1 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732]"
-                        />
-                      </div>
-                    );
-                  })}
+              {coverPage.enabled && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2">
+                  <input type="text" value={coverPage.title} onChange={(e) => updateCoverPage({ title: e.target.value })} placeholder="Judul Sampul" className="px-2.5 py-1 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732]" />
+                  <input type="text" value={coverPage.subtitle} onChange={(e) => updateCoverPage({ subtitle: e.target.value })} placeholder="Subjudul" className="px-2.5 py-1 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732]" />
+                  <input type="text" value={coverPage.author} onChange={(e) => updateCoverPage({ author: e.target.value })} placeholder="Penulis / NIM" className="px-2.5 py-1 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732]" />
+                  <input type="text" value={coverPage.institution} onChange={(e) => updateCoverPage({ institution: e.target.value })} placeholder="Instansi" className="px-2.5 py-1 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732]" />
+                  <input type="date" value={coverPage.date} onChange={(e) => updateCoverPage({ date: e.target.value })} className="px-2.5 py-1 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] font-mono" />
                 </div>
               )}
             </div>
-          )}
+          </div>
+        )}
 
-          {ribbonPanel === 'media' && (
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex flex-wrap items-center gap-2.5">
-                <span className="font-semibold text-slate-900 dark:text-white">
+        {activeRibbonTab === 'references' && (
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setCitationModalOpen(true)}
+                data-testid="open-citation-modal-btn"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold cursor-pointer"
+              >
+                <BookOpen className="w-3.5 h-3.5" />
+                <span>
                   {lang === 'id'
-                    ? 'Unggah & Kompresi Citra Otomatis (Batas Maks 5 MB → ≤450 KB R2/D1):'
-                    : 'Upload & Auto-Compress Image (Max 5 MB → ≤450 KB R2/D1):'}
+                    ? `Buka Manajer Sitasi VZ Cite / Mendeley (${citations.items.length})`
+                    : `Open VZ Cite / Mendeley Manager (${citations.items.length})`}
                 </span>
-                <select
-                  value={targetImageFormat}
-                  onChange={(e) => setTargetImageFormat(e.target.value as NextGenImageFormat)}
-                  className="px-2.5 py-1.5 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] font-mono font-semibold"
-                >
-                  <option value="avif">AVIF (.avif — Kompresi Tertinggi)</option>
-                  <option value="webp">WebP (.webp — Kompatibilitas Luas)</option>
-                  <option value="jxl">JPEG XL (.jxl — Next-Gen Container)</option>
-                </select>
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  insertSnippet('\\cite{', '}', citations.items[0]?.bibtexKey || 'yuwana2026')
+                }
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] font-mono hover:border-blue-500 cursor-pointer"
+              >
+                + Sisipkan \cite{'{key}'}
+              </button>
+              <label className="inline-flex items-center gap-1.5 text-slate-600 dark:text-slate-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={citations.autoAppendBibliography}
+                  onChange={(e) =>
+                    updateSettings({
+                      citations: { ...citations, autoAppendBibliography: e.target.checked },
+                    })
+                  }
+                  className="rounded border-slate-300 text-blue-600"
+                />
+                <span>{lang === 'id' ? 'Lampirkan Daftar Pustaka Otomatis' : 'Auto-append Bibliography'}</span>
+              </label>
+            </div>
+            <span className="font-mono text-[11px] text-slate-500">
+              cite.vz.gay · Gaya aktif: {citations.style.toUpperCase()}
+            </span>
+          </div>
+        )}
 
-                <label className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-medium inline-flex items-center gap-1.5 cursor-pointer">
-                  <ImageIcon className="w-3.5 h-3.5" />
-                  <span>
-                    {compressingMedia
-                      ? lang === 'id'
-                        ? 'Mengompresi...'
-                        : 'Compressing...'
-                      : lang === 'id'
-                      ? 'Pilih Gambar & Kompres'
-                      : 'Select & Compress Image'}
-                  </span>
+        {activeRibbonTab === 'mailings' && (
+          <div className="space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 flex-wrap">
+                <label className="inline-flex items-center gap-2 font-semibold text-slate-900 dark:text-white cursor-pointer">
                   <input
-                    type="file"
-                    accept="image/png,image/jpeg,image/webp,image/avif,image/jxl,image/gif"
-                    onChange={handleUploadCompressedImage}
-                    className="hidden"
+                    type="checkbox"
+                    checked={mailMerge.enabled}
+                    onChange={(e) => updateMailMerge({ enabled: e.target.checked })}
+                    className="rounded border-slate-300 text-blue-600"
                   />
+                  <Mail className="w-3.5 h-3.5 text-blue-600" />
+                  <span>{lang === 'id' ? 'Aktifkan Surat Massal (Mail Merge)' : 'Enable Mail Merge'}</span>
                 </label>
+                {mailMerge.fields.map((f) => (
+                  <button
+                    key={f}
+                    type="button"
+                    onClick={() => {
+                      updateMailMerge({ enabled: true });
+                      insertSnippet(`{{${f}}}`, '', '');
+                    }}
+                    className="px-2 py-0.5 rounded bg-blue-50 dark:bg-blue-500/15 border border-blue-200 dark:border-blue-500/30 font-mono text-[11px] text-blue-700 dark:text-blue-300 cursor-pointer"
+                  >
+                    {`{{${f}}}`}
+                  </button>
+                ))}
               </div>
-
               <div className="flex items-center gap-2">
-                {mediaCompressionBadge && (
-                  <span className="font-mono text-[11px] px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-200 dark:border-emerald-500/30 text-emerald-700 dark:text-emerald-300">
-                    ✓ {mediaCompressionBadge}
-                  </span>
+                {contacts.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleImportContactsToMailMerge}
+                    className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] hover:border-blue-500 font-medium cursor-pointer"
+                  >
+                    Tarik VZ Contacts ({contacts.length})
+                  </button>
                 )}
-                {mediaError && (
-                  <span className="text-xs text-rose-600 dark:text-rose-400">{mediaError}</span>
-                )}
+                <select
+                  value={mailMerge.activeRecipientIndex}
+                  onChange={(e) =>
+                    updateMailMerge({
+                      activeRecipientIndex: Number(e.target.value),
+                      enabled: true,
+                    })
+                  }
+                  className="px-2 py-1 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732]"
+                >
+                  {mailMerge.recipients.map((r, idx) => (
+                    <option key={idx} value={idx}>
+                      #{idx + 1} — {r.Nama || r.Email || `Penerima ${idx + 1}`}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  onClick={() =>
+                    updateMailMerge({
+                      enabled: true,
+                      recipients: [
+                        ...mailMerge.recipients,
+                        {
+                          Nama: `Penerima ${mailMerge.recipients.length + 1}`,
+                          Email: `mitra${mailMerge.recipients.length + 1}@imy.li`,
+                          Instansi: 'Instansi Mitra',
+                          Jabatan: 'Peserta',
+                        },
+                      ],
+                      activeRecipientIndex: mailMerge.recipients.length,
+                    })
+                  }
+                  className="px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-medium inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Penerima</span>
+                </button>
               </div>
             </div>
-          )}
-        </div>
-      )}
+            {mailMerge.recipients[mailMerge.activeRecipientIndex] && (
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                {mailMerge.fields.map((fieldKey) => {
+                  const currentRec = mailMerge.recipients[mailMerge.activeRecipientIndex] || {};
+                  return (
+                    <input
+                      key={fieldKey}
+                      type="text"
+                      placeholder={`{{${fieldKey}}}`}
+                      value={currentRec[fieldKey] || ''}
+                      onChange={(e) => {
+                        const nextRecipients = mailMerge.recipients.map((r, i) =>
+                          i === mailMerge.activeRecipientIndex ? { ...r, [fieldKey]: e.target.value } : r
+                        );
+                        updateMailMerge({ recipients: nextRecipients, enabled: true });
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732]"
+                    />
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
+        {activeRibbonTab === 'export' && (
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => downloadOdt(doc.title, content, settings)}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50/70 dark:bg-emerald-500/10 text-xs font-medium text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 cursor-pointer"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5" />
+                <span>LibreOffice (.odt)</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleExportWordDoc}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-blue-200 dark:border-blue-500/30 bg-blue-50/70 dark:bg-blue-500/10 text-xs font-medium text-blue-700 dark:text-blue-300 hover:bg-blue-100 cursor-pointer"
+              >
+                <FileText className="w-3.5 h-3.5" />
+                <span>MS Word (.doc)</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => downloadRtf(doc.title, content, settings)}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-xs font-medium hover:bg-slate-100 cursor-pointer"
+              >
+                <FileCode2 className="w-3.5 h-3.5" />
+                <span>Rich Text (.rtf)</span>
+              </button>
+              <button
+                type="button"
+                disabled={complexity.isComplexLockMd}
+                onClick={handleExportMd}
+                data-testid="docs-export-md-btn"
+                title={
+                  complexity.isComplexLockMd
+                    ? `Dikunci: ${complexity.reasonsId.join(', ')}`
+                    : 'Markdown (.md)'
+                }
+                className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs font-medium ${
+                  complexity.isComplexLockMd
+                    ? 'border-amber-300 bg-amber-50/70 text-amber-800 opacity-75 cursor-not-allowed'
+                    : 'border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] hover:bg-slate-100 cursor-pointer'
+                }`}
+              >
+                {complexity.isComplexLockMd ? <Lock className="w-3.5 h-3.5 text-amber-600" /> : <Download className="w-3.5 h-3.5" />}
+                <span>Markdown (.md)</span>
+              </button>
+            </div>
+            {complexity.isComplexLockMd && (
+              <span className="font-mono text-[11px] text-amber-700 dark:text-amber-300">
+                <SlidersHorizontal className="w-3 h-3 inline mr-1" />
+                .md dikunci karena format kaya aktif → gunakan .odt / .doc / .rtf / PDF
+              </span>
+            )}
+          </div>
+        )}
+      </div>
 
       {/* Optional Find & Replace Bar (Google Docs / LibreOffice Writer style) */}
       {showFindReplace && (
@@ -1240,149 +1280,328 @@ export function DocsEditor({
           </aside>
         )}
 
-        {(mode === 'write' || mode === 'split') && (
-          <div
-            className={`flex-1 min-w-0 flex flex-col bg-white dark:bg-[#0B0D11] editor-scroll-guard ${
-              mode === 'split' ? 'border-r border-slate-200 dark:border-[#232732]' : ''
-            } no-print`}
-          >
-            <textarea
-              key={doc.id}
-              ref={textareaRef}
-              value={content}
-              onChange={(e) => onChangeContent(e.target.value)}
-              placeholder={
-                lang === 'id'
-                  ? 'Tulis dokumen Markdown, sisipkan sitasi ilmiah cite.vz.gay, atau tempel variabel {{Nama}} untuk Surat Massal...'
-                  : 'Write Markdown document, insert cite.vz.gay citations, or add {{Nama}} mail merge variables...'
-              }
-              spellCheck={false}
-              aria-label={doc.title}
-              className="flex-1 w-full p-5 sm:p-8 bg-transparent text-slate-900 dark:text-slate-100 font-mono text-sm leading-relaxed resize-none focus:outline-none editor-scroll-guard"
-            />
-          </div>
-        )}
-
-        {(mode === 'preview' || mode === 'split') && (
-          <div className="flex-1 min-w-0 overflow-y-auto editor-scroll-guard bg-[#F1F5F9] dark:bg-[#0E1117] p-4 sm:p-8 print-full-bleed">
-            <div className="space-y-6">
-              {/* Optional Formal Cover Page Sheet */}
-              {coverPage.enabled && (
-                <div
-                  className={`${paperMaxWidthClass} mx-auto rounded-xl bg-white dark:bg-[#13161C] border-2 border-blue-600/80 dark:border-blue-500/60 ${marginPaddingClass} text-center space-y-6 shadow-xs`}
-                >
-                  <div className="font-mono text-xs uppercase tracking-widest text-blue-600 dark:text-blue-400">
-                    {coverPage.institution || 'VZ Desk Academic & Enterprise Suite'}
-                  </div>
-                  <div className="py-8 space-y-3">
-                    <h1 className="font-display text-2xl sm:text-3xl font-bold text-slate-900 dark:text-white">
-                      {coverPage.title || doc.title}
-                    </h1>
-                    {coverPage.subtitle && (
-                      <p className="text-sm sm:text-base text-slate-600 dark:text-slate-300">
-                        {coverPage.subtitle}
-                      </p>
+        {editorMode === 'clean' ? (
+          /* Clean Paper Mode: Google Docs-style rendered paper canvas — blank by default, renders Markdown seamlessly without losing content */
+          <div className="flex-1 min-w-0 overflow-y-auto editor-scroll-guard bg-[#F1F5F9] dark:bg-[#0E1117] p-4 sm:p-8">
+            <article
+              style={{
+                ...customPaperStyle,
+                fontFamily: activeFontCss,
+                fontSize: `${activeFontSizePt}pt`,
+                color: pageLayout.textColor || undefined,
+              }}
+              className={`relative ${paperMaxWidthClass} mx-auto min-h-[760px] rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] ${marginPaddingClass} flex flex-col justify-between shadow-xs`}
+            >
+              {(pageLayout.headerText.trim() ||
+                pageLayout.printTitlePlacement === 'header' ||
+                pageLayout.pageNumberPosition.startsWith('top-')) && (
+                <header className="pb-2.5 mb-3 border-b border-slate-200 dark:border-[#232732] grid grid-cols-3 items-center gap-2 text-[11px] font-mono text-slate-500">
+                  <div className="truncate text-left">
+                    {pageLayout.pageNumberPosition === 'top-left' ? (
+                      <span data-testid="page-number-badge-1" className="font-semibold text-slate-700 dark:text-slate-200">
+                        {formatPageNumberLabel(1, Math.max(1, pages.length))}
+                      </span>
+                    ) : (
+                      <span>
+                        {pageLayout.headerText.trim() ||
+                          (pageLayout.printTitlePlacement === 'header' ? doc.title : '')}
+                      </span>
                     )}
                   </div>
-                  <div className="pt-8 border-t border-slate-200 dark:border-[#232732] text-xs sm:text-sm space-y-1">
-                    <div className="font-semibold text-slate-900 dark:text-white">
-                      {coverPage.author || doc.ownerName}
-                    </div>
-                    <div className="font-mono text-xs text-slate-500">{coverPage.date}</div>
+                  <div className="truncate text-center">
+                    {pageLayout.pageNumberPosition === 'top-center' && (
+                      <span data-testid="page-number-badge-1" className="font-semibold text-slate-700 dark:text-slate-200">
+                        {formatPageNumberLabel(1, Math.max(1, pages.length))}
+                      </span>
+                    )}
                   </div>
-                </div>
+                  <div className="truncate text-right">
+                    {pageLayout.pageNumberPosition === 'top-right' ? (
+                      <span data-testid="page-number-badge-1" className="font-semibold text-slate-700 dark:text-slate-200">
+                        {formatPageNumberLabel(1, Math.max(1, pages.length))}
+                      </span>
+                    ) : pageLayout.pageNumberPosition === 'top-left' ? (
+                      <span>
+                        {pageLayout.headerText.trim() ||
+                          (pageLayout.printTitlePlacement === 'header' ? doc.title : '')}
+                      </span>
+                    ) : null}
+                  </div>
+                </header>
               )}
 
-              {/* Visual Paginated Document Sheets with Visible Page Numbers */}
-              {pages.map((pageMd, idx) => {
-                const pageHtml = markdownToSafeHtml(pageMd);
-                const pageNumLabel = formatPageNumberLabel(idx + 1, pages.length);
-                const fontClass =
-                  pageLayout.fontFamily === 'serif'
-                    ? 'font-serif'
-                    : pageLayout.fontFamily === 'mono'
-                    ? 'font-mono'
-                    : 'font-sans';
-                const leadingClass =
-                  pageLayout.lineSpacing === '2.0'
-                    ? 'leading-loose'
-                    : pageLayout.lineSpacing === '1.5'
-                    ? 'leading-relaxed'
-                    : pageLayout.lineSpacing === '1.0'
-                    ? 'leading-tight'
-                    : 'leading-normal';
-
-                return (
-                  <article
-                    key={idx}
-                    data-page-number={idx + 1}
-                    className={`relative overflow-hidden ${paperMaxWidthClass} mx-auto min-h-[680px] rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] ${marginPaddingClass} flex flex-col justify-between gap-6 shadow-xs`}
+              <div className="relative flex-1 flex flex-col">
+                {!content.trim() && (
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute top-0 left-0 text-slate-400 dark:text-slate-500 select-none"
                   >
-                    {/* Optional Subtle Watermark */}
-                    {pageLayout.watermarkText?.trim() && (
-                      <div
-                        aria-hidden="true"
-                        className="pointer-events-none select-none absolute inset-0 flex items-center justify-center opacity-[0.06] dark:opacity-[0.08]"
-                      >
-                        <span className="-rotate-45 text-5xl sm:text-7xl font-black uppercase tracking-widest text-slate-900 dark:text-white">
-                          {pageLayout.watermarkText.trim()}
-                        </span>
-                      </div>
-                    )}
+                    {lang === 'id'
+                      ? 'Mulai mengetik langsung di kertas bersih ini… (beralih ke Markdown di kiri atas kapan saja untuk sintaks MD & pratinjau belah)'
+                      : 'Start typing directly on this blank paper… (switch to Markdown top-left anytime for MD syntax & split preview)'}
+                  </div>
+                )}
+                <div
+                  ref={cleanEditableRef}
+                  data-testid="docs-clean-paper-editor"
+                  contentEditable
+                  suppressContentEditableWarning
+                  role="textbox"
+                  aria-multiline="true"
+                  aria-label={doc.title}
+                  onInput={(e) => {
+                    isCleanLocalInputRef.current = true;
+                    const md = cleanDomElementToMarkdown(e.currentTarget);
+                    handleBufferedChange(md);
+                  }}
+                  style={{
+                    fontFamily: activeFontCss,
+                    fontSize: `${activeFontSizePt}pt`,
+                    lineHeight: pageLayout.lineSpacing || '1.5',
+                  }}
+                  className="vz-doc-preview flex-1 w-full min-h-[600px] bg-transparent text-slate-900 dark:text-slate-100 focus:outline-none editor-scroll-guard"
+                />
+              </div>
 
-                    {/* Running Page Header */}
-                    {(pageLayout.headerText.trim() ||
-                      pageLayout.pageNumberPosition === 'top-right') && (
-                      <header className="relative z-10 pb-2.5 border-b border-slate-200 dark:border-[#232732] flex items-center justify-between gap-2 text-[11px] font-mono text-slate-500 dark:text-slate-400">
-                        <span className="truncate">{pageLayout.headerText}</span>
-                        {pageLayout.pageNumberPosition === 'top-right' && (
-                          <span
-                            data-testid={`page-number-badge-${idx + 1}`}
-                            className="tabular-nums shrink-0 font-semibold text-slate-700 dark:text-slate-200"
-                          >
-                            {pageNumLabel}
-                          </span>
-                        )}
-                      </header>
+              {(pageLayout.footerText.trim() ||
+                (pageLayout.printTitlePlacement ?? 'footer') === 'footer' ||
+                pageLayout.pageNumberPosition.startsWith('bottom-')) && (
+                <footer className="pt-2.5 mt-3 border-t border-slate-200 dark:border-[#232732] grid grid-cols-3 items-center gap-2 text-[11px] font-mono text-slate-500">
+                  <div className="truncate text-left">
+                    {pageLayout.pageNumberPosition === 'bottom-left' ? (
+                      <span data-testid="page-number-badge-1" className="font-semibold text-slate-700 dark:text-slate-200">
+                        {formatPageNumberLabel(1, Math.max(1, pages.length))}
+                      </span>
+                    ) : (
+                      <span>
+                        {pageLayout.footerText.trim() ||
+                          ((pageLayout.printTitlePlacement ?? 'footer') === 'footer' ? doc.title : '')}
+                      </span>
                     )}
-
-                    {/* Page Content */}
-                    <div
-                      className={`relative z-10 vz-doc-preview flex-1 ${fontClass} ${leadingClass} ${
-                        pageLayout.columns === 2 ? 'sm:columns-2 sm:gap-8' : ''
-                      }`}
-                      dangerouslySetInnerHTML={{ __html: pageHtml }}
-                    />
-
-                    {/* Running Page Footer & Visible Page Numbers */}
-                    {(pageLayout.footerText.trim() ||
-                      pageLayout.pageNumberPosition === 'bottom-right' ||
-                      pageLayout.pageNumberPosition === 'bottom-center') && (
-                      <footer className="relative z-10 pt-2.5 border-t border-slate-200 dark:border-[#232732] flex items-center justify-between gap-2 text-[11px] font-mono text-slate-500 dark:text-slate-400">
-                        <span className="truncate">{pageLayout.footerText || doc.title}</span>
-                        {pageLayout.pageNumberPosition === 'bottom-center' && (
-                          <span
-                            data-testid={`page-number-badge-${idx + 1}`}
-                            className="tabular-nums mx-auto font-semibold text-slate-700 dark:text-slate-200"
-                          >
-                            {pageNumLabel}
-                          </span>
-                        )}
-                        {pageLayout.pageNumberPosition === 'bottom-right' && (
-                          <span
-                            data-testid={`page-number-badge-${idx + 1}`}
-                            className="tabular-nums shrink-0 font-semibold text-slate-700 dark:text-slate-200"
-                          >
-                            {pageNumLabel}
-                          </span>
-                        )}
-                      </footer>
+                  </div>
+                  <div className="truncate text-center">
+                    {pageLayout.pageNumberPosition === 'bottom-center' && (
+                      <span data-testid="page-number-badge-1" className="font-semibold text-slate-700 dark:text-slate-200">
+                        {formatPageNumberLabel(1, Math.max(1, pages.length))}
+                      </span>
                     )}
-                  </article>
-                );
-              })}
-            </div>
+                  </div>
+                  <div className="truncate text-right">
+                    {pageLayout.pageNumberPosition === 'bottom-right' ? (
+                      <span data-testid="page-number-badge-1" className="font-semibold text-slate-700 dark:text-slate-200">
+                        {formatPageNumberLabel(1, Math.max(1, pages.length))}
+                      </span>
+                    ) : pageLayout.pageNumberPosition === 'bottom-left' ? (
+                      <span>
+                        {pageLayout.footerText.trim() ||
+                          ((pageLayout.printTitlePlacement ?? 'footer') === 'footer' ? doc.title : '')}
+                      </span>
+                    ) : null}
+                  </div>
+                </footer>
+              )}
+            </article>
           </div>
+        ) : (
+          <>
+            {(mode === 'write' || mode === 'split') && (
+              <div
+                className={`flex-1 min-w-0 flex flex-col bg-white dark:bg-[#0B0D11] editor-scroll-guard ${
+                  mode === 'split' ? 'border-r border-slate-200 dark:border-[#232732]' : ''
+                } no-print`}
+              >
+                <textarea
+                  key={`${doc.id}-md`}
+                  ref={textareaRef}
+                  value={content}
+                  onChange={(e) => handleBufferedChange(e.target.value)}
+                  placeholder={
+                    lang === 'id'
+                      ? 'Tulis dokumen Markdown, sisipkan sitasi ilmiah cite.vz.gay, rumus LaTeX $$...$$, atau variabel {{Nama}}...'
+                      : 'Write Markdown document, insert cite.vz.gay citations, LaTeX $$...$$, or {{Nama}} mail merge variables...'
+                  }
+                  spellCheck={false}
+                  aria-label={doc.title}
+                  className="flex-1 w-full p-5 sm:p-8 bg-transparent text-slate-900 dark:text-slate-100 font-mono text-sm leading-relaxed resize-none focus:outline-none editor-scroll-guard"
+                />
+              </div>
+            )}
+
+            {(mode === 'preview' || mode === 'split') && (
+              <div className="flex-1 min-w-0 overflow-y-auto editor-scroll-guard bg-[#F1F5F9] dark:bg-[#0E1117] p-4 sm:p-8 print-full-bleed">
+                <div className="space-y-6">
+                  {coverPage.enabled && (
+                    <div
+                      style={customPaperStyle}
+                      className={`${paperMaxWidthClass} mx-auto rounded-xl bg-white dark:bg-[#13161C] border-2 border-blue-600/80 dark:border-blue-500/60 ${marginPaddingClass} text-center space-y-6 shadow-xs`}
+                    >
+                      <div className="font-mono text-xs uppercase tracking-widest text-blue-600 dark:text-blue-400">
+                        {coverPage.institution || 'VZ Desk Academic & Enterprise Suite'}
+                      </div>
+                      <div className="py-8 space-y-3">
+                        <h1 className="font-display text-2xl sm:text-3xl font-bold text-slate-900 dark:text-white">
+                          {coverPage.title || doc.title}
+                        </h1>
+                        {coverPage.subtitle && (
+                          <p className="text-sm sm:text-base text-slate-600 dark:text-slate-300">
+                            {coverPage.subtitle}
+                          </p>
+                        )}
+                      </div>
+                      <div className="pt-8 border-t border-slate-200 dark:border-[#232732] text-xs sm:text-sm space-y-1">
+                        <div className="font-semibold text-slate-900 dark:text-white">
+                          {coverPage.author || doc.ownerName}
+                        </div>
+                        <div className="font-mono text-xs text-slate-500">{coverPage.date}</div>
+                      </div>
+                    </div>
+                  )}
+
+                  {pages.map((pageMd, idx) => {
+                    const pageHtml = markdownToSafeHtml(pageMd);
+                    const pageNumLabel = formatPageNumberLabel(idx + 1, pages.length);
+                    const leadingClass =
+                      pageLayout.lineSpacing === '2.0'
+                        ? 'leading-loose'
+                        : pageLayout.lineSpacing === '1.5'
+                        ? 'leading-relaxed'
+                        : pageLayout.lineSpacing === '1.0'
+                        ? 'leading-tight'
+                        : 'leading-normal';
+
+                    return (
+                      <article
+                        key={idx}
+                        data-page-number={idx + 1}
+                        style={{
+                          ...customPaperStyle,
+                          fontFamily: activeFontCss,
+                          fontSize: `${activeFontSizePt}pt`,
+                        }}
+                        className={`relative overflow-hidden ${paperMaxWidthClass} mx-auto min-h-[680px] rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] ${marginPaddingClass} flex flex-col justify-between gap-6 shadow-xs`}
+                      >
+                        {pageLayout.watermarkText?.trim() && (
+                          <div
+                            aria-hidden="true"
+                            className="pointer-events-none select-none absolute inset-0 flex items-center justify-center opacity-[0.06] dark:opacity-[0.08]"
+                          >
+                            <span className="-rotate-45 text-5xl sm:text-7xl font-black uppercase tracking-widest text-slate-900 dark:text-white">
+                              {pageLayout.watermarkText.trim()}
+                            </span>
+                          </div>
+                        )}
+
+                        {(pageLayout.headerText.trim() ||
+                          pageLayout.printTitlePlacement === 'header' ||
+                          pageLayout.pageNumberPosition.startsWith('top-')) && (
+                          <header className="relative z-10 pb-2.5 border-b border-slate-200 dark:border-[#232732] grid grid-cols-3 items-center gap-2 text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                            <div className="truncate text-left">
+                              {pageLayout.pageNumberPosition === 'top-left' ? (
+                                <span
+                                  data-testid={`page-number-badge-${idx + 1}`}
+                                  className="tabular-nums font-semibold text-slate-700 dark:text-slate-200"
+                                >
+                                  {pageNumLabel}
+                                </span>
+                              ) : (
+                                <span>
+                                  {pageLayout.headerText.trim() ||
+                                    (pageLayout.printTitlePlacement === 'header' ? doc.title : '')}
+                                </span>
+                              )}
+                            </div>
+                            <div className="truncate text-center">
+                              {pageLayout.pageNumberPosition === 'top-center' && (
+                                <span
+                                  data-testid={`page-number-badge-${idx + 1}`}
+                                  className="tabular-nums font-semibold text-slate-700 dark:text-slate-200"
+                                >
+                                  {pageNumLabel}
+                                </span>
+                              )}
+                            </div>
+                            <div className="truncate text-right">
+                              {pageLayout.pageNumberPosition === 'top-right' ? (
+                                <span
+                                  data-testid={`page-number-badge-${idx + 1}`}
+                                  className="tabular-nums font-semibold text-slate-700 dark:text-slate-200"
+                                >
+                                  {pageNumLabel}
+                                </span>
+                              ) : pageLayout.pageNumberPosition === 'top-left' ? (
+                                <span>
+                                  {pageLayout.headerText.trim() ||
+                                    (pageLayout.printTitlePlacement === 'header' ? doc.title : '')}
+                                </span>
+                              ) : null}
+                            </div>
+                          </header>
+                        )}
+
+                        <div
+                          className={`relative z-10 vz-doc-preview flex-1 ${leadingClass} ${
+                            pageLayout.columns === 2 ? 'sm:columns-2 sm:gap-8' : ''
+                          }`}
+                          dangerouslySetInnerHTML={{ __html: pageHtml }}
+                        />
+
+                        {(pageLayout.footerText.trim() ||
+                          (pageLayout.printTitlePlacement ?? 'footer') === 'footer' ||
+                          pageLayout.pageNumberPosition.startsWith('bottom-')) && (
+                          <footer className="relative z-10 pt-2.5 border-t border-slate-200 dark:border-[#232732] grid grid-cols-3 items-center gap-2 text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                            <div className="truncate text-left">
+                              {pageLayout.pageNumberPosition === 'bottom-left' ? (
+                                <span
+                                  data-testid={`page-number-badge-${idx + 1}`}
+                                  className="tabular-nums font-semibold text-slate-700 dark:text-slate-200"
+                                >
+                                  {pageNumLabel}
+                                </span>
+                              ) : (
+                                <span>
+                                  {pageLayout.footerText.trim() ||
+                                    ((pageLayout.printTitlePlacement ?? 'footer') === 'footer'
+                                      ? doc.title
+                                      : '')}
+                                </span>
+                              )}
+                            </div>
+                            <div className="truncate text-center">
+                              {pageLayout.pageNumberPosition === 'bottom-center' && (
+                                <span
+                                  data-testid={`page-number-badge-${idx + 1}`}
+                                  className="tabular-nums font-semibold text-slate-700 dark:text-slate-200"
+                                >
+                                  {pageNumLabel}
+                                </span>
+                              )}
+                            </div>
+                            <div className="truncate text-right">
+                              {pageLayout.pageNumberPosition === 'bottom-right' ? (
+                                <span
+                                  data-testid={`page-number-badge-${idx + 1}`}
+                                  className="tabular-nums font-semibold text-slate-700 dark:text-slate-200"
+                                >
+                                  {pageNumLabel}
+                                </span>
+                              ) : pageLayout.pageNumberPosition === 'bottom-left' ? (
+                                <span>
+                                  {pageLayout.footerText.trim() ||
+                                    ((pageLayout.printTitlePlacement ?? 'footer') === 'footer'
+                                      ? doc.title
+                                      : '')}
+                                </span>
+                              ) : null}
+                            </div>
+                          </footer>
+                        )}
+                      </article>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </>
         )}
       </div>
 
@@ -1393,7 +1612,7 @@ export function DocsEditor({
         initialFilter="docs"
         onApplyToCurrentDoc={(payload) => {
           if (typeof payload.docContent === 'string') {
-            onChangeContent(payload.docContent);
+            applyProgrammaticEdit(payload.docContent);
           }
           if (payload.docSettings) {
             updateSettings(payload.docSettings);
