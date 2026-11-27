@@ -9,6 +9,7 @@ import {
   encryptBytesToAnf,
   inspectEncryptedBytes,
   serializeDeskDocumentForAnf,
+  VAULT_PIN_MAX_ATTEMPTS,
   type AnfContainerMode,
   type DetectedContainerInfo,
   type RestoredDeskDocument,
@@ -53,6 +54,8 @@ export function VaultModal({
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [accessPinInput, setAccessPinInput] = useState('');
+  const [unlockPinInput, setUnlockPinInput] = useState('');
   const fileRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -61,6 +64,8 @@ export function VaultModal({
     setKeySource(vault.status === 'unlocked' ? 'mnemonic' : 'custom');
     setError(null);
     setStatus(null);
+    setAccessPinInput('');
+    setUnlockPinInput('');
   }, [isOpen, initialTab, activeDoc, vault.status]);
 
   if (!isOpen) return null;
@@ -84,11 +89,58 @@ export function VaultModal({
     return passphrase.trim();
   };
 
+  const verifySensitivePinIfNeeded = async (): Promise<boolean> => {
+    if (!vault.requiresSensitivePinGate) return true;
+    if (!/^\d{4,6}$/.test(accessPinInput.trim())) {
+      setError(
+        isId
+          ? 'Mode 2 aktif: masukkan PIN Brankas (4–6 angka) untuk melanjutkan.'
+          : 'Mode 2 active: enter your 4–6 digit Vault PIN to continue.'
+      );
+      return false;
+    }
+    const res = await vault.verifyAccessPin(accessPinInput.trim());
+    setAccessPinInput('');
+    if (!res.ok) {
+      setError(
+        res.autoResetTriggered
+          ? isId
+            ? '5 kali PIN salah. Kunci PIN & brankas lokal direset otomatis.'
+            : '5 failed PIN attempts. Local PIN lock and vault were automatically reset.'
+          : isId
+          ? `PIN Brankas salah. Sisa percobaan: ${res.remainingAttempts}/${VAULT_PIN_MAX_ATTEMPTS}.`
+          : `Incorrect Vault PIN. Remaining attempts: ${res.remainingAttempts}/${VAULT_PIN_MAX_ATTEMPTS}.`
+      );
+      return false;
+    }
+    return true;
+  };
+
+  const handleModalUnlockFullLock = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    const res = await vault.verifyAccessPin(unlockPinInput.trim());
+    setUnlockPinInput('');
+    if (!res.ok) {
+      setError(
+        res.autoResetTriggered
+          ? isId
+            ? '5 kali PIN salah berturut-turut. Kunci PIN & brankas lokal direset otomatis.'
+            : '5 consecutive failed attempts. Local PIN lock and vault were reset.'
+          : isId
+          ? `PIN salah. Sisa percobaan: ${res.remainingAttempts}/${VAULT_PIN_MAX_ATTEMPTS}.`
+          : `Incorrect PIN. Remaining attempts: ${res.remainingAttempts}/${VAULT_PIN_MAX_ATTEMPTS}.`
+      );
+    }
+  };
+
   const handleEncrypt = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeDoc) return;
     setError(null);
     setStatus(null);
+
+    if (!(await verifySensitivePinIfNeeded())) return;
 
     let key: string;
     try {
@@ -134,6 +186,8 @@ export function VaultModal({
       );
       return;
     }
+
+    if (!(await verifySensitivePinIfNeeded())) return;
 
     let key: string;
     try {
@@ -193,7 +247,49 @@ export function VaultModal({
           </button>
         </div>
 
-        <div className="p-5 space-y-4">
+        <div className="p-5 space-y-4 max-h-[82dvh] overflow-y-auto">
+          {vault.isFullLockActive ? (
+            <form onSubmit={handleModalUnlockFullLock} className="space-y-4">
+              <div className="p-3 rounded-lg bg-blue-50 dark:bg-blue-500/10 border border-blue-200 dark:border-blue-500/20 text-xs text-blue-800 dark:text-blue-200">
+                {isId
+                  ? 'Mode 1 aktif: VZ Vault terkunci PIN. Masukkan PIN 4–6 angka untuk melanjutkan enkripsi/dekripsi.'
+                  : 'Mode 1 active: VZ Vault is PIN-locked. Enter your 4–6 digit PIN to continue.'}
+              </div>
+              {error && (
+                <div className="p-3 rounded-lg bg-rose-50 dark:bg-rose-500/15 border border-rose-200 dark:border-rose-500/30 text-xs text-rose-700 dark:text-rose-300">
+                  {error}
+                </div>
+              )}
+              <div>
+                <label
+                  htmlFor="vault-modal-full-pin"
+                  className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5"
+                >
+                  {isId ? 'PIN Akses VZ Vault (4–6 angka)' : 'VZ Vault Access PIN (4–6 digits)'}
+                </label>
+                <input
+                  id="vault-modal-full-pin"
+                  type="password"
+                  inputMode="numeric"
+                  maxLength={6}
+                  required
+                  value={unlockPinInput}
+                  onChange={(e) => setUnlockPinInput(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                  placeholder="••••••"
+                  className="w-full px-3 py-2.5 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] font-mono tracking-widest text-sm text-center text-slate-900 dark:text-white"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={vault.busy || unlockPinInput.length < 4}
+                className="w-full py-2.5 px-4 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-sm font-medium inline-flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <Unlock className="w-4 h-4" />
+                <span>{isId ? 'Buka Kunci PIN' : 'Unlock Vault PIN'}</span>
+              </button>
+            </form>
+          ) : (
+          <>
           {/* Encrypt / Decrypt Switcher */}
           <div className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-slate-100 dark:bg-[#1C202B]">
             <button
@@ -264,6 +360,29 @@ export function VaultModal({
           {status && (
             <div className="p-3 rounded-lg bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-200 dark:border-emerald-500/30 text-xs text-emerald-700 dark:text-emerald-300">
               {status}
+            </div>
+          )}
+
+          {vault.requiresSensitivePinGate && (
+            <div className="p-3 rounded-lg bg-blue-50/70 dark:bg-blue-500/10 border border-blue-200 dark:border-blue-500/30 space-y-1.5">
+              <label
+                htmlFor="vault-modal-sensitive-pin"
+                className="block text-[11px] font-semibold text-blue-800 dark:text-blue-200"
+              >
+                {isId
+                  ? 'Mode 2 · Verifikasi PIN Aksi Sensitif (4–6 angka)'
+                  : 'Mode 2 · Sensitive Action PIN Check (4–6 digits)'}
+              </label>
+              <input
+                id="vault-modal-sensitive-pin"
+                type="password"
+                inputMode="numeric"
+                maxLength={6}
+                value={accessPinInput}
+                onChange={(e) => setAccessPinInput(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                placeholder="••••••"
+                className="w-full px-3 py-1.5 rounded-lg bg-white dark:bg-[#0B0D11] border border-blue-200 dark:border-blue-500/30 font-mono tracking-widest text-xs text-slate-900 dark:text-white"
+              />
             </div>
           )}
 
@@ -443,6 +562,8 @@ export function VaultModal({
               <ArrowUpRight className="w-3.5 h-3.5 shrink-0" />
             </button>
           </div>
+          </>
+          )}
         </div>
       </div>
     </div>

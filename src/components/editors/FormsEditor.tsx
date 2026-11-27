@@ -1,7 +1,6 @@
 import { useState } from 'react';
 import { Check, CheckCircle2, Copy, Download, FileSpreadsheet, LayoutTemplate, Link2, Plus, Table2, Trash2 } from 'lucide-react';
 import { DESK_COPY } from '../../data/i18n';
-import { getTemplatesForDocType } from '../../data/templatesGallery';
 import type {
   DeskDocument,
   FormDataModel,
@@ -13,6 +12,7 @@ import { copyTextToClipboard } from '../../utils/browserCompat';
 import { downloadTextFile, slugifyFilename } from '../../utils/download';
 import { downloadRowsOds, sanitizeCsvCell } from '../../utils/exportFormats';
 import { buildUnlistedShareUrl } from '../../utils/hybridRouter';
+import { TemplatesModal } from '../TemplatesModal';
 
 interface FormsEditorProps {
   doc: DeskDocument;
@@ -49,6 +49,7 @@ export function FormsEditor({
   const [submitting, setSubmitting] = useState(false);
   const [copiedFormLink, setCopiedFormLink] = useState(false);
   const [activatingLink, setActivatingLink] = useState(false);
+  const [templatesModalOpen, setTemplatesModalOpen] = useState(false);
 
   const isPublicFormActive =
     doc.sharing.visibility === 'unlisted' || doc.sharing.visibility === 'published';
@@ -57,7 +58,6 @@ export function FormsEditor({
     'forms',
     doc.sharing.unlistedToken || `tok_${doc.id}`
   );
-  const templates = getTemplatesForDocType('forms');
 
   const copyFormSubdomainUrl = async () => {
     let urlToCopy = formSubdomainShareUrl;
@@ -78,16 +78,6 @@ export function FormsEditor({
     await copyTextToClipboard(urlToCopy);
     setCopiedFormLink(true);
     window.setTimeout(() => setCopiedFormLink(false), 1800);
-  };
-
-  const applyTemplate = (tplId: string) => {
-    const found = templates.find((item) => item.id === tplId);
-    if (found?.payload.formData) {
-      onChangeForm({
-        ...found.payload.formData,
-        responses: form.responses,
-      });
-    }
   };
 
   const addField = () => {
@@ -230,16 +220,14 @@ export function FormsEditor({
         <div className="flex items-center gap-1.5 shrink-0">
           {tab === 'builder' && (
             <>
-              {templates.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => applyTemplate(templates[0].id)}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer whitespace-nowrap"
-                >
-                  <LayoutTemplate className="w-3.5 h-3.5" />
-                  <span>{lang === 'id' ? 'Template Pendaftaran' : 'Registration Template'}</span>
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={() => setTemplatesModalOpen(true)}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-blue-200 dark:border-blue-500/30 bg-blue-50/70 dark:bg-blue-500/10 text-blue-700 dark:text-blue-300 text-xs font-medium hover:bg-blue-100 dark:hover:bg-blue-500/20 cursor-pointer whitespace-nowrap"
+              >
+                <LayoutTemplate className="w-3.5 h-3.5" />
+                <span>{lang === 'id' ? 'Galeri Template' : 'Templates Gallery'}</span>
+              </button>
               <button
                 type="button"
                 onClick={addField}
@@ -589,6 +577,22 @@ export function FormsEditor({
           </div>
         )}
       </div>
+
+      <TemplatesModal
+        isOpen={templatesModalOpen}
+        lang={lang}
+        initialDocType="forms"
+        activeDocTitle={doc.title}
+        onClose={() => setTemplatesModalOpen(false)}
+        onApplyToCurrentDoc={(tpl) => {
+          if (tpl.payload.formData) {
+            onChangeForm({
+              ...tpl.payload.formData,
+              responses: form.responses,
+            });
+          }
+        }}
+      />
     </div>
   );
 }

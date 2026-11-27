@@ -1,30 +1,51 @@
-import { useState, type RefObject } from 'react';
+import { useMemo, useRef, useState, type RefObject } from 'react';
 import {
+  BookMarked,
   Copy,
   EyeOff,
+  FileUp,
   Globe,
+  HardDrive,
+  LayoutTemplate,
   Lock,
   Plus,
   Search,
   Share2,
+  Sparkles,
   Star,
   Trash2,
   Users,
 } from 'lucide-react';
 import { DESK_COPY } from '../data/i18n';
 import { VZ_DESK_SUITE_APPS } from '../data/suiteApps';
-import { BUILT_IN_TEMPLATES, type BuiltInTemplate } from '../data/templatesGallery';
+import { BUILT_IN_TEMPLATES } from '../data/templatesGallery';
 import type {
+  AuthUser,
+  CitationItem,
+  CitationStyle,
   DeskDocType,
   DeskDocument,
   HostContext,
   Language,
   VzDeskGroupId,
 } from '../types/desk';
+import {
+  DEFAULT_DOC_RICH_SETTINGS,
+  formatInTextCitation,
+  generateBibliographyMarkdown,
+} from '../utils/citationEngine';
+import {
+  convertOfficeOrLibreFileToVzDesk,
+  OFFICE_AUTO_CONVERT_ACCEPT,
+} from '../utils/officeConverter';
+import { computeUserStorageSummary } from '../utils/storageMeter';
+import { CitationManagerModal } from './CitationManagerModal';
 import { ServiceIcon } from './ServiceIcon';
+import { TemplatesModal } from './TemplatesModal';
 
 interface WorkspaceHomeProps {
   lang: Language;
+  user?: AuthUser | null;
   hostContext: HostContext;
   documents: DeskDocument[];
   loading: boolean;
@@ -58,6 +79,7 @@ const LAUNCH_CATEGORIES: { id: VzDeskGroupId; labelId: string; labelEn: string }
 
 export function WorkspaceHome({
   lang,
+  user,
   hostContext,
   documents,
   loading,
@@ -79,6 +101,18 @@ export function WorkspaceHome({
 }: WorkspaceHomeProps) {
   const t = DESK_COPY[lang];
   const [launchCategory, setLaunchCategory] = useState<VzDeskGroupId>('documents_publishing');
+  const [templatesModalOpen, setTemplatesModalOpen] = useState(false);
+  const [citationModalOpen, setCitationModalOpen] = useState(false);
+  const [citationStyle, setCitationStyle] = useState<CitationStyle>('apa7');
+  const [citationItems, setCitationItems] = useState<CitationItem[]>(
+    DEFAULT_DOC_RICH_SETTINGS.citations.items
+  );
+  const [convertingOffice, setConvertingOffice] = useState(false);
+  const [conversionFeedback, setConversionFeedback] = useState<{
+    ok: boolean;
+    message: string;
+  } | null>(null);
+  const officeFileInputRef = useRef<HTMLInputElement | null>(null);
 
   const isDedicatedApp = hostContext.mode === 'app' && Boolean(hostContext.appType);
   const dedicatedType = hostContext.appType;
@@ -88,6 +122,11 @@ export function WorkspaceHome({
     : null;
 
   const effectiveFilter = isDedicatedApp && filter === 'all' && dedicatedType ? dedicatedType : filter;
+
+  const storageSummary = useMemo(
+    () => computeUserStorageSummary(documents, user),
+    [documents, user]
+  );
 
   const normalizedQuery = searchQuery.trim().toLowerCase();
   const visibleDocs = documents.filter((doc) => {
@@ -104,13 +143,27 @@ export function WorkspaceHome({
 
   const publishedCount = documents.filter((d) => d.sharing.visibility === 'published').length;
   const launchApps = VZ_DESK_SUITE_APPS.filter((a) => a.group === launchCategory);
-  const visibleTemplates: BuiltInTemplate[] = isDedicatedApp && dedicatedType
-    ? BUILT_IN_TEMPLATES.filter((tpl) => tpl.docType === dedicatedType)
-    : BUILT_IN_TEMPLATES.filter((tpl) =>
-        effectiveFilter !== 'all' && effectiveFilter !== 'starred'
-          ? tpl.docType === effectiveFilter
-          : true
-      ).slice(0, 6);
+
+  const handleOpenAndConvertOfficeFile = async (file: File) => {
+    setConvertingOffice(true);
+    setConversionFeedback(null);
+    try {
+      const res = await convertOfficeOrLibreFileToVzDesk(file);
+      if (!res.ok) {
+        setConversionFeedback({ ok: false, message: res.conversionSummary[lang] });
+        return;
+      }
+      setConversionFeedback({ ok: true, message: res.conversionSummary[lang] });
+      if (onCreateFromTemplate) {
+        onCreateFromTemplate(res.targetDocType, res.title, {
+          folder: `Konversi ${res.sourceFormatLabel}`,
+          ...res.payload,
+        });
+      }
+    } finally {
+      setConvertingOffice(false);
+    }
+  };
 
   const formatUpdated = (iso: string) => {
     try {
@@ -173,7 +226,7 @@ export function WorkspaceHome({
           <p className="font-mono text-[11px] sm:text-xs text-blue-600 dark:text-blue-400 truncate">
             {isDedicatedApp && dedicatedMeta
               ? `${dedicatedMeta.domain} · Dedicated Subdomain · Hybrid VZ Desk`
-              : 'desk.vz.gay · 17 Hybrid Subdomains · view.vz.gay · Galbay SSO'}
+              : 'desk.vz.gay · 17 Hybrid Subdomains · cite.vz.gay · view.vz.gay'}
           </p>
           <h1 className="mt-1.5 font-display text-xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white text-balance">
             {isDedicatedApp && dedicatedMeta ? dedicatedMeta.label : t.home.title}
@@ -193,9 +246,11 @@ export function WorkspaceHome({
             </div>
           </div>
           <div>
-            <div className="truncate">{t.home.statActiveEditors}</div>
-            <div className="mt-0.5 font-mono text-sm sm:text-base font-semibold text-slate-900 dark:text-white tabular-nums">
-              17 / 17
+            <div className="truncate">
+              {lang === 'id' ? 'Penyimpanan Anda' : 'Your Storage'}
+            </div>
+            <div className="mt-0.5 font-mono text-sm sm:text-base font-semibold text-emerald-600 dark:text-emerald-400 tabular-nums">
+              {storageSummary.userOwnedFormatted}
             </div>
           </div>
           <div>
@@ -206,6 +261,142 @@ export function WorkspaceHome({
           </div>
         </div>
       </div>
+
+      {/* Dedicated Action Strip: Popup Template Tab + Auto-Convert MS Office / LibreOffice + VZ Cite (cite.vz.gay) */}
+      <section
+        aria-label={lang === 'id' ? 'Tab Template, Konversi Otomatis & Sitasi' : 'Templates Tab, Auto-Convert & Citations'}
+        className="grid grid-cols-1 md:grid-cols-3 gap-3"
+      >
+        {/* 1. Dedicated Tab Template -> Opens Popup Modal */}
+        <button
+          type="button"
+          onClick={() => setTemplatesModalOpen(true)}
+          data-testid="open-templates-modal-btn"
+          className="group text-left p-4 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] hover:border-blue-500 transition-colors flex items-start justify-between gap-3 cursor-pointer"
+        >
+          <div className="space-y-1 min-w-0">
+            <div className="inline-flex items-center gap-1.5 font-mono text-[11px] text-blue-600 dark:text-blue-400 font-semibold">
+              <LayoutTemplate className="w-3.5 h-3.5" />
+              <span>
+                {lang === 'id'
+                  ? `Tab Galeri Template (${BUILT_IN_TEMPLATES.length} Template)`
+                  : `Templates Gallery Tab (${BUILT_IN_TEMPLATES.length} Templates)`}
+              </span>
+            </div>
+            <div className="font-display text-sm font-bold text-slate-900 dark:text-white group-hover:text-blue-600 dark:group-hover:text-blue-400">
+              {lang === 'id'
+                ? 'Buka Pop-Up Galeri Template (17 Aplikasi)'
+                : 'Open Templates Gallery Pop-Up (17 Apps)'}
+            </div>
+            <p className="text-xs text-slate-500 dark:text-slate-400 line-clamp-2">
+              {lang === 'id'
+                ? 'Skripsi & Sitasi Mendeley, Surat Massal, Faktur Pajak, Jurnal OJS, Mindmap, 3D & Canva.'
+                : 'Academic Thesis, Mail Merge, Tax Invoice, OJS Journal, Mindmap, 3D & Canva.'}
+            </p>
+          </div>
+          <span className="px-2 py-1 rounded-md bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300 font-mono text-[10px] font-semibold shrink-0">
+            Pop-Up
+          </span>
+        </button>
+
+        {/* 2. Open & Auto-Convert MS Office / LibreOffice File */}
+        <div className="p-4 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] hover:border-emerald-500 transition-colors flex flex-col justify-between gap-2">
+          <input
+            ref={officeFileInputRef}
+            type="file"
+            accept={OFFICE_AUTO_CONVERT_ACCEPT}
+            className="hidden"
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              if (file) void handleOpenAndConvertOfficeFile(file);
+              e.target.value = '';
+            }}
+          />
+          <button
+            type="button"
+            disabled={convertingOffice}
+            onClick={() => officeFileInputRef.current?.click()}
+            data-testid="open-office-convert-btn"
+            className="text-left flex items-start justify-between gap-3 cursor-pointer disabled:opacity-60"
+          >
+            <div className="space-y-1 min-w-0">
+              <div className="inline-flex items-center gap-1.5 font-mono text-[11px] text-emerald-600 dark:text-emerald-400 font-semibold">
+                <FileUp className="w-3.5 h-3.5" />
+                <span>
+                  {lang === 'id'
+                    ? 'Buka & Konversi Otomatis File Office / LibreOffice'
+                    : 'Open & Auto-Convert MS Office / LibreOffice File'}
+                </span>
+              </div>
+              <div className="font-display text-sm font-bold text-slate-900 dark:text-white">
+                {convertingOffice
+                  ? lang === 'id'
+                    ? 'Mengonversi ke Ekosistem VZ Desk...'
+                    : 'Converting to VZ Desk Ecosystem...'
+                  : lang === 'id'
+                  ? 'Buka Berkas .docx, .odt, .xlsx, .ods, .pptx, .odp'
+                  : 'Open .docx, .odt, .xlsx, .ods, .pptx, .odp File'}
+              </div>
+              <p className="text-xs text-slate-500 dark:text-slate-400 line-clamp-2">
+                {lang === 'id'
+                  ? 'Otomatis dikonversi ke format native VZ Desk (Docs, Sheets, Presentations, Draw, Contacts) seperti Google Workspace.'
+                  : 'Automatically converted into native VZ Desk format and opened directly in the editor.'}
+              </p>
+            </div>
+            <span className="px-2 py-1 rounded-md bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 font-mono text-[10px] font-semibold shrink-0">
+              Auto
+            </span>
+          </button>
+        </div>
+
+        {/* 3. VZ Cite (cite.vz.gay) + Mendeley API + journal.vz.gay (OJS Coming Soon) */}
+        <button
+          type="button"
+          onClick={() => setCitationModalOpen(true)}
+          data-testid="open-citation-manager-btn"
+          className="group text-left p-4 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] hover:border-purple-500 transition-colors flex items-start justify-between gap-3 cursor-pointer"
+        >
+          <div className="space-y-1 min-w-0">
+            <div className="inline-flex items-center gap-1.5 font-mono text-[11px] text-purple-600 dark:text-purple-400 font-semibold">
+              <BookMarked className="w-3.5 h-3.5" />
+              <span>cite.vz.gay · Mendeley API · Crossref DOI</span>
+            </div>
+            <div className="font-display text-sm font-bold text-slate-900 dark:text-white group-hover:text-purple-600 dark:group-hover:text-purple-400">
+              {lang === 'id'
+                ? 'Manajer Sitasi VZ Cite & Integrasi Mendeley'
+                : 'VZ Cite Reference Manager & Mendeley Sync'}
+            </div>
+            <p className="text-xs text-slate-500 dark:text-slate-400 line-clamp-2">
+              {lang === 'id'
+                ? 'Alternatif gratis & legal untuk mahasiswa tanpa Office bajakan. Terhubung dengan portal OJS journal.vz.gay (Coming Soon).'
+                : 'Free legal academic reference manager synced with Mendeley & journal.vz.gay (OJS Coming Soon).'}
+            </p>
+          </div>
+          <span className="px-2 py-1 rounded-md bg-purple-50 dark:bg-purple-500/15 text-purple-700 dark:text-purple-300 font-mono text-[10px] font-semibold shrink-0">
+            OJS
+          </span>
+        </button>
+      </section>
+
+      {conversionFeedback && (
+        <div
+          role="status"
+          className={`p-3.5 rounded-xl border text-xs flex items-center justify-between gap-3 ${
+            conversionFeedback.ok
+              ? 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-500/30 text-emerald-800 dark:text-emerald-200'
+              : 'bg-rose-50 dark:bg-rose-950/30 border-rose-200 dark:border-rose-500/30 text-rose-800 dark:text-rose-200'
+          }`}
+        >
+          <span className="font-medium">{conversionFeedback.message}</span>
+          <button
+            type="button"
+            onClick={() => setConversionFeedback(null)}
+            className="underline font-mono cursor-pointer shrink-0"
+          >
+            {lang === 'id' ? 'Tutup' : 'Dismiss'}
+          </button>
+        </div>
+      )}
 
       {/* Quick Create Strip */}
       {isDedicatedApp && dedicatedType && dedicatedMeta ? (
@@ -225,16 +416,26 @@ export function WorkspaceHome({
               </div>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={() => onCreateDocument(dedicatedType)}
-            className="w-full sm:w-auto justify-center px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-          >
-            <Plus className="w-4 h-4" />
-            <span>
-              {lang === 'id' ? `Buat Berkas ${dedicatedMeta.short}` : `New ${dedicatedMeta.short} File`}
-            </span>
-          </button>
+          <div className="flex items-center gap-2 w-full sm:w-auto">
+            <button
+              type="button"
+              onClick={() => setTemplatesModalOpen(true)}
+              className="flex-1 sm:flex-initial justify-center px-3.5 py-2 rounded-lg border border-blue-200 dark:border-blue-500/30 bg-blue-50/70 dark:bg-blue-500/10 text-blue-700 dark:text-blue-300 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+            >
+              <LayoutTemplate className="w-3.5 h-3.5" />
+              <span>{lang === 'id' ? 'Galeri Template' : 'Templates'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onCreateDocument(dedicatedType)}
+              className="flex-1 sm:flex-initial justify-center px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+            >
+              <Plus className="w-4 h-4" />
+              <span>
+                {lang === 'id' ? `Buat Berkas ${dedicatedMeta.short}` : `New ${dedicatedMeta.short} File`}
+              </span>
+            </button>
+          </div>
         </section>
       ) : (
         <section aria-label={t.home.quickCreate} className="space-y-3">
@@ -308,61 +509,48 @@ export function WorkspaceHome({
         </section>
       )}
 
-      {/* Built-in Templates Gallery (Google Workspace / MS Office / LibreOffice Style) */}
-      {visibleTemplates.length > 0 && onCreateFromTemplate && (
-        <section aria-label="Templates Gallery" className="space-y-3">
-          <div className="flex items-center justify-between">
-            <div className="min-w-0">
-              <h2 className="font-display text-sm font-semibold text-slate-900 dark:text-white">
-                {lang === 'id'
-                  ? 'Galeri Template Bawaan (Workspace · Office · LibreOffice)'
-                  : 'Built-In Templates Gallery (Workspace · Office · LibreOffice)'}
-              </h2>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                {lang === 'id'
-                  ? 'Mulai dokumen instan dengan format standar industri & dukungan unduhan OpenDocument (.odt, .ods, .odp, .odg).'
-                  : 'Start instantly with industry templates and OpenDocument (.odt, .ods, .odp, .odg) export support.'}
-              </p>
-            </div>
+      {/* Per-User & Per-File Storage Summary Meter (Semua Berkas) */}
+      <section
+        aria-label={lang === 'id' ? 'Keterangan Penyimpanan Pengguna' : 'User Storage Summary'}
+        data-testid="user-storage-summary-card"
+        className="p-4 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] space-y-2.5"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex items-center gap-2 min-w-0">
+            <HardDrive className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
+            <span className="font-semibold text-slate-900 dark:text-white">
+              {lang === 'id'
+                ? `Penyimpanan Akun Pengguna (${user?.email || 'SSO User'})`
+                : `Per-User Storage Usage (${user?.email || 'SSO User'})`}
+            </span>
+            <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+              · {storageSummary.userOwnedDocCount}{' '}
+              {lang === 'id' ? 'berkas milik Anda' : 'owned files'}
+            </span>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 sm:gap-3">
-            {visibleTemplates.map((tpl) => {
-              const meta = t.docTypes[tpl.docType];
-              return (
-                <button
-                  key={tpl.id}
-                  type="button"
-                  onClick={() =>
-                    onCreateFromTemplate(
-                      tpl.docType,
-                      tpl.name[lang],
-                      tpl.payload
-                    )
-                  }
-                  className="group text-left p-3.5 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] hover:border-blue-500 transition-colors flex items-start justify-between gap-3 cursor-pointer min-w-0"
-                >
-                  <div className="min-w-0 space-y-1">
-                    <div className="flex items-center gap-2">
-                      <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300 font-semibold">
-                        {tpl.badge}
-                      </span>
-                      <span className="font-mono text-[11px] text-slate-400 truncate">{meta.domain}</span>
-                    </div>
-                    <div className="font-display text-xs sm:text-sm font-semibold text-slate-900 dark:text-white group-hover:text-blue-600 dark:group-hover:text-blue-400 truncate">
-                      {tpl.name[lang]}
-                    </div>
-                    <p className="text-xs text-slate-500 dark:text-slate-400 line-clamp-1">
-                      {tpl.description[lang]}
-                    </p>
-                  </div>
-                  <Plus className="w-4 h-4 text-slate-400 group-hover:text-blue-600 shrink-0 mt-1" />
-                </button>
-              );
-            })}
+          <div className="flex flex-wrap items-center gap-3 font-mono text-xs tabular-nums">
+            <span className="text-slate-900 dark:text-white font-semibold">
+              {storageSummary.userOwnedFormatted} / {storageSummary.quotaFormatted} (
+              {storageSummary.quotaPercent}%)
+            </span>
+            <span className="text-slate-500 dark:text-slate-400">
+              {lang === 'id' ? 'Total Ruang Kerja:' : 'Workspace Total:'}{' '}
+              {storageSummary.allVisibleFormatted}
+            </span>
+            <span className="px-2 py-0.5 rounded bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[10px]">
+              R2 Next-Gen (AVIF · WebP · JXL ≤450 KB)
+            </span>
           </div>
-        </section>
-      )}
+        </div>
+
+        <div className="w-full h-2 rounded-full bg-slate-100 dark:bg-[#1C202B] overflow-hidden">
+          <div
+            className="h-full bg-blue-600 transition-all"
+            style={{ width: `${Math.max(1.5, Math.min(100, storageSummary.quotaPercent))}%` }}
+          />
+        </div>
+      </section>
 
       {/* Filter Tabs & Live Search */}
       <section aria-label={t.home.recentFiles} className="space-y-4">
@@ -409,7 +597,7 @@ export function WorkspaceHome({
           </div>
         </div>
 
-        {/* High-Density Workspace Table */}
+        {/* High-Density Workspace Table with Per-File Storage Column */}
         {loading ? (
           <div className="rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] divide-y divide-slate-100 dark:divide-[#1E232D]">
             {[0, 1, 2, 3, 4].map((i) => (
@@ -444,6 +632,9 @@ export function WorkspaceHome({
                   <th className="py-2.5 pl-3 sm:pl-4 pr-2 sm:pr-3">{t.home.colTitle}</th>
                   <th className="py-2.5 px-3 hidden sm:table-cell">{t.home.colType}</th>
                   <th className="py-2.5 px-3 hidden md:table-cell">{t.home.colAccess}</th>
+                  <th className="py-2.5 px-3 text-right hidden sm:table-cell">
+                    {lang === 'id' ? 'Penyimpanan' : 'Storage'}
+                  </th>
                   <th className="py-2.5 px-3 text-right hidden lg:table-cell">{t.home.colUpdated}</th>
                   <th className="py-2.5 pl-2 pr-3 sm:pr-4 text-right w-24 sm:w-auto">{t.home.colActions}</th>
                 </tr>
@@ -452,6 +643,7 @@ export function WorkspaceHome({
                 {visibleDocs.map((doc) => {
                   const peers = activeCollaborators[doc.id] || 0;
                   const meta = t.docTypes[doc.type];
+                  const fileStorage = storageSummary.perDocBytes[doc.id];
                   return (
                     <tr
                       key={doc.id}
@@ -486,6 +678,16 @@ export function WorkspaceHome({
                               <span className="truncate">{doc.ownerName}</span>
                               <span aria-hidden="true">·</span>
                               <span className="font-mono tabular-nums shrink-0">v{doc.version}</span>
+                              {fileStorage && (
+                                <>
+                                  <span aria-hidden="true" className="sm:hidden">
+                                    ·
+                                  </span>
+                                  <span className="sm:hidden font-mono tabular-nums text-blue-600 dark:text-blue-400 shrink-0">
+                                    {fileStorage.formattedSize}
+                                  </span>
+                                </>
+                              )}
                               {peers > 0 && (
                                 <>
                                   <span aria-hidden="true">·</span>
@@ -518,6 +720,14 @@ export function WorkspaceHome({
                         >
                           {renderAccessCell(doc)}
                         </button>
+                      </td>
+                      <td className="py-2.5 px-3 hidden sm:table-cell text-right font-mono text-xs tabular-nums text-slate-700 dark:text-slate-300 whitespace-nowrap">
+                        <div>{fileStorage?.formattedSize ?? '1.0 KB'}</div>
+                        {fileStorage && fileStorage.embeddedMediaCount > 0 && (
+                          <div className="text-[10px] text-emerald-600 dark:text-emerald-400">
+                            {fileStorage.embeddedMediaCount} media R2
+                          </div>
+                        )}
                       </td>
                       <td className="py-2.5 px-3 hidden lg:table-cell text-right font-mono text-xs tabular-nums text-slate-500 dark:text-slate-400 whitespace-nowrap">
                         {formatUpdated(doc.updatedAt)}
@@ -568,6 +778,71 @@ export function WorkspaceHome({
           </div>
         )}
       </section>
+
+      {/* Dedicated Popup Templates Modal */}
+      <TemplatesModal
+        isOpen={templatesModalOpen}
+        lang={lang}
+        initialDocType={
+          effectiveFilter !== 'all' && effectiveFilter !== 'starred'
+            ? effectiveFilter
+            : dedicatedType || 'all'
+        }
+        onClose={() => setTemplatesModalOpen(false)}
+        onCreateNewFromTemplate={(tpl) => {
+          if (onCreateFromTemplate) {
+            onCreateFromTemplate(tpl.docType, tpl.name[lang], tpl.payload);
+          }
+        }}
+      />
+
+      {/* Dedicated VZ Cite (cite.vz.gay) & Mendeley Reference Manager Popup Modal */}
+      <CitationManagerModal
+        isOpen={citationModalOpen}
+        lang={lang}
+        style={citationStyle}
+        autoAppendBibliography
+        items={citationItems}
+        onClose={() => setCitationModalOpen(false)}
+        onChangeStyle={setCitationStyle}
+        onToggleAutoBibliography={() => {}}
+        onUpdateItems={setCitationItems}
+        onInsertInTextCitation={(item, idx) => {
+          if (!onCreateFromTemplate) return;
+          const cite = formatInTextCitation(item, citationStyle, idx);
+          const bib = generateBibliographyMarkdown(citationItems, citationStyle, lang);
+          onCreateFromTemplate('docs', `Naskah Akademik — ${item.title.slice(0, 38)}`, {
+            folder: 'VZ Cite (cite.vz.gay)',
+            docContent: `# ${item.title}\n\nKutipan pustaka terverifikasi ${cite} dari **cite.vz.gay** (sinkronisasi Mendeley & Crossref DOI).\n\n${bib}\n`,
+            docSettings: {
+              ...DEFAULT_DOC_RICH_SETTINGS,
+              citations: {
+                style: citationStyle,
+                autoAppendBibliography: true,
+                items: citationItems,
+              },
+            },
+          });
+          setCitationModalOpen(false);
+        }}
+        onInsertBibliographyBlock={() => {
+          if (!onCreateFromTemplate) return;
+          const bib = generateBibliographyMarkdown(citationItems, citationStyle, lang);
+          onCreateFromTemplate('docs', 'Daftar Pustaka & Sitasi Mendeley (cite.vz.gay)', {
+            folder: 'VZ Cite (cite.vz.gay)',
+            docContent: `# Daftar Pustaka Terkurasi (cite.vz.gay)\n\n${bib}\n`,
+            docSettings: {
+              ...DEFAULT_DOC_RICH_SETTINGS,
+              citations: {
+                style: citationStyle,
+                autoAppendBibliography: true,
+                items: citationItems,
+              },
+            },
+          });
+          setCitationModalOpen(false);
+        }}
+      />
     </div>
   );
 }

@@ -20,6 +20,26 @@ export type DeskDocType =
   | 'groups'
   | 'contacts';
 
+export const ALL_DESK_DOC_TYPES: DeskDocType[] = [
+  'docs',
+  'sheets',
+  'presentations',
+  'forms',
+  'diary',
+  'press',
+  'flowcharts',
+  'draw',
+  'craft',
+  'design',
+  'motion',
+  'math',
+  'ekonometrics',
+  'metrics',
+  'chat',
+  'groups',
+  'contacts',
+];
+
 export type WorkspaceView =
   | 'home'
   | 'editor'
@@ -479,6 +499,83 @@ export type ShortcutActionId =
   | 'open_vault_modal'
   | 'open_shortcuts';
 
+// ============================================================================
+// Rich Office, Page Layout, Cover, Citation (Mendeley / cite.vz.gay) & Mailings
+// ============================================================================
+export type DocPaperSize = 'a4' | 'letter' | 'legal';
+export type DocPageOrientation = 'portrait' | 'landscape';
+export type DocMarginPreset = 'normal' | 'narrow' | 'wide';
+export type DocPageNumberPosition =
+  | 'none'
+  | 'bottom-right'
+  | 'bottom-center'
+  | 'top-right';
+export type DocPageNumberFormat = 'number' | 'page_x_of_y';
+
+export interface DocPageLayoutConfig {
+  paperSize: DocPaperSize;
+  orientation: DocPageOrientation;
+  margins: DocMarginPreset;
+  columns: 1 | 2;
+  pageNumberPosition: DocPageNumberPosition;
+  pageNumberFormat: DocPageNumberFormat;
+  headerText: string;
+  footerText: string;
+}
+
+export type DocCoverStyle = 'academic' | 'executive' | 'minimal';
+
+export interface DocCoverPageConfig {
+  enabled: boolean;
+  title: string;
+  subtitle: string;
+  author: string;
+  institution: string;
+  date: string;
+  accentColor: string;
+  style: DocCoverStyle;
+}
+
+export type CitationStyleId = 'apa' | 'apa7' | 'ieee' | 'harvard' | 'chicago';
+export type CitationStyle = CitationStyleId;
+export type CitationSourceKind = 'journal' | 'conference' | 'book' | 'thesis' | 'webpage';
+
+export interface CitationItem {
+  id: string;
+  bibtexKey: string;
+  kind: CitationSourceKind;
+  title: string;
+  authors: string[];
+  year: string;
+  venue: string;
+  volume?: string;
+  issue?: string;
+  pages?: string;
+  doi?: string;
+  url?: string;
+  mendeleyId?: string;
+}
+
+export interface DocCitationsConfig {
+  style: CitationStyleId;
+  autoAppendBibliography: boolean;
+  items: CitationItem[];
+}
+
+export interface DocMailMergeConfig {
+  enabled: boolean;
+  fields: string[];
+  recipients: Record<string, string>[];
+  activeRecipientIndex: number;
+}
+
+export interface DocRichSettings {
+  pageLayout?: DocPageLayoutConfig;
+  coverPage?: DocCoverPageConfig;
+  citations?: DocCitationsConfig;
+  mailMerge?: DocMailMergeConfig;
+}
+
 export interface DeskDocument {
   id: string;
   type: DeskDocType;
@@ -495,6 +592,7 @@ export interface DeskDocument {
   activityLog?: DocumentActivityEntry[];
   // Content payloads (one active per doc type)
   docContent?: string;
+  docSettings?: DocRichSettings;
   sheetData?: SheetData;
   presentationData?: PresentationData;
   flowchartData?: FlowchartData;

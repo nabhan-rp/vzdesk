@@ -47,6 +47,11 @@ import {
   sendBrevoAbuseNotifications,
   TICKET_ID_PATTERN,
 } from '../src/utils/brevoAbuseMailer';
+import {
+  authenticateWorkerRequest,
+  buildWorkerUnauthorizedResponse,
+} from '../src/utils/workerAuthMiddleware';
+import type { VerifiedDeskUser } from '../src/utils/auth0JwtVerify';
 import { createDefaultPayloadForType, createSeedDocuments } from '../src/data/seedDocuments';
 import type {
   AbuseReportRecord,
@@ -104,6 +109,7 @@ export interface DeskWorkerEnv {
   AUTH0_DOMAIN?: string;
   AUTH0_CLIENT_ID?: string;
   AUTH0_AUDIENCE?: string;
+  AUTH0_STRICT_LOCAL?: string;
   ADMIN_OWNER_EMAIL?: string;
   MAIL_ORIGIN?: string;
   LINKS_ORIGIN?: string;
@@ -116,23 +122,12 @@ export interface DeskWorkerEnv {
   BREVO_MODERATION_RECIPIENTS?: string;
 }
 
-interface VerifiedAuth0User {
-  sub: string;
-  email?: string;
-  emailVerified?: boolean;
-  name?: string;
-}
+type VerifiedAuth0User = VerifiedDeskUser;
 
 const ID_PATTERN = /^[a-zA-Z0-9_-]{1,64}$/;
 const TOKEN_PATTERN = /^[a-zA-Z0-9_-]{6,96}$/;
 const VALID_DOC_TYPES = new Set<string>(ALL_DESK_DOC_TYPES);
 const STORE_DO_NAME = '__desk_doc_store_v1__';
-
-// Short-lived in-memory Auth0 /userinfo cache (keyed by SHA-256 token hash, 5-min TTL)
-// Prevents hitting Auth0's strict /userinfo rate limit during rapid autosave edits.
-const USERINFO_CACHE = new Map<string, { user: VerifiedAuth0User; expiresAt: number }>();
-const USERINFO_CACHE_TTL_MS = 5 * 60 * 1000;
-const USERINFO_CACHE_MAX = 500;
 
 function isValidDocType(value: unknown): value is DeskDocType {
   return typeof value === 'string' && VALID_DOC_TYPES.has(value);
@@ -162,7 +157,7 @@ const HTML_CSP_HEADER = [
   "font-src 'self' https://fonts.gstatic.com data:",
   "img-src 'self' data: blob: https:",
   "media-src 'self' data: blob:",
-  "connect-src 'self' https://accounts.vz.gay https://*.auth0.com https://*.vz.gay wss://*.vz.gay https://imy.li https://cloudflareinsights.com",
+  "connect-src 'self' https://accounts.vz.gay https://*.auth0.com https://*.vz.gay wss://*.vz.gay https://imy.li https://cloudflareinsights.com https://api.crossref.org https://api.mendeley.com",
   "frame-src 'self' https://accounts.vz.gay https://*.auth0.com",
   "object-src 'none'",
   "base-uri 'self'",
@@ -371,6 +366,7 @@ function applyDocumentPayloadPatch(
         : existing.folder,
     starred: typeof patch.starred === 'boolean' ? patch.starred : existing.starred,
     docContent: typeof patch.docContent === 'string' ? patch.docContent : existing.docContent,
+    docSettings: patch.docSettings ?? existing.docSettings,
     sheetData: patch.sheetData ?? existing.sheetData,
     presentationData: patch.presentationData ?? existing.presentationData,
     flowchartData: patch.flowchartData ?? existing.flowchartData,
@@ -396,49 +392,8 @@ function applyDocumentPayloadPatch(
 async function verifyAuth0Bearer(
   request: Request,
   env: DeskWorkerEnv
-): Promise<{ user: VerifiedAuth0User | null; rawToken: string | null }> {
-  const header = request.headers.get('authorization') || '';
-  if (!header.toLowerCase().startsWith('bearer ')) {
-    return { user: null, rawToken: null };
-  }
-  const token = header.slice(7).trim();
-  if (!token) return { user: null, rawToken: null };
-
-  const domain = (env.AUTH0_DOMAIN || 'accounts.vz.gay').trim();
-  const cacheKey = await sha256Hex(`${domain}:${token}`);
-  const cached = USERINFO_CACHE.get(cacheKey);
-  if (cached && cached.expiresAt > Date.now()) {
-    return { user: cached.user, rawToken: token };
-  }
-
-  try {
-    const res = await fetch(`https://${domain}/userinfo`, {
-      headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
-    });
-    if (!res.ok) return { user: null, rawToken: token };
-    const info = (await res.json()) as {
-      sub?: string;
-      email?: string;
-      email_verified?: boolean;
-      name?: string;
-    };
-    if (!info.sub) return { user: null, rawToken: token };
-    const verified: VerifiedAuth0User = {
-      sub: info.sub,
-      email: info.email ? normalizeSsoEmail(info.email) : undefined,
-      emailVerified: info.email_verified,
-      name: info.name,
-    };
-
-    if (USERINFO_CACHE.size >= USERINFO_CACHE_MAX) {
-      const oldestKey = USERINFO_CACHE.keys().next().value;
-      if (oldestKey) USERINFO_CACHE.delete(oldestKey);
-    }
-    USERINFO_CACHE.set(cacheKey, { user: verified, expiresAt: Date.now() + USERINFO_CACHE_TTL_MS });
-    return { user: verified, rawToken: token };
-  } catch {
-    return { user: null, rawToken: token };
-  }
+) {
+  return authenticateWorkerRequest(request, env);
 }
 
 
@@ -907,9 +862,10 @@ export default {
     }
 
     if (pathname === '/api/realtime/ticket' && request.method === 'POST') {
-      const { user } = await verifyAuth0Bearer(request, env);
-      if (!user) {
-        return jsonRes({ error: 'Auth0 SSO sign-in required for realtime collaboration.' }, 401);
+      const auth = await verifyAuth0Bearer(request, env);
+      const user = auth.user;
+      if (!auth.authenticated || !user) {
+        return buildWorkerUnauthorizedResponse(auth, 'Auth0 SSO sign-in required for realtime collaboration.');
       }
       if (!env.DESK_ROOMS) {
         return jsonRes({ error: 'Realtime collaboration service temporarily unavailable.' }, 503);
@@ -970,9 +926,10 @@ export default {
 
     // 4. Core 17-App Document CRUD, Snapshots, Sharing & Forms
     if (pathname === '/api/documents' && request.method === 'GET') {
-      const { user } = await verifyAuth0Bearer(request, env);
-      if (!user) {
-        return jsonRes({ error: 'Auth0 SSO sign-in required.' }, 401);
+      const auth = await verifyAuth0Bearer(request, env);
+      const user = auth.user;
+      if (!auth.authenticated || !user) {
+        return buildWorkerUnauthorizedResponse(auth);
       }
 
       const typeFilter = url.searchParams.get('type') || '';
@@ -1005,9 +962,10 @@ export default {
     }
 
     if (pathname === '/api/documents' && request.method === 'POST') {
-      const { user } = await verifyAuth0Bearer(request, env);
-      if (!user) {
-        return jsonRes({ error: 'Auth0 SSO sign-in required.' }, 401);
+      const auth = await verifyAuth0Bearer(request, env);
+      const user = auth.user;
+      if (!auth.authenticated || !user) {
+        return buildWorkerUnauthorizedResponse(auth);
       }
 
       const parsedBody = await readBoundedJson<Record<string, unknown>>(request, 3_000_000);
@@ -1204,9 +1162,10 @@ export default {
       }
 
       // Authenticated document routes below
-      const { user } = await verifyAuth0Bearer(request, env);
-      if (!user) {
-        return jsonRes({ error: 'Auth0 SSO sign-in required.' }, 401);
+      const auth = await verifyAuth0Bearer(request, env);
+      const user = auth.user;
+      if (!auth.authenticated || !user) {
+        return buildWorkerUnauthorizedResponse(auth);
       }
 
       // GET /api/documents/:id
@@ -1546,8 +1505,10 @@ export default {
 
     // 6. Hybrid Ecosystem Sync Routes (Zero code merge — preserves existing vzmail/vzlinks/vzfiles data)
     if (pathname === '/api/ecosystem/links' && request.method === 'GET') {
-      const { user } = await verifyAuth0Bearer(request, env);
-      if (!user) return jsonRes({ error: 'Auth0 SSO token required to access VZ Links.' }, 401);
+      const auth = await verifyAuth0Bearer(request, env);
+      if (!auth.authenticated || !auth.user) {
+        return buildWorkerUnauthorizedResponse(auth, 'Auth0 SSO token required to access VZ Links.');
+      }
 
       if (env.LINKS_DB) {
         try {
@@ -1597,8 +1558,10 @@ export default {
     }
 
     if (pathname === '/api/ecosystem/links/shorten' && request.method === 'POST') {
-      const { user } = await verifyAuth0Bearer(request, env);
-      if (!user) return jsonRes({ error: 'Auth0 SSO token required to shorten links.' }, 401);
+      const auth = await verifyAuth0Bearer(request, env);
+      if (!auth.authenticated || !auth.user) {
+        return buildWorkerUnauthorizedResponse(auth, 'Auth0 SSO token required to shorten links.');
+      }
 
       let body: { targetUrl?: string; customSlug?: string; title?: string };
       try {
@@ -1658,8 +1621,11 @@ export default {
     }
 
     if (pathname === '/api/ecosystem/files' && request.method === 'GET') {
-      const { user, rawToken } = await verifyAuth0Bearer(request, env);
-      if (!user) return jsonRes({ error: 'Auth0 SSO token required to sync VZ Files.' }, 401);
+      const auth = await verifyAuth0Bearer(request, env);
+      const { user, rawToken } = auth;
+      if (!auth.authenticated || !user) {
+        return buildWorkerUnauthorizedResponse(auth, 'Auth0 SSO token required to sync VZ Files.');
+      }
 
       if (env.FILES_DB) {
         try {
@@ -1715,8 +1681,10 @@ export default {
     }
 
     if (pathname.startsWith('/api/ecosystem/mail')) {
-      const { user } = await verifyAuth0Bearer(request, env);
-      if (!user) return jsonRes({ error: 'Auth0 SSO token required to access VZ Mail.' }, 401);
+      const auth = await verifyAuth0Bearer(request, env);
+      if (!auth.authenticated || !auth.user) {
+        return buildWorkerUnauthorizedResponse(auth, 'Auth0 SSO token required to access VZ Mail.');
+      }
 
       if (env.VZMAIL_SERVICE) {
         try {
@@ -1800,9 +1768,10 @@ export default {
     }
 
     if (pathname === '/api/admin/abuse-reports' && request.method === 'GET') {
-      const { user } = await verifyAuth0Bearer(request, env);
-      if (!user) {
-        return jsonRes({ error: 'Auth0 SSO sign-in required.' }, 401, {
+      const auth = await verifyAuth0Bearer(request, env);
+      const user = auth.user;
+      if (!auth.authenticated || !user) {
+        return buildWorkerUnauthorizedResponse(auth, 'Auth0 SSO sign-in required.', {
           'X-Robots-Tag': 'noindex, nofollow, noarchive',
         });
       }
@@ -1849,9 +1818,10 @@ export default {
 
     const adminAbuseDeleteMatch = pathname.match(/^\/api\/admin\/abuse-reports\/([A-Za-z0-9-]+)$/);
     if (adminAbuseDeleteMatch && request.method === 'DELETE') {
-      const { user } = await verifyAuth0Bearer(request, env);
-      if (!user) {
-        return jsonRes({ error: 'Auth0 SSO sign-in required.' }, 401, {
+      const auth = await verifyAuth0Bearer(request, env);
+      const user = auth.user;
+      if (!auth.authenticated || !user) {
+        return buildWorkerUnauthorizedResponse(auth, 'Auth0 SSO sign-in required.', {
           'X-Robots-Tag': 'noindex, nofollow, noarchive',
         });
       }
@@ -1881,9 +1851,10 @@ export default {
 
     // 8. Server-side Deep Thinking AI Assistant (Gemini REST API via GEMINI_API_KEY secret)
     if (pathname === '/api/ai/think' && request.method === 'POST') {
-      const { user } = await verifyAuth0Bearer(request, env);
-      if (!user) {
-        return jsonRes({ error: 'Auth0 SSO sign-in required.' }, 401);
+      const auth = await verifyAuth0Bearer(request, env);
+      const user = auth.user;
+      if (!auth.authenticated || !user) {
+        return buildWorkerUnauthorizedResponse(auth);
       }
       const aiRateAllowed = await checkEdgeRateLimit(env, 'ai', user.sub, 20, 600);
       if (!aiRateAllowed) {

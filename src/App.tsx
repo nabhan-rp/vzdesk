@@ -8,6 +8,7 @@ import { BrandFooter } from './components/BrandFooter';
 import { ChangelogView } from './components/ChangelogView';
 import { DocumentActivityPanel } from './components/DocumentActivityPanel';
 import { EcosystemSyncView } from './components/EcosystemSyncView';
+import { InAppBrowserBanner } from './components/InAppBrowserBanner';
 import { LegalCenterView } from './components/LegalCenterView';
 import { MobileBottomNav } from './components/MobileBottomNav';
 import { PublicViewerPage } from './components/PublicViewerPage';
@@ -722,6 +723,7 @@ export default function App() {
       chatData: doc.chatData,
       groupsData: doc.groupsData,
       contactsData: doc.contactsData,
+      docSettings: doc.docSettings,
     });
   };
 
@@ -1122,7 +1124,8 @@ export default function App() {
         isOwner={isOwner}
       />
 
-      <div className="flex-1 min-w-0 max-w-full flex flex-col pb-16 lg:pb-0">
+      <div className="flex-1 min-w-0 max-w-full flex flex-col pb-mobile-nav-safe lg:pb-0">
+        <InAppBrowserBanner lang={lang} />
         <TopBar
           lang={lang}
           onChangeLang={setLang}
@@ -1167,6 +1170,7 @@ export default function App() {
               lang={lang}
               hostContext={hostContext}
               documents={documents}
+              user={user}
               loading={loading}
               filter={homeFilter}
               searchQuery={searchQuery}
@@ -1273,7 +1277,10 @@ export default function App() {
                 <DocsEditor
                   doc={activeDoc}
                   lang={lang}
+                  contacts={documents.flatMap((d) => d.contactsData?.contacts || [])}
                   onChangeContent={(docContent) => patchActiveDocument({ docContent })}
+                  onChangeDocSettings={(docSettings) => patchActiveDocument({ docSettings })}
+                  onPatchDocument={patchActiveDocument}
                 />
               )}
 
@@ -1545,7 +1552,7 @@ export default function App() {
       {actionToast && (
         <div
           role="alert"
-          className="fixed bottom-20 md:bottom-5 right-4 z-50 max-w-sm rounded-xl border border-rose-200 dark:border-rose-500/40 bg-rose-50 dark:bg-[#1E1419] px-4 py-2.5 text-xs font-medium text-rose-800 dark:text-rose-200 shadow-lg"
+          className="fixed bottom-nav-safe lg:bottom-5 right-4 z-50 max-w-sm rounded-xl border border-rose-200 dark:border-rose-500/40 bg-rose-50 dark:bg-[#1E1419] px-4 py-2.5 text-xs font-medium text-rose-800 dark:text-rose-200 shadow-lg"
         >
           {actionToast}
         </div>

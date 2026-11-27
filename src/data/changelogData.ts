@@ -19,9 +19,37 @@ export interface RoadmapItem {
   detail: Record<Language, string>;
 }
 
-export const CURRENT_DEV_VERSION = 'v0.5.0-dev';
+export const CURRENT_DEV_VERSION = 'v0.6.0-dev';
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
+  {
+    version: 'v0.6.0-dev',
+    date: '2026-11-27',
+    stage: 'under_development',
+    category: 'legal_infra',
+    title: {
+      id: 'Galeri 35+ Template, VZ Cite (cite.vz.gay), Optimasi Mobile Safe-Area, Auth0 JWT Middleware & Kunci PIN 3-Mode VZ Vault',
+      en: '35+ Template Gallery, VZ Cite (cite.vz.gay), Mobile Safe-Area UX, Auth0 JWT Middleware & 3-Mode VZ Vault PIN Lock',
+    },
+    summary: {
+      id: 'Peningkatan produktivitas menyeluruh di seluruh 17 aplikasi VZ Desk beserta penguatan keamanan Auth0 JWT RS256, responsivitas lintas User Agent mobile, banner In-App Browser, serta penguncian PIN opt-in 3 mode pada Brankas .anf.',
+      en: 'Comprehensive productivity upgrade across all 17 VZ Desk apps paired with Auth0 RS256 JWT verification middleware, cross-User-Agent mobile safe-area layout, In-App Browser SSO guidance, and opt-in 3-mode PIN protection for the .anf Vault.',
+    },
+    changes: {
+      id: [
+        'Galeri Template khusus (35+ template lintas 17 aplikasi), tata letak halaman Word-style (A4/Letter, Nomor Halaman/Tanpa Halaman, Sampul, Mail Merge), penguncian cerdas ekspor .md saat dokumen kompleks, kompresi media WebP/AVIF/JPEG XL ketat, konversi otomatis berkas MS Office & LibreOffice, serta meteran penyimpanan per-file & total per-pengguna.',
+        'Manajer Referensi VZ Cite (cite.vz.gay) dengan pencarian DOI Crossref, integrasi Mendeley Cloud API, ekspor BibTeX/RIS, serta sinergi ekosistem ke portal OJS journal.vz.gay (Coming Soon).',
+        'Optimasi layout mobile safe-area (env(safe-area-inset-*), 100dvh fallback) lintas User Agent serta Banner In-App Browser + panduan langsung pada tombol Login SSO untuk WhatsApp, Instagram, TikTok, Discord, Telegram, Shopee, Gojek, Grab, dan WebView lainnya.',
+        'Verifikasi terpusat Auth0 JWT (RS256 JWKS + validasi issuer/audience/exp/nbf & fallback dev lokal khusus localhost) pada Cloudflare Worker dan Express, serta kunci PIN opt-in 3 mode pada VZ Vault (PBKDF2-SHA256 150.000 iterasi, auto-lock 1/5/15 menit, kunci saat pindah tab, dan auto-reset setelah 5 kali salah).',
+      ],
+      en: [
+        'Dedicated Template Gallery (35+ templates across all 17 apps), Word-style Page Layout (A4/Letter, Page Numbers/Pageless, Cover, Mail Merge), smart .md export lock for complex documents, strict WebP/AVIF/JPEG XL media compression, automatic MS Office & LibreOffice conversion, and per-file + per-user storage meters.',
+        'VZ Cite (cite.vz.gay) Reference Manager featuring Crossref DOI lookup, Mendeley Cloud API integration, BibTeX/RIS export, and ecosystem synergy with the upcoming journal.vz.gay OJS portal.',
+        'Cross-User-Agent mobile safe-area layout optimization (env(safe-area-inset-*), 100dvh fallbacks) plus top In-App Browser banner and inline SSO guidance on Login buttons for WhatsApp, Instagram, TikTok, Discord, Telegram, Shopee, Gojek, Grab, and embedded WebViews.',
+        'Centralized Auth0 JWT verification middleware (RS256 JWKS with issuer/audience/exp/nbf enforcement and strict localhost-only dev fallback) across Cloudflare Worker and Express, plus opt-in 3-mode VZ Vault PIN protection (PBKDF2-SHA256 150,000 iterations, 1/5/15-min auto-lock, tab-switch lock, and 5-attempt auto-reset).',
+      ],
+    },
+  },
   {
     version: 'v0.5.0-dev',
     date: '2026-11-26',

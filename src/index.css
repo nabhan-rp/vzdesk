@@ -61,12 +61,36 @@
   text-wrap: balance;
 }
 
-/* Safe-area padding helpers for iOS notch / Home Indicator & Android gesture bar */
+/* Safe-area padding helpers for iOS notch / Dynamic Island / Home Indicator & Android gesture bar */
 .pb-safe {
   padding-bottom: max(0.75rem, env(safe-area-inset-bottom, 0px));
 }
 .pt-safe {
   padding-top: env(safe-area-inset-top, 0px);
+}
+.pl-safe {
+  padding-left: env(safe-area-inset-left, 0px);
+}
+.pr-safe {
+  padding-right: env(safe-area-inset-right, 0px);
+}
+.px-safe {
+  padding-left: max(1rem, env(safe-area-inset-left, 0px));
+  padding-right: max(1rem, env(safe-area-inset-right, 0px));
+}
+.pb-mobile-nav-safe {
+  padding-bottom: calc(4.25rem + env(safe-area-inset-bottom, 0px));
+}
+.bottom-nav-safe {
+  bottom: calc(4.75rem + env(safe-area-inset-bottom, 0px));
+}
+
+button,
+a,
+select,
+input,
+textarea {
+  touch-action: manipulation;
 }
 
 /* Fallback for older Safari (<15.4), Firefox (<101), and legacy Android WebViews without dvh */
@@ -79,6 +103,9 @@
   }
   .h-\[calc\(100dvh-3\.5rem\)\] {
     height: calc(100vh - 3.5rem);
+  }
+  .max-h-\[90dvh\] {
+    max-height: 90vh;
   }
 }
 

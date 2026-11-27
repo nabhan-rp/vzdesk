@@ -1027,3 +1027,177 @@ export async function decryptFromVzVault(
     throw new Error('Incorrect passphrase or tampered .enc payload');
   }
 }
+
+// ============================================================================
+// Opt-In 3-Mode VZ Vault Access PIN Policy (PBKDF2-SHA256 · 150,000 iterations)
+// ============================================================================
+
+export type VaultPinMode = 'full_lock' | 'sensitive_only' | 'first_run_prompt';
+export type VaultAutoLockMinutes = 1 | 5 | 15;
+
+export interface VaultPinVerifier {
+  algorithm: 'PBKDF2-SHA256';
+  iterations: number;
+  salt: string;
+  hash: string;
+  createdAt: string;
+}
+
+export interface VaultPinConfig {
+  enabled: boolean;
+  mode: VaultPinMode;
+  autoLockMinutes: VaultAutoLockMinutes;
+  lockOnTabSwitch: boolean;
+  failedAttempts: number;
+  maxAttempts: 5;
+  verifier: VaultPinVerifier | null;
+  firstRunGuideDismissed?: boolean;
+  lastAutoResetAt?: string;
+}
+
+export const VAULT_PIN_MAX_ATTEMPTS = 5 as const;
+
+export const DEFAULT_VAULT_PIN_CONFIG: VaultPinConfig = {
+  enabled: false,
+  mode: 'first_run_prompt',
+  autoLockMinutes: 5,
+  lockOnTabSwitch: true,
+  failedAttempts: 0,
+  maxAttempts: VAULT_PIN_MAX_ATTEMPTS,
+  verifier: null,
+  firstRunGuideDismissed: false,
+};
+
+function constantTimeEqualBytes(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length || a.length === 0) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a[i] ^ b[i];
+  }
+  return diff === 0;
+}
+
+async function derivePinVerifierHash(
+  pin: string,
+  salt: Uint8Array,
+  iterations: number
+): Promise<Uint8Array> {
+  const enc = new TextEncoder();
+  const baseKey = await globalThis.crypto.subtle.importKey(
+    'raw',
+    enc.encode(pin),
+    'PBKDF2',
+    false,
+    ['deriveBits']
+  );
+  const bits = await globalThis.crypto.subtle.deriveBits(
+    {
+      name: 'PBKDF2',
+      salt: toArrayBuffer(salt),
+      iterations,
+      hash: 'SHA-256',
+    },
+    baseKey,
+    256
+  );
+  return new Uint8Array(bits);
+}
+
+/**
+ * Generates a salted PBKDF2-SHA256 (150,000 iterations) PIN verifier.
+ * The raw PIN is never stored anywhere.
+ */
+export async function createVaultPinVerifier(pin: string): Promise<VaultPinVerifier> {
+  const cleanPin = pin.trim();
+  if (!/^\d{4,6}$/.test(cleanPin)) {
+    throw new Error('PIN harus terdiri dari 4 hingga 6 angka.');
+  }
+  const salt = globalThis.crypto.getRandomValues(new Uint8Array(16));
+  const hashBytes = await derivePinVerifierHash(cleanPin, salt, PIN_VAULT_ITERATIONS);
+  return {
+    algorithm: 'PBKDF2-SHA256',
+    iterations: PIN_VAULT_ITERATIONS,
+    salt: bytesToBase64(salt),
+    hash: bytesToBase64(hashBytes),
+    createdAt: new Date().toISOString(),
+  };
+}
+
+/**
+ * Verifies a 4-6 digit PIN against a stored salted PBKDF2-SHA256 verifier
+ * using constant-time byte comparison.
+ */
+export async function verifyVaultPin(
+  pin: string,
+  verifier: VaultPinVerifier | null | undefined
+): Promise<boolean> {
+  if (!verifier || verifier.algorithm !== 'PBKDF2-SHA256') return false;
+  const cleanPin = pin.trim();
+  if (!/^\d{4,6}$/.test(cleanPin)) return false;
+
+  try {
+    const salt = base64ToBytes(verifier.salt);
+    const expectedHash = base64ToBytes(verifier.hash);
+    const iterations = clampDecryptIterations(verifier.iterations, PIN_VAULT_ITERATIONS);
+    const actualHash = await derivePinVerifierHash(cleanPin, salt, iterations);
+    return constantTimeEqualBytes(actualHash, expectedHash);
+  } catch {
+    return false;
+  }
+}
+
+export interface VaultPinAttemptOutcome {
+  nextConfig: VaultPinConfig;
+  autoResetTriggered: boolean;
+  remainingAttempts: number;
+}
+
+/**
+ * Pure state machine for PIN attempt tracking:
+ * - On match: resets failedAttempts to 0.
+ * - On mismatch: increments failedAttempts; at 5 consecutive failures,
+ *   auto-resets the local PIN lock & wipes the verifier to prevent brute force.
+ */
+export function applyVaultPinAttemptResult(
+  config: VaultPinConfig,
+  matched: boolean,
+  nowIso: string = new Date().toISOString()
+): VaultPinAttemptOutcome {
+  const maxAttempts = config.maxAttempts || VAULT_PIN_MAX_ATTEMPTS;
+
+  if (matched) {
+    return {
+      nextConfig: {
+        ...config,
+        failedAttempts: 0,
+      },
+      autoResetTriggered: false,
+      remainingAttempts: maxAttempts,
+    };
+  }
+
+  const nextFailed = (config.failedAttempts || 0) + 1;
+  if (nextFailed >= maxAttempts) {
+    return {
+      nextConfig: {
+        ...DEFAULT_VAULT_PIN_CONFIG,
+        autoLockMinutes: config.autoLockMinutes,
+        lockOnTabSwitch: config.lockOnTabSwitch,
+        firstRunGuideDismissed: false,
+        lastAutoResetAt: nowIso,
+      },
+      autoResetTriggered: true,
+      remainingAttempts: 0,
+    };
+  }
+
+  return {
+    nextConfig: {
+      ...config,
+      failedAttempts: nextFailed,
+    },
+    autoResetTriggered: false,
+    remainingAttempts: Math.max(0, maxAttempts - nextFailed),
+  };
+}
+

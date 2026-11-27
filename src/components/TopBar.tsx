@@ -119,7 +119,7 @@ export function TopBar({
       : t.nav.allFiles;
 
   return (
-    <header className="h-14 w-full max-w-[100vw] overflow-x-hidden sticky top-0 z-30 bg-white/95 dark:bg-[#13161C]/95 backdrop-blur border-b border-slate-200 dark:border-[#232732] px-3 sm:px-6 flex items-center justify-between gap-2 sm:gap-3 no-print">
+    <header className="min-h-14 pt-safe px-safe w-full max-w-[100vw] overflow-x-hidden sticky top-0 z-30 bg-white/95 dark:bg-[#13161C]/95 backdrop-blur border-b border-slate-200 dark:border-[#232732] px-3 sm:px-6 flex items-center justify-between gap-2 sm:gap-3 no-print">
       {/* Zone 1: Mobile Menu / Back Button + Hybrid Host Switcher + Breadcrumb / Document Title */}
       <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1">
         <button

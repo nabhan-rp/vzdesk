@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Download, Plus, Trash2 } from 'lucide-react';
+import { Download, LayoutTemplate, Plus, Trash2 } from 'lucide-react';
 import type {
   DeskDocument,
   EkonometricsData,
@@ -11,8 +11,8 @@ import type {
 } from '../../types/desk';
 import { downloadTextFile, slugifyFilename } from '../../utils/download';
 import { mathToOdfMathMl, sanitizeCsvCell, sheetToOdsXml } from '../../utils/exportFormats';
-import { getTemplatesForDocType } from '../../data/templatesGallery';
 import { computeOlsRegression, evaluateScientificExpr } from '../../utils/quantEngine';
+import { TemplatesModal } from '../TemplatesModal';
 
 // ============================================================================
 // 1. VZ MATH (math.vz.gay) — Scientific Equation Notebook & SVG Plotter
@@ -32,7 +32,7 @@ export function MathEditor({
     xMax: 6,
     blocks: [],
   };
-  const templates = getTemplatesForDocType('math');
+  const [templatesModalOpen, setTemplatesModalOpen] = useState(false);
 
   const addBlock = () => {
     const b: MathBlock = {
@@ -116,18 +116,14 @@ export function MathEditor({
           </p>
         </div>
         <div className="flex items-center gap-1.5 flex-wrap">
-          {templates.map((tpl) => (
-            <button
-              key={tpl.id}
-              type="button"
-              onClick={() => {
-                if (tpl.payload.mathData) onChangeMath(tpl.payload.mathData);
-              }}
-              className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium text-slate-600 dark:text-slate-300 hover:border-blue-500 cursor-pointer"
-            >
-              Template: {tpl.name[lang]}
-            </button>
-          ))}
+          <button
+            type="button"
+            onClick={() => setTemplatesModalOpen(true)}
+            className="px-2.5 py-1.5 rounded-lg border border-blue-200 dark:border-blue-500/30 bg-blue-50/70 dark:bg-blue-500/10 text-blue-700 dark:text-blue-300 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <LayoutTemplate className="w-3.5 h-3.5" />
+            <span>{lang === 'id' ? 'Galeri Template' : 'Templates Gallery'}</span>
+          </button>
           <button
             type="button"
             onClick={handleExportOdf}
@@ -239,6 +235,17 @@ export function MathEditor({
           {plotPath && <path d={plotPath} fill="none" stroke="#2563EB" strokeWidth="2.5" />}
         </svg>
       </div>
+
+      <TemplatesModal
+        isOpen={templatesModalOpen}
+        lang={lang}
+        initialDocType="math"
+        activeDocTitle={doc.title}
+        onClose={() => setTemplatesModalOpen(false)}
+        onApplyToCurrentDoc={(tpl) => {
+          if (tpl.payload.mathData) onChangeMath(tpl.payload.mathData);
+        }}
+      />
     </div>
   );
 }
@@ -282,7 +289,7 @@ export function EkonometricsEditor({
     });
   };
 
-  const templates = getTemplatesForDocType('ekonometrics');
+  const [templatesModalOpen, setTemplatesModalOpen] = useState(false);
 
   const handleExportCsv = () => {
     const header = `Label,${sanitizeCsvCell(data.xLabel)},${sanitizeCsvCell(data.yLabel)},Y_Hat,Residual`;
@@ -333,18 +340,14 @@ export function EkonometricsEditor({
           </h2>
         </div>
         <div className="flex items-center gap-1.5 flex-wrap">
-          {templates.map((tpl) => (
-            <button
-              key={tpl.id}
-              type="button"
-              onClick={() => {
-                if (tpl.payload.ekonometricsData) onChangeEkonometrics(tpl.payload.ekonometricsData);
-              }}
-              className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium text-slate-600 dark:text-slate-300 hover:border-blue-500 cursor-pointer"
-            >
-              Template: {tpl.name[lang]}
-            </button>
-          ))}
+          <button
+            type="button"
+            onClick={() => setTemplatesModalOpen(true)}
+            className="px-2.5 py-1.5 rounded-lg border border-blue-200 dark:border-blue-500/30 bg-blue-50/70 dark:bg-blue-500/10 text-blue-700 dark:text-blue-300 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <LayoutTemplate className="w-3.5 h-3.5" />
+            <span>{lang === 'id' ? 'Galeri Template' : 'Templates Gallery'}</span>
+          </button>
           <button
             type="button"
             onClick={addRow}
@@ -488,6 +491,17 @@ export function EkonometricsEditor({
           </table>
         </div>
       </div>
+
+      <TemplatesModal
+        isOpen={templatesModalOpen}
+        lang={lang}
+        initialDocType="ekonometrics"
+        activeDocTitle={doc.title}
+        onClose={() => setTemplatesModalOpen(false)}
+        onApplyToCurrentDoc={(tpl) => {
+          if (tpl.payload.ekonometricsData) onChangeEkonometrics(tpl.payload.ekonometricsData);
+        }}
+      />
     </div>
   );
 }
@@ -514,6 +528,7 @@ export function MetricsEditor({
     referrers: [],
   };
   const [newViews, setNewViews] = useState('1120');
+  const [templatesModalOpen, setTemplatesModalOpen] = useState(false);
 
   const totalViews = data.series.reduce((s, p) => s + p.views, 0);
   const totalVisitors = data.series.reduce((s, p) => s + p.visitors, 0);
@@ -561,6 +576,14 @@ export function MetricsEditor({
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">
+          <button
+            type="button"
+            onClick={() => setTemplatesModalOpen(true)}
+            className="px-2.5 py-1.5 rounded-lg border border-blue-200 dark:border-blue-500/30 bg-blue-50/70 dark:bg-blue-500/10 text-blue-700 dark:text-blue-300 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <LayoutTemplate className="w-3.5 h-3.5" />
+            <span>{lang === 'id' ? 'Galeri Template' : 'Templates Gallery'}</span>
+          </button>
           <input
             type="number"
             aria-label="Log daily views"
@@ -644,6 +667,17 @@ export function MetricsEditor({
           ))}
         </div>
       </div>
+
+      <TemplatesModal
+        isOpen={templatesModalOpen}
+        lang={lang}
+        initialDocType="metrics"
+        activeDocTitle={doc.title}
+        onClose={() => setTemplatesModalOpen(false)}
+        onApplyToCurrentDoc={(tpl) => {
+          if (tpl.payload.metricsData) onChangeMetrics(tpl.payload.metricsData);
+        }}
+      />
     </div>
   );
 }

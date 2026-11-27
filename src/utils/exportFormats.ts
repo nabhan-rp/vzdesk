@@ -47,10 +47,71 @@ export function sanitizeCsvCell(raw: string): string {
 }
 
 // ============================================================================
-// 1. OpenDocument Text (.odt / Flat ODT XML) & Rich Text Format (.rtf)
+// 1. OpenDocument Text (.odt / Flat ODT XML), MS Word (.doc) & Rich Text Format (.rtf)
 // ============================================================================
-export function markdownToOdtXml(title: string, markdown: string): string {
-  const lines = (markdown || '').replace(/\r\n/g, '\n').split('\n');
+import type { DocRichSettings } from '../types/desk';
+import {
+  applyMailMergeToMarkdown,
+  buildFormattedBibliographyMarkdown,
+} from './citationEngine';
+
+function buildFullRichMarkdownForExport(
+  title: string,
+  markdown: string,
+  settings?: DocRichSettings
+): string {
+  const blocks: string[] = [];
+
+  if (settings?.coverPage?.enabled) {
+    const cov = settings.coverPage;
+    blocks.push(
+      `# ${cov.title || title}`,
+      cov.subtitle ? `## ${cov.subtitle}` : '',
+      cov.author ? `**Penulis / Penyusun:** ${cov.author}` : '',
+      cov.institution ? `**Institusi / Organisasi:** ${cov.institution}` : '',
+      cov.date ? `**Tanggal:** ${cov.date}` : '',
+      '---'
+    );
+  }
+
+  if (settings?.pageLayout?.headerText?.trim()) {
+    blocks.push(`> [Header] ${settings.pageLayout.headerText.trim()}`);
+  }
+
+  const mergedBody = applyMailMergeToMarkdown(markdown || '', settings?.mailMerge);
+  blocks.push(mergedBody);
+
+  if (
+    settings?.citations &&
+    settings.citations.autoAppendBibliography &&
+    settings.citations.items.length > 0 &&
+    !/##\s+(Daftar Pustaka|References)/i.test(mergedBody)
+  ) {
+    blocks.push('', buildFormattedBibliographyMarkdown(settings.citations.items, settings.citations.style, 'id'));
+  }
+
+  if (settings?.pageLayout?.footerText?.trim() || (settings?.pageLayout?.pageNumberPosition && settings.pageLayout.pageNumberPosition !== 'none')) {
+    const footerParts = [
+      settings?.pageLayout?.footerText?.trim(),
+      settings?.pageLayout?.pageNumberPosition !== 'none'
+        ? `Nomor Halaman: ${settings?.pageLayout?.pageNumberPosition}`
+        : '',
+    ].filter(Boolean);
+    if (footerParts.length > 0) {
+      blocks.push('', `> [Footer] ${footerParts.join(' · ')}`);
+    }
+  }
+
+  return blocks.filter((b) => b !== '').join('\n\n');
+}
+
+export function markdownToOdtXml(
+  title: string,
+  markdown: string,
+  settings?: DocRichSettings
+): string {
+  const fullMarkdown = buildFullRichMarkdownForExport(title, markdown, settings);
+  const lines = (fullMarkdown || '').replace(/\r\n/g, '\n').split('\n');
   const bodyBlocks: string[] = [];
 
   for (const rawLine of lines) {
@@ -93,6 +154,17 @@ export function markdownToOdtXml(title: string, markdown: string): string {
     }
   }
 
+  const pageWidth =
+    settings?.pageLayout?.orientation === 'landscape' ? '29.7cm' : '21cm';
+  const pageHeight =
+    settings?.pageLayout?.orientation === 'landscape' ? '21cm' : '29.7cm';
+  const marginVal =
+    settings?.pageLayout?.margins === 'narrow'
+      ? '1.27cm'
+      : settings?.pageLayout?.margins === 'wide'
+      ? '3.18cm'
+      : '2.54cm';
+
   return `<?xml version="1.0" encoding="UTF-8"?>
 <office:document
   xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
@@ -104,9 +176,12 @@ export function markdownToOdtXml(title: string, markdown: string): string {
   office:mimetype="application/vnd.oasis.opendocument.text">
   <office:meta>
     <dc:title>${escapeXml(title)}</dc:title>
-    <dc:creator>VZ Desk (desk.vz.gay)</dc:creator>
+    <dc:creator>VZ Desk (desk.vz.gay · cite.vz.gay)</dc:creator>
   </office:meta>
   <office:styles>
+    <style:page-layout style:name="pm1">
+      <style:page-layout-properties fo:page-width="${pageWidth}" fo:page-height="${pageHeight}" fo:margin-top="${marginVal}" fo:margin-bottom="${marginVal}" fo:margin-left="${marginVal}" fo:margin-right="${marginVal}"/>
+    </style:page-layout>
     <style:style style:name="Standard" style:family="paragraph">
       <style:text-properties fo:font-size="11pt" style:font-name="Liberation Sans"/>
     </style:style>
@@ -131,7 +206,11 @@ export function markdownToOdtXml(title: string, markdown: string): string {
 </office:document>`;
 }
 
-export function markdownToRtf(title: string, markdown: string): string {
+export function markdownToRtf(
+  title: string,
+  markdown: string,
+  settings?: DocRichSettings
+): string {
   const escapeRtf = (str: string) =>
     str
       .replace(/\\/g, '\\\\')
@@ -139,7 +218,8 @@ export function markdownToRtf(title: string, markdown: string): string {
       .replace(/\}/g, '\\}')
       .replace(/[^\x00-\x7F]/g, (ch) => `\\u${ch.charCodeAt(0)}?`);
 
-  const lines = (markdown || '').replace(/\r\n/g, '\n').split('\n');
+  const fullMarkdown = buildFullRichMarkdownForExport(title, markdown, settings);
+  const lines = (fullMarkdown || '').replace(/\r\n/g, '\n').split('\n');
   const paragraphs: string[] = [`{\\b\\fs32 ${escapeRtf(title)}\\par}\\par`];
 
   for (const raw of lines) {
@@ -163,6 +243,108 @@ export function markdownToRtf(title: string, markdown: string): string {
   }
 
   return `{\\rtf1\\ansi\\deff0{\\fonttbl{\\f0 Arial;}}\\f0\\fs22\n${paragraphs.join('\n')}\n}`;
+}
+
+export function richDocToWordHtml(
+  title: string,
+  renderedBodyHtml: string,
+  settings?: DocRichSettings
+): string {
+  const safeTitle = escapeXml(String(title ?? '').replace(/[\r\n]+/g, ' ').trim());
+  const layout = settings?.pageLayout;
+  const pageSizeCss =
+    layout?.paperSize === 'letter'
+      ? layout.orientation === 'landscape'
+        ? '11in 8.5in'
+        : '8.5in 11in'
+      : layout?.paperSize === 'legal'
+      ? layout.orientation === 'landscape'
+        ? '14in 8.5in'
+        : '8.5in 14in'
+      : layout?.orientation === 'landscape'
+      ? '297mm 210mm'
+      : '210mm 297mm';
+  const marginCss =
+    layout?.margins === 'narrow'
+      ? '12.7mm'
+      : layout?.margins === 'wide'
+      ? '31.8mm'
+      : '25.4mm';
+
+  const coverHtml = settings?.coverPage?.enabled
+    ? `<div style="page-break-after:always;border:2px solid ${escapeXml(
+        settings.coverPage.accentColor || '#2563EB'
+      )};border-radius:12px;padding:48px 36px;margin-bottom:32px;text-align:center;">
+        <div style="font-family:Consolas,monospace;font-size:10pt;color:${escapeXml(
+          settings.coverPage.accentColor || '#2563EB'
+        )};text-transform:uppercase;letter-spacing:1.5px;">${escapeXml(
+          settings.coverPage.institution || 'VZ Desk Academic & Enterprise Suite'
+        )}</div>
+        <h1 style="font-size:26pt;margin:24px 0 10px;color:#0f172a;">${escapeXml(
+          settings.coverPage.title || title
+        )}</h1>
+        ${
+          settings.coverPage.subtitle
+            ? `<h2 style="font-size:14pt;font-weight:normal;color:#475569;margin:0 0 28px;">${escapeXml(
+                settings.coverPage.subtitle
+              )}</h2>`
+            : ''
+        }
+        <div style="margin-top:48px;font-size:11pt;color:#1e293b;">
+          <div><strong>${escapeXml(settings.coverPage.author || '')}</strong></div>
+          <div style="color:#64748b;margin-top:4px;">${escapeXml(
+            settings.coverPage.date || ''
+          )}</div>
+        </div>
+      </div>`
+    : '';
+
+  const headerHtml = layout?.headerText?.trim()
+    ? `<div style="border-bottom:1px solid #cbd5e1;padding-bottom:6px;margin-bottom:18px;font-size:9.5pt;color:#64748b;display:flex;justify-content:space-between;">
+        <span>${escapeXml(layout.headerText.trim())}</span>
+        ${
+          layout.pageNumberPosition === 'top-right'
+            ? '<span>Halaman 1</span>'
+            : ''
+        }
+      </div>`
+    : '';
+
+  const footerHtml =
+    layout?.footerText?.trim() || (layout?.pageNumberPosition && layout.pageNumberPosition !== 'none')
+      ? `<div style="border-top:1px solid #cbd5e1;padding-top:6px;margin-top:24px;font-size:9.5pt;color:#64748b;display:flex;justify-content:space-between;">
+          <span>${escapeXml(layout?.footerText?.trim() || '')}</span>
+          <span>${
+            layout?.pageNumberPosition && layout.pageNumberPosition !== 'none'
+              ? layout.pageNumberFormat === 'page_x_of_y'
+                ? 'Halaman 1 dari 1'
+                : '1'
+              : ''
+          }</span>
+        </div>`
+      : '';
+
+  return `<!DOCTYPE html>
+<html xmlns:o="urn:schemas-microsoft-com:office:office"
+      xmlns:w="urn:schemas-microsoft-com:office:word"
+      xmlns="http://www.w3.org/TR/REC-html40">
+<head>
+  <meta charset="utf-8">
+  <title>${safeTitle}</title>
+  <style>
+    @page { size: ${pageSizeCss}; margin: ${marginCss}; }
+    body { font-family: 'Calibri', 'Plus Jakarta Sans', sans-serif; color: #0f172a; line-height: 1.65; max-width: 780px; margin: 24px auto; ${
+      layout?.columns === 2 ? 'column-count: 2; column-gap: 28px;' : ''
+    } }
+  </style>
+</head>
+<body>
+  ${coverHtml}
+  ${headerHtml}
+  ${renderedBodyHtml}
+  ${footerHtml}
+</body>
+</html>`;
 }
 
 // ============================================================================
@@ -1113,18 +1295,26 @@ export function exportSvgElementAsRaster(
   img.src = url;
 }
 
-export function downloadOdt(title: string, markdown: string): void {
+export function downloadOdt(
+  title: string,
+  markdown: string,
+  settings?: DocRichSettings
+): void {
   downloadTextFile(
     slugifyFilename(title, 'odt'),
-    markdownToOdtXml(title, markdown),
+    markdownToOdtXml(title, markdown, settings),
     'application/vnd.oasis.opendocument.text;charset=utf-8'
   );
 }
 
-export function downloadRtf(title: string, markdown: string): void {
+export function downloadRtf(
+  title: string,
+  markdown: string,
+  settings?: DocRichSettings
+): void {
   downloadTextFile(
     slugifyFilename(title, 'rtf'),
-    markdownToRtf(title, markdown),
+    markdownToRtf(title, markdown, settings),
     'application/rtf;charset=utf-8'
   );
 }

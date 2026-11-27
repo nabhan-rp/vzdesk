@@ -1,7 +1,22 @@
-import { useState } from 'react';
-import { BookOpen, Download, FileDown, LayoutTemplate, Plus, Printer, Search, Trash2 } from 'lucide-react';
-import { getTemplatesForDocType } from '../../data/templatesGallery';
+import { useRef, useState } from 'react';
+import {
+  BookMarked,
+  BookOpen,
+  Download,
+  FileDown,
+  Hash,
+  Image as ImageIcon,
+  LayoutTemplate,
+  Lock,
+  Plus,
+  Printer,
+  Search,
+  Trash2,
+} from 'lucide-react';
+import type { BuiltInTemplate } from '../../data/templatesGallery';
 import type {
+  CitationItem,
+  CitationStyle,
   DeskDocument,
   DiaryData,
   DiaryEntry,
@@ -9,6 +24,11 @@ import type {
   PressData,
   PressSection,
 } from '../../types/desk';
+import {
+  DEFAULT_DOC_RICH_SETTINGS,
+  formatInTextCitation,
+  generateBibliographyMarkdown,
+} from '../../utils/citationEngine';
 import { downloadTextFile, slugifyFilename } from '../../utils/download';
 import {
   diaryToOdtXml,
@@ -17,6 +37,15 @@ import {
   downloadOdt,
   downloadRtf,
 } from '../../utils/exportFormats';
+import {
+  compressUploadedImageFile,
+  MAX_MEDIA_COMPRESSED_BYTES,
+  MAX_MEDIA_RAW_UPLOAD_BYTES,
+  type NextGenImageTarget,
+} from '../../utils/mediaCompressor';
+import { detectEmbeddedMediaInDoc, formatStorageBytes } from '../../utils/storageMeter';
+import { CitationManagerModal } from '../CitationManagerModal';
+import { TemplatesModal } from '../TemplatesModal';
 import { MarkdownRenderer } from './MarkdownRenderer';
 
 interface DiaryEditorProps {
@@ -40,8 +69,15 @@ export function DiaryEditor({ doc, lang, onChangeDiary }: DiaryEditorProps) {
   const [selectedId, setSelectedId] = useState<string>(data.entries[0]?.id ?? '');
   const [previewMode, setPreviewMode] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
-
-  const templates = getTemplatesForDocType('diary');
+  const [templatesModalOpen, setTemplatesModalOpen] = useState(false);
+  const [citationModalOpen, setCitationModalOpen] = useState(false);
+  const [citationStyle, setCitationStyle] = useState<CitationStyle>('apa7');
+  const [citationItems, setCitationItems] = useState<CitationItem[]>(
+    DEFAULT_DOC_RICH_SETTINGS.citations.items
+  );
+  const [mediaTarget, setMediaTarget] = useState<NextGenImageTarget>('webp');
+  const [mediaStatus, setMediaStatus] = useState<string | null>(null);
+  const mediaInputRef = useRef<HTMLInputElement | null>(null);
 
   const filteredEntries = data.entries.filter((entry) => {
     if (!searchQuery.trim()) return true;
@@ -59,6 +95,8 @@ export function DiaryEditor({ doc, lang, onChangeDiary }: DiaryEditorProps) {
     filteredEntries[0] ??
     data.entries[0] ??
     null;
+
+  const hasEmbeddedMedia = detectEmbeddedMediaInDoc(doc);
 
   const updateEntry = (id: string, patch: Partial<DiaryEntry>) => {
     onChangeDiary({
@@ -89,15 +127,34 @@ export function DiaryEditor({ doc, lang, onChangeDiary }: DiaryEditorProps) {
     if (selectedId === id) setSelectedId(next[0]?.id ?? '');
   };
 
-  const applyTemplate = () => {
-    const tpl = templates[0];
-    if (tpl?.payload.diaryData) {
+  const handleApplyTemplate = (tpl: BuiltInTemplate) => {
+    if (tpl.payload.diaryData) {
       onChangeDiary(tpl.payload.diaryData);
       setSelectedId(tpl.payload.diaryData.entries[0]?.id ?? '');
     }
   };
 
+  const handleUploadCompressedImage = async (file: File) => {
+    if (!activeEntry) return;
+    setMediaStatus(null);
+    const res = await compressUploadedImageFile(file, mediaTarget);
+    if (!res.ok) {
+      setMediaStatus(res.error[lang]);
+      return;
+    }
+    const mdImg = `\n\n![${file.name.replace(/\.[^.]+$/, '')} (${res.formatLabel} · ${formatStorageBytes(
+      res.compressedBytes
+    )})](${res.dataUrl})\n`;
+    updateEntry(activeEntry.id, { body: `${activeEntry.body.trim()}${mdImg}` });
+    setMediaStatus(
+      `${res.formatLabel}: ${formatStorageBytes(res.originalBytes)} → ${formatStorageBytes(
+        res.compressedBytes
+      )} (-${res.savedPercent}% R2)`
+    );
+  };
+
   const handleExportMd = () => {
+    if (hasEmbeddedMedia) return;
     const md = data.entries
       .map(
         (e) =>
@@ -161,16 +218,57 @@ export function DiaryEditor({ doc, lang, onChangeDiary }: DiaryEditorProps) {
               ? 'Pratinjau'
               : 'Preview'}
           </button>
-          {templates.length > 0 && (
+          <button
+            type="button"
+            onClick={() => setTemplatesModalOpen(true)}
+            className="px-2.5 py-1.5 rounded-lg border border-blue-200 dark:border-blue-500/30 bg-blue-50/70 dark:bg-blue-500/10 text-blue-700 dark:text-blue-300 text-xs font-medium hover:bg-blue-100 dark:hover:bg-blue-500/20 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+          >
+            <LayoutTemplate className="w-3.5 h-3.5" />
+            <span>{lang === 'id' ? 'Galeri Template' : 'Templates Gallery'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setCitationModalOpen(true)}
+            className="px-2.5 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50/70 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+          >
+            <BookMarked className="w-3.5 h-3.5" />
+            <span>{lang === 'id' ? 'Referensi (cite.vz.gay)' : 'Citations (cite.vz.gay)'}</span>
+          </button>
+
+          <input
+            ref={mediaInputRef}
+            type="file"
+            accept="image/png,image/jpeg,image/webp,image/avif,image/jxl,image/gif"
+            className="hidden"
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              if (file) void handleUploadCompressedImage(file);
+              e.target.value = '';
+            }}
+          />
+          <div className="inline-flex items-center rounded-lg border border-slate-200 dark:border-[#232732] overflow-hidden">
+            <select
+              aria-label="Target kompresi gambar jurnal"
+              value={mediaTarget}
+              onChange={(e) => setMediaTarget(e.target.value as NextGenImageTarget)}
+              className="px-2 py-1.5 bg-[#FAFAFA] dark:bg-[#0B0D11] text-[11px] font-mono text-slate-700 dark:text-slate-200 border-r border-slate-200 dark:border-[#232732]"
+            >
+              <option value="webp">WebP</option>
+              <option value="avif">AVIF</option>
+              <option value="jxl">JPEG XL</option>
+            </select>
             <button
               type="button"
-              onClick={applyTemplate}
-              className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+              onClick={() => mediaInputRef.current?.click()}
+              title={`Maks ${formatStorageBytes(MAX_MEDIA_RAW_UPLOAD_BYTES)} → kompresi ≤${formatStorageBytes(
+                MAX_MEDIA_COMPRESSED_BYTES
+              )}`}
+              className="px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
             >
-              <LayoutTemplate className="w-3.5 h-3.5" />
-              <span>Template</span>
+              <ImageIcon className="w-3.5 h-3.5 text-blue-600" />
+              <span>{lang === 'id' ? 'Media Hemat R2' : 'R2 Media'}</span>
             </button>
-          )}
+          </div>
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
@@ -208,14 +306,30 @@ export function DiaryEditor({ doc, lang, onChangeDiary }: DiaryEditorProps) {
             <span>.odt</span>
           </button>
 
-          <button
-            type="button"
-            onClick={handleExportMd}
-            className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span>.md</span>
-          </button>
+          {hasEmbeddedMedia ? (
+            <button
+              type="button"
+              disabled
+              title={
+                lang === 'id'
+                  ? 'Unduhan .md dikunci karena catatan memuat media terkompresi. Gunakan MS OneNote (.one.html / .mht), .odt, atau PDF.'
+                  : '.md download locked due to embedded compressed media. Use OneNote, .odt, or PDF.'
+              }
+              className="px-2.5 py-1.5 rounded-lg border border-amber-300 dark:border-amber-500/40 bg-amber-50/80 dark:bg-amber-500/10 text-amber-800 dark:text-amber-300 text-xs font-mono inline-flex items-center gap-1 cursor-not-allowed opacity-85 whitespace-nowrap"
+            >
+              <Lock className="w-3.5 h-3.5" />
+              <span>.md</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={handleExportMd}
+              className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>.md</span>
+            </button>
+          )}
 
           <button
             type="button"
@@ -227,6 +341,19 @@ export function DiaryEditor({ doc, lang, onChangeDiary }: DiaryEditorProps) {
           </button>
         </div>
       </div>
+
+      {mediaStatus && (
+        <div className="px-4 py-1.5 bg-emerald-50 dark:bg-emerald-950/30 border-b border-emerald-200 dark:border-emerald-500/30 text-xs font-mono text-emerald-800 dark:text-emerald-200 flex items-center justify-between">
+          <span>{mediaStatus}</span>
+          <button
+            type="button"
+            onClick={() => setMediaStatus(null)}
+            className="underline cursor-pointer"
+          >
+            OK
+          </button>
+        </div>
+      )}
 
       <div className="flex-1 min-h-0 grid grid-cols-1 md:grid-cols-[270px_1fr]">
         <aside className="max-h-56 md:max-h-none border-b md:border-b-0 md:border-r border-slate-200 dark:border-[#232732] bg-[#FAFAFA] dark:bg-[#0E1117] overflow-y-auto p-3 space-y-2.5 no-print">
@@ -362,6 +489,39 @@ export function DiaryEditor({ doc, lang, onChangeDiary }: DiaryEditorProps) {
           )}
         </section>
       </div>
+
+      <TemplatesModal
+        isOpen={templatesModalOpen}
+        lang={lang}
+        initialDocType="diary"
+        activeDocTitle={doc.title}
+        onClose={() => setTemplatesModalOpen(false)}
+        onApplyToCurrentDoc={handleApplyTemplate}
+      />
+
+      <CitationManagerModal
+        isOpen={citationModalOpen}
+        lang={lang}
+        style={citationStyle}
+        autoAppendBibliography={false}
+        items={citationItems}
+        onClose={() => setCitationModalOpen(false)}
+        onChangeStyle={setCitationStyle}
+        onToggleAutoBibliography={() => {}}
+        onUpdateItems={setCitationItems}
+        onInsertInTextCitation={(item, idx) => {
+          if (!activeEntry) return;
+          const cite = formatInTextCitation(item, citationStyle, idx);
+          updateEntry(activeEntry.id, { body: `${activeEntry.body.trim()} ${cite}` });
+        }}
+        onInsertBibliographyBlock={() => {
+          if (!activeEntry) return;
+          const bib = generateBibliographyMarkdown(citationItems, citationStyle, lang);
+          if (bib) {
+            updateEntry(activeEntry.id, { body: `${activeEntry.body.trim()}\n\n${bib}` });
+          }
+        }}
+      />
     </div>
   );
 }
@@ -383,7 +543,13 @@ export function PressEditor({ doc, lang, onChangePress }: PressEditorProps) {
     sections: [],
   };
 
-  const templates = getTemplatesForDocType('press');
+  const [templatesModalOpen, setTemplatesModalOpen] = useState(false);
+  const [citationModalOpen, setCitationModalOpen] = useState(false);
+  const [citationStyle, setCitationStyle] = useState<CitationStyle>('apa7');
+  const [citationItems, setCitationItems] = useState<CitationItem[]>(
+    DEFAULT_DOC_RICH_SETTINGS.citations.items
+  );
+  const [showPageNumbers, setShowPageNumbers] = useState(true);
 
   const addSection = () => {
     const sec: PressSection = {
@@ -419,6 +585,8 @@ export function PressEditor({ doc, lang, onChangePress }: PressEditorProps) {
       ...data.sections.flatMap((s) => [`## ${s.kicker} — ${s.heading}`, '', s.body, '']),
     ].join('\n');
 
+  const isComplexPressLayout = data.columns > 1 || showPageNumbers;
+
   const colsClass =
     data.columns === 3
       ? 'md:grid-cols-3'
@@ -439,7 +607,7 @@ export function PressEditor({ doc, lang, onChangePress }: PressEditorProps) {
             className="px-2.5 py-1.5 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] text-xs font-medium"
           >
             <option value="newsletter">Newsletter</option>
-            <option value="a4">A4 Editorial</option>
+            <option value="a4">A4 Editorial / OJS</option>
             <option value="brochure">Brochure</option>
           </select>
 
@@ -462,6 +630,19 @@ export function PressEditor({ doc, lang, onChangePress }: PressEditorProps) {
 
           <button
             type="button"
+            onClick={() => setShowPageNumbers((v) => !v)}
+            className={`px-2.5 py-1.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap ${
+              showPageNumbers
+                ? 'border-blue-500 bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300'
+                : 'border-slate-200 dark:border-[#232732] text-slate-600 dark:text-slate-300'
+            }`}
+          >
+            <Hash className="w-3.5 h-3.5" />
+            <span>{showPageNumbers ? 'Hal. Aktif' : 'Tanpa Halaman'}</span>
+          </button>
+
+          <button
+            type="button"
             onClick={addSection}
             className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
           >
@@ -469,27 +650,30 @@ export function PressEditor({ doc, lang, onChangePress }: PressEditorProps) {
             <span>{lang === 'id' ? 'Tambah Rubrik' : 'Add Section'}</span>
           </button>
 
-          {templates.length > 0 && (
-            <button
-              type="button"
-              onClick={() => {
-                if (templates[0]?.payload.pressData) {
-                  onChangePress(templates[0].payload.pressData);
-                }
-              }}
-              className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-            >
-              <LayoutTemplate className="w-3.5 h-3.5" />
-              <span>Template A4</span>
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={() => setTemplatesModalOpen(true)}
+            className="px-2.5 py-1.5 rounded-lg border border-blue-200 dark:border-blue-500/30 bg-blue-50/70 dark:bg-blue-500/10 text-blue-700 dark:text-blue-300 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+          >
+            <LayoutTemplate className="w-3.5 h-3.5" />
+            <span>{lang === 'id' ? 'Galeri Template' : 'Templates Gallery'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setCitationModalOpen(true)}
+            className="px-2.5 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50/70 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+          >
+            <BookMarked className="w-3.5 h-3.5" />
+            <span>{lang === 'id' ? 'Sitasi & OJS (cite.vz.gay)' : 'Citations (cite.vz.gay)'}</span>
+          </button>
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
             onClick={() => downloadOdt(doc.title, pressToMarkdown())}
-            className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] inline-flex items-center gap-1 cursor-pointer"
+            className="px-2.5 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50/70 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-xs font-medium hover:bg-emerald-100 inline-flex items-center gap-1 cursor-pointer"
           >
             <FileDown className="w-3.5 h-3.5" />
             <span>.odt</span>
@@ -502,6 +686,36 @@ export function PressEditor({ doc, lang, onChangePress }: PressEditorProps) {
             <FileDown className="w-3.5 h-3.5" />
             <span>.rtf</span>
           </button>
+          {isComplexPressLayout ? (
+            <button
+              type="button"
+              disabled
+              title={
+                lang === 'id'
+                  ? 'Unduhan .md dikunci karena tata letak multi-kolom / nomor halaman editorial aktif. Unduh dalam format .odt, .rtf, atau Cetak PDF A4.'
+                  : '.md download locked for multi-column/numbered editorial layout. Use .odt, .rtf, or Print A4 PDF.'
+              }
+              className="px-2.5 py-1.5 rounded-lg border border-amber-300 dark:border-amber-500/40 bg-amber-50/80 dark:bg-amber-500/10 text-amber-800 dark:text-amber-300 text-xs font-mono inline-flex items-center gap-1 cursor-not-allowed opacity-85"
+            >
+              <Lock className="w-3.5 h-3.5" />
+              <span>.md</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() =>
+                downloadTextFile(
+                  slugifyFilename(doc.title, 'md'),
+                  pressToMarkdown(),
+                  'text/markdown;charset=utf-8'
+                )
+              }
+              className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] inline-flex items-center gap-1 cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>.md</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => window.print()}
@@ -616,13 +830,66 @@ export function PressEditor({ doc, lang, onChangePress }: PressEditorProps) {
                 <div key={sec.id} className="space-y-1.5">
                   <div className="font-mono text-[11px] text-blue-700">{sec.kicker}</div>
                   <h2 className="font-display text-lg font-bold text-slate-900">{sec.heading}</h2>
-                  <p className="text-sm text-slate-700 leading-relaxed">{sec.body}</p>
+                  <p className="text-sm text-slate-700 leading-relaxed whitespace-pre-line">{sec.body}</p>
                 </div>
               ))}
             </div>
+
+            {showPageNumbers && (
+              <footer className="pt-4 border-t border-slate-200 flex items-center justify-between text-[11px] font-mono text-slate-400">
+                <span>{data.masthead} · journal.vz.gay (OJS Ready)</span>
+                <span>Halaman 1 / 1</span>
+              </footer>
+            )}
           </article>
         </div>
       </div>
+
+      <TemplatesModal
+        isOpen={templatesModalOpen}
+        lang={lang}
+        initialDocType="press"
+        activeDocTitle={doc.title}
+        onClose={() => setTemplatesModalOpen(false)}
+        onApplyToCurrentDoc={(tpl) => {
+          if (tpl.payload.pressData) {
+            onChangePress(tpl.payload.pressData);
+          }
+        }}
+      />
+
+      <CitationManagerModal
+        isOpen={citationModalOpen}
+        lang={lang}
+        style={citationStyle}
+        autoAppendBibliography={false}
+        items={citationItems}
+        onClose={() => setCitationModalOpen(false)}
+        onChangeStyle={setCitationStyle}
+        onToggleAutoBibliography={() => {}}
+        onUpdateItems={setCitationItems}
+        onInsertInTextCitation={(item, idx) => {
+          const cite = formatInTextCitation(item, citationStyle, idx);
+          const lastSec = data.sections[data.sections.length - 1];
+          if (lastSec) {
+            updateSection(lastSec.id, { body: `${lastSec.body.trim()} ${cite}` });
+          } else {
+            onChangePress({ ...data, leadSummary: `${data.leadSummary.trim()} ${cite}` });
+          }
+        }}
+        onInsertBibliographyBlock={() => {
+          const bib = generateBibliographyMarkdown(citationItems, citationStyle, lang)
+            .replace(/^##\s+[^\n]+\n+/, '')
+            .trim();
+          const sec: PressSection = {
+            id: `sec-bib-${Date.now().toString(36)}`,
+            kicker: 'REFERENSI & PUSTAKA (CITE.VZ.GAY)',
+            heading: lang === 'id' ? 'Daftar Pustaka' : 'References',
+            body: bib,
+          };
+          onChangePress({ ...data, sections: [...data.sections, sec] });
+        }}
+      />
     </div>
   );
 }

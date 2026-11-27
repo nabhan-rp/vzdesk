@@ -209,3 +209,137 @@ export function resolveActualCanvasFormat(
   if (requestedFormat === 'webp') return { ext: 'webp', mime: 'image/webp' };
   return { ext: 'png', mime: 'image/png' };
 }
+
+export function triggerPrintDialog(): void {
+  if (typeof window !== 'undefined' && typeof window.print === 'function') {
+    window.print();
+  }
+}
+
+export interface InAppBrowserInfo {
+  isInApp: boolean;
+  appName: string;
+  platform: 'ios' | 'android' | 'desktop';
+  externalBrowserName: 'Safari' | 'Chrome' | 'Browser';
+  hintId: string;
+  hintEn: string;
+}
+
+const IN_APP_PATTERNS: Array<{ pattern: RegExp; name: string }> = [
+  { pattern: /WhatsApp/i, name: 'WhatsApp' },
+  { pattern: /Instagram/i, name: 'Instagram' },
+  { pattern: /Barcelona|Threads/i, name: 'Threads' },
+  { pattern: /BytedanceWebview|ByteLocale|TikTok|musical_ly|Trill/i, name: 'TikTok' },
+  { pattern: /Discord/i, name: 'Discord' },
+  { pattern: /\bLine\//i, name: 'LINE' },
+  { pattern: /Telegram/i, name: 'Telegram' },
+  { pattern: /Shopee/i, name: 'Shopee' },
+  { pattern: /Gojek|Go-Jek/i, name: 'Gojek' },
+  { pattern: /Grab\//i, name: 'Grab' },
+  { pattern: /FBAN|FBAV|FB_IAB|FBIOS|FB4A|Messenger/i, name: 'Facebook / Messenger' },
+  { pattern: /Snapchat/i, name: 'Snapchat' },
+  { pattern: /LinkedInApp/i, name: 'LinkedIn' },
+  { pattern: /Twitter|X-App/i, name: 'X / Twitter' },
+  { pattern: /MicroMessenger/i, name: 'WeChat' },
+];
+
+/**
+ * Detects external In-App Browsers and embedded Android/iOS WebViews where
+ * Auth0 / Google OAuth SSO redirects or third-party cookies are commonly blocked.
+ */
+export function detectInAppBrowser(userAgent?: string): InAppBrowserInfo {
+  const ua =
+    typeof userAgent === 'string'
+      ? userAgent
+      : typeof navigator !== 'undefined'
+      ? navigator.userAgent || ''
+      : '';
+
+  const isIos = /iPhone|iPad|iPod/i.test(ua);
+  const isAndroid = /Android/i.test(ua);
+  const platform: InAppBrowserInfo['platform'] = isIos
+    ? 'ios'
+    : isAndroid
+    ? 'android'
+    : 'desktop';
+  const externalBrowserName: InAppBrowserInfo['externalBrowserName'] = isIos
+    ? 'Safari'
+    : isAndroid
+    ? 'Chrome'
+    : 'Browser';
+
+  const makeHint = (appLabel: string): { hintId: string; hintEn: string } => {
+    if (isIos) {
+      return {
+        hintId: `Ketuk ikon menu (••• atau kompas) di ${appLabel}, lalu pilih "Buka di Safari" agar login Galbay SSO berjalan lancar.`,
+        hintEn: `Tap the menu (••• or compass icon) in ${appLabel} and choose "Open in Safari" so Galbay SSO sign-in works reliably.`,
+      };
+    }
+    if (isAndroid) {
+      return {
+        hintId: `Ketuk ikon titik tiga (⋮) di pojok kanan atas ${appLabel}, lalu pilih "Buka di Chrome" agar login Galbay SSO tidak terblokir.`,
+        hintEn: `Tap the three-dot menu (⋮) in the top-right of ${appLabel} and choose "Open in Chrome" so Galbay SSO sign-in is not blocked.`,
+      };
+    }
+    return {
+      hintId: `Salin tautan ini dan buka di browser utama (Chrome/Safari/Firefox) agar login Galbay SSO tidak terblokir WebView ${appLabel}.`,
+      hintEn: `Copy this link and open it in your main browser (Chrome/Safari/Firefox) so Galbay SSO is not blocked by ${appLabel}'s WebView.`,
+    };
+  };
+
+  for (const entry of IN_APP_PATTERNS) {
+    if (entry.pattern.test(ua)) {
+      const hints = makeHint(entry.name);
+      return {
+        isInApp: true,
+        appName: entry.name,
+        platform,
+        externalBrowserName,
+        ...hints,
+      };
+    }
+  }
+
+  // Generic Android WebView (`; wv)` or `Version/X.Y Chrome/... Mobile`)
+  const isAndroidWebView =
+    isAndroid && (/\bwv\b/i.test(ua) || (/Version\/\d+\.\d+/i.test(ua) && /Chrome\//i.test(ua) && !/SamsungBrowser|EdgA|OPR|Firefox/i.test(ua)));
+  if (isAndroidWebView) {
+    const hints = makeHint('Android WebView');
+    return {
+      isInApp: true,
+      appName: 'Android WebView',
+      platform: 'android',
+      externalBrowserName: 'Chrome',
+      ...hints,
+    };
+  }
+
+  // Generic iOS WKWebView (AppleWebKit present without Safari/, CriOS/, FxiOS/, EdgiOS/)
+  const isIosWebView =
+    isIos &&
+    /AppleWebKit/i.test(ua) &&
+    !/Safari\//i.test(ua) &&
+    !/CriOS|FxiOS|EdgiOS|OPiOS/i.test(ua);
+  if (isIosWebView) {
+    const hints = makeHint('iOS WebView');
+    return {
+      isInApp: true,
+      appName: 'iOS WebView',
+      platform: 'ios',
+      externalBrowserName: 'Safari',
+      ...hints,
+    };
+  }
+
+  return {
+    isInApp: false,
+    appName: '',
+    platform,
+    externalBrowserName,
+    hintId: '',
+    hintEn: '',
+  };
+}
+
+
+

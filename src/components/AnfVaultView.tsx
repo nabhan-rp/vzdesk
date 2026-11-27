@@ -1,8 +1,10 @@
 import { useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   Archive,
   ArrowLeft,
   Check,
+  Clock,
   Copy,
   Download,
   Eye,
@@ -14,10 +16,12 @@ import {
   RotateCcw,
   Search,
   Shield,
+  ShieldAlert,
   ShieldCheck,
   Trash2,
   Unlock,
   Upload,
+  X,
 } from 'lucide-react';
 import { DESK_COPY } from '../data/i18n';
 import type { useAnfVault } from '../hooks/useAnfVault';
@@ -32,10 +36,13 @@ import {
   extractAndDecryptZipArchive,
   inspectEncryptedBytes,
   serializeDeskDocumentForAnf,
+  VAULT_PIN_MAX_ATTEMPTS,
   type AnfContainerMode,
   type DecryptedVaultResult,
   type DetectedContainerInfo,
   type RestoredDeskDocument,
+  type VaultAutoLockMinutes,
+  type VaultPinMode,
 } from '../utils/vaultCrypto';
 
 type VaultHandle = ReturnType<typeof useAnfVault>;
@@ -140,6 +147,185 @@ export function AnfVaultView({
   const [keyError, setKeyError] = useState<string | null>(null);
   const [keySuccess, setKeySuccess] = useState<string | null>(null);
 
+  // --- Opt-In 3-Mode Vault Access PIN Policy UI State ---
+  const [fullLockPinInput, setFullLockPinInput] = useState('');
+  const [fullLockError, setFullLockError] = useState<string | null>(null);
+
+  const [pendingSensitiveAction, setPendingSensitiveAction] = useState<{
+    label: string;
+    run: () => void | Promise<void>;
+  } | null>(null);
+  const [sensitivePinInput, setSensitivePinInput] = useState('');
+  const [sensitivePinError, setSensitivePinError] = useState<string | null>(null);
+
+  const [policySetupMode, setPolicySetupMode] = useState<VaultPinMode>(
+    vault.pinConfig.enabled ? vault.pinConfig.mode : 'full_lock'
+  );
+  const [policyAutoLock, setPolicyAutoLock] = useState<VaultAutoLockMinutes>(
+    vault.pinConfig.autoLockMinutes
+  );
+  const [policyLockTabSwitch, setPolicyLockTabSwitch] = useState<boolean>(
+    vault.pinConfig.lockOnTabSwitch
+  );
+  const [policyNewPin, setPolicyNewPin] = useState('');
+  const [policyConfirmPin, setPolicyConfirmPin] = useState('');
+  const [policyCurrentPin, setPolicyCurrentPin] = useState('');
+  const [policyError, setPolicyError] = useState<string | null>(null);
+  const [policySuccess, setPolicySuccess] = useState<string | null>(null);
+
+  const runWithSensitivePinGate = (label: string, action: () => void | Promise<void>) => {
+    if (vault.requiresSensitivePinGate) {
+      setSensitivePinInput('');
+      setSensitivePinError(null);
+      setPendingSensitiveAction({ label, run: action });
+      return;
+    }
+    void action();
+  };
+
+  const handleConfirmSensitivePin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!pendingSensitiveAction) return;
+    setSensitivePinError(null);
+    const res = await vault.verifyAccessPin(sensitivePinInput.trim());
+    if (res.ok) {
+      const nextRun = pendingSensitiveAction.run;
+      setPendingSensitiveAction(null);
+      setSensitivePinInput('');
+      await nextRun();
+      return;
+    }
+    setSensitivePinInput('');
+    if (res.autoResetTriggered) {
+      setPendingSensitiveAction(null);
+      setRevealWords(false);
+    } else {
+      setSensitivePinError(
+        isId
+          ? `PIN salah. Sisa percobaan: ${res.remainingAttempts}/${VAULT_PIN_MAX_ATTEMPTS}.`
+          : `Incorrect PIN. Remaining attempts: ${res.remainingAttempts}/${VAULT_PIN_MAX_ATTEMPTS}.`
+      );
+    }
+  };
+
+  const handleUnlockFullLock = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setFullLockError(null);
+    const res = await vault.verifyAccessPin(fullLockPinInput.trim());
+    if (res.ok) {
+      setFullLockPinInput('');
+      return;
+    }
+    setFullLockPinInput('');
+    if (res.autoResetTriggered) {
+      setRevealWords(false);
+      setFullLockError(
+        isId
+          ? '5 kali PIN salah berturut-turut. Kunci PIN & brankas lokal direset otomatis.'
+          : '5 consecutive failed attempts. Local PIN lock and vault were automatically reset.'
+      );
+    } else {
+      setFullLockError(
+        isId
+          ? `PIN salah (${vault.pinConfig.failedAttempts + 1}/${VAULT_PIN_MAX_ATTEMPTS}). Sisa ${res.remainingAttempts} percobaan sebelum auto-reset.`
+          : `Incorrect PIN (${vault.pinConfig.failedAttempts + 1}/${VAULT_PIN_MAX_ATTEMPTS}). ${res.remainingAttempts} attempts left before auto-reset.`
+      );
+    }
+  };
+
+  const handleEnableAccessPin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPolicyError(null);
+    setPolicySuccess(null);
+    if (!/^\d{4,6}$/.test(policyNewPin.trim())) {
+      setPolicyError(isId ? 'PIN akses harus 4–6 angka.' : 'Access PIN must be 4–6 digits.');
+      return;
+    }
+    if (policyNewPin.trim() !== policyConfirmPin.trim()) {
+      setPolicyError(isId ? 'Konfirmasi PIN tidak cocok.' : 'PIN confirmation does not match.');
+      return;
+    }
+    try {
+      await vault.setupAccessPin(
+        policyNewPin.trim(),
+        policySetupMode,
+        policyAutoLock,
+        policyLockTabSwitch
+      );
+      setPolicyNewPin('');
+      setPolicyConfirmPin('');
+      setPolicySuccess(
+        isId
+          ? 'Kunci PIN Brankas aktif (PBKDF2-SHA256 · 150.000 iterasi · auto-reset 5x gagal).'
+          : 'Vault Access PIN enabled (PBKDF2-SHA256 · 150,000 iterations · 5-fail auto-reset).'
+      );
+    } catch (err) {
+      setPolicyError(err instanceof Error ? err.message : 'Failed to enable PIN');
+    }
+  };
+
+  const handleUpdateAccessPolicy = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPolicyError(null);
+    setPolicySuccess(null);
+    if (!/^\d{4,6}$/.test(policyCurrentPin.trim())) {
+      setPolicyError(
+        isId ? 'Masukkan PIN aktif saat ini (4–6 angka).' : 'Enter your current PIN (4–6 digits).'
+      );
+      return;
+    }
+    if (policyNewPin.trim() && !/^\d{4,6}$/.test(policyNewPin.trim())) {
+      setPolicyError(isId ? 'PIN baru harus 4–6 angka.' : 'New PIN must be 4–6 digits.');
+      return;
+    }
+    if (policyNewPin.trim() && policyNewPin.trim() !== policyConfirmPin.trim()) {
+      setPolicyError(isId ? 'Konfirmasi PIN baru tidak cocok.' : 'New PIN confirmation mismatch.');
+      return;
+    }
+    try {
+      await vault.updateAccessPinPolicy(policyCurrentPin.trim(), {
+        mode: policySetupMode,
+        autoLockMinutes: policyAutoLock,
+        lockOnTabSwitch: policyLockTabSwitch,
+        newPin: policyNewPin.trim() || undefined,
+      });
+      setPolicyCurrentPin('');
+      setPolicyNewPin('');
+      setPolicyConfirmPin('');
+      setPolicySuccess(
+        isId ? 'Kebijakan PIN Brankas diperbarui.' : 'Vault PIN policy updated.'
+      );
+    } catch (err) {
+      setPolicyCurrentPin('');
+      setPolicyError(err instanceof Error ? err.message : 'Failed to update PIN policy');
+    }
+  };
+
+  const handleDisableAccessPin = async () => {
+    setPolicyError(null);
+    setPolicySuccess(null);
+    if (!/^\d{4,6}$/.test(policyCurrentPin.trim())) {
+      setPolicyError(
+        isId
+          ? 'Masukkan PIN saat ini di kolom verifikasi untuk menonaktifkan kunci PIN.'
+          : 'Enter your current PIN above to disable PIN protection.'
+      );
+      return;
+    }
+    try {
+      await vault.disableAccessPin(policyCurrentPin.trim());
+      setPolicyCurrentPin('');
+      setPolicyNewPin('');
+      setPolicyConfirmPin('');
+      setPolicySuccess(
+        isId ? 'Kunci PIN Brankas dinonaktifkan.' : 'Vault Access PIN disabled.'
+      );
+    } catch (err) {
+      setPolicyCurrentPin('');
+      setPolicyError(err instanceof Error ? err.message : 'Failed to disable PIN');
+    }
+  };
+
   const filteredDocs = useMemo(() => {
     const q = docSearch.trim().toLowerCase();
     if (!q) return documents;
@@ -197,26 +383,7 @@ export function AnfVaultView({
     return clean;
   };
 
-  const handleRunEncryption = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setEncError(null);
-    if (totalSelectedItems === 0) {
-      setEncError(
-        isId
-          ? 'Pilih minimal 1 dokumen VZ Desk atau unggah berkas eksternal.'
-          : 'Select at least 1 VZ Desk document or upload an external file.'
-      );
-      return;
-    }
-
-    let activePass: string;
-    try {
-      activePass = resolveActivePassphrase(encKeySource, encPassphrase);
-    } catch (err) {
-      setEncError(err instanceof Error ? err.message : 'Invalid key');
-      return;
-    }
-
+  const executeEncryption = async (activePass: string) => {
     setEncBusy(true);
     setEncProgress(8);
     try {
@@ -303,6 +470,32 @@ export function AnfVaultView({
     }
   };
 
+  const handleRunEncryption = (e: React.FormEvent) => {
+    e.preventDefault();
+    setEncError(null);
+    if (totalSelectedItems === 0) {
+      setEncError(
+        isId
+          ? 'Pilih minimal 1 dokumen VZ Desk atau unggah berkas eksternal.'
+          : 'Select at least 1 VZ Desk document or upload an external file.'
+      );
+      return;
+    }
+
+    let activePass: string;
+    try {
+      activePass = resolveActivePassphrase(encKeySource, encPassphrase);
+    } catch (err) {
+      setEncError(err instanceof Error ? err.message : 'Invalid key');
+      return;
+    }
+
+    runWithSensitivePinGate(
+      isId ? 'Enkripsi & Ekspor Berkas .anf' : 'Encrypt & Export .anf File',
+      () => executeEncryption(activePass)
+    );
+  };
+
   const handleSelectDecryptFile = async (file: File | null) => {
     if (!file) return;
     setDecError(null);
@@ -323,7 +516,20 @@ export function AnfVaultView({
     }
   };
 
-  const handleRunDecryption = async (e: React.FormEvent) => {
+  const executeDecryption = async (activePass: string) => {
+    if (!decBuffer) return;
+    setDecBusy(true);
+    try {
+      const result = await decryptUniversalVault(decBuffer, activePass);
+      setDecResult(result);
+    } catch (err) {
+      setDecError(err instanceof Error ? err.message : 'Decryption failed');
+    } finally {
+      setDecBusy(false);
+    }
+  };
+
+  const handleRunDecryption = (e: React.FormEvent) => {
     e.preventDefault();
     setDecError(null);
     setDecNotice(null);
@@ -346,15 +552,10 @@ export function AnfVaultView({
       return;
     }
 
-    setDecBusy(true);
-    try {
-      const result = await decryptUniversalVault(decBuffer, activePass);
-      setDecResult(result);
-    } catch (err) {
-      setDecError(err instanceof Error ? err.message : 'Decryption failed');
-    } finally {
-      setDecBusy(false);
-    }
+    runWithSensitivePinGate(
+      isId ? 'Dekripsi & Impor Berkas Brankas' : 'Decrypt & Import Vault File',
+      () => executeDecryption(activePass)
+    );
   };
 
   const handleExtractArchive = async () => {
@@ -456,16 +657,128 @@ export function AnfVaultView({
     }
   };
 
-  const handleCopyMnemonic = async () => {
+  const handleCopyMnemonic = () => {
     if (!vault.vaultPassphrase) return;
-    const ok = await copyTextToClipboard(vault.vaultPassphrase);
-    if (ok) {
-      setCopiedWords(true);
-      window.setTimeout(() => setCopiedWords(false), 2000);
-    } else {
-      setKeyError(isId ? 'Clipboard diblokir browser.' : 'Clipboard access blocked.');
-    }
+    runWithSensitivePinGate(
+      isId ? 'Salin Frasa Pemulihan 12-Kata' : 'Copy 12-Word Recovery Phrase',
+      async () => {
+        if (!vault.vaultPassphrase) return;
+        const ok = await copyTextToClipboard(vault.vaultPassphrase);
+        if (ok) {
+          setCopiedWords(true);
+          window.setTimeout(() => setCopiedWords(false), 2000);
+        } else {
+          setKeyError(isId ? 'Clipboard diblokir browser.' : 'Clipboard access blocked.');
+        }
+      }
+    );
   };
+
+  const handleToggleRevealWords = () => {
+    if (revealWords) {
+      setRevealWords(false);
+      return;
+    }
+    runWithSensitivePinGate(
+      isId ? 'Tampilkan Frasa Pemulihan 12-Kata' : 'Reveal 12-Word Recovery Phrase',
+      () => setRevealWords(true)
+    );
+  };
+
+  // MODE 1: Full Vault PIN Lock Screen
+  if (vault.isFullLockActive) {
+    const failed = vault.pinConfig.failedAttempts;
+    const remaining = Math.max(0, VAULT_PIN_MAX_ATTEMPTS - failed);
+    return (
+      <div className="max-w-md mx-auto px-4 py-12 space-y-5">
+        <button
+          type="button"
+          onClick={onBackWorkspace}
+          className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+        >
+          <ArrowLeft className="w-3.5 h-3.5" />
+          <span>{isId ? 'Kembali ke Ruang Kerja' : 'Back to Workspace'}</span>
+        </button>
+
+        <div
+          data-testid="vault-full-pin-lock"
+          className="rounded-2xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] p-6 shadow-sm space-y-5"
+        >
+          <div className="flex items-start gap-3">
+            <div className="w-11 h-11 rounded-xl bg-blue-50 dark:bg-blue-500/10 border border-blue-200 dark:border-blue-500/20 flex items-center justify-center text-blue-600 dark:text-blue-400 shrink-0">
+              <Lock className="w-5 h-5" />
+            </div>
+            <div className="space-y-1">
+              <h1 className="font-display text-lg font-bold text-slate-900 dark:text-white">
+                {isId ? 'VZ Vault Terkunci PIN' : 'VZ Vault PIN Locked'}
+              </h1>
+              <p className="text-xs text-slate-600 dark:text-slate-400">
+                {isId
+                  ? `Masukkan PIN 4–6 angka untuk membuka Brankas .anf. Auto-lock aktif (${vault.pinConfig.autoLockMinutes} menit${vault.pinConfig.lockOnTabSwitch ? ' · pindah tab' : ''}).`
+                  : `Enter your 4–6 digit PIN to open the .anf Vault. Auto-lock enabled (${vault.pinConfig.autoLockMinutes} min${vault.pinConfig.lockOnTabSwitch ? ' · tab switch' : ''}).`}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center justify-between text-[11px] font-mono px-3 py-2 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] text-slate-600 dark:text-slate-400">
+            <span>PBKDF2-SHA256 · 150k</span>
+            <span className="tabular-nums">
+              {isId
+                ? `Percobaan: ${failed}/${VAULT_PIN_MAX_ATTEMPTS} (sisa ${remaining})`
+                : `Attempts: ${failed}/${VAULT_PIN_MAX_ATTEMPTS} (${remaining} left)`}
+            </span>
+          </div>
+
+          {fullLockError && (
+            <div
+              role="alert"
+              className="p-3 rounded-lg bg-rose-50 dark:bg-rose-500/15 border border-rose-200 dark:border-rose-500/30 text-xs text-rose-700 dark:text-rose-300"
+            >
+              {fullLockError}
+            </div>
+          )}
+
+          <form onSubmit={handleUnlockFullLock} className="space-y-4">
+            <div>
+              <label
+                htmlFor="vault-full-lock-pin"
+                className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5"
+              >
+                {isId ? 'PIN Akses VZ Vault (4–6 angka)' : 'VZ Vault Access PIN (4–6 digits)'}
+              </label>
+              <input
+                id="vault-full-lock-pin"
+                type="password"
+                inputMode="numeric"
+                autoComplete="off"
+                maxLength={6}
+                required
+                value={fullLockPinInput}
+                onChange={(e) => setFullLockPinInput(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                placeholder="••••••"
+                className="w-full px-3.5 py-2.5 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] font-mono tracking-widest text-base text-center text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600/40"
+              />
+            </div>
+
+            <button
+              type="submit"
+              disabled={vault.busy || fullLockPinInput.length < 4}
+              className="w-full py-2.5 px-4 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 cursor-pointer"
+            >
+              <Unlock className="w-4 h-4" />
+              <span>{isId ? 'Buka VZ Vault' : 'Unlock VZ Vault'}</span>
+            </button>
+          </form>
+
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+            {isId
+              ? 'Demi keamanan perangkat bersama, 5 kali kesalahan PIN berturut-turut akan mereset kunci PIN dan brankas lokal secara otomatis. Berkas .anf Anda tetap aman dan dapat didekripsi kembali dengan frasa 12-kata.'
+              : 'For shared-device protection, 5 consecutive failed PIN attempts automatically reset the local PIN lock and local mnemonic cache. Your .anf files remain safe and decryptable with your 12-word phrase.'}
+          </p>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-6">
@@ -519,34 +832,223 @@ export function AnfVaultView({
               AES-256-GCM · {ANF_EXTENSION}
             </div>
           </div>
-          {vault.status === 'unlocked' ? (
-            <button
-              type="button"
-              onClick={() => {
-                vault.lockVault();
-                setRevealWords(false);
-              }}
-              className="ml-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer whitespace-nowrap"
-            >
-              {isId ? 'Kunci' : 'Lock'}
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={() => setActiveTab('keys')}
-              className="ml-1 px-2.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium cursor-pointer whitespace-nowrap"
-            >
-              {vault.status === 'locked'
-                ? isId
-                  ? 'Buka PIN'
-                  : 'Unlock'
-                : isId
-                ? 'Atur Kunci'
-                : 'Setup'}
-            </button>
-          )}
+          <div className="flex items-center gap-1.5 ml-1">
+            {vault.pinConfig.enabled && (
+              <button
+                type="button"
+                onClick={() => {
+                  vault.lockAccessNow();
+                  setRevealWords(false);
+                }}
+                className="px-2.5 py-1.5 rounded-lg bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+              >
+                <Lock className="w-3.5 h-3.5" />
+                <span>{isId ? 'Kunci Sekarang' : 'Lock Now'}</span>
+              </button>
+            )}
+            {vault.status === 'unlocked' ? (
+              <button
+                type="button"
+                onClick={() => {
+                  vault.lockVault();
+                  setRevealWords(false);
+                }}
+                className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer whitespace-nowrap"
+              >
+                {isId ? 'Kunci 12-Kata' : 'Lock Key'}
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setActiveTab('keys')}
+                className="px-2.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium cursor-pointer whitespace-nowrap"
+              >
+                {vault.status === 'locked'
+                  ? isId
+                    ? 'Buka PIN'
+                    : 'Unlock'
+                  : isId
+                  ? 'Atur Kunci'
+                  : 'Setup'}
+              </button>
+            )}
+          </div>
         </div>
       </div>
+
+      {/* Auto-Reset Security Alert (triggered after 5 consecutive failed PIN attempts) */}
+      {vault.autoResetNotice && (
+        <div
+          role="alert"
+          className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-500/10 border border-amber-300 dark:border-amber-500/30 flex items-start gap-2.5 text-xs text-amber-900 dark:text-amber-200"
+        >
+          <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+          <div>
+            <span className="font-semibold">
+              {isId ? 'Auto-Reset Keamanan Aktif: ' : 'Security Auto-Reset Triggered: '}
+            </span>
+            {isId
+              ? 'Terdeteksi 5 kali PIN salah berturut-turut. Kunci PIN dan cache kunci lokal telah dihapus otomatis. Anda dapat membuat PIN baru atau memulihkan frasa 12-kata di tab Kunci & PIN.'
+              : '5 consecutive failed PIN attempts detected. The local PIN verifier and cached key were automatically wiped. You can configure a new PIN or restore your 12-word phrase in the Keys & PIN tab.'}
+          </div>
+        </div>
+      )}
+
+      {/* MODE 3: Opt-In First-Run PIN Setup Guide */}
+      {vault.showFirstRunPinGuide && (
+        <section
+          data-testid="vault-first-run-pin-guide"
+          className="rounded-xl bg-white dark:bg-[#13161C] border border-blue-200 dark:border-blue-500/30 p-5 space-y-4"
+        >
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="flex items-start gap-3">
+              <div className="w-9 h-9 rounded-lg bg-blue-50 dark:bg-blue-500/10 flex items-center justify-center text-blue-600 dark:text-blue-400 shrink-0">
+                <ShieldCheck className="w-4 h-4" />
+              </div>
+              <div className="space-y-0.5">
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+                  {isId
+                    ? 'Lindungi VZ Vault dengan Kunci PIN Lokal (Opt-In 3 Mode)'
+                    : 'Protect VZ Vault with a Local PIN Lock (3 Opt-In Modes)'}
+                </h2>
+                <p className="text-xs text-slate-600 dark:text-slate-400">
+                  {isId
+                    ? 'Cegah akses tidak sah di perangkat bersama. PIN disimpan hanya sebagai verifier PBKDF2-SHA256 (150.000 iterasi) dengan auto-reset setelah 5 kali salah.'
+                    : 'Prevent unauthorized access on shared devices. Your PIN is stored strictly as a salted PBKDF2-SHA256 verifier (150,000 iterations) with automatic reset after 5 failed attempts.'}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={vault.dismissFirstRunPinGuide}
+              className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+            >
+              {isId ? 'Nanti Saja (Opt-In)' : 'Maybe Later'}
+            </button>
+          </div>
+
+          {policyError && (
+            <div className="p-2.5 rounded-lg bg-rose-50 dark:bg-rose-500/15 border border-rose-200 dark:border-rose-500/30 text-xs text-rose-700 dark:text-rose-300">
+              {policyError}
+            </div>
+          )}
+
+          <form onSubmit={handleEnableAccessPin} className="space-y-3.5">
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
+              {(
+                [
+                  {
+                    id: 'full_lock' as const,
+                    title: isId ? 'Mode 1 · Kunci Penuh + Auto-Lock' : 'Mode 1 · Full Lock + Auto-Lock',
+                    desc: isId
+                      ? 'Layar kunci PIN penuh saat membuka VZ Vault dengan kunci otomatis.'
+                      : 'Full PIN lock screen on entering VZ Vault with idle & tab auto-lock.',
+                  },
+                  {
+                    id: 'sensitive_only' as const,
+                    title: isId ? 'Mode 2 · Khusus Aksi Sensitif' : 'Mode 2 · Sensitive Actions Only',
+                    desc: isId
+                      ? 'Minta PIN khusus saat ekspor .anf, impor/dekripsi, atau melihat 12 kata.'
+                      : 'Require PIN only for .anf export, import/decrypt, and 12-word phrase.',
+                  },
+                  {
+                    id: 'first_run_prompt' as const,
+                    title: isId ? 'Mode 3 · Wajib Buat PIN Awal' : 'Mode 3 · Mandatory First-Run PIN',
+                    desc: isId
+                      ? 'Aktifkan PIN awal langsung dengan penguncian penuh + kunci pindah tab.'
+                      : 'Immediately enforce initial PIN setup with full lock + tab-switch lock.',
+                  },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setPolicySetupMode(opt.id)}
+                  className={`p-3 rounded-lg border text-left transition-colors cursor-pointer ${
+                    policySetupMode === opt.id
+                      ? 'border-blue-600 bg-blue-50/70 dark:bg-blue-500/10'
+                      : 'border-slate-200 dark:border-[#232732] hover:bg-slate-50 dark:hover:bg-[#1C202B]'
+                  }`}
+                >
+                  <div className="text-xs font-semibold text-slate-900 dark:text-white">
+                    {opt.title}
+                  </div>
+                  <div className="mt-1 text-[11px] text-slate-600 dark:text-slate-400">
+                    {opt.desc}
+                  </div>
+                </button>
+              ))}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5 items-end">
+              <div>
+                <label
+                  htmlFor="first-run-pin-new"
+                  className="block text-[11px] font-medium text-slate-700 dark:text-slate-300 mb-1"
+                >
+                  {isId ? 'Buat PIN (4–6 angka)' : 'Create PIN (4–6 digits)'}
+                </label>
+                <input
+                  id="first-run-pin-new"
+                  type="password"
+                  inputMode="numeric"
+                  maxLength={6}
+                  required
+                  value={policyNewPin}
+                  onChange={(e) => setPolicyNewPin(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                  placeholder="••••••"
+                  className="w-full px-3 py-2 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] font-mono tracking-widest text-xs text-slate-900 dark:text-white"
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor="first-run-pin-confirm"
+                  className="block text-[11px] font-medium text-slate-700 dark:text-slate-300 mb-1"
+                >
+                  {isId ? 'Konfirmasi PIN' : 'Confirm PIN'}
+                </label>
+                <input
+                  id="first-run-pin-confirm"
+                  type="password"
+                  inputMode="numeric"
+                  maxLength={6}
+                  required
+                  value={policyConfirmPin}
+                  onChange={(e) => setPolicyConfirmPin(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                  placeholder="••••••"
+                  className="w-full px-3 py-2 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] font-mono tracking-widest text-xs text-slate-900 dark:text-white"
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor="first-run-autolock"
+                  className="block text-[11px] font-medium text-slate-700 dark:text-slate-300 mb-1"
+                >
+                  {isId ? 'Auto-Lock' : 'Auto-Lock'}
+                </label>
+                <select
+                  id="first-run-autolock"
+                  value={policyAutoLock}
+                  onChange={(e) => setPolicyAutoLock(Number(e.target.value) as VaultAutoLockMinutes)}
+                  className="w-full px-2.5 py-2 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] text-xs text-slate-900 dark:text-white"
+                >
+                  <option value={1}>{isId ? '1 menit' : '1 minute'}</option>
+                  <option value={5}>{isId ? '5 menit' : '5 minutes'}</option>
+                  <option value={15}>{isId ? '15 menit' : '15 minutes'}</option>
+                </select>
+              </div>
+              <button
+                type="submit"
+                disabled={vault.busy || policyNewPin.length < 4}
+                className="py-2 px-4 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <Lock className="w-3.5 h-3.5" />
+                <span>{isId ? 'Aktifkan PIN' : 'Enable PIN'}</span>
+              </button>
+            </div>
+          </form>
+        </section>
+      )}
 
       {/* Primary Segmented Navigation */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5 p-1 rounded-xl bg-slate-100 dark:bg-[#13161C] border border-slate-200 dark:border-[#232732]">
@@ -1360,7 +1862,7 @@ export function AnfVaultView({
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => setRevealWords((v) => !v)}
+                    onClick={handleToggleRevealWords}
                     className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] inline-flex items-center gap-1.5 cursor-pointer"
                   >
                     {revealWords ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
@@ -1368,7 +1870,7 @@ export function AnfVaultView({
                   </button>
                   <button
                     type="button"
-                    onClick={() => void handleCopyMnemonic()}
+                    onClick={handleCopyMnemonic}
                     className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] inline-flex items-center gap-1.5 cursor-pointer"
                   >
                     {copiedWords ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
@@ -1674,6 +2176,334 @@ export function AnfVaultView({
               </form>
             </div>
           )}
+
+          {/* OPT-IN 3-MODE VAULT ACCESS PIN POLICY SETTINGS */}
+          <div className="pt-5 border-t border-slate-200 dark:border-[#232732] space-y-4">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div className="space-y-0.5">
+                <h3 className="text-sm font-semibold text-slate-900 dark:text-white inline-flex items-center gap-1.5">
+                  <Shield className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+                  <span>
+                    {isId
+                      ? 'Kebijakan Kunci PIN VZ Vault (Opt-In 3 Mode)'
+                      : 'VZ Vault PIN Lock Policy (3 Opt-In Modes)'}
+                  </span>
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  {isId
+                    ? 'Verifier PBKDF2-SHA256 (150.000 iterasi) tanpa menyimpan PIN plaintext. Auto-reset otomatis setelah 5 kali salah.'
+                    : 'Salted PBKDF2-SHA256 verifier (150,000 iterations) with zero plaintext PIN storage and 5-failure auto-reset.'}
+                </p>
+              </div>
+              <span
+                className={`text-[11px] font-mono px-2 py-0.5 rounded-md border ${
+                  vault.pinConfig.enabled
+                    ? 'bg-emerald-50 dark:bg-emerald-500/10 border-emerald-200 dark:border-emerald-500/30 text-emerald-700 dark:text-emerald-300'
+                    : 'bg-slate-100 dark:bg-[#1C202B] border-slate-200 dark:border-[#232732] text-slate-600 dark:text-slate-400'
+                }`}
+              >
+                {vault.pinConfig.enabled
+                  ? vault.pinConfig.mode === 'full_lock'
+                    ? isId
+                      ? 'Aktif · Mode 1 (Penuh)'
+                      : 'Active · Mode 1 (Full)'
+                    : isId
+                    ? 'Aktif · Mode 2 (Sensitif)'
+                    : 'Active · Mode 2 (Sensitive)'
+                  : isId
+                  ? 'Nonaktif (Opt-In)'
+                  : 'Off (Opt-In)'}
+              </span>
+            </div>
+
+            {policyError && (
+              <div className="p-3 rounded-lg bg-rose-50 dark:bg-rose-500/15 border border-rose-200 dark:border-rose-500/30 text-xs text-rose-700 dark:text-rose-300">
+                {policyError}
+              </div>
+            )}
+            {policySuccess && (
+              <div className="p-3 rounded-lg bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-200 dark:border-emerald-500/30 text-xs text-emerald-700 dark:text-emerald-300">
+                {policySuccess}
+              </div>
+            )}
+
+            <form
+              onSubmit={vault.pinConfig.enabled ? handleUpdateAccessPolicy : handleEnableAccessPin}
+              className="space-y-3.5"
+            >
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setPolicySetupMode('full_lock')}
+                  className={`p-3 rounded-lg border text-left cursor-pointer ${
+                    policySetupMode === 'full_lock' || policySetupMode === 'first_run_prompt'
+                      ? 'border-blue-600 bg-blue-50/70 dark:bg-blue-500/10'
+                      : 'border-slate-200 dark:border-[#232732]'
+                  }`}
+                >
+                  <div className="text-xs font-semibold text-slate-900 dark:text-white">
+                    {isId ? 'Mode 1 · Layar Kunci Penuh + Auto-Lock' : 'Mode 1 · Full Lock + Auto-Lock'}
+                  </div>
+                  <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                    {isId
+                      ? 'Kunci seluruh VZ Vault saat dibuka, idle, atau pindah tab.'
+                      : 'Lock the entire VZ Vault on open, idle timeout, or tab switch.'}
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPolicySetupMode('sensitive_only')}
+                  className={`p-3 rounded-lg border text-left cursor-pointer ${
+                    policySetupMode === 'sensitive_only'
+                      ? 'border-blue-600 bg-blue-50/70 dark:bg-blue-500/10'
+                      : 'border-slate-200 dark:border-[#232732]'
+                  }`}
+                >
+                  <div className="text-xs font-semibold text-slate-900 dark:text-white">
+                    {isId ? 'Mode 2 · Khusus Aksi Sensitif' : 'Mode 2 · Sensitive Actions Gate'}
+                  </div>
+                  <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                    {isId
+                      ? 'Minta PIN saat ekspor .anf, impor/dekripsi, dan lihat/salin 12-kata.'
+                      : 'Prompt PIN on .anf export, import/decrypt, and 12-word reveal/copy.'}
+                  </div>
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label
+                    htmlFor="policy-autolock-select"
+                    className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1"
+                  >
+                    <span className="inline-flex items-center gap-1">
+                      <Clock className="w-3.5 h-3.5" />
+                      {isId ? 'Durasi Auto-Lock Idle' : 'Idle Auto-Lock Timeout'}
+                    </span>
+                  </label>
+                  <select
+                    id="policy-autolock-select"
+                    value={policyAutoLock}
+                    onChange={(e) => setPolicyAutoLock(Number(e.target.value) as VaultAutoLockMinutes)}
+                    className="w-full px-3 py-2 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] text-xs text-slate-900 dark:text-white"
+                  >
+                    <option value={1}>{isId ? '1 menit' : '1 minute'}</option>
+                    <option value={5}>{isId ? '5 menit' : '5 minutes'}</option>
+                    <option value={15}>{isId ? '15 menit' : '15 minutes'}</option>
+                  </select>
+                </div>
+
+                <label className="flex items-center gap-2.5 p-2.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-[#FAFAFA] dark:bg-[#0B0D11] cursor-pointer self-end">
+                  <input
+                    type="checkbox"
+                    checked={policyLockTabSwitch}
+                    onChange={(e) => setPolicyLockTabSwitch(e.target.checked)}
+                    className="rounded border-slate-300 text-blue-600 focus:ring-blue-600"
+                  />
+                  <span className="text-xs text-slate-700 dark:text-slate-300">
+                    {isId ? 'Kunci otomatis saat pindah tab' : 'Auto-lock when switching tabs'}
+                  </span>
+                </label>
+              </div>
+
+              {vault.pinConfig.enabled && (
+                <div>
+                  <label
+                    htmlFor="policy-current-pin"
+                    className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1"
+                  >
+                    {isId
+                      ? 'Verifikasi PIN Saat Ini (wajib untuk ubah/nonaktifkan)'
+                      : 'Current PIN Verification (required to update/disable)'}
+                  </label>
+                  <input
+                    id="policy-current-pin"
+                    type="password"
+                    inputMode="numeric"
+                    maxLength={6}
+                    required
+                    value={policyCurrentPin}
+                    onChange={(e) => setPolicyCurrentPin(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                    placeholder="••••••"
+                    className="w-full px-3 py-2 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] font-mono tracking-widest text-sm text-slate-900 dark:text-white"
+                  />
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label
+                    htmlFor="policy-new-pin"
+                    className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1"
+                  >
+                    {vault.pinConfig.enabled
+                      ? isId
+                        ? 'PIN Baru (opsional, 4–6 angka)'
+                        : 'New PIN (optional, 4–6 digits)'
+                      : isId
+                      ? 'PIN Akses Baru (4–6 angka)'
+                      : 'New Access PIN (4–6 digits)'}
+                  </label>
+                  <input
+                    id="policy-new-pin"
+                    type="password"
+                    inputMode="numeric"
+                    maxLength={6}
+                    required={!vault.pinConfig.enabled}
+                    value={policyNewPin}
+                    onChange={(e) => setPolicyNewPin(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                    placeholder="••••••"
+                    className="w-full px-3 py-2 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] font-mono tracking-widest text-sm text-slate-900 dark:text-white"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="policy-confirm-pin"
+                    className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1"
+                  >
+                    {isId ? 'Konfirmasi PIN' : 'Confirm PIN'}
+                  </label>
+                  <input
+                    id="policy-confirm-pin"
+                    type="password"
+                    inputMode="numeric"
+                    maxLength={6}
+                    required={!vault.pinConfig.enabled || policyNewPin.length > 0}
+                    value={policyConfirmPin}
+                    onChange={(e) => setPolicyConfirmPin(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                    placeholder="••••••"
+                    className="w-full px-3 py-2 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] font-mono tracking-widest text-sm text-slate-900 dark:text-white"
+                  />
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <button
+                  type="submit"
+                  disabled={vault.busy}
+                  className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  <span>
+                    {vault.pinConfig.enabled
+                      ? isId
+                        ? 'Simpan Kebijakan PIN'
+                        : 'Save PIN Policy'
+                      : isId
+                      ? 'Aktifkan Kunci PIN Brankas'
+                      : 'Enable Vault PIN Lock'}
+                  </span>
+                </button>
+
+                {vault.pinConfig.enabled && (
+                  <button
+                    type="button"
+                    disabled={vault.busy}
+                    onClick={() => void handleDisableAccessPin()}
+                    className="px-3 py-2 rounded-lg text-xs font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/10 cursor-pointer"
+                  >
+                    {isId ? 'Nonaktifkan Kunci PIN' : 'Disable PIN Lock'}
+                  </button>
+                )}
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODE 2: Sensitive-Action PIN Verification Modal */}
+      {pendingSensitiveAction && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-[2px] no-print">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="sensitive-pin-modal-title"
+            className="w-full max-w-sm rounded-2xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] shadow-2xl p-5 space-y-4"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-start gap-2.5">
+                <div className="w-8 h-8 rounded-lg bg-blue-50 dark:bg-blue-500/10 flex items-center justify-center text-blue-600 dark:text-blue-400 shrink-0">
+                  <Lock className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3
+                    id="sensitive-pin-modal-title"
+                    className="text-sm font-semibold text-slate-900 dark:text-white"
+                  >
+                    {isId ? 'Verifikasi PIN Aksi Sensitif' : 'Sensitive Action PIN Check'}
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    {pendingSensitiveAction.label}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setPendingSensitiveAction(null);
+                  setSensitivePinInput('');
+                  setSensitivePinError(null);
+                }}
+                aria-label="Close PIN prompt"
+                className="p-1 rounded-lg text-slate-400 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {sensitivePinError && (
+              <div
+                role="alert"
+                className="p-2.5 rounded-lg bg-rose-50 dark:bg-rose-500/15 border border-rose-200 dark:border-rose-500/30 text-xs text-rose-700 dark:text-rose-300 flex items-center gap-1.5"
+              >
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                <span>{sensitivePinError}</span>
+              </div>
+            )}
+
+            <form onSubmit={handleConfirmSensitivePin} className="space-y-3">
+              <div>
+                <label
+                  htmlFor="sensitive-action-pin-input"
+                  className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1"
+                >
+                  {isId ? 'Masukkan PIN Brankas (4–6 angka)' : 'Enter Vault PIN (4–6 digits)'}
+                </label>
+                <input
+                  id="sensitive-action-pin-input"
+                  type="password"
+                  inputMode="numeric"
+                  autoComplete="off"
+                  maxLength={6}
+                  required
+                  value={sensitivePinInput}
+                  onChange={(e) => setSensitivePinInput(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                  placeholder="••••••"
+                  className="w-full px-3 py-2.5 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] font-mono tracking-widest text-sm text-center text-slate-900 dark:text-white"
+                />
+              </div>
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPendingSensitiveAction(null);
+                    setSensitivePinInput('');
+                    setSensitivePinError(null);
+                  }}
+                  className="px-3 py-2 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium text-slate-600 dark:text-slate-300 cursor-pointer"
+                >
+                  {isId ? 'Batal' : 'Cancel'}
+                </button>
+                <button
+                  type="submit"
+                  disabled={vault.busy || sensitivePinInput.length < 4}
+                  className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
+                >
+                  {isId ? 'Verifikasi & Lanjutkan' : 'Verify & Continue'}
+                </button>
+              </div>
+            </form>
+          </div>
         </div>
       )}
     </div>

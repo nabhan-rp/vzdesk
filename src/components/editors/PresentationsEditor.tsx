@@ -1,19 +1,45 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  BookMarked,
   ChevronLeft,
   ChevronRight,
   Download,
+  Hash,
+  Image as ImageIcon,
+  LayoutTemplate,
+  Lock,
   Maximize2,
   Minimize2,
   Plus,
   Printer,
 } from 'lucide-react';
 import { DESK_COPY } from '../../data/i18n';
-import type { DeskDocument, Language, PresentationData, SlideTheme } from '../../types/desk';
+import type { BuiltInTemplate } from '../../data/templatesGallery';
+import type {
+  CitationItem,
+  CitationStyle,
+  DeskDocument,
+  Language,
+  PresentationData,
+  SlideTheme,
+} from '../../types/desk';
+import {
+  DEFAULT_DOC_RICH_SETTINGS,
+  formatInTextCitation,
+  generateBibliographyMarkdown,
+} from '../../utils/citationEngine';
 import { downloadTextFile, slugifyFilename } from '../../utils/download';
 import { presentationToOdpXml } from '../../utils/exportFormats';
-import { getTemplatesForDocType } from '../../data/templatesGallery';
 import { markdownToWordHtml, splitSlides } from '../../utils/markdownEngine';
+import {
+  compressUploadedImageFile,
+  MAX_MEDIA_COMPRESSED_BYTES,
+  MAX_MEDIA_RAW_UPLOAD_BYTES,
+  type NextGenImageTarget,
+} from '../../utils/mediaCompressor';
+import { detectEmbeddedMediaInDoc, formatStorageBytes } from '../../utils/storageMeter';
+import { CitationManagerModal } from '../CitationManagerModal';
+import { TemplatesModal } from '../TemplatesModal';
 import { MarkdownRenderer } from './MarkdownRenderer';
 
 interface PresentationsEditorProps {
@@ -55,11 +81,22 @@ export function PresentationsEditor({
   const slides = useMemo(() => splitSlides(data.markdown), [data.markdown]);
   const [activeIndex, setActiveIndex] = useState(0);
   const [presenting, setPresenting] = useState(false);
-  const templates = getTemplatesForDocType('presentations');
+  const [showSlideNumbers, setShowSlideNumbers] = useState(true);
+  const [templatesModalOpen, setTemplatesModalOpen] = useState(false);
+  const [citationModalOpen, setCitationModalOpen] = useState(false);
+  const [citationStyle, setCitationStyle] = useState<CitationStyle>('apa7');
+  const [citationItems, setCitationItems] = useState<CitationItem[]>(
+    DEFAULT_DOC_RICH_SETTINGS.citations.items
+  );
+  const [mediaTarget, setMediaTarget] = useState<NextGenImageTarget>('webp');
+  const [mediaStatus, setMediaStatus] = useState<string | null>(null);
+  const mediaInputRef = useRef<HTMLInputElement | null>(null);
 
   const safeIndex = Math.min(activeIndex, slides.length - 1);
   const currentSlide = slides[safeIndex];
   const themeStyle = THEME_STYLES[data.theme] ?? THEME_STYLES.editorial;
+  const hasEmbeddedMedia = detectEmbeddedMediaInDoc(doc);
+  const isMdLocked = hasEmbeddedMedia || slides.length > 1;
 
   useEffect(() => {
     onSlideChange(safeIndex);
@@ -94,6 +131,31 @@ export function PresentationsEditor({
     const appended = `${data.markdown.trim()}\n\n---\n\n## Slide ${slides.length + 1}\n\n- Poin utama pertama\n- Poin utama kedua`;
     onChangePresentation({ ...data, markdown: appended });
     setActiveIndex(slides.length);
+  };
+
+  const handleApplyTemplate = (tpl: BuiltInTemplate) => {
+    if (tpl.payload.presentationData) {
+      onChangePresentation(tpl.payload.presentationData);
+      setActiveIndex(0);
+    }
+  };
+
+  const handleUploadSlideImage = async (file: File) => {
+    setMediaStatus(null);
+    const res = await compressUploadedImageFile(file, mediaTarget);
+    if (!res.ok) {
+      setMediaStatus(res.error[lang]);
+      return;
+    }
+    const mdImg = `\n\n![${file.name.replace(/\.[^.]+$/, '')} (${res.formatLabel} · ${formatStorageBytes(
+      res.compressedBytes
+    )})](${res.dataUrl})\n`;
+    updateCurrentSlideMarkdown(`${currentSlide.markdown.trim()}${mdImg}`);
+    setMediaStatus(
+      `${res.formatLabel}: ${formatStorageBytes(res.originalBytes)} → ${formatStorageBytes(
+        res.compressedBytes
+      )} (-${res.savedPercent}% R2)`
+    );
   };
 
   const handleExportHtml = () => {
@@ -137,9 +199,11 @@ export function PresentationsEditor({
             </div>
             <div className={`flex items-center justify-between text-xs font-mono tabular-nums ${themeStyle.footer}`}>
               <span>VZ Presentations · presentations.vz.gay</span>
-              <span>
-                {safeIndex + 1} / {slides.length}
-              </span>
+              {showSlideNumbers && (
+                <span>
+                  {safeIndex + 1} / {slides.length}
+                </span>
+              )}
             </div>
           </div>
         </div>
@@ -208,21 +272,71 @@ export function PresentationsEditor({
             ))}
           </div>
 
-          {templates.map((tpl) => (
-            <button
-              key={tpl.id}
-              type="button"
-              onClick={() => {
-                if (tpl.payload.presentationData) {
-                  onChangePresentation(tpl.payload.presentationData);
-                  setActiveIndex(0);
-                }
-              }}
-              className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium text-slate-600 dark:text-slate-300 hover:border-blue-500 cursor-pointer whitespace-nowrap"
+          <button
+            type="button"
+            onClick={() => setShowSlideNumbers((v) => !v)}
+            className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs font-medium cursor-pointer whitespace-nowrap ${
+              showSlideNumbers
+                ? 'border-blue-500 bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300'
+                : 'border-slate-200 dark:border-[#232732] text-slate-600 dark:text-slate-300'
+            }`}
+          >
+            <Hash className="w-3.5 h-3.5" />
+            <span>{showSlideNumbers ? 'Nomor Slide' : 'Tanpa Nomor'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setTemplatesModalOpen(true)}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-blue-200 dark:border-blue-500/30 bg-blue-50/70 dark:bg-blue-500/10 text-blue-700 dark:text-blue-300 text-xs font-medium hover:bg-blue-100 dark:hover:bg-blue-500/20 cursor-pointer whitespace-nowrap"
+          >
+            <LayoutTemplate className="w-3.5 h-3.5" />
+            <span>{lang === 'id' ? 'Galeri Template' : 'Templates Gallery'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setCitationModalOpen(true)}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50/70 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-xs font-medium cursor-pointer whitespace-nowrap"
+          >
+            <BookMarked className="w-3.5 h-3.5" />
+            <span>{lang === 'id' ? 'Sitasi (cite.vz.gay)' : 'Citations'}</span>
+          </button>
+
+          <input
+            ref={mediaInputRef}
+            type="file"
+            accept="image/png,image/jpeg,image/webp,image/avif,image/jxl,image/gif"
+            className="hidden"
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              if (file) void handleUploadSlideImage(file);
+              e.target.value = '';
+            }}
+          />
+          <div className="inline-flex items-center rounded-lg border border-slate-200 dark:border-[#232732] overflow-hidden">
+            <select
+              aria-label="Target kompresi gambar slide"
+              value={mediaTarget}
+              onChange={(e) => setMediaTarget(e.target.value as NextGenImageTarget)}
+              className="px-2 py-1.5 bg-[#FAFAFA] dark:bg-[#0B0D11] text-[11px] font-mono text-slate-700 dark:text-slate-200 border-r border-slate-200 dark:border-[#232732]"
             >
-              Template: {tpl.name[lang]}
+              <option value="webp">WebP</option>
+              <option value="avif">AVIF</option>
+              <option value="jxl">JPEG XL</option>
+            </select>
+            <button
+              type="button"
+              onClick={() => mediaInputRef.current?.click()}
+              title={`Maks ${formatStorageBytes(MAX_MEDIA_RAW_UPLOAD_BYTES)} → kompresi ≤${formatStorageBytes(
+                MAX_MEDIA_COMPRESSED_BYTES
+              )}`}
+              className="px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+            >
+              <ImageIcon className="w-3.5 h-3.5 text-blue-600" />
+              <span>{lang === 'id' ? 'Media Hemat R2' : 'R2 Media'}</span>
             </button>
-          ))}
+          </div>
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
@@ -243,6 +357,36 @@ export function PresentationsEditor({
             <Download className="w-3.5 h-3.5" />
             <span>{t.exportHtml}</span>
           </button>
+          {isMdLocked ? (
+            <button
+              type="button"
+              disabled
+              title={
+                lang === 'id'
+                  ? 'Unduhan .md tunggal dikunci untuk dek multi-slide/media. Gunakan .odp (Impress), .html, atau PDF.'
+                  : '.md download locked for multi-slide/media deck. Use .odp (Impress), .html, or PDF.'
+              }
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-amber-300 dark:border-amber-500/40 bg-amber-50/80 dark:bg-amber-500/10 text-amber-800 dark:text-amber-300 text-xs font-mono cursor-not-allowed opacity-85 whitespace-nowrap"
+            >
+              <Lock className="w-3.5 h-3.5" />
+              <span>.md</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() =>
+                downloadTextFile(
+                  slugifyFilename(doc.title, 'md'),
+                  data.markdown,
+                  'text/markdown;charset=utf-8'
+                )
+              }
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer whitespace-nowrap"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>.md</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => window.print()}
@@ -261,6 +405,19 @@ export function PresentationsEditor({
           </button>
         </div>
       </div>
+
+      {mediaStatus && (
+        <div className="px-4 py-1.5 bg-emerald-50 dark:bg-emerald-950/30 border-b border-emerald-200 dark:border-emerald-500/30 text-xs font-mono text-emerald-800 dark:text-emerald-200 flex items-center justify-between">
+          <span>{mediaStatus}</span>
+          <button
+            type="button"
+            onClick={() => setMediaStatus(null)}
+            className="underline cursor-pointer"
+          >
+            OK
+          </button>
+        </div>
+      )}
 
       {/* Main 3-Panel Studio */}
       <div className="flex-1 min-h-0 flex flex-col lg:flex-row">
@@ -311,9 +468,11 @@ export function PresentationsEditor({
               </div>
               <div className={`pt-4 flex items-center justify-between text-xs font-mono tabular-nums ${themeStyle.footer}`}>
                 <span>{doc.title}</span>
-                <span>
-                  {safeIndex + 1} / {slides.length}
-                </span>
+                {showSlideNumbers && (
+                  <span>
+                    {safeIndex + 1} / {slides.length}
+                  </span>
+                )}
               </div>
             </div>
           </div>
@@ -350,6 +509,41 @@ export function PresentationsEditor({
           </div>
         </div>
       </div>
+
+      <TemplatesModal
+        isOpen={templatesModalOpen}
+        lang={lang}
+        initialDocType="presentations"
+        activeDocTitle={doc.title}
+        onClose={() => setTemplatesModalOpen(false)}
+        onApplyToCurrentDoc={handleApplyTemplate}
+      />
+
+      <CitationManagerModal
+        isOpen={citationModalOpen}
+        lang={lang}
+        style={citationStyle}
+        autoAppendBibliography={false}
+        items={citationItems}
+        onClose={() => setCitationModalOpen(false)}
+        onChangeStyle={setCitationStyle}
+        onToggleAutoBibliography={() => {}}
+        onUpdateItems={setCitationItems}
+        onInsertInTextCitation={(item, idx) => {
+          const cite = formatInTextCitation(item, citationStyle, idx);
+          updateCurrentSlideMarkdown(`${currentSlide.markdown.trim()} ${cite}`);
+        }}
+        onInsertBibliographyBlock={() => {
+          const bib = generateBibliographyMarkdown(citationItems, citationStyle, lang);
+          if (bib) {
+            onChangePresentation({
+              ...data,
+              markdown: `${data.markdown.trim()}\n\n---\n\n${bib}`,
+            });
+            setActiveIndex(slides.length);
+          }
+        }}
+      />
     </div>
   );
 }

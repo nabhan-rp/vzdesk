@@ -314,3 +314,56 @@ ${body}
 </body>
 </html>`;
 }
+
+export function countWords(markdown: string): number {
+  return computeDocumentStats(markdown || '').words;
+}
+
+export function countCharacters(markdown: string): number {
+  return computeDocumentStats(markdown || '').characters;
+}
+
+export function markdownToSafeHtml(markdown: string): string {
+  // Handle embedded base64 data:image/* markdown images safely
+  const withImages = (markdown || '').replace(
+    /!\[([^\]]*)\]\((data:image\/(?:png|jpeg|jpg|webp|avif|jxl|gif);base64,[A-Za-z0-9+/=]+)\)/gi,
+    (_m, alt: string, src: string) =>
+      `<figure style="margin:12px 0"><img src="${escapeHtml(src)}" alt="${escapeHtml(
+        alt
+      )}" style="max-width:100%;height:auto;border-radius:8px;border:1px solid #e2e8f0" /><figcaption style="font-size:11px;color:#64748b;margin-top:4px">${escapeHtml(
+        alt
+      )}</figcaption></figure>`
+  );
+
+  const blocks = parseMarkdownBlocks(withImages);
+  return blocks
+    .map((b) => {
+      switch (b.type) {
+        case 'heading':
+          return `<h${b.level}>${renderInlineToSafeHtml(b.text)}</h${b.level}>`;
+        case 'paragraph':
+          if (b.text.startsWith('<figure ') && b.text.endsWith('</figure>')) {
+            return b.text;
+          }
+          return `<p>${renderInlineToSafeHtml(b.text)}</p>`;
+        case 'blockquote':
+          return `<blockquote>${renderInlineToSafeHtml(b.text)}</blockquote>`;
+        case 'code':
+          return `<pre><code>${escapeHtml(b.code)}</code></pre>`;
+        case 'ul':
+          return `<ul>${b.items.map((it) => `<li>${renderInlineToSafeHtml(it)}</li>`).join('')}</ul>`;
+        case 'ol':
+          return `<ol>${b.items.map((it) => `<li>${renderInlineToSafeHtml(it)}</li>`).join('')}</ol>`;
+        case 'table':
+          return `<table><thead><tr>${b.headers
+            .map((h) => `<th>${renderInlineToSafeHtml(h)}</th>`)
+            .join('')}</tr></thead><tbody>${b.rows
+            .map((row) => `<tr>${row.map((c) => `<td>${renderInlineToSafeHtml(c)}</td>`).join('')}</tr>`)
+            .join('')}</tbody></table>`;
+        case 'hr':
+          return '<hr />';
+      }
+    })
+    .join('\n');
+}
+

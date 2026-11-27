@@ -1,10 +1,18 @@
 import { useMemo, useRef, useState } from 'react';
-import { Download, FileSpreadsheet, Plus, Upload } from 'lucide-react';
+import {
+  Download,
+  FileSpreadsheet,
+  LayoutTemplate,
+  Plus,
+  Printer,
+  Upload,
+} from 'lucide-react';
 import { DESK_COPY } from '../../data/i18n';
+import type { BuiltInTemplate } from '../../data/templatesGallery';
 import type { CollaboratorPresence, DeskDocument, Language, SheetData } from '../../types/desk';
 import { downloadTextFile, slugifyFilename } from '../../utils/download';
 import { sheetToOdsXml } from '../../utils/exportFormats';
-import { getTemplatesForDocType } from '../../data/templatesGallery';
+import { convertOfficeOrLibreFileToVzDesk } from '../../utils/officeConverter';
 import {
   colIndexToLetter,
   evaluateSheet,
@@ -13,6 +21,7 @@ import {
   sheetToCsv,
   sheetToExcelXml,
 } from '../../utils/sheetEngine';
+import { TemplatesModal } from '../TemplatesModal';
 
 interface SheetsEditorProps {
   doc: DeskDocument;
@@ -34,10 +43,29 @@ export function SheetsEditor({
   const t = DESK_COPY[lang].editors.sheets;
   const sheet: SheetData = doc.sheetData ?? { columns: 6, rows: 14, cells: {} };
   const [selectedRef, setSelectedRef] = useState<string>('A1');
+  const [templatesModalOpen, setTemplatesModalOpen] = useState(false);
+  const [printLandscape, setPrintLandscape] = useState(true);
+  const [convertNotice, setConvertNotice] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const templates = getTemplatesForDocType('sheets');
 
   const evaluated = useMemo(() => evaluateSheet(sheet), [sheet]);
+
+  const numericStats = useMemo(() => {
+    const nums: number[] = [];
+    for (const key of Object.keys(evaluated)) {
+      const ev = evaluated[key];
+      if (ev && ev.numeric !== null && !ev.error && Number.isFinite(ev.numeric)) {
+        nums.push(ev.numeric);
+      }
+    }
+    const sum = nums.reduce((acc, n) => acc + n, 0);
+    const avg = nums.length > 0 ? sum / nums.length : 0;
+    return {
+      count: nums.length,
+      sum,
+      avg,
+    };
+  }, [evaluated]);
 
   const peerCellMap = useMemo(() => {
     const map = new Map<string, CollaboratorPresence>();
@@ -75,16 +103,32 @@ export function SheetsEditor({
     onChangeSheet({ ...sheet, columns: Math.min(26, sheet.columns + 1) });
   };
 
-  const handleImportCsv = (file: File) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        const parsed = parseCsvToSheet(reader.result);
-        onChangeSheet(parsed);
-        setSelectedRef('A1');
-      }
-    };
-    reader.readAsText(file);
+  const handleOpenAndConvertSpreadsheetFile = async (file: File) => {
+    setConvertNotice(null);
+    const res = await convertOfficeOrLibreFileToVzDesk(file);
+    if (res.ok && res.payload.sheetData) {
+      onChangeSheet(res.payload.sheetData);
+      setSelectedRef('A1');
+      setConvertNotice(res.conversionSummary[lang]);
+      return;
+    }
+    // Fallback CSV text reader
+    const text = await file.text();
+    const parsed = parseCsvToSheet(text);
+    onChangeSheet(parsed);
+    setSelectedRef('A1');
+    setConvertNotice(
+      lang === 'id'
+        ? `Berkas ${file.name} berhasil dibuka & dikonversi ke VZ Sheets.`
+        : `File ${file.name} opened & converted to VZ Sheets.`
+    );
+  };
+
+  const handleApplyTemplate = (tpl: BuiltInTemplate) => {
+    if (tpl.payload.sheetData) {
+      onChangeSheet(tpl.payload.sheetData);
+      setSelectedRef('A1');
+    }
   };
 
   const handleExportCsv = () => {
@@ -140,21 +184,16 @@ export function SheetsEditor({
             <Plus className="w-3.5 h-3.5" />
             <span>{t.addCol.replace(/^\+\s*/, '')}</span>
           </button>
-          {templates.map((tpl) => (
-            <button
-              key={tpl.id}
-              type="button"
-              onClick={() => {
-                if (tpl.payload.sheetData) {
-                  onChangeSheet(tpl.payload.sheetData);
-                  setSelectedRef('A1');
-                }
-              }}
-              className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium text-slate-600 dark:text-slate-300 hover:border-blue-500 cursor-pointer whitespace-nowrap"
-            >
-              Template: {tpl.name[lang]}
-            </button>
-          ))}
+
+          <button
+            type="button"
+            onClick={() => setTemplatesModalOpen(true)}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-blue-200 dark:border-blue-500/30 bg-blue-50/70 dark:bg-blue-500/10 text-blue-700 dark:text-blue-300 text-xs font-medium hover:bg-blue-100 dark:hover:bg-blue-500/20 cursor-pointer whitespace-nowrap"
+          >
+            <LayoutTemplate className="w-3.5 h-3.5" />
+            <span>{lang === 'id' ? 'Galeri Template' : 'Templates Gallery'}</span>
+          </button>
+
           <span className="hidden xl:inline text-xs text-slate-500 dark:text-slate-400 pl-1">
             {t.formulaHint}
           </span>
@@ -164,21 +203,22 @@ export function SheetsEditor({
           <input
             ref={fileInputRef}
             type="file"
-            accept=".csv,text/csv"
+            accept=".xlsx,.xls,.ods,.fods,.csv,.tsv,text/csv"
             className="hidden"
             onChange={(e) => {
               const file = e.target.files?.[0];
-              if (file) handleImportCsv(file);
+              if (file) void handleOpenAndConvertSpreadsheetFile(file);
               e.target.value = '';
             }}
           />
           <button
             type="button"
             onClick={() => fileInputRef.current?.click()}
+            title="Buka & konversi otomatis file MS Excel (.xlsx/.xls), LibreOffice Calc (.ods), atau CSV"
             className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer whitespace-nowrap"
           >
             <Upload className="w-3.5 h-3.5" />
-            <span>{t.importCsv}</span>
+            <span>{lang === 'id' ? 'Buka Excel / Calc (.xlsx/.ods)' : 'Open Excel / Calc (.xlsx/.ods)'}</span>
           </button>
           <button
             type="button"
@@ -205,8 +245,29 @@ export function SheetsEditor({
             <FileSpreadsheet className="w-3.5 h-3.5" />
             <span>{t.exportXls}</span>
           </button>
+          <button
+            type="button"
+            onClick={() => window.print()}
+            className="hidden sm:inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer whitespace-nowrap"
+          >
+            <Printer className="w-3.5 h-3.5" />
+            <span>PDF</span>
+          </button>
         </div>
       </div>
+
+      {convertNotice && (
+        <div className="px-4 py-1.5 bg-emerald-50 dark:bg-emerald-950/30 border-b border-emerald-200 dark:border-emerald-500/30 text-xs font-mono text-emerald-800 dark:text-emerald-200 flex items-center justify-between">
+          <span>{convertNotice}</span>
+          <button
+            type="button"
+            onClick={() => setConvertNotice(null)}
+            className="underline cursor-pointer"
+          >
+            OK
+          </button>
+        </div>
+      )}
 
       {/* Formula Bar */}
       <div className="px-3 sm:px-6 py-2 bg-[#FAFAFA] dark:bg-[#0B0D11] border-b border-slate-200 dark:border-[#232732] flex items-center gap-2 sm:gap-3">
@@ -323,6 +384,35 @@ export function SheetsEditor({
           </tbody>
         </table>
       </div>
+
+      {/* Bottom Live Spreadsheet Status Bar */}
+      <div className="px-3 sm:px-6 py-1.5 bg-[#FAFAFA] dark:bg-[#0B0D11] border-t border-slate-200 dark:border-[#232732] flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-slate-500 dark:text-slate-400 no-print">
+        <div className="flex items-center gap-3 tabular-nums">
+          <span>
+            Grid: {sheet.columns}×{sheet.rows}
+          </span>
+          <span>COUNT: {numericStats.count}</span>
+          <span>SUM: {Number(numericStats.sum.toFixed(2)).toLocaleString()}</span>
+          <span>AVG: {Number(numericStats.avg.toFixed(2)).toLocaleString()}</span>
+        </div>
+        <button
+          type="button"
+          onClick={() => setPrintLandscape((v) => !v)}
+          className="hover:text-blue-600 cursor-pointer"
+        >
+          {lang === 'id' ? 'Tata Letak Cetak:' : 'Print Layout:'}{' '}
+          {printLandscape ? 'Landscape A4' : 'Portrait A4'}
+        </button>
+      </div>
+
+      <TemplatesModal
+        isOpen={templatesModalOpen}
+        lang={lang}
+        initialDocType="sheets"
+        activeDocTitle={doc.title}
+        onClose={() => setTemplatesModalOpen(false)}
+        onApplyToCurrentDoc={handleApplyTemplate}
+      />
     </div>
   );
 }

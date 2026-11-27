@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Download, Hash, Plus, Send, Trash2, Upload, UserPlus } from 'lucide-react';
+import { Download, Hash, LayoutTemplate, Plus, Send, Trash2, Upload, UserPlus } from 'lucide-react';
 import type {
   AuthUser,
   ChatChannel,
@@ -16,6 +16,7 @@ import { downloadTextFile, slugifyFilename } from '../../utils/download';
 import { markdownToOdtXml, sanitizeCsvCell, sheetToOdsXml } from '../../utils/exportFormats';
 import { isValidEmailFormat, normalizeSsoEmail } from '../../utils/hybridRouter';
 import { exportContactsToVcf, parseVcfContacts } from '../../utils/quantEngine';
+import { TemplatesModal } from '../TemplatesModal';
 
 // ============================================================================
 // 1. VZ CHAT (chat.vz.gay) — Real-Time Team Channels
@@ -35,6 +36,7 @@ export function ChatEditor({
   const [activeChId, setActiveChId] = useState(data.channels[0]?.id ?? '');
   const [draft, setDraft] = useState('');
   const [newChannelName, setNewChannelName] = useState('');
+  const [templatesModalOpen, setTemplatesModalOpen] = useState(false);
 
   const activeChannel = data.channels.find((c) => c.id === activeChId) ?? data.channels[0] ?? null;
 
@@ -89,18 +91,27 @@ export function ChatEditor({
   return (
     <div className="grid grid-cols-1 md:grid-cols-[250px_1fr] min-h-[calc(100dvh-3.5rem)] md:h-[calc(100dvh-3.5rem)] max-w-full overflow-x-hidden">
       <aside className="border-b md:border-b-0 md:border-r border-slate-200 dark:border-[#232732] bg-[#FAFAFA] dark:bg-[#0E1117] p-3 flex flex-col gap-2.5">
-        <div className="flex items-center justify-between px-2">
-          <span className="font-mono text-xs text-blue-600 dark:text-blue-400">
-            chat.vz.gay · Live Team Channels
+        <div className="flex items-center justify-between px-2 gap-1">
+          <span className="font-mono text-xs text-blue-600 dark:text-blue-400 truncate">
+            chat.vz.gay
           </span>
-          <button
-            type="button"
-            onClick={handleExportTranscriptOdt}
-            title="Unduh Transkrip (.odt)"
-            className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400 hover:underline cursor-pointer"
-          >
-            .odt
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setTemplatesModalOpen(true)}
+              className="text-[11px] font-medium text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+            >
+              Template
+            </button>
+            <button
+              type="button"
+              onClick={handleExportTranscriptOdt}
+              title="Unduh Transkrip (.odt)"
+              className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400 hover:underline cursor-pointer"
+            >
+              .odt
+            </button>
+          </div>
         </div>
         <div className="flex md:flex-col gap-1 overflow-x-auto no-scrollbar md:overflow-y-auto md:flex-1">
           {data.channels.map((ch) => (
@@ -195,6 +206,20 @@ export function ChatEditor({
           </>
         )}
       </section>
+
+      <TemplatesModal
+        isOpen={templatesModalOpen}
+        lang={lang}
+        initialDocType="chat"
+        activeDocTitle={doc.title}
+        onClose={() => setTemplatesModalOpen(false)}
+        onApplyToCurrentDoc={(tpl) => {
+          if (tpl.payload.chatData) {
+            onChangeChat(tpl.payload.chatData);
+            setActiveChId(tpl.payload.chatData.channels[0]?.id ?? '');
+          }
+        }}
+      />
     </div>
   );
 }
@@ -215,6 +240,7 @@ export function GroupsEditor({
   const [groupName, setGroupName] = useState('');
   const [memberEmailByGroup, setMemberEmailByGroup] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
+  const [templatesModalOpen, setTemplatesModalOpen] = useState(false);
 
   const createGroup = (e: React.FormEvent) => {
     e.preventDefault();
@@ -282,6 +308,14 @@ export function GroupsEditor({
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">
+          <button
+            type="button"
+            onClick={() => setTemplatesModalOpen(true)}
+            className="px-2.5 py-1.5 rounded-lg border border-blue-200 dark:border-blue-500/30 bg-blue-50/70 dark:bg-blue-500/10 text-blue-700 dark:text-blue-300 text-xs font-medium inline-flex items-center gap-1 cursor-pointer"
+          >
+            <LayoutTemplate className="w-3.5 h-3.5" />
+            <span>{lang === 'id' ? 'Galeri Template' : 'Templates Gallery'}</span>
+          </button>
           <button
             type="button"
             onClick={handleExportGroupsOds}
@@ -416,6 +450,17 @@ export function GroupsEditor({
           </div>
         ))}
       </div>
+
+      <TemplatesModal
+        isOpen={templatesModalOpen}
+        lang={lang}
+        initialDocType="groups"
+        activeDocTitle={doc.title}
+        onClose={() => setTemplatesModalOpen(false)}
+        onApplyToCurrentDoc={(tpl) => {
+          if (tpl.payload.groupsData) onChangeGroups(tpl.payload.groupsData);
+        }}
+      />
     </div>
   );
 }
@@ -438,6 +483,7 @@ export function ContactsEditor({
   const [imyMail, setImyMail] = useState('');
   const [org, setOrg] = useState('Galbay Ecosystem');
   const [error, setError] = useState<string | null>(null);
+  const [templatesModalOpen, setTemplatesModalOpen] = useState(false);
 
   const addContact = (e: React.FormEvent) => {
     e.preventDefault();
@@ -519,6 +565,14 @@ export function ContactsEditor({
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">
+          <button
+            type="button"
+            onClick={() => setTemplatesModalOpen(true)}
+            className="px-2.5 py-1.5 rounded-lg border border-blue-200 dark:border-blue-500/30 bg-blue-50/70 dark:bg-blue-500/10 text-blue-700 dark:text-blue-300 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <LayoutTemplate className="w-3.5 h-3.5" />
+            <span>{lang === 'id' ? 'Galeri Template' : 'Templates Gallery'}</span>
+          </button>
           <label className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer hover:bg-slate-100 dark:hover:bg-[#1C202B]">
             <Upload className="w-3.5 h-3.5" />
             <span>{lang === 'id' ? 'Impor .vcf' : 'Import .vcf'}</span>
@@ -644,6 +698,17 @@ export function ContactsEditor({
           </tbody>
         </table>
       </div>
+
+      <TemplatesModal
+        isOpen={templatesModalOpen}
+        lang={lang}
+        initialDocType="contacts"
+        activeDocTitle={doc.title}
+        onClose={() => setTemplatesModalOpen(false)}
+        onApplyToCurrentDoc={(tpl) => {
+          if (tpl.payload.contactsData) onChangeContacts(tpl.payload.contactsData);
+        }}
+      />
     </div>
   );
 }

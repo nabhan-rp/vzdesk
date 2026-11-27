@@ -39,7 +39,7 @@ export function MobileBottomNav({
   return (
     <nav
       aria-label="Mobile quick navigation"
-      className="lg:hidden fixed bottom-0 inset-x-0 z-40 bg-white/95 dark:bg-[#13161C]/95 backdrop-blur-md border-t border-slate-200 dark:border-[#232732] px-2 py-1.5 flex items-center justify-around no-print shadow-lg"
+      className="lg:hidden fixed bottom-0 inset-x-0 z-40 bg-white/95 dark:bg-[#13161C]/95 backdrop-blur-md border-t border-slate-200 dark:border-[#232732] px-2 pt-1.5 pb-safe px-safe flex items-center justify-around no-print shadow-lg"
     >
       <button
         type="button"

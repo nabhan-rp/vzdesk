@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { CheckCircle2, ExternalLink, LogOut, UserPlus, X } from 'lucide-react';
 import { DESK_COPY } from '../data/i18n';
 import type { Auth0PublicConfig, AuthUser, Language } from '../types/desk';
+import { InAppSsoNotice } from './InAppSsoNotice';
 
 interface Auth0ModalProps {
   isOpen: boolean;
@@ -56,7 +57,7 @@ export function Auth0Modal({
         role="dialog"
         aria-modal="true"
         aria-labelledby="auth0-modal-title"
-        className="w-full max-w-lg max-h-[90vh] flex flex-col rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] shadow-2xl overflow-hidden"
+        className="w-full max-w-lg max-h-[90dvh] flex flex-col rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] shadow-2xl overflow-hidden"
       >
         <div className="px-5 py-4 border-b border-slate-200 dark:border-[#232732] flex items-center justify-between shrink-0">
           <div className="min-w-0">
@@ -169,6 +170,7 @@ export function Auth0Modal({
                   <span>{t.auth0SignupCta}</span>
                 </button>
               </div>
+              <InAppSsoNotice lang={lang} />
             </div>
           )}
 

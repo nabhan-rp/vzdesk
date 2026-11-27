@@ -1,6 +1,8 @@
 import { AlertCircle, ArrowRight, Loader2, Moon, ShieldCheck, Sun, UserPlus } from 'lucide-react';
 import { DESK_COPY } from '../data/i18n';
 import type { Auth0PublicConfig, HostContext, Language, LegalTab, ThemeMode } from '../types/desk';
+import { InAppBrowserBanner } from './InAppBrowserBanner';
+import { InAppSsoNotice } from './InAppSsoNotice';
 
 interface Auth0GateProps {
   lang: Language;
@@ -51,8 +53,10 @@ export function Auth0Gate({
 
   return (
     <div className="min-h-[100dvh] flex flex-col bg-[#FAFAFA] dark:bg-[#0B0D11] text-slate-900 dark:text-slate-100">
+      <InAppBrowserBanner lang={lang} />
+
       {/* Minimal Top Bar */}
-      <header className="min-h-14 pt-safe border-b border-slate-200 dark:border-[#232732] bg-white/95 dark:bg-[#13161C]/95 px-4 sm:px-8 flex items-center justify-between gap-4 sm:gap-6">
+      <header className="min-h-14 pt-safe px-safe border-b border-slate-200 dark:border-[#232732] bg-white/95 dark:bg-[#13161C]/95 px-4 sm:px-8 flex items-center justify-between gap-4 sm:gap-6">
         <div className="flex items-center gap-3 min-w-0">
           <span className="font-display text-base font-semibold tracking-tight text-slate-900 dark:text-white whitespace-nowrap shrink-0">
             VZ Desk
@@ -149,6 +153,8 @@ export function Auth0Gate({
                 <span>{t.auth.auth0SignupCta}</span>
               </button>
 
+              <InAppSsoNotice lang={lang} />
+
               {!auth0Config.configured && (
                 <p className="pt-1 text-xs text-amber-700 dark:text-amber-300 leading-relaxed">
                   {lang === 'id'
@@ -181,7 +187,7 @@ export function Auth0Gate({
       </main>
 
       {/* Quiet Public Legal & Changelog Footer */}
-      <footer className="py-4 px-4 sm:px-8 border-t border-slate-200 dark:border-[#232732] flex flex-wrap items-center justify-between gap-4 text-xs text-slate-500 dark:text-slate-400">
+      <footer className="py-4 pb-safe px-safe px-4 sm:px-8 border-t border-slate-200 dark:border-[#232732] flex flex-wrap items-center justify-between gap-4 text-xs text-slate-500 dark:text-slate-400">
         <span>{t.footer.copyrightPrefix}</span>
         <nav className="flex flex-wrap items-center gap-4">
           <button

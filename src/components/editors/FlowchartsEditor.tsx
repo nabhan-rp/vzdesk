@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { Download, Image as ImageIcon, Link2, Plus, Trash2 } from 'lucide-react';
+import { Download, Image as ImageIcon, LayoutTemplate, Link2, Plus, Trash2 } from 'lucide-react';
 import { DESK_COPY } from '../../data/i18n';
 import type {
   DeskDocument,
@@ -10,7 +10,7 @@ import type {
 } from '../../types/desk';
 import { downloadTextFile, slugifyFilename } from '../../utils/download';
 import { exportSvgElementAsRaster, svgToOdgXml } from '../../utils/exportFormats';
-import { getTemplatesForDocType } from '../../data/templatesGallery';
+import { TemplatesModal } from '../TemplatesModal';
 
 interface FlowchartsEditorProps {
   doc: DeskDocument;
@@ -41,11 +41,11 @@ export function FlowchartsEditor({
   const [selectedId, setSelectedId] = useState<string | null>(data.nodes[0]?.id ?? null);
   const [connectMode, setConnectMode] = useState(false);
   const [connectSourceId, setConnectSourceId] = useState<string | null>(null);
+  const [templatesModalOpen, setTemplatesModalOpen] = useState(false);
   const [dragging, setDragging] = useState<{ id: string; offsetX: number; offsetY: number } | null>(
     null
   );
   const svgRef = useRef<SVGSVGElement | null>(null);
-  const templates = getTemplatesForDocType('flowcharts');
 
   const selectedNode = data.nodes.find((n) => n.id === selectedId) ?? null;
 
@@ -223,21 +223,14 @@ export function FlowchartsEditor({
             <span>{t.connectMode}</span>
           </button>
 
-          {templates.map((tpl) => (
-            <button
-              key={tpl.id}
-              type="button"
-              onClick={() => {
-                if (tpl.payload.flowchartData) {
-                  onChangeFlowchart(tpl.payload.flowchartData);
-                  setSelectedId(tpl.payload.flowchartData.nodes[0]?.id ?? null);
-                }
-              }}
-              className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium text-slate-600 dark:text-slate-300 hover:border-blue-500 cursor-pointer whitespace-nowrap"
-            >
-              Template: {tpl.name[lang]}
-            </button>
-          ))}
+          <button
+            type="button"
+            onClick={() => setTemplatesModalOpen(true)}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-blue-200 dark:border-blue-500/30 bg-blue-50/70 dark:bg-blue-500/10 text-blue-700 dark:text-blue-300 text-xs font-medium hover:bg-blue-100 dark:hover:bg-blue-500/20 cursor-pointer whitespace-nowrap"
+          >
+            <LayoutTemplate className="w-3.5 h-3.5" />
+            <span>{lang === 'id' ? 'Galeri Template' : 'Templates Gallery'}</span>
+          </button>
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
@@ -466,6 +459,20 @@ export function FlowchartsEditor({
           )}
         </aside>
       </div>
+
+      <TemplatesModal
+        isOpen={templatesModalOpen}
+        lang={lang}
+        initialDocType="flowcharts"
+        activeDocTitle={doc.title}
+        onClose={() => setTemplatesModalOpen(false)}
+        onApplyToCurrentDoc={(tpl) => {
+          if (tpl.payload.flowchartData) {
+            onChangeFlowchart(tpl.payload.flowchartData);
+            setSelectedId(tpl.payload.flowchartData.nodes[0]?.id ?? null);
+          }
+        }}
+      />
     </div>
   );
 }

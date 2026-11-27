@@ -824,3 +824,217 @@ test('round-3 security hardening: strict design image href validation and PBKDF2
     /batas aman/
   );
 });
+
+test('all 17 apps template gallery coverage, Smart .md lock, VZ Cite & Mendeley (.bib/.ris), Office/LibreOffice auto-converter, R2 next-gen compression, and per-file/per-user storage meter', async () => {
+  const { ALL_DESK_DOC_TYPES } = await import('../types/desk');
+  const { BUILT_IN_TEMPLATES, getTemplatesForDocType } = await import('../data/templatesGallery');
+  const {
+    STARTER_MENDELEY_CITE_LIBRARY,
+    analyzeDocComplexityForMdLock,
+    applyMailMergeToMarkdown,
+    citationsToBibtex,
+    citationsToRis,
+    createDefaultDocRichSettings,
+    formatBibliographyBlock,
+    formatInTextCitation,
+    paginateDocumentMarkdown,
+    parseBibtexToCitations,
+    parseRisToCitations,
+  } = await import('./citationEngine');
+  const {
+    parseDelimitedToSheetData,
+    parseOdsXmlToSheetData,
+    parseOdtXmlToMarkdown,
+    parseWordDocxXmlToMarkdown,
+  } = await import('./officeConverter');
+  const {
+    computeDocumentByteSize,
+    computeUserStorageSummary,
+    formatStorageBytes,
+  } = await import('./storageMeter');
+  const {
+    MAX_RAW_MEDIA_UPLOAD_BYTES,
+    encodeCanvasWithNextGenFallback,
+    validateMediaUploadFile,
+  } = await import('./mediaCompressor');
+
+  // 1. All 17 apps have built-in templates in templatesGallery (35+ templates total)
+  assert.ok(BUILT_IN_TEMPLATES.length >= 35, `Expected >= 35 templates, got ${BUILT_IN_TEMPLATES.length}`);
+  for (const docType of ALL_DESK_DOC_TYPES) {
+    const appTemplates = getTemplatesForDocType(docType);
+    assert.ok(
+      appTemplates.length >= 1,
+      `Every one of the 17 VZ Desk apps must have templates in Galeri Template (missing: ${docType})`
+    );
+  }
+
+  // 2. VZ Cite (cite.vz.gay) & Mendeley Reference Manager (.bib / .ris / APA / IEEE)
+  const sampleCite = STARTER_MENDELEY_CITE_LIBRARY[0];
+  assert.ok(formatInTextCitation(sampleCite, 'apa', 1).includes(sampleCite.year));
+  assert.equal(formatInTextCitation(sampleCite, 'ieee', 3), '[3]');
+  const bibBlock = formatBibliographyBlock([sampleCite], 'apa', 'id');
+  assert.ok(bibBlock.includes('## Daftar Pustaka'));
+  assert.ok(bibBlock.includes(sampleCite.title));
+
+  const exportedBib = citationsToBibtex([sampleCite]);
+  const parsedBib = parseBibtexToCitations(exportedBib);
+  assert.equal(parsedBib.length, 1);
+  assert.equal(parsedBib[0].year, sampleCite.year);
+
+  const exportedRis = citationsToRis([sampleCite]);
+  const parsedRis = parseRisToCitations(exportedRis);
+  assert.equal(parsedRis.length, 1);
+  assert.equal(parsedRis[0].title, sampleCite.title);
+
+  // 3. Smart .md Lock when complex features (Cover Page, Page Numbers, Citations, Mail Merge, Media) are active
+  const baseSettings = createDefaultDocRichSettings();
+  const simpleDoc: DeskDocument = {
+    id: 'doc-simple',
+    title: 'Catatan Sederhana',
+    type: 'docs',
+    folder: 'Umum',
+    starred: false,
+    version: 1,
+    ownerName: 'Nabhan',
+    ownerEmail: 'me@nabhanrp.ru',
+    createdAt: '2026-11-26T00:00:00.000Z',
+    updatedAt: 'Baru saja',
+    docContent: '# Halo Dunia\n\nParagraf biasa.',
+    docSettings: baseSettings,
+    sharing: {
+      visibility: 'private',
+      allowedEmails: [],
+      allowedGroupIds: [],
+      unlistedToken: 'tok_1',
+      unlistedCanEdit: false,
+    },
+  };
+
+  const simpleLock = analyzeDocComplexityForMdLock(simpleDoc, 'id');
+  assert.equal(simpleLock.locked, false);
+
+  const complexDoc: DeskDocument = {
+    ...simpleDoc,
+    docSettings: {
+      ...baseSettings,
+      pageLayout: {
+        ...baseSettings.pageLayout,
+        pageNumberPosition: 'bottom-right',
+      },
+      coverPage: {
+        ...baseSettings.coverPage,
+        enabled: true,
+        title: 'Skripsi Sarjana',
+      },
+      citations: {
+        style: 'apa',
+        autoAppendBibliography: true,
+        items: [sampleCite],
+      },
+    },
+  };
+  const complexLock = analyzeDocComplexityForMdLock(complexDoc, 'id');
+  assert.equal(complexLock.locked, true);
+  assert.ok(complexLock.reasons.length >= 3);
+  assert.ok(complexLock.recommendedFormats.includes('.odt'));
+  assert.ok(complexLock.recommendedFormats.includes('PDF'));
+
+  // Mail merge & page break pagination
+  const mergedText = applyMailMergeToMarkdown('Yth. {{nama}} dari {{organisasi}} ({{email}})', {
+    name: 'Dr. Rina',
+    org: 'Universitas Indonesia',
+    email: 'rina@ui.ac.id',
+    date: '2026-11-26',
+  });
+  assert.equal(mergedText, 'Yth. Dr. Rina dari Universitas Indonesia (rina@ui.ac.id)');
+
+  const pages = paginateDocumentMarkdown('Halaman 1\n\n<!-- pagebreak -->\n\nHalaman 2');
+  assert.equal(pages.length, 2);
+
+  // 4. Office & LibreOffice Auto-Converter (.docx XML, .odt XML, .ods XML, .csv/.tsv)
+  const odtMd = parseOdtXmlToMarkdown(
+    '<office:document-content><office:body><office:text><text:h text:outline-level="1">Judul ODT</text:h><text:p>Isi paragraf LibreOffice Writer.</text:p></office:text></office:body></office:document-content>'
+  );
+  assert.ok(odtMd.includes('# Judul ODT'));
+  assert.ok(odtMd.includes('Isi paragraf LibreOffice Writer.'));
+
+  const docxMd = parseWordDocxXmlToMarkdown(
+    '<w:document><w:body><w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Judul Word DOCX</w:t></w:r></w:p><w:p><w:r><w:t>Paragraf MS Word.</w:t></w:r></w:p></w:body></w:document>'
+  );
+  assert.ok(docxMd.includes('# Judul Word DOCX'));
+  assert.ok(docxMd.includes('Paragraf MS Word.'));
+
+  const odsSheet = parseOdsXmlToSheetData(
+    '<office:document-content><table:table><table:table-row><table:table-cell><text:p>Produk</text:p></table:table-cell><table:table-cell><text:p>15000</text:p></table:table-cell></table:table-row></table:table></office:document-content>'
+  );
+  assert.equal(odsSheet.cells.A1, 'Produk');
+  assert.equal(odsSheet.cells.B1, '15000');
+
+  const csvSheet = parseDelimitedToSheetData('Komponen,Biaya\nCloudflare R2,250000', ',');
+  assert.equal(csvSheet.cells.A1, 'Komponen');
+  assert.equal(csvSheet.cells.B2, '250000');
+
+  // 5. Media Upload Guard & Next-Gen Compression (JPEG XL / AVIF / WebP fallback)
+  const svgAttackCheck = validateMediaUploadFile({
+    name: 'exploit.svg',
+    size: 1024,
+    type: 'image/svg+xml',
+  });
+  assert.equal(svgAttackCheck.valid, false);
+
+  const oversizedCheck = validateMediaUploadFile({
+    name: 'huge.png',
+    size: MAX_RAW_MEDIA_UPLOAD_BYTES + 100,
+    type: 'image/png',
+  });
+  assert.equal(oversizedCheck.valid, false);
+
+  const validJxlCheck = validateMediaUploadFile({
+    name: 'photo.jxl',
+    size: 240_000,
+    type: 'image/jxl',
+  });
+  assert.equal(validJxlCheck.valid, true);
+
+  // JXL request gracefully cascades to AVIF or WebP when browser lacks native image/jxl encoder
+  const encodedNextGen = encodeCanvasWithNextGenFallback(
+    {
+      toDataURL: (mime: string) => {
+        if (mime === 'image/jxl') return 'data:image/png;base64,fallback';
+        if (mime === 'image/avif') return 'data:image/avif;base64,AAAAIGZ0eXBhdmlm';
+        return 'data:image/webp;base64,UklGRg==';
+      },
+    },
+    'jxl',
+    0.8
+  );
+  assert.equal(encodedNextGen.format, 'avif');
+  assert.equal(encodedNextGen.mime, 'image/avif');
+  assert.equal(encodedNextGen.fallbackUsed, true);
+
+  // 6. Per-File & Per-User Storage Usage Meter
+  const fileBytes = computeDocumentByteSize(simpleDoc);
+  assert.ok(fileBytes > 50);
+  assert.ok(formatStorageBytes(fileBytes).includes('B'));
+
+  const summary = computeUserStorageSummary(
+    [
+      simpleDoc,
+      {
+        ...simpleDoc,
+        id: 'doc-other',
+        ownerEmail: 'colleague@vz.gay',
+        ownerName: 'Colleague',
+      },
+    ],
+    {
+      sub: 'auth0|1',
+      email: 'me@nabhanrp.ru',
+    }
+  );
+  assert.equal(summary.userOwnedFileCount, 1);
+  assert.equal(summary.workspaceFileCount, 2);
+  assert.ok(summary.userOwnedBytes > 0);
+  assert.ok(summary.workspaceTotalBytes > summary.userOwnedBytes);
+});
+

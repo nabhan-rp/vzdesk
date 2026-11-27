@@ -38,6 +38,11 @@ import {
   sendBrevoAbuseNotifications,
   TICKET_ID_PATTERN,
 } from './src/utils/brevoAbuseMailer';
+import {
+  requireDeskAuth,
+  resolveExpressAuth,
+  type AuthenticatedExpressRequest,
+} from './src/utils/expressAuthMiddleware';
 import type {
   AbuseReportRecord,
   Auth0PublicConfig,
@@ -240,6 +245,7 @@ const ALLOWED_WS_PATCH_KEYS = new Set<string>([
   'folder',
   'starred',
   'docContent',
+  'docSettings',
   'sheetData',
   'presentationData',
   'flowchartData',
@@ -350,42 +356,19 @@ async function resolveCallerFromRequest(req: express.Request): Promise<{
   rawBearer?: string;
   provider?: 'auth0';
 }> {
-  const authHeader = req.headers.authorization;
-  if (typeof authHeader !== 'string' || !authHeader.toLowerCase().startsWith('bearer ')) {
-    return {};
+  const existingAuth = (req as AuthenticatedExpressRequest).deskAuth;
+  const auth = existingAuth ?? (await resolveExpressAuth(req));
+  if (auth.authenticated && auth.user) {
+    return {
+      sub: auth.user.sub,
+      email: auth.user.email,
+      emailVerified: auth.user.emailVerified,
+      name: auth.user.name,
+      rawBearer: auth.rawToken ?? undefined,
+      provider: 'auth0',
+    };
   }
-  const token = authHeader.slice(7).trim();
-  if (!token) return {};
-
-  // Verify real Auth0 Bearer token via accounts.vz.gay/userinfo (matches nabhan-rp/vzfiles)
-  const auth0Domain = (process.env.AUTH0_DOMAIN || process.env.VITE_AUTH0_DOMAIN || 'accounts.vz.gay').trim();
-  try {
-    const res = await fetch(`https://${auth0Domain}/userinfo`, {
-      headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
-      signal: AbortSignal.timeout(4000),
-    });
-    if (res.ok) {
-      const info = (await res.json()) as {
-        sub?: string;
-        email?: string;
-        email_verified?: boolean;
-        name?: string;
-      };
-      if (info.sub) {
-        return {
-          sub: info.sub,
-          email: info.email ? normalizeSsoEmail(info.email) : undefined,
-          emailVerified: info.email_verified,
-          name: info.name,
-          rawBearer: token,
-          provider: 'auth0',
-        };
-      }
-    }
-  } catch {
-    // Ignore unreachable upstream in local sandbox
-  }
-  return { rawBearer: token };
+  return { rawBearer: auth.rawToken ?? undefined };
 }
 
 function collectGroupMemberEmails(): Record<string, string[]> {
@@ -622,6 +605,7 @@ function applyDocumentPayloadPatch(
         : existing.folder,
     starred: typeof patch.starred === 'boolean' ? patch.starred : existing.starred,
     docContent: typeof patch.docContent === 'string' ? patch.docContent : existing.docContent,
+    docSettings: patch.docSettings ?? existing.docSettings,
     sheetData: patch.sheetData ?? existing.sheetData,
     presentationData: patch.presentationData ?? existing.presentationData,
     flowchartData: patch.flowchartData ?? existing.flowchartData,
@@ -747,7 +731,9 @@ async function startServer() {
     });
   });
 
-  app.post('/api/realtime/ticket', async (req, res) => {
+  const authGuard = requireDeskAuth({ isProduction: IS_PROD });
+
+  app.post('/api/realtime/ticket', requireDeskAuth({ isProduction: IS_PROD, unauthorizedMessage: 'Auth0 SSO sign-in required for realtime collaboration.' }), async (req, res) => {
     const caller = await resolveCallerFromRequest(req);
     if (caller.provider !== 'auth0' || !caller.sub) {
       res.status(401).json({ error: 'Auth0 SSO sign-in required for realtime collaboration.' });
@@ -799,7 +785,7 @@ async function startServer() {
   });
 
   // Document listing (authenticated & ACL-filtered)
-  app.get('/api/documents', async (req, res) => {
+  app.get('/api/documents', authGuard, async (req, res) => {
     const caller = await resolveCallerFromRequest(req);
     if (caller.provider !== 'auth0' || !caller.sub) {
       res.status(401).json({ error: 'Auth0 SSO sign-in required.' });
@@ -835,7 +821,7 @@ async function startServer() {
     });
   });
 
-  app.get('/api/documents/:id', async (req, res) => {
+  app.get('/api/documents/:id', authGuard, async (req, res) => {
     const { id } = req.params;
     if (!ID_PATTERN.test(id)) {
       res.status(400).json({ error: 'Invalid document ID.' });
@@ -867,7 +853,7 @@ async function startServer() {
     });
   });
 
-  app.post('/api/documents', async (req, res) => {
+  app.post('/api/documents', authGuard, async (req, res) => {
     const caller = await resolveCallerFromRequest(req);
     if (caller.provider !== 'auth0' || !caller.sub) {
       res.status(401).json({ error: 'Auth0 SSO sign-in required.' });
@@ -937,7 +923,7 @@ async function startServer() {
     res.status(201).json({ document: merged });
   });
 
-  app.put('/api/documents/:id', async (req, res) => {
+  app.put('/api/documents/:id', authGuard, async (req, res) => {
     const { id } = req.params;
     if (!ID_PATTERN.test(id)) {
       res.status(400).json({ error: 'Invalid document ID.' });
@@ -980,7 +966,7 @@ async function startServer() {
   });
 
   // Explicit Save Snapshot endpoint (triggered via Ctrl/Cmd+S or Activity Log sidebar)
-  app.post('/api/documents/:id/snapshot', async (req, res) => {
+  app.post('/api/documents/:id/snapshot', authGuard, async (req, res) => {
     const { id } = req.params;
     if (!ID_PATTERN.test(id)) {
       res.status(400).json({ error: 'Invalid document ID.' });
@@ -1052,7 +1038,7 @@ async function startServer() {
   });
 
   // 4-Tier Sharing & UGC Publishing Policy endpoint
-  app.put('/api/documents/:id/sharing', async (req, res) => {
+  app.put('/api/documents/:id/sharing', authGuard, async (req, res) => {
     const { id } = req.params;
     if (!ID_PATTERN.test(id)) {
       res.status(400).json({ error: 'Invalid document ID.' });
@@ -1198,7 +1184,7 @@ async function startServer() {
     });
   });
 
-  app.delete('/api/documents/:id', async (req, res) => {
+  app.delete('/api/documents/:id', authGuard, async (req, res) => {
     const { id } = req.params;
     if (!ID_PATTERN.test(id)) {
       res.status(400).json({ error: 'Invalid document ID.' });
@@ -1405,7 +1391,7 @@ async function startServer() {
   // ============================================================================
   // ECOSYSTEM SYNC BRIDGE (VZ Links, VZ Files, VZ Mail) — Hybrid Proxy + Fallback
   // ============================================================================
-  app.get('/api/ecosystem/links', async (req, res) => {
+  app.get('/api/ecosystem/links', requireDeskAuth({ isProduction: IS_PROD, unauthorizedMessage: 'Auth0 SSO token required to access VZ Links.' }), async (req, res) => {
     const caller = await resolveCallerFromRequest(req);
     if (caller.provider !== 'auth0' || !caller.sub) {
       res.status(401).json({ error: 'Auth0 SSO token required to access VZ Links.' });
@@ -1460,7 +1446,7 @@ async function startServer() {
     res.json(fallback);
   });
 
-  app.post('/api/ecosystem/links/shorten', async (req, res) => {
+  app.post('/api/ecosystem/links/shorten', requireDeskAuth({ isProduction: IS_PROD, unauthorizedMessage: 'Auth0 SSO token required to shorten links.' }), async (req, res) => {
     const caller = await resolveCallerFromRequest(req);
     if (caller.provider !== 'auth0' || !caller.sub) {
       res.status(401).json({ error: 'Auth0 SSO token required to shorten links.' });
@@ -1513,7 +1499,7 @@ async function startServer() {
     });
   });
 
-  app.get('/api/ecosystem/files', async (req, res) => {
+  app.get('/api/ecosystem/files', requireDeskAuth({ isProduction: IS_PROD, unauthorizedMessage: 'Auth0 SSO token required to sync VZ Files.' }), async (req, res) => {
     const caller = await resolveCallerFromRequest(req);
     if (caller.provider !== 'auth0' || !caller.sub) {
       res.status(401).json({ error: 'Auth0 SSO token required to sync VZ Files.' });
@@ -1565,7 +1551,7 @@ async function startServer() {
     } satisfies EcosystemSyncResponse<EcosystemFileRecord>);
   });
 
-  app.get('/api/ecosystem/mail', async (req, res) => {
+  app.get('/api/ecosystem/mail', requireDeskAuth({ isProduction: IS_PROD, unauthorizedMessage: 'Auth0 SSO token required to access VZ Mail.' }), async (req, res) => {
     const caller = await resolveCallerFromRequest(req);
     if (caller.provider !== 'auth0' || !caller.sub) {
       res.status(401).json({ error: 'Auth0 SSO token required to access VZ Mail.' });
@@ -1581,7 +1567,7 @@ async function startServer() {
     } satisfies EcosystemSyncResponse<EcosystemMailPacket>);
   });
 
-  app.post('/api/ecosystem/mail/send', async (req, res) => {
+  app.post('/api/ecosystem/mail/send', requireDeskAuth({ isProduction: IS_PROD, unauthorizedMessage: 'Auth0 SSO token required to send VZ Mail.' }), async (req, res) => {
     const caller = await resolveCallerFromRequest(req);
     if (caller.provider !== 'auth0' || !caller.sub) {
       res.status(401).json({ error: 'Auth0 SSO token required to send VZ Mail.' });
@@ -1658,7 +1644,7 @@ async function startServer() {
   });
 
   // Owner-only Abuse Inbox management endpoints (requires verified Auth0 SSO owner token)
-  app.get('/api/admin/abuse-reports', async (req, res) => {
+  app.get('/api/admin/abuse-reports', authGuard, async (req, res) => {
     const caller = await resolveCallerFromRequest(req);
     if (caller.provider !== 'auth0' || !caller.sub) {
       res.status(401).json({ error: 'Auth0 SSO sign-in required.' });
@@ -1674,7 +1660,7 @@ async function startServer() {
     });
   });
 
-  app.delete('/api/admin/abuse-reports/:ticketId', async (req, res) => {
+  app.delete('/api/admin/abuse-reports/:ticketId', authGuard, async (req, res) => {
     const caller = await resolveCallerFromRequest(req);
     if (caller.provider !== 'auth0' || !caller.sub) {
       res.status(401).json({ error: 'Auth0 SSO sign-in required.' });
@@ -1702,7 +1688,7 @@ async function startServer() {
 
   // Server-side Deep Thinking AI route using @google/genai (Auth0 required + per-user rate limit)
   const aiThinkRateLimit = new Map<string, { count: number; resetAt: number }>();
-  app.post('/api/ai/think', async (req, res) => {
+  app.post('/api/ai/think', authGuard, async (req, res) => {
     const caller = await resolveCallerFromRequest(req);
     if (caller.provider !== 'auth0' || !caller.sub) {
       res.status(401).json({ error: 'Auth0 SSO sign-in required.' });

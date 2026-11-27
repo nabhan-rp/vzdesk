@@ -110,7 +110,7 @@ export function Sidebar({
   const navContent = (
     <div className="flex flex-col h-full bg-white dark:bg-[#13161C] border-r border-slate-200 dark:border-[#232732]">
       {/* Brand Header */}
-      <div className="h-14 px-4 flex items-center justify-between border-b border-slate-200 dark:border-[#232732] shrink-0">
+      <div className="min-h-14 pt-safe px-4 flex items-center justify-between border-b border-slate-200 dark:border-[#232732] shrink-0">
         <button
           type="button"
           onClick={() => handleFilterClick(isDedicatedApp ? hostContext.appType! : 'all')}
@@ -498,7 +498,7 @@ export function Sidebar({
             onClick={onCloseMobile}
             aria-hidden="true"
           />
-          <aside className="relative z-10 w-72 max-w-[85vw] h-[100dvh] pb-safe">{navContent}</aside>
+          <aside className="relative z-10 w-72 max-w-[85vw] h-[100dvh] pl-safe pb-safe">{navContent}</aside>
         </div>
       )}
     </>

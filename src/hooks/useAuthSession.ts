@@ -34,20 +34,36 @@ export function useAuthSession() {
   }, [auth0.getAccessToken, auth0.isAuthenticated]);
 
   const activeUser = useMemo<AuthUser | null>(() => {
-    if (!auth0.isAuthenticated || !auth0.user) {
-      return null;
+    if (auth0.isAuthenticated && auth0.user) {
+      const cleanEmail = auth0.user.email ? normalizeSsoEmail(auth0.user.email) : '';
+      const displayName = auth0.user.name || auth0.user.nickname || cleanEmail || 'Pengguna SSO';
+      return {
+        id: auth0.user.sub || 'auth0_user',
+        sub: auth0.user.sub,
+        name: displayName,
+        email: cleanEmail,
+        provider: 'auth0',
+        color: pickColor(auth0.user.sub || cleanEmail || displayName),
+        picture: auth0.user.picture,
+      };
     }
-    const cleanEmail = auth0.user.email ? normalizeSsoEmail(auth0.user.email) : '';
-    const displayName = auth0.user.name || auth0.user.nickname || cleanEmail || 'Pengguna SSO';
-    return {
-      id: auth0.user.sub || 'auth0_user',
-      sub: auth0.user.sub,
-      name: displayName,
-      email: cleanEmail,
-      provider: 'auth0',
-      color: pickColor(auth0.user.sub || cleanEmail || displayName),
-      picture: auth0.user.picture,
-    };
+
+    if (
+      typeof window !== 'undefined' &&
+      (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')
+    ) {
+      try {
+        const raw = window.sessionStorage.getItem('vz_localhost_preview_user');
+        if (raw) {
+          const parsed = JSON.parse(raw) as AuthUser;
+          if (parsed && parsed.email) return parsed;
+        }
+      } catch {
+        // Ignore sessionStorage error
+      }
+    }
+
+    return null;
   }, [auth0.isAuthenticated, auth0.user]);
 
   const loginWithAuth0 = useCallback(async () => {
@@ -69,6 +85,13 @@ export function useAuthSession() {
 
   const signOut = useCallback(() => {
     setAuth0Token(null);
+    if (typeof window !== 'undefined') {
+      try {
+        window.sessionStorage.removeItem('vz_localhost_preview_user');
+      } catch {
+        // Ignore sessionStorage error
+      }
+    }
     if (auth0.isAuthenticated) {
       auth0.logoutAuth0();
     }
@@ -78,8 +101,8 @@ export function useAuthSession() {
     user: activeUser,
     bearerToken: auth0.isAuthenticated ? auth0Token : null,
     auth0Config: auth0.config,
-    isSignedIn: auth0.isAuthenticated,
-    auth0Authenticated: auth0.isAuthenticated,
+    isSignedIn: Boolean(activeUser),
+    auth0Authenticated: Boolean(activeUser),
     authLoading: auth0.isLoading,
     auth0Error: auth0.error,
     loginWithAuth0,

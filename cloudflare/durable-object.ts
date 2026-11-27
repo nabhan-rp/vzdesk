@@ -52,6 +52,7 @@ const ALLOWED_WS_PATCH_KEYS = new Set<string>([
   'folder',
   'starred',
   'docContent',
+  'docSettings',
   'sheetData',
   'presentationData',
   'flowchartData',

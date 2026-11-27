@@ -53,7 +53,13 @@ import {
   exportMotionAsVideo,
   exportSvgElementAsRaster,
 } from '../../utils/exportFormats';
+import {
+  compressUploadedImageFile,
+  type NextGenImageTarget,
+} from '../../utils/mediaCompressor';
 import { isSafeDesignImageHref } from '../../utils/quantEngine';
+import { formatStorageBytes } from '../../utils/storageMeter';
+import { TemplatesModal } from '../TemplatesModal';
 
 const COLOR_PALETTE = [
   '#2563EB',
@@ -122,10 +128,10 @@ export function DrawEditor({
     origPoints?: { x: number; y: number }[];
   } | null>(null);
   const [drawingPathId, setDrawingPathId] = useState<string | null>(null);
+  const [templatesModalOpen, setTemplatesModalOpen] = useState(false);
 
   const svgRef = useRef<SVGSVGElement | null>(null);
   const selected = data.shapes.find((s) => s.id === selectedId) ?? data.shapes[0] ?? null;
-  const templates = getTemplatesForDocType('draw');
 
   const snap = (v: number) => (data.snapToGrid ? Math.round(v / 20) * 20 : Math.round(v));
 
@@ -574,20 +580,14 @@ export function DrawEditor({
             <Grid className="w-3.5 h-3.5" />
           </button>
 
-          {templates.length > 0 && (
-            <button
-              type="button"
-              onClick={() => {
-                if (templates[0]?.payload.drawData) {
-                  onChangeDraw(templates[0].payload.drawData);
-                }
-              }}
-              className="px-2 py-1 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium inline-flex items-center gap-1 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer whitespace-nowrap"
-            >
-              <LayoutTemplate className="w-3.5 h-3.5" />
-              <span>Template</span>
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={() => setTemplatesModalOpen(true)}
+            className="px-2.5 py-1 rounded-lg border border-blue-200 dark:border-blue-500/30 bg-blue-50/70 dark:bg-blue-500/10 text-blue-700 dark:text-blue-300 text-xs font-medium inline-flex items-center gap-1 hover:bg-blue-100 dark:hover:bg-blue-500/20 cursor-pointer whitespace-nowrap"
+          >
+            <LayoutTemplate className="w-3.5 h-3.5" />
+            <span>{lang === 'id' ? 'Galeri Template' : 'Templates Gallery'}</span>
+          </button>
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
@@ -961,6 +961,20 @@ export function DrawEditor({
           )}
         </aside>
       </div>
+
+      <TemplatesModal
+        isOpen={templatesModalOpen}
+        lang={lang}
+        initialDocType="draw"
+        activeDocTitle={doc.title}
+        onClose={() => setTemplatesModalOpen(false)}
+        onApplyToCurrentDoc={(tpl) => {
+          if (tpl.payload.drawData) {
+            onChangeDraw(tpl.payload.drawData);
+            setSelectedId(tpl.payload.drawData.shapes[0]?.id ?? '');
+          }
+        }}
+      />
     </div>
   );
 }
@@ -1005,6 +1019,7 @@ export function CraftEditor({
   const svg3dRef = useRef<SVGSVGElement | null>(null);
   const selected = data.primitives.find((p) => p.id === selectedId) ?? data.primitives[0] ?? null;
   const templates = getTemplatesForDocType('craft');
+  const [templatesModalOpen, setTemplatesModalOpen] = useState(false);
 
   // Optional 360° Auto-Turntable loop
   useEffect(() => {
@@ -1190,6 +1205,15 @@ export function CraftEditor({
               <span>{tpl.name[lang].split(' ')[0]} 3D</span>
             </button>
           ))}
+
+          <button
+            type="button"
+            onClick={() => setTemplatesModalOpen(true)}
+            className="px-2.5 py-1 rounded-lg border border-blue-200 dark:border-blue-500/30 bg-blue-50/70 dark:bg-blue-500/10 text-blue-700 dark:text-blue-300 text-xs font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+          >
+            <LayoutTemplate className="w-3.5 h-3.5" />
+            <span>{lang === 'id' ? 'Galeri Template' : 'Templates Gallery'}</span>
+          </button>
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
@@ -1640,6 +1664,20 @@ export function CraftEditor({
           )}
         </aside>
       </div>
+
+      <TemplatesModal
+        isOpen={templatesModalOpen}
+        lang={lang}
+        initialDocType="craft"
+        activeDocTitle={doc.title}
+        onClose={() => setTemplatesModalOpen(false)}
+        onApplyToCurrentDoc={(tpl) => {
+          if (tpl.payload.craftData) {
+            onChangeCraft(tpl.payload.craftData);
+            setSelectedId(tpl.payload.craftData.primitives[0]?.id ?? '');
+          }
+        }}
+      />
     </div>
   );
 }
@@ -1704,7 +1742,9 @@ export function DesignEditor({
   const svgDesignRef = useRef<SVGSVGElement | null>(null);
   const photoInputRef = useRef<HTMLInputElement | null>(null);
   const selected = data.layers.find((l) => l.id === selectedId) ?? data.layers[0] ?? null;
-  const templates = getTemplatesForDocType('design');
+  const [templatesModalOpen, setTemplatesModalOpen] = useState(false);
+  const [photoTargetFormat, setPhotoTargetFormat] = useState<NextGenImageTarget>('webp');
+  const [photoSavingsBadge, setPhotoSavingsBadge] = useState<string | null>(null);
 
   const applyPreset = (preset: DesignData['preset']) => {
     const dims: Record<DesignData['preset'], { w: number; h: number }> = {
@@ -1756,65 +1796,20 @@ export function DesignEditor({
 
   const [uploadError, setUploadError] = useState<string | null>(null);
 
-  const handleUploadPhoto = (file: File) => {
+  const handleUploadPhoto = async (file: File) => {
     setUploadError(null);
-    const allowedMimes = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
-    if (!allowedMimes.has(file.type.toLowerCase())) {
-      setUploadError(
-        lang === 'id'
-          ? 'Format foto harus PNG, JPG, WebP, atau GIF (SVG tidak diizinkan demi keamanan).'
-          : 'Photo must be PNG, JPG, WebP, or GIF (SVG uploads are blocked for security).'
-      );
+    setPhotoSavingsBadge(null);
+    const res = await compressUploadedImageFile(file, photoTargetFormat);
+    if (!res.ok) {
+      setUploadError(res.error[lang]);
       return;
     }
-    if (file.size > 8 * 1024 * 1024) {
-      setUploadError(
-        lang === 'id'
-          ? 'Ukuran foto melebihi batas maksimum 8 MB.'
-          : 'Photo exceeds the 8 MB maximum file size.'
-      );
-      return;
-    }
-
-    const reader = new FileReader();
-    reader.onload = () => {
-      const rawDataUrl = typeof reader.result === 'string' ? reader.result : '';
-      if (!/^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(rawDataUrl)) {
-        setUploadError(
-          lang === 'id' ? 'Berkas gambar tidak valid.' : 'Invalid image file.'
-        );
-        return;
-      }
-
-      // Re-encode raster image through an offscreen canvas to cap dimensions (<= 1280px)
-      // so payloads fit cleanly inside D1/API limits and strip embedded metadata.
-      const img = new window.Image();
-      img.onload = () => {
-        const maxDim = 1280;
-        const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
-        const targetW = Math.max(1, Math.round((img.width || 640) * scale));
-        const targetH = Math.max(1, Math.round((img.height || 480) * scale));
-        const canvas = document.createElement('canvas');
-        canvas.width = targetW;
-        canvas.height = targetH;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          addLayer('image', rawDataUrl);
-          return;
-        }
-        ctx.drawImage(img, 0, 0, targetW, targetH);
-        const outMime = file.type === 'image/png' ? 'image/png' : 'image/jpeg';
-        const compressed = canvas.toDataURL(outMime, 0.84);
-        addLayer('image', compressed);
-      };
-      img.onerror = () => {
-        setUploadError(
-          lang === 'id' ? 'Gagal memproses berkas gambar.' : 'Failed to process image file.'
-        );
-      };
-      img.src = rawDataUrl;
-    };
-    reader.readAsDataURL(file);
+    addLayer('image', res.dataUrl);
+    setPhotoSavingsBadge(
+      `${res.formatLabel}: ${formatStorageBytes(res.originalBytes)} → ${formatStorageBytes(
+        res.compressedBytes
+      )} (Hemat ${res.savedPercent}% R2/D1)`
+    );
   };
 
   const updateLayer = (id: string, patch: Partial<DesignLayer>) => {
@@ -1933,38 +1928,43 @@ export function DesignEditor({
           <input
             ref={photoInputRef}
             type="file"
-            accept="image/png,image/jpeg,image/webp,image/gif"
+            accept="image/png,image/jpeg,image/webp,image/avif,image/jxl,image/gif"
             className="hidden"
             onChange={(e) => {
               const file = e.target.files?.[0];
-              if (file) handleUploadPhoto(file);
+              if (file) void handleUploadPhoto(file);
               e.target.value = '';
             }}
           />
-          <button
-            type="button"
-            onClick={() => photoInputRef.current?.click()}
-            className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
-          >
-            <Upload className="w-3.5 h-3.5" />
-            <span>{lang === 'id' ? 'Unggah Foto' : 'Upload Photo'}</span>
-          </button>
-
-          {templates.length > 0 && (
+          <div className="inline-flex items-center rounded-lg border border-slate-200 dark:border-[#232732] overflow-hidden">
+            <select
+              aria-label="Target kompresi gambar VZ Design"
+              value={photoTargetFormat}
+              onChange={(e) => setPhotoTargetFormat(e.target.value as NextGenImageTarget)}
+              className="px-1.5 py-1 bg-[#FAFAFA] dark:bg-[#0B0D11] text-[11px] font-mono border-r border-slate-200 dark:border-[#232732]"
+            >
+              <option value="webp">WebP</option>
+              <option value="avif">AVIF</option>
+              <option value="jxl">JPEG XL</option>
+            </select>
             <button
               type="button"
-              onClick={() => {
-                if (templates[0]?.payload.designData) {
-                  onChangeDesign(templates[0].payload.designData);
-                  setSelectedId(templates[0].payload.designData.layers[0]?.id ?? '');
-                }
-              }}
-              className="px-2.5 py-1 rounded-lg border border-blue-200 dark:border-blue-500/30 bg-blue-50/60 dark:bg-blue-500/10 text-blue-700 dark:text-blue-300 text-xs font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+              onClick={() => photoInputRef.current?.click()}
+              className="px-2.5 py-1 text-xs font-medium inline-flex items-center gap-1 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer whitespace-nowrap"
             >
-              <LayoutTemplate className="w-3.5 h-3.5" />
-              <span>Template Canva</span>
+              <Upload className="w-3.5 h-3.5 text-blue-600" />
+              <span>{lang === 'id' ? 'Unggah Foto (Hemat R2)' : 'Upload Photo (R2 Save)'}</span>
             </button>
-          )}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setTemplatesModalOpen(true)}
+            className="px-2.5 py-1 rounded-lg border border-blue-200 dark:border-blue-500/30 bg-blue-50/70 dark:bg-blue-500/10 text-blue-700 dark:text-blue-300 text-xs font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+          >
+            <LayoutTemplate className="w-3.5 h-3.5" />
+            <span>{lang === 'id' ? 'Galeri Template' : 'Templates Gallery'}</span>
+          </button>
         </div>
 
         {/* Multi-Format Export Buttons: PNG, JPG, WebP, SVG, ODG, PDF */}
@@ -2057,6 +2057,19 @@ export function DesignEditor({
             className="px-2 py-0.5 rounded bg-rose-100 dark:bg-rose-900/50 hover:bg-rose-200 dark:hover:bg-rose-800/60 font-medium cursor-pointer shrink-0"
           >
             {lang === 'id' ? 'Tutup' : 'Dismiss'}
+          </button>
+        </div>
+      )}
+
+      {photoSavingsBadge && (
+        <div className="px-4 py-1.5 bg-emerald-50 dark:bg-emerald-950/30 border-b border-emerald-200 dark:border-emerald-500/30 text-xs font-mono text-emerald-800 dark:text-emerald-200 flex items-center justify-between gap-3">
+          <span>{photoSavingsBadge}</span>
+          <button
+            type="button"
+            onClick={() => setPhotoSavingsBadge(null)}
+            className="underline cursor-pointer"
+          >
+            OK
           </button>
         </div>
       )}
@@ -2418,6 +2431,20 @@ export function DesignEditor({
           )}
         </aside>
       </div>
+
+      <TemplatesModal
+        isOpen={templatesModalOpen}
+        lang={lang}
+        initialDocType="design"
+        activeDocTitle={doc.title}
+        onClose={() => setTemplatesModalOpen(false)}
+        onApplyToCurrentDoc={(tpl) => {
+          if (tpl.payload.designData) {
+            onChangeDesign(tpl.payload.designData);
+            setSelectedId(tpl.payload.designData.layers[0]?.id ?? '');
+          }
+        }}
+      />
     </div>
   );
 }
@@ -2448,7 +2475,7 @@ export function MotionEditor({
 
   const selectedTrack =
     data.tracks.find((tr) => tr.id === selectedTrackId) ?? data.tracks[0] ?? null;
-  const templates = getTemplatesForDocType('motion');
+  const [templatesModalOpen, setTemplatesModalOpen] = useState(false);
 
   useEffect(() => {
     if (!playing) return;
@@ -2548,21 +2575,14 @@ export function MotionEditor({
             </button>
           ))}
 
-          {templates.length > 0 && (
-            <button
-              type="button"
-              onClick={() => {
-                if (templates[0]?.payload.motionData) {
-                  onChangeMotion(templates[0].payload.motionData);
-                  setSelectedTrackId(templates[0].payload.motionData.tracks[0]?.id ?? '');
-                }
-              }}
-              className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
-            >
-              <LayoutTemplate className="w-3.5 h-3.5" />
-              <span>Template</span>
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={() => setTemplatesModalOpen(true)}
+            className="px-2.5 py-1 rounded-lg border border-blue-200 dark:border-blue-500/30 bg-blue-50/70 dark:bg-blue-500/10 text-blue-700 dark:text-blue-300 text-xs font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+          >
+            <LayoutTemplate className="w-3.5 h-3.5" />
+            <span>{lang === 'id' ? 'Galeri Template' : 'Templates Gallery'}</span>
+          </button>
         </div>
 
         {/* Multi-Format Export Buttons: .GIF, .MP4, .MPEG, .3GP, .WebM, .SVG */}
@@ -2846,6 +2866,20 @@ export function MotionEditor({
           )}
         </aside>
       </div>
+
+      <TemplatesModal
+        isOpen={templatesModalOpen}
+        lang={lang}
+        initialDocType="motion"
+        activeDocTitle={doc.title}
+        onClose={() => setTemplatesModalOpen(false)}
+        onApplyToCurrentDoc={(tpl) => {
+          if (tpl.payload.motionData) {
+            onChangeMotion(tpl.payload.motionData);
+            setSelectedTrackId(tpl.payload.motionData.tracks[0]?.id ?? '');
+          }
+        }}
+      />
     </div>
   );
 }
