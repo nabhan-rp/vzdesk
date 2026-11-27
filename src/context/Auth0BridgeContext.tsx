@@ -68,6 +68,20 @@ function ActiveAuth0Bridge({
     getAccessTokenSilently,
   } = useAuth0();
 
+  const [loadingTimedOut, setLoadingTimedOut] = useState(false);
+
+  useEffect(() => {
+    if (!isLoading) {
+      setLoadingTimedOut(false);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setLoadingTimedOut(true);
+    }, 6000);
+    return () => window.clearTimeout(timer);
+  }, [isLoading]);
+
+  const effectiveLoading = isLoading && !loadingTimedOut;
   const audience = config.audience.trim();
 
   const loginWithAuth0 = useCallback(async () => {
@@ -123,7 +137,7 @@ function ActiveAuth0Bridge({
   const value = useMemo<Auth0BridgeState>(
     () => ({
       configured: true,
-      isLoading,
+      isLoading: effectiveLoading,
       isAuthenticated,
       user: user
         ? {
@@ -144,10 +158,10 @@ function ActiveAuth0Bridge({
     }),
     [
       config,
+      effectiveLoading,
       error,
       getAccessToken,
       isAuthenticated,
-      isLoading,
       loginWithAuth0,
       logoutAuth0,
       signupWithAuth0,
@@ -253,6 +267,7 @@ export function Auth0BridgeProvider({ children }: { children: ReactNode }) {
       cacheLocation="memory"
       useRefreshTokens
       useRefreshTokensFallback
+      authorizeTimeoutInSeconds={15}
       onRedirectCallback={(appState) => {
         const target =
           typeof appState?.returnTo === 'string' &&

@@ -155,15 +155,18 @@ const EDGE_RATE_LIMIT_MEM = new Map<string, number[]>();
 
 const HTML_CSP_HEADER = [
   "default-src 'self'",
-  "script-src 'self' 'unsafe-inline'",
+  "script-src 'self' 'unsafe-inline' https://static.cloudflareinsights.com",
+  "worker-src 'self' blob:",
+  "child-src 'self' blob: https://accounts.vz.gay https://*.auth0.com",
   "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
   "font-src 'self' https://fonts.gstatic.com data:",
   "img-src 'self' data: blob: https:",
-  "connect-src 'self' https://accounts.vz.gay https://*.vz.gay wss://*.vz.gay https://imy.li",
-  "frame-src 'self' https://accounts.vz.gay",
+  "media-src 'self' data: blob:",
+  "connect-src 'self' https://accounts.vz.gay https://*.auth0.com https://*.vz.gay wss://*.vz.gay https://imy.li https://cloudflareinsights.com",
+  "frame-src 'self' https://accounts.vz.gay https://*.auth0.com",
   "object-src 'none'",
   "base-uri 'self'",
-  "form-action 'self' https://accounts.vz.gay",
+  "form-action 'self' https://accounts.vz.gay https://*.auth0.com",
 ].join('; ');
 
 function applySecurityHeaders(headers: Headers, isHtml: boolean, isHttps = true): void {
