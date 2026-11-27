@@ -503,16 +503,16 @@ export function DrawEditor({
   };
 
   return (
-    <div className="flex flex-col h-[calc(100vh-3.5rem)]">
+    <div className="flex flex-col min-h-[calc(100dvh-3.5rem)] lg:h-[calc(100dvh-3.5rem)] max-w-full overflow-x-hidden">
       {/* Top Vector & Brush Studio Toolbar */}
-      <div className="px-4 sm:px-6 py-2 bg-white dark:bg-[#13161C] border-b border-slate-200 dark:border-[#232732] flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5 flex-wrap">
+      <div className="px-3 sm:px-6 py-2 bg-white dark:bg-[#13161C] border-b border-slate-200 dark:border-[#232732] mobile-toolbar-scroll flex md:flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5 shrink-0">
           {/* Mode Switch: Select vs Freehand Brush */}
-          <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-[#1C202B] mr-1">
+          <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-[#1C202B] mr-1 shrink-0">
             <button
               type="button"
               onClick={() => setTool('select')}
-              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium cursor-pointer ${
+              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium cursor-pointer whitespace-nowrap ${
                 tool === 'select'
                   ? 'bg-white dark:bg-[#262C3B] text-slate-900 dark:text-white shadow-xs'
                   : 'text-slate-600 dark:text-slate-400'
@@ -524,7 +524,7 @@ export function DrawEditor({
             <button
               type="button"
               onClick={() => setTool('brush')}
-              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium cursor-pointer ${
+              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium cursor-pointer whitespace-nowrap ${
                 tool === 'brush'
                   ? 'bg-blue-600 text-white shadow-xs'
                   : 'text-slate-600 dark:text-slate-400'
@@ -581,7 +581,7 @@ export function DrawEditor({
                   onChangeDraw(templates[0].payload.drawData);
                 }
               }}
-              className="px-2 py-1 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium inline-flex items-center gap-1 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer"
+              className="px-2 py-1 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium inline-flex items-center gap-1 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer whitespace-nowrap"
             >
               <LayoutTemplate className="w-3.5 h-3.5" />
               <span>Template</span>
@@ -589,7 +589,7 @@ export function DrawEditor({
           )}
         </div>
 
-        <div className="flex items-center gap-1.5 flex-wrap">
+        <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
             onClick={exportSvg}
@@ -629,12 +629,12 @@ export function DrawEditor({
       </div>
 
       {/* Quick Color Palette & Brush Strip */}
-      <div className="px-4 sm:px-6 py-1.5 bg-[#FAFAFA] dark:bg-[#0E1117] border-b border-slate-200 dark:border-[#232732] flex flex-wrap items-center justify-between gap-3 text-xs">
-        <div className="flex items-center gap-2 flex-wrap">
-          <span className="font-mono text-[11px] text-slate-500">
+      <div className="px-3 sm:px-6 py-1.5 bg-[#FAFAFA] dark:bg-[#0E1117] border-b border-slate-200 dark:border-[#232732] mobile-toolbar-scroll flex md:flex-wrap items-center justify-between gap-3 text-xs">
+        <div className="flex items-center gap-2 shrink-0">
+          <span className="font-mono text-[11px] text-slate-500 whitespace-nowrap">
             {lang === 'id' ? 'Palet Garis / Kuas:' : 'Stroke / Brush Palette:'}
           </span>
-          <div className="flex items-center gap-1">
+          <div className="flex items-center gap-1 shrink-0">
             {COLOR_PALETTE.map((hex) => (
               <button
                 key={hex}
@@ -644,7 +644,7 @@ export function DrawEditor({
                   if (selected) updateShape(selected.id, { stroke: hex });
                 }}
                 aria-label={`Stroke color ${hex}`}
-                className={`w-5 h-5 rounded-md border transition-transform cursor-pointer ${
+                className={`w-5 h-5 rounded-md border transition-transform cursor-pointer shrink-0 ${
                   (selected?.stroke || brushColor) === hex
                     ? 'scale-110 ring-2 ring-blue-600 border-white'
                     : 'border-slate-300 dark:border-slate-700'
@@ -655,8 +655,8 @@ export function DrawEditor({
           </div>
         </div>
 
-        <div className="flex items-center gap-3">
-          <label className="flex items-center gap-1.5 font-mono text-[11px] text-slate-600 dark:text-slate-300">
+        <div className="flex items-center gap-3 shrink-0">
+          <label className="flex items-center gap-1.5 font-mono text-[11px] text-slate-600 dark:text-slate-300 whitespace-nowrap">
             <span>{lang === 'id' ? 'Tebal Kuas:' : 'Width:'}</span>
             <input
               type="range"
@@ -673,7 +673,7 @@ export function DrawEditor({
             <span>{selected?.strokeWidth ?? brushWidth}px</span>
           </label>
 
-          <label className="flex items-center gap-1.5 text-[11px] text-slate-600 dark:text-slate-300 cursor-pointer">
+          <label className="flex items-center gap-1.5 text-[11px] text-slate-600 dark:text-slate-300 cursor-pointer whitespace-nowrap">
             <input
               type="checkbox"
               checked={Boolean(data.snapToGrid)}
@@ -686,7 +686,7 @@ export function DrawEditor({
 
       {/* Main Canvas + Right Vector Inspector */}
       <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-[1fr_290px]">
-        <div className="bg-[#F4F6F9] dark:bg-[#0B0D11] p-4 sm:p-6 flex items-center justify-center overflow-auto">
+        <div className="bg-[#F4F6F9] dark:bg-[#0B0D11] p-3 sm:p-6 flex items-center justify-center overflow-auto">
           <svg
             ref={svgRef}
             viewBox={`0 0 ${data.width} ${data.height}`}
@@ -694,7 +694,7 @@ export function DrawEditor({
             onPointerMove={handleCanvasPointerMove}
             onPointerUp={handleCanvasPointerUp}
             onPointerLeave={handleCanvasPointerUp}
-            className={`w-full max-w-[840px] rounded-xl border border-slate-200 dark:border-[#232732] shadow-xs select-none ${
+            className={`w-full max-w-[840px] rounded-xl border border-slate-200 dark:border-[#232732] shadow-xs select-none touch-none ${
               tool === 'brush' ? 'cursor-crosshair' : 'cursor-default'
             }`}
             style={{ backgroundColor: data.background }}
@@ -1128,15 +1128,15 @@ export function CraftEditor({
   });
 
   return (
-    <div className="flex flex-col h-[calc(100vh-3.5rem)]">
+    <div className="flex flex-col min-h-[calc(100dvh-3.5rem)] lg:h-[calc(100dvh-3.5rem)] max-w-full overflow-x-hidden">
       {/* 3D Primitives, Windows 3D Presets & Multi-Format Export Toolbar */}
-      <div className="px-4 sm:px-6 py-2 bg-white dark:bg-[#13161C] border-b border-slate-200 dark:border-[#232732] flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5 flex-wrap">
-          <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-[#1C202B] mr-1">
+      <div className="px-3 sm:px-6 py-2 bg-white dark:bg-[#13161C] border-b border-slate-200 dark:border-[#232732] mobile-toolbar-scroll flex md:flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5 shrink-0">
+          <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-[#1C202B] mr-1 shrink-0">
             <button
               type="button"
               onClick={() => setNavMode('orbit')}
-              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium cursor-pointer ${
+              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium cursor-pointer whitespace-nowrap ${
                 navMode === 'orbit'
                   ? 'bg-blue-600 text-white shadow-xs'
                   : 'text-slate-600 dark:text-slate-400'
@@ -1148,7 +1148,7 @@ export function CraftEditor({
             <button
               type="button"
               onClick={() => setNavMode('pan')}
-              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium cursor-pointer ${
+              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium cursor-pointer whitespace-nowrap ${
                 navMode === 'pan'
                   ? 'bg-blue-600 text-white shadow-xs'
                   : 'text-slate-600 dark:text-slate-400'
@@ -1166,7 +1166,7 @@ export function CraftEditor({
               key={k}
               type="button"
               onClick={() => addPrimitive(k)}
-              className="px-2 py-1 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer capitalize"
+              className="px-2 py-1 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer capitalize whitespace-nowrap"
             >
               + {k}
             </button>
@@ -1182,7 +1182,7 @@ export function CraftEditor({
                   setSelectedId(tpl.payload.craftData.primitives[0]?.id ?? '');
                 }
               }}
-              className="px-2 py-1 rounded-lg border border-blue-200 dark:border-blue-500/30 bg-blue-50/60 dark:bg-blue-500/10 text-xs font-medium text-blue-700 dark:text-blue-300 inline-flex items-center gap-1 cursor-pointer"
+              className="px-2 py-1 rounded-lg border border-blue-200 dark:border-blue-500/30 bg-blue-50/60 dark:bg-blue-500/10 text-xs font-medium text-blue-700 dark:text-blue-300 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
             >
               <Sparkles className="w-3 h-3" />
               <span>{tpl.name[lang].split(' ')[0]} 3D</span>
@@ -1190,7 +1190,7 @@ export function CraftEditor({
           ))}
         </div>
 
-        <div className="flex items-center gap-1.5 flex-wrap">
+        <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
             onClick={() =>
@@ -1200,7 +1200,7 @@ export function CraftEditor({
                 'text/plain;charset=utf-8'
               )
             }
-            className="px-2.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium inline-flex items-center gap-1 cursor-pointer"
+            className="px-2.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
           >
             <Download className="w-3.5 h-3.5" />
             <span>.obj</span>
@@ -1214,7 +1214,7 @@ export function CraftEditor({
                 'model/stl;charset=utf-8'
               )
             }
-            className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium inline-flex items-center gap-1 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer"
+            className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium inline-flex items-center gap-1 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer whitespace-nowrap"
             title="3D Print ASCII STL"
           >
             <FileDown className="w-3.5 h-3.5" />
@@ -1229,7 +1229,7 @@ export function CraftEditor({
                 'text/plain;charset=utf-8'
               )
             }
-            className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium inline-flex items-center gap-1 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer"
+            className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium inline-flex items-center gap-1 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer whitespace-nowrap"
           >
             <FileDown className="w-3.5 h-3.5" />
             <span>.ply</span>
@@ -1238,9 +1238,9 @@ export function CraftEditor({
       </div>
 
       {/* Camera Preset & Shading Control Strip */}
-      <div className="px-4 sm:px-6 py-1.5 bg-[#FAFAFA] dark:bg-[#0E1117] border-b border-slate-200 dark:border-[#232732] flex flex-wrap items-center justify-between gap-2 text-xs">
-        <div className="flex items-center gap-1.5 flex-wrap">
-          <span className="font-mono text-[11px] text-slate-500">
+      <div className="px-3 sm:px-6 py-1.5 bg-[#FAFAFA] dark:bg-[#0E1117] border-b border-slate-200 dark:border-[#232732] mobile-toolbar-scroll flex md:flex-wrap items-center justify-between gap-2 text-xs">
+        <div className="flex items-center gap-1.5 shrink-0">
+          <span className="hidden sm:inline font-mono text-[11px] text-slate-500">
             {lang === 'id'
               ? 'Geser kanvas untuk Orbit/Pan · Roda mouse untuk Zoom:'
               : 'Drag viewport to Orbit/Pan · Mouse wheel to Zoom:'}
@@ -1818,16 +1818,16 @@ export function DesignEditor({
   };
 
   return (
-    <div className="flex flex-col h-[calc(100vh-3.5rem)]">
+    <div className="flex flex-col min-h-[calc(100dvh-3.5rem)] lg:h-[calc(100dvh-3.5rem)] max-w-full overflow-x-hidden">
       {/* Canva & Photo Studio Toolbar */}
-      <div className="px-4 sm:px-6 py-2 bg-white dark:bg-[#13161C] border-b border-slate-200 dark:border-[#232732] flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5 flex-wrap">
+      <div className="px-3 sm:px-6 py-2 bg-white dark:bg-[#13161C] border-b border-slate-200 dark:border-[#232732] mobile-toolbar-scroll flex md:flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5 shrink-0">
           {(['16:9', '1:1', 'story', 'a4', 'card'] as const).map((p) => (
             <button
               key={p}
               type="button"
               onClick={() => applyPreset(p)}
-              className={`px-2 py-1 rounded-md text-xs font-mono uppercase cursor-pointer ${
+              className={`px-2 py-1 rounded-md text-xs font-mono uppercase cursor-pointer whitespace-nowrap ${
                 data.preset === p
                   ? 'bg-blue-600 text-white'
                   : 'border border-slate-200 dark:border-[#232732]'
@@ -1840,35 +1840,35 @@ export function DesignEditor({
           <button
             type="button"
             onClick={() => addLayer('text')}
-            className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium cursor-pointer"
+            className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium cursor-pointer whitespace-nowrap"
           >
             + Text
           </button>
           <button
             type="button"
             onClick={() => addLayer('badge')}
-            className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium cursor-pointer"
+            className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium cursor-pointer whitespace-nowrap"
           >
             + Badge
           </button>
           <button
             type="button"
             onClick={() => addLayer('rect')}
-            className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium cursor-pointer"
+            className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium cursor-pointer whitespace-nowrap"
           >
             + Card
           </button>
           <button
             type="button"
             onClick={() => addLayer('circle')}
-            className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium cursor-pointer"
+            className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium cursor-pointer whitespace-nowrap"
           >
             + Circle
           </button>
           <button
             type="button"
             onClick={() => addLayer('image')}
-            className="px-2.5 py-1 rounded-lg border border-purple-200 dark:border-purple-500/30 bg-purple-50/70 dark:bg-purple-500/10 text-purple-800 dark:text-purple-200 text-xs font-medium inline-flex items-center gap-1 cursor-pointer"
+            className="px-2.5 py-1 rounded-lg border border-purple-200 dark:border-purple-500/30 bg-purple-50/70 dark:bg-purple-500/10 text-purple-800 dark:text-purple-200 text-xs font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
           >
             <Sliders className="w-3.5 h-3.5" />
             <span>+ {lang === 'id' ? 'Foto & Filter' : 'Photo Layer'}</span>
@@ -1888,7 +1888,7 @@ export function DesignEditor({
           <button
             type="button"
             onClick={() => photoInputRef.current?.click()}
-            className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium inline-flex items-center gap-1 cursor-pointer"
+            className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
           >
             <Upload className="w-3.5 h-3.5" />
             <span>{lang === 'id' ? 'Unggah Foto' : 'Upload Photo'}</span>
@@ -1903,7 +1903,7 @@ export function DesignEditor({
                   setSelectedId(templates[0].payload.designData.layers[0]?.id ?? '');
                 }
               }}
-              className="px-2.5 py-1 rounded-lg border border-blue-200 dark:border-blue-500/30 bg-blue-50/60 dark:bg-blue-500/10 text-blue-700 dark:text-blue-300 text-xs font-medium inline-flex items-center gap-1 cursor-pointer"
+              className="px-2.5 py-1 rounded-lg border border-blue-200 dark:border-blue-500/30 bg-blue-50/60 dark:bg-blue-500/10 text-blue-700 dark:text-blue-300 text-xs font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
             >
               <LayoutTemplate className="w-3.5 h-3.5" />
               <span>Template Canva</span>
@@ -1912,7 +1912,7 @@ export function DesignEditor({
         </div>
 
         {/* Multi-Format Export Buttons: PNG, JPG, WebP, SVG, ODG, PDF */}
-        <div className="flex items-center gap-1.5 flex-wrap">
+        <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
             onClick={() =>
@@ -1925,7 +1925,7 @@ export function DesignEditor({
                 data.background
               )
             }
-            className="px-2.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium inline-flex items-center gap-1 cursor-pointer"
+            className="px-2.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
           >
             <ImageIcon className="w-3.5 h-3.5" />
             <span>PNG</span>
@@ -1991,14 +1991,14 @@ export function DesignEditor({
 
       {/* Main Artboard + Layer & Adobe-style Photo Filter Inspector */}
       <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-[1fr_310px]">
-        <div className="bg-[#F4F6F9] dark:bg-[#0B0D11] p-4 sm:p-8 flex items-center justify-center overflow-auto">
+        <div className="bg-[#F4F6F9] dark:bg-[#0B0D11] p-3 sm:p-8 flex items-center justify-center overflow-auto">
           <svg
             ref={svgDesignRef}
             viewBox={`0 0 ${data.width} ${data.height}`}
             onPointerMove={handleArtboardPointerMove}
             onPointerUp={() => setDraggingLayer(null)}
             onPointerLeave={() => setDraggingLayer(null)}
-            className="max-w-[780px] max-h-[540px] w-full rounded-2xl shadow-lg border border-slate-200 dark:border-[#232732] select-none"
+            className="max-w-[780px] max-h-[540px] w-full rounded-2xl shadow-lg border border-slate-200 dark:border-[#232732] select-none touch-none"
             style={{ backgroundColor: data.background }}
           >
             <rect width={data.width} height={data.height} fill={data.background} />
@@ -2450,14 +2450,14 @@ export function MotionEditor({
   };
 
   return (
-    <div className="flex flex-col h-[calc(100vh-3.5rem)]">
+    <div className="flex flex-col min-h-[calc(100dvh-3.5rem)] lg:h-[calc(100dvh-3.5rem)] max-w-full overflow-x-hidden">
       {/* Top Playback, Shapes & Multi-Format Export Toolbar */}
-      <div className="px-4 sm:px-6 py-2 bg-white dark:bg-[#13161C] border-b border-slate-200 dark:border-[#232732] flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5 flex-wrap">
+      <div className="px-3 sm:px-6 py-2 bg-white dark:bg-[#13161C] border-b border-slate-200 dark:border-[#232732] mobile-toolbar-scroll flex md:flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
             onClick={() => setPlaying((p) => !p)}
-            className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+            className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
           >
             {playing ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
             <span>{playing ? 'Pause' : 'Play'}</span>
@@ -2468,7 +2468,7 @@ export function MotionEditor({
               key={sh}
               type="button"
               onClick={() => addTrack(sh)}
-              className="px-2 py-1 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium inline-flex items-center gap-1 cursor-pointer capitalize"
+              className="px-2 py-1 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium inline-flex items-center gap-1 cursor-pointer capitalize whitespace-nowrap"
             >
               <Plus className="w-3 h-3" />
               <span>{sh}</span>
@@ -2484,7 +2484,7 @@ export function MotionEditor({
                   setSelectedTrackId(templates[0].payload.motionData.tracks[0]?.id ?? '');
                 }
               }}
-              className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium inline-flex items-center gap-1 cursor-pointer"
+              className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
             >
               <LayoutTemplate className="w-3.5 h-3.5" />
               <span>Template</span>
@@ -2493,7 +2493,7 @@ export function MotionEditor({
         </div>
 
         {/* Multi-Format Export Buttons: .GIF, .MP4, .MPEG, .3GP, .WebM, .SVG */}
-        <div className="flex items-center gap-1.5 flex-wrap">
+        <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
             onClick={() => exportMotionAsGif(doc.title, data)}
@@ -2617,10 +2617,10 @@ export function MotionEditor({
           </svg>
 
           {/* Timeline Scrubber */}
-          <div className="max-w-4xl w-full mx-auto p-4 rounded-xl bg-[#13161C] border border-[#232732] space-y-3">
-            <div className="flex items-center justify-between text-xs font-mono text-slate-400">
+          <div className="max-w-4xl w-full mx-auto p-3 sm:p-4 rounded-xl bg-[#13161C] border border-[#232732] space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-mono text-slate-400">
               <span>
-                Timeline Scrubber ({(progress * data.durationSec).toFixed(2)}s / {data.durationSec}s · {data.fps} FPS)
+                Timeline ({(progress * data.durationSec).toFixed(2)}s / {data.durationSec}s · {data.fps} FPS)
               </span>
               <input
                 type="range"
@@ -2633,7 +2633,7 @@ export function MotionEditor({
                   setPlaying(false);
                   setProgress(Number(e.target.value));
                 }}
-                className="w-60"
+                className="w-full sm:w-60"
               />
             </div>
 

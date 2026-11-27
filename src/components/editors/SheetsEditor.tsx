@@ -120,10 +120,10 @@ export function SheetsEditor({
   const activeEval = evaluated[selectedRef];
 
   return (
-    <div className="flex flex-col h-[calc(100vh-3.5rem)] bg-white dark:bg-[#13161C]">
+    <div className="flex flex-col h-[calc(100dvh-3.5rem)] max-w-full overflow-x-hidden bg-white dark:bg-[#13161C]">
       {/* Toolbar */}
-      <div className="px-4 sm:px-6 py-2 border-b border-slate-200 dark:border-[#232732] flex flex-wrap items-center justify-between gap-2 no-print">
-        <div className="flex items-center gap-2 flex-wrap">
+      <div className="px-3 sm:px-6 py-2 border-b border-slate-200 dark:border-[#232732] mobile-toolbar-scroll flex md:flex-wrap items-center justify-between gap-2 no-print">
+        <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
             onClick={addRow}
@@ -160,7 +160,7 @@ export function SheetsEditor({
           </span>
         </div>
 
-        <div className="flex items-center gap-1.5 flex-wrap">
+        <div className="flex items-center gap-1.5 shrink-0">
           <input
             ref={fileInputRef}
             type="file"
@@ -209,10 +209,10 @@ export function SheetsEditor({
       </div>
 
       {/* Formula Bar */}
-      <div className="px-4 sm:px-6 py-2 bg-[#FAFAFA] dark:bg-[#0B0D11] border-b border-slate-200 dark:border-[#232732] flex items-center gap-3">
+      <div className="px-3 sm:px-6 py-2 bg-[#FAFAFA] dark:bg-[#0B0D11] border-b border-slate-200 dark:border-[#232732] flex items-center gap-2 sm:gap-3">
         <div
           data-testid="active-cell-ref"
-          className="w-14 px-2 py-1 rounded bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] text-center font-mono text-xs font-semibold text-blue-600 dark:text-blue-400 shrink-0"
+          className="w-12 sm:w-14 px-2 py-1 rounded bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] text-center font-mono text-xs font-semibold text-blue-600 dark:text-blue-400 shrink-0"
         >
           {selectedRef}
         </div>
@@ -235,12 +235,12 @@ export function SheetsEditor({
         )}
       </div>
 
-      {/* Interactive Spreadsheet Grid */}
-      <div className="flex-1 overflow-auto">
-        <table className="w-full border-collapse table-fixed min-w-[780px]">
+      {/* Interactive Spreadsheet Grid (Self-contained scroll so viewport never shifts) */}
+      <div className="flex-1 overflow-auto overscroll-contain max-w-full">
+        <table className="w-full border-collapse table-fixed min-w-[680px]">
           <thead className="sticky top-0 z-10 bg-slate-50 dark:bg-[#191E28]">
             <tr>
-              <th className="w-12 border-b border-r border-slate-200 dark:border-[#232732] text-[11px] font-mono text-slate-400 py-1.5">
+              <th className="sticky left-0 z-20 bg-slate-50 dark:bg-[#191E28] w-11 border-b border-r border-slate-200 dark:border-[#232732] text-[11px] font-mono text-slate-400 py-1.5">
                 #
               </th>
               {Array.from({ length: sheet.columns }).map((_, cIdx) => (

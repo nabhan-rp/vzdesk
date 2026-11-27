@@ -137,9 +137,9 @@ export function DiaryEditor({ doc, lang, onChangeDiary }: DiaryEditorProps) {
   };
 
   return (
-    <div className="flex flex-col h-[calc(100vh-3.5rem)]">
-      <div className="px-4 sm:px-6 py-2.5 bg-white dark:bg-[#13161C] border-b border-slate-200 dark:border-[#232732] flex flex-wrap items-center justify-between gap-2 no-print">
-        <div className="flex items-center gap-2 flex-wrap">
+    <div className="flex flex-col min-h-[calc(100dvh-3.5rem)] lg:h-[calc(100dvh-3.5rem)] max-w-full overflow-x-hidden">
+      <div className="px-3 sm:px-6 py-2 bg-white dark:bg-[#13161C] border-b border-slate-200 dark:border-[#232732] mobile-toolbar-scroll flex md:flex-wrap items-center justify-between gap-2 no-print">
+        <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
             onClick={addEntry}
@@ -173,8 +173,8 @@ export function DiaryEditor({ doc, lang, onChangeDiary }: DiaryEditorProps) {
           )}
         </div>
 
-        <div className="flex items-center gap-1.5 flex-wrap">
-          <span className="font-mono text-xs text-slate-500 dark:text-slate-400 tabular-nums mr-1">
+        <div className="flex items-center gap-1.5 shrink-0">
+          <span className="font-mono text-xs text-slate-500 dark:text-slate-400 tabular-nums mr-1 whitespace-nowrap">
             {data.entries.length} {lang === 'id' ? 'entri' : 'entries'}
           </span>
 
@@ -229,7 +229,7 @@ export function DiaryEditor({ doc, lang, onChangeDiary }: DiaryEditorProps) {
       </div>
 
       <div className="flex-1 min-h-0 grid grid-cols-1 md:grid-cols-[270px_1fr]">
-        <aside className="border-r border-slate-200 dark:border-[#232732] bg-[#FAFAFA] dark:bg-[#0E1117] overflow-y-auto p-3 space-y-2.5 no-print">
+        <aside className="max-h-56 md:max-h-none border-b md:border-b-0 md:border-r border-slate-200 dark:border-[#232732] bg-[#FAFAFA] dark:bg-[#0E1117] overflow-y-auto p-3 space-y-2.5 no-print">
           <div className="relative">
             <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
@@ -427,9 +427,9 @@ export function PressEditor({ doc, lang, onChangePress }: PressEditorProps) {
       : 'grid-cols-1';
 
   return (
-    <div className="flex flex-col h-[calc(100vh-3.5rem)]">
-      <div className="px-4 sm:px-6 py-2.5 bg-white dark:bg-[#13161C] border-b border-slate-200 dark:border-[#232732] flex flex-wrap items-center justify-between gap-2 no-print">
-        <div className="flex items-center gap-2 flex-wrap">
+    <div className="flex flex-col min-h-[calc(100dvh-3.5rem)] xl:h-[calc(100dvh-3.5rem)] max-w-full overflow-x-hidden">
+      <div className="px-3 sm:px-6 py-2 bg-white dark:bg-[#13161C] border-b border-slate-200 dark:border-[#232732] mobile-toolbar-scroll flex md:flex-wrap items-center justify-between gap-2 no-print">
+        <div className="flex items-center gap-1.5 shrink-0">
           <select
             aria-label="Print layout format"
             value={data.format}
@@ -443,13 +443,13 @@ export function PressEditor({ doc, lang, onChangePress }: PressEditorProps) {
             <option value="brochure">Brochure</option>
           </select>
 
-          <div className="flex items-center gap-1 p-0.5 rounded-lg bg-slate-100 dark:bg-[#1C202B]">
+          <div className="flex items-center gap-1 p-0.5 rounded-lg bg-slate-100 dark:bg-[#1C202B] shrink-0">
             {([1, 2, 3] as const).map((col) => (
               <button
                 key={col}
                 type="button"
                 onClick={() => onChangePress({ ...data, columns: col })}
-                className={`px-2.5 py-1 rounded-md text-xs font-mono cursor-pointer ${
+                className={`px-2.5 py-1 rounded-md text-xs font-mono cursor-pointer whitespace-nowrap ${
                   data.columns === col
                     ? 'bg-white dark:bg-[#262C3B] text-slate-900 dark:text-white shadow-xs'
                     : 'text-slate-600 dark:text-slate-400'
@@ -463,7 +463,7 @@ export function PressEditor({ doc, lang, onChangePress }: PressEditorProps) {
           <button
             type="button"
             onClick={addSection}
-            className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+            className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
           >
             <Plus className="w-3.5 h-3.5" />
             <span>{lang === 'id' ? 'Tambah Rubrik' : 'Add Section'}</span>
@@ -477,7 +477,7 @@ export function PressEditor({ doc, lang, onChangePress }: PressEditorProps) {
                   onChangePress(templates[0].payload.pressData);
                 }
               }}
-              className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] inline-flex items-center gap-1.5 cursor-pointer"
+              className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
             >
               <LayoutTemplate className="w-3.5 h-3.5" />
               <span>Template A4</span>
@@ -485,7 +485,7 @@ export function PressEditor({ doc, lang, onChangePress }: PressEditorProps) {
           )}
         </div>
 
-        <div className="flex items-center gap-1.5 flex-wrap">
+        <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
             onClick={() => downloadOdt(doc.title, pressToMarkdown())}

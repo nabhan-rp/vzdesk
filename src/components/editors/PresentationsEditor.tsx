@@ -172,10 +172,10 @@ export function PresentationsEditor({
   }
 
   return (
-    <div className="flex flex-col h-[calc(100vh-3.5rem)]">
+    <div className="flex flex-col h-[calc(100dvh-3.5rem)] max-w-full overflow-x-hidden">
       {/* Toolbar */}
-      <div className="px-4 sm:px-6 py-2 bg-white dark:bg-[#13161C] border-b border-slate-200 dark:border-[#232732] flex flex-wrap items-center justify-between gap-2 no-print">
-        <div className="flex items-center gap-2 flex-wrap">
+      <div className="px-3 sm:px-6 py-2 bg-white dark:bg-[#13161C] border-b border-slate-200 dark:border-[#232732] mobile-toolbar-scroll flex md:flex-wrap items-center justify-between gap-2 no-print">
+        <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
             onClick={addSlide}
@@ -185,7 +185,7 @@ export function PresentationsEditor({
             <span>{t.addSlide.replace(/^\+\s*/, '')}</span>
           </button>
 
-          <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-[#1C202B]">
+          <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-[#1C202B] shrink-0">
             {(
               [
                 { id: 'editorial', label: t.themeEditorial },
@@ -225,7 +225,7 @@ export function PresentationsEditor({
           ))}
         </div>
 
-        <div className="flex items-center gap-1.5 flex-wrap">
+        <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
             onClick={handleExportOdp}
@@ -265,7 +265,7 @@ export function PresentationsEditor({
       {/* Main 3-Panel Studio */}
       <div className="flex-1 min-h-0 flex flex-col lg:flex-row">
         {/* Slide Thumbnails */}
-        <div className="lg:w-56 border-b lg:border-b-0 lg:border-r border-slate-200 dark:border-[#232732] bg-[#FAFAFA] dark:bg-[#0B0D11] p-3 flex lg:flex-col gap-2 overflow-x-auto lg:overflow-y-auto shrink-0 no-print">
+        <div className="lg:w-56 border-b lg:border-b-0 lg:border-r border-slate-200 dark:border-[#232732] bg-[#FAFAFA] dark:bg-[#0B0D11] p-2 sm:p-3 flex lg:flex-col gap-2 overflow-x-auto no-scrollbar lg:overflow-y-auto shrink-0 no-print">
           <div className="hidden lg:flex items-center justify-between text-xs font-medium text-slate-500 dark:text-slate-400 px-1 pb-1">
             <span>{t.slidesLabel}</span>
             <span className="font-mono tabular-nums">{slides.length}</span>
@@ -275,7 +275,7 @@ export function PresentationsEditor({
               key={idx}
               type="button"
               onClick={() => setActiveIndex(idx)}
-              className={`min-w-[160px] lg:min-w-0 text-left p-2.5 rounded-lg border transition-colors cursor-pointer ${
+              className={`min-w-[135px] sm:min-w-[160px] lg:min-w-0 text-left p-2 sm:p-2.5 rounded-lg border transition-colors cursor-pointer shrink-0 ${
                 idx === safeIndex
                   ? 'border-blue-600 bg-white dark:bg-[#13161C]'
                   : 'border-slate-200 dark:border-[#232732] bg-white/70 dark:bg-[#13161C]/60 hover:border-slate-300 dark:hover:border-[#343B4C]'

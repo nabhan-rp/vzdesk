@@ -87,8 +87,8 @@ export function ChatEditor({
   };
 
   return (
-    <div className="grid grid-cols-1 md:grid-cols-[250px_1fr] h-[calc(100vh-3.5rem)]">
-      <aside className="border-r border-slate-200 dark:border-[#232732] bg-[#FAFAFA] dark:bg-[#0E1117] p-3 flex flex-col gap-3">
+    <div className="grid grid-cols-1 md:grid-cols-[250px_1fr] min-h-[calc(100dvh-3.5rem)] md:h-[calc(100dvh-3.5rem)] max-w-full overflow-x-hidden">
+      <aside className="border-b md:border-b-0 md:border-r border-slate-200 dark:border-[#232732] bg-[#FAFAFA] dark:bg-[#0E1117] p-3 flex flex-col gap-2.5">
         <div className="flex items-center justify-between px-2">
           <span className="font-mono text-xs text-blue-600 dark:text-blue-400">
             chat.vz.gay · Live Team Channels
@@ -102,13 +102,13 @@ export function ChatEditor({
             .odt
           </button>
         </div>
-        <div className="space-y-1 flex-1 overflow-y-auto">
+        <div className="flex md:flex-col gap-1 overflow-x-auto no-scrollbar md:overflow-y-auto md:flex-1">
           {data.channels.map((ch) => (
             <button
               key={ch.id}
               type="button"
               onClick={() => setActiveChId(ch.id)}
-              className={`w-full text-left px-2.5 py-2 rounded-lg text-sm font-medium flex items-center justify-between cursor-pointer ${
+              className={`shrink-0 md:w-full text-left px-2.5 py-1.5 md:py-2 rounded-lg text-xs md:text-sm font-medium flex items-center justify-between gap-2 cursor-pointer ${
                 activeChannel?.id === ch.id
                   ? 'bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300'
                   : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1C202B]'

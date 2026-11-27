@@ -205,10 +205,10 @@ export function FlowchartsEditor({
   };
 
   return (
-    <div className="flex flex-col h-[calc(100vh-3.5rem)]">
+    <div className="flex flex-col h-[calc(100dvh-3.5rem)] max-w-full overflow-x-hidden">
       {/* Toolbar */}
-      <div className="px-4 sm:px-6 py-2 bg-white dark:bg-[#13161C] border-b border-slate-200 dark:border-[#232732] flex flex-wrap items-center justify-between gap-2 no-print">
-        <div className="flex items-center gap-1.5 flex-wrap">
+      <div className="px-3 sm:px-6 py-2 bg-white dark:bg-[#13161C] border-b border-slate-200 dark:border-[#232732] mobile-toolbar-scroll flex md:flex-wrap items-center justify-between gap-2 no-print">
+        <div className="flex items-center gap-1.5 shrink-0">
           {(
             [
               { kind: 'start', label: t.addStart },
@@ -262,7 +262,7 @@ export function FlowchartsEditor({
           ))}
         </div>
 
-        <div className="flex items-center gap-1.5 flex-wrap">
+        <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
             onClick={handleExportOdg}
@@ -293,7 +293,7 @@ export function FlowchartsEditor({
 
       {/* Canvas + Inspector */}
       <div className="flex-1 min-h-0 flex flex-col lg:flex-row">
-        <div className="flex-1 min-h-[380px] bg-[#FAFAFA] dark:bg-[#0B0D11] p-4 sm:p-6 overflow-auto flex flex-col gap-3">
+        <div className="flex-1 min-h-[280px] sm:min-h-[380px] bg-[#FAFAFA] dark:bg-[#0B0D11] p-3 sm:p-6 overflow-auto flex flex-col gap-3">
           {connectMode && (
             <div className="px-3 py-2 rounded-lg bg-blue-50 dark:bg-blue-500/15 border border-blue-200 dark:border-blue-500/30 text-xs text-blue-700 dark:text-blue-300">
               {connectSourceId
@@ -307,7 +307,7 @@ export function FlowchartsEditor({
               ref={svgRef}
               data-testid="flowchart-svg"
               viewBox="0 0 900 520"
-              className="w-full h-full max-h-[600px] select-none"
+              className="w-full h-full max-h-[600px] select-none touch-none"
               onPointerMove={handlePointerMove}
               onPointerUp={() => setDragging(null)}
               onPointerLeave={() => setDragging(null)}

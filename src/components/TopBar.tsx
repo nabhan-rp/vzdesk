@@ -1,4 +1,5 @@
 import {
+  ArrowLeft,
   BrainCircuit,
   ChevronRight,
   Globe,
@@ -118,17 +119,29 @@ export function TopBar({
       : t.nav.allFiles;
 
   return (
-    <header className="h-14 sticky top-0 z-30 bg-white/95 dark:bg-[#13161C]/95 backdrop-blur border-b border-slate-200 dark:border-[#232732] px-4 sm:px-6 flex items-center justify-between gap-3 no-print">
-      {/* Zone 1: Hybrid Host Switcher + Breadcrumb / Document Title */}
-      <div className="flex items-center gap-2 min-w-0 flex-1">
+    <header className="h-14 w-full max-w-[100vw] overflow-x-hidden sticky top-0 z-30 bg-white/95 dark:bg-[#13161C]/95 backdrop-blur border-b border-slate-200 dark:border-[#232732] px-3 sm:px-6 flex items-center justify-between gap-2 sm:gap-3 no-print">
+      {/* Zone 1: Mobile Menu / Back Button + Hybrid Host Switcher + Breadcrumb / Document Title */}
+      <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1">
         <button
           type="button"
           onClick={onOpenMobileMenu}
           aria-label="Open navigation menu"
-          className="lg:hidden p-2 -ml-1 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1C202B] shrink-0"
+          className="lg:hidden p-2 -ml-1 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1C202B] shrink-0 cursor-pointer"
         >
           <Menu className="w-4 h-4" />
         </button>
+
+        {activeView === 'editor' && activeDoc && (
+          <button
+            type="button"
+            onClick={onBackHome}
+            aria-label={lang === 'id' ? 'Kembali ke daftar berkas' : 'Back to files'}
+            title={lang === 'id' ? 'Kembali ke daftar berkas' : 'Back to files'}
+            className="sm:hidden p-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1C202B] shrink-0 cursor-pointer"
+          >
+            <ArrowLeft className="w-4 h-4" />
+          </button>
+        )}
 
         {/* Hybrid Host Switcher (desk.vz.gay <-> 17 <app>.vz.gay <-> view.vz.gay / pub.vz.gay) */}
         <div className="hidden sm:flex items-center shrink-0">
@@ -153,36 +166,38 @@ export function TopBar({
           </select>
         </div>
 
-        <button
-          type="button"
-          onClick={onBackHome}
-          className="sm:hidden text-xs font-mono font-medium text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white whitespace-nowrap shrink-0 cursor-pointer"
-        >
-          {hostContext.hostname}
-        </button>
+        {activeView !== 'editor' && (
+          <button
+            type="button"
+            onClick={onBackHome}
+            className="sm:hidden text-xs font-mono font-semibold text-blue-600 dark:text-blue-400 hover:underline whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            {hostContext.hostname}
+          </button>
+        )}
 
         {activeView === 'editor' && activeDoc ? (
           <>
-            <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+            <ChevronRight className="hidden sm:block w-4 h-4 text-slate-400 shrink-0" />
             <input
               type="text"
               aria-label="Document title"
               value={activeDoc.title}
               onChange={(e) => onTitleChange(e.target.value)}
-              className="min-w-[160px] flex-1 max-w-md bg-transparent text-sm font-semibold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600/40 rounded px-1.5 py-0.5 truncate"
+              className="min-w-0 w-full flex-1 max-w-md bg-transparent text-xs sm:text-sm font-semibold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600/40 rounded px-1.5 py-1 truncate"
             />
           </>
         ) : (
           <>
-            <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
-            <span className="text-sm font-semibold text-slate-900 dark:text-white truncate">
+            <ChevronRight className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-slate-400 shrink-0" />
+            <span className="text-xs sm:text-sm font-semibold text-slate-900 dark:text-white truncate">
               {viewLabel}
             </span>
           </>
         )}
       </div>
 
-      {/* Zone 2: Live Realtime Sync (Only inside active editor) */}
+      {/* Zone 2: Live Realtime Sync (Only inside active editor on large viewports) */}
       {activeView === 'editor' && activeDoc && (
         <div className="hidden 2xl:flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400 shrink-0">
           <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
@@ -227,8 +242,8 @@ export function TopBar({
         </div>
       )}
 
-      {/* Zone 3: Functional Controls & Auth0 Account */}
-      <div className="flex items-center gap-2 shrink-0">
+      {/* Zone 3: Functional Controls & Auth0 Account (Compact & zero-overflow on mobile) */}
+      <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
         {activeView === 'editor' && activeDoc && (
           <>
             <button
@@ -248,22 +263,24 @@ export function TopBar({
               type="button"
               onClick={onOpenVault}
               title={t.topBar.vault}
-              className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] transition-colors cursor-pointer whitespace-nowrap"
+              aria-label={t.topBar.vault}
+              className="inline-flex items-center gap-1 px-2 sm:px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] transition-colors cursor-pointer whitespace-nowrap"
             >
               <Lock className="w-3.5 h-3.5" />
-              <span>.anf</span>
+              <span className="hidden sm:inline">.anf</span>
             </button>
 
             <button
               type="button"
               onClick={onToggleActivity}
               aria-pressed={activityOpen}
+              aria-label={t.topBar.activity}
               title={
                 activityShortcutHint
                   ? `${t.topBar.activity} (${activityShortcutHint})`
                   : t.topBar.activity
               }
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+              className={`inline-flex items-center gap-1.5 p-1.5 sm:px-2.5 sm:py-1.5 rounded-lg border text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
                 activityOpen
                   ? 'bg-slate-900 dark:bg-white border-slate-900 dark:border-white text-white dark:text-slate-900'
                   : 'border-slate-200 dark:border-[#232732] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B]'
@@ -277,7 +294,8 @@ export function TopBar({
               type="button"
               onClick={onToggleAi}
               aria-pressed={aiOpen}
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+              aria-label={t.topBar.aiThink}
+              className={`inline-flex items-center gap-1.5 p-1.5 sm:px-2.5 sm:py-1.5 rounded-lg border text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
                 aiOpen
                   ? 'bg-slate-900 dark:bg-white border-slate-900 dark:border-white text-white dark:text-slate-900'
                   : 'border-slate-200 dark:border-[#232732] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B]'
@@ -306,7 +324,7 @@ export function TopBar({
           onClick={onOpenShortcuts}
           aria-label={t.topBar.shortcuts}
           title={shortcutsHint ? `${t.topBar.shortcuts} (${shortcutsHint})` : t.topBar.shortcuts}
-          className="p-2 rounded-lg border border-slate-200 dark:border-[#232732] text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1C202B] transition-colors cursor-pointer"
+          className="hidden sm:inline-flex p-2 rounded-lg border border-slate-200 dark:border-[#232732] text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1C202B] transition-colors cursor-pointer"
         >
           <Keyboard className="w-3.5 h-3.5" />
         </button>
@@ -315,7 +333,9 @@ export function TopBar({
           type="button"
           onClick={() => onChangeLang(lang === 'id' ? 'en' : 'id')}
           aria-label="Toggle language"
-          className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-mono font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1C202B] transition-colors cursor-pointer whitespace-nowrap"
+          className={`${
+            activeView === 'editor' ? 'hidden sm:inline-flex' : 'inline-flex'
+          } px-2 sm:px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-mono font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1C202B] transition-colors cursor-pointer whitespace-nowrap`}
         >
           {lang.toUpperCase()}
         </button>
@@ -324,7 +344,9 @@ export function TopBar({
           type="button"
           onClick={toggleTheme}
           aria-label={isDark ? t.topBar.themeLight : t.topBar.themeDark}
-          className="p-2 rounded-lg border border-slate-200 dark:border-[#232732] text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1C202B] transition-colors cursor-pointer"
+          className={`${
+            activeView === 'editor' ? 'hidden sm:inline-flex' : 'inline-flex'
+          } p-1.5 sm:p-2 rounded-lg border border-slate-200 dark:border-[#232732] text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1C202B] transition-colors cursor-pointer`}
         >
           {isDark ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
         </button>
@@ -332,10 +354,11 @@ export function TopBar({
         <button
           type="button"
           onClick={onOpenAuth}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 dark:bg-white text-white dark:text-slate-900 hover:bg-slate-800 dark:hover:bg-slate-100 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap"
+          aria-label={isSignedIn && user ? user.name : t.topBar.authSignIn}
+          className="inline-flex items-center gap-1.5 px-2 sm:px-3 py-1.5 rounded-lg bg-slate-900 dark:bg-white text-white dark:text-slate-900 hover:bg-slate-800 dark:hover:bg-slate-100 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap"
         >
           <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
-          <span className="max-w-[140px] truncate">
+          <span className="hidden sm:inline max-w-[140px] truncate">
             {isSignedIn && user ? user.name : t.topBar.authSignIn}
           </span>
         </button>

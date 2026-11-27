@@ -9,6 +9,7 @@ import { ChangelogView } from './components/ChangelogView';
 import { DocumentActivityPanel } from './components/DocumentActivityPanel';
 import { EcosystemSyncView } from './components/EcosystemSyncView';
 import { LegalCenterView } from './components/LegalCenterView';
+import { MobileBottomNav } from './components/MobileBottomNav';
 import { PublicViewerPage } from './components/PublicViewerPage';
 import { SharePublishModal } from './components/SharePublishModal';
 import { ShortcutsModal } from './components/ShortcutsModal';
@@ -961,7 +962,7 @@ export default function App() {
   }
 
   return (
-    <div className="min-h-screen flex bg-[#FAFAFA] dark:bg-[#0B0D11] text-slate-900 dark:text-slate-100">
+    <div className="min-h-screen w-full max-w-[100vw] overflow-x-hidden flex bg-[#FAFAFA] dark:bg-[#0B0D11] text-slate-900 dark:text-slate-100">
       <Sidebar
         lang={lang}
         hostContext={hostContext}
@@ -1007,11 +1008,12 @@ export default function App() {
           void handleCreateDocument(type);
         }}
         onExitSubdomainMode={() => navigateToHost(DESK_HUB_HOST)}
+        onSwitchHost={navigateToHost}
         onOpenAuthPanel={() => setAuthModalOpen(true)}
         isOwner={isOwner}
       />
 
-      <div className="flex-1 min-w-0 flex flex-col">
+      <div className="flex-1 min-w-0 max-w-full flex flex-col pb-16 lg:pb-0">
         <TopBar
           lang={lang}
           onChangeLang={setLang}
@@ -1050,7 +1052,7 @@ export default function App() {
           onOpenMobileMenu={() => setMobileMenuOpen(true)}
         />
 
-        <main className="flex-1 min-w-0">
+        <main className="flex-1 min-w-0 max-w-full overflow-x-hidden">
           {activeView === 'home' && (
             <WorkspaceHome
               lang={lang}
@@ -1323,6 +1325,33 @@ export default function App() {
             onOpenChangelog={navigateToChangelog}
           />
         )}
+
+        <MobileBottomNav
+          lang={lang}
+          activeView={activeView}
+          hostContext={hostContext}
+          homeFilter={homeFilter}
+          publishedCount={publishedDocs.length}
+          onSelectHome={() => {
+            clearSpecialPathIfNeeded();
+            setActiveView('home');
+          }}
+          onSelectSuite={() => {
+            clearSpecialPathIfNeeded();
+            setActiveView('suite');
+          }}
+          onQuickCreate={(type) => {
+            clearSpecialPathIfNeeded();
+            void handleCreateDocument(type);
+          }}
+          onSelectUgc={() => {
+            clearSpecialPathIfNeeded();
+            setActiveView('ugc_directory');
+          }}
+          onSelectVault={() => {
+            navigateToVault();
+          }}
+        />
       </div>
 
       <AiThinkPanel

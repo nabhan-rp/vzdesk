@@ -166,41 +166,41 @@ export function WorkspaceHome({
   };
 
   return (
-    <div className="max-w-[1200px] mx-auto px-4 sm:px-6 py-8 sm:py-10 space-y-8">
+    <div className="w-full max-w-[1200px] mx-auto px-3.5 sm:px-6 pt-5 sm:pt-10 pb-24 lg:pb-10 space-y-6 sm:space-y-8 overflow-x-hidden">
       {/* Header & Summary Metrics */}
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
-        <div className="max-w-2xl">
-          <p className="font-mono text-xs text-blue-600 dark:text-blue-400">
+        <div className="max-w-2xl min-w-0">
+          <p className="font-mono text-[11px] sm:text-xs text-blue-600 dark:text-blue-400 truncate">
             {isDedicatedApp && dedicatedMeta
               ? `${dedicatedMeta.domain} · Dedicated Subdomain · Hybrid VZ Desk`
               : 'desk.vz.gay · 17 Hybrid Subdomains · view.vz.gay · Galbay SSO'}
           </p>
-          <h1 className="mt-1.5 font-display text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white text-balance">
+          <h1 className="mt-1.5 font-display text-xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white text-balance">
             {isDedicatedApp && dedicatedMeta ? dedicatedMeta.label : t.home.title}
           </h1>
-          <p className="mt-1.5 text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
+          <p className="mt-1.5 text-xs sm:text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
             {isDedicatedApp && dedicatedAppSpec
               ? dedicatedAppSpec.description[lang]
               : t.home.subtitle}
           </p>
         </div>
 
-        <div className="flex items-center gap-6 text-xs text-slate-500 dark:text-slate-400 border-t md:border-t-0 pt-3 md:pt-0 border-slate-200 dark:border-[#232732] shrink-0">
+        <div className="grid grid-cols-3 sm:flex items-center gap-3 sm:gap-6 text-xs text-slate-500 dark:text-slate-400 border-t md:border-t-0 pt-3 md:pt-0 border-slate-200 dark:border-[#232732] shrink-0">
           <div>
-            <div>{t.home.statTotalFiles}</div>
-            <div className="mt-0.5 font-mono text-base font-semibold text-slate-900 dark:text-white tabular-nums">
+            <div className="truncate">{t.home.statTotalFiles}</div>
+            <div className="mt-0.5 font-mono text-sm sm:text-base font-semibold text-slate-900 dark:text-white tabular-nums">
               {documents.length}
             </div>
           </div>
           <div>
-            <div>{t.home.statActiveEditors}</div>
-            <div className="mt-0.5 font-mono text-base font-semibold text-slate-900 dark:text-white tabular-nums">
+            <div className="truncate">{t.home.statActiveEditors}</div>
+            <div className="mt-0.5 font-mono text-sm sm:text-base font-semibold text-slate-900 dark:text-white tabular-nums">
               17 / 17
             </div>
           </div>
           <div>
-            <div>{t.home.statEdgeTarget}</div>
-            <div className="mt-0.5 font-mono text-base font-semibold text-blue-600 dark:text-blue-400 tabular-nums">
+            <div className="truncate">{t.home.statEdgeTarget}</div>
+            <div className="mt-0.5 font-mono text-sm sm:text-base font-semibold text-blue-600 dark:text-blue-400 tabular-nums">
               {publishedCount} view.vz.gay
             </div>
           </div>
@@ -209,13 +209,13 @@ export function WorkspaceHome({
 
       {/* Quick Create Strip */}
       {isDedicatedApp && dedicatedType && dedicatedMeta ? (
-        <section className="p-5 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] flex flex-wrap items-center justify-between gap-4">
-          <div className="flex items-center gap-3">
+        <section className="p-4 sm:p-5 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-center gap-3 min-w-0">
             <div className="w-10 h-10 rounded-lg bg-blue-600 text-white flex items-center justify-center shrink-0">
               <ServiceIcon name={APP_ICON_MAP[dedicatedType]} className="w-5 h-5" />
             </div>
-            <div>
-              <div className="font-display text-sm font-semibold text-slate-900 dark:text-white">
+            <div className="min-w-0">
+              <div className="font-display text-sm font-semibold text-slate-900 dark:text-white truncate">
                 {dedicatedMeta.label} ({dedicatedMeta.ext})
               </div>
               <div className="text-xs text-slate-500 dark:text-slate-400">
@@ -228,7 +228,7 @@ export function WorkspaceHome({
           <button
             type="button"
             onClick={() => onCreateDocument(dedicatedType)}
-            className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+            className="w-full sm:w-auto justify-center px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
           >
             <Plus className="w-4 h-4" />
             <span>
@@ -239,13 +239,13 @@ export function WorkspaceHome({
       ) : (
         <section aria-label={t.home.quickCreate} className="space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-1 p-1 rounded-lg bg-slate-100 dark:bg-[#161A23] overflow-x-auto">
+            <div className="flex items-center gap-1 p-1 rounded-lg bg-slate-100 dark:bg-[#161A23] overflow-x-auto no-scrollbar max-w-full">
               {LAUNCH_CATEGORIES.map((cat) => (
                 <button
                   key={cat.id}
                   type="button"
                   onClick={() => setLaunchCategory(cat.id)}
-                  className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                  className={`px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                     launchCategory === cat.id
                       ? 'bg-white dark:bg-[#242A37] text-slate-900 dark:text-white shadow-xs'
                       : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
@@ -266,18 +266,18 @@ export function WorkspaceHome({
             </button>
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 sm:gap-3">
             {launchApps.map((app) => {
               const meta = t.docTypes[app.docType];
               return (
                 <div
                   key={app.id}
-                  className="group p-3.5 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] hover:border-blue-500 dark:hover:border-blue-500/70 transition-colors flex flex-col justify-between gap-3"
+                  className="group p-3 sm:p-3.5 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] hover:border-blue-500 dark:hover:border-blue-500/70 transition-colors flex flex-col justify-between gap-2.5 min-w-0"
                 >
                   <button
                     type="button"
                     onClick={() => onCreateDocument(app.docType)}
-                    className="text-left cursor-pointer"
+                    className="text-left cursor-pointer min-w-0"
                   >
                     <div className="flex items-center justify-between">
                       <div className="w-8 h-8 rounded-lg bg-slate-100 dark:bg-[#1C202B] text-slate-700 dark:text-slate-200 group-hover:bg-blue-600 group-hover:text-white transition-colors flex items-center justify-center">
@@ -285,7 +285,7 @@ export function WorkspaceHome({
                       </div>
                       <Plus className="w-4 h-4 text-slate-400 group-hover:text-blue-600 dark:group-hover:text-blue-400 transition-colors" />
                     </div>
-                    <div className="mt-2.5 font-display text-xs sm:text-sm font-semibold text-slate-900 dark:text-white truncate">
+                    <div className="mt-2 font-display text-xs sm:text-sm font-semibold text-slate-900 dark:text-white truncate">
                       {meta.label}
                     </div>
                     <div className="mt-0.5 font-mono text-[11px] text-slate-500 dark:text-slate-400 truncate">
@@ -312,7 +312,7 @@ export function WorkspaceHome({
       {visibleTemplates.length > 0 && onCreateFromTemplate && (
         <section aria-label="Templates Gallery" className="space-y-3">
           <div className="flex items-center justify-between">
-            <div>
+            <div className="min-w-0">
               <h2 className="font-display text-sm font-semibold text-slate-900 dark:text-white">
                 {lang === 'id'
                   ? 'Galeri Template Bawaan (Workspace · Office · LibreOffice)'
@@ -326,7 +326,7 @@ export function WorkspaceHome({
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 sm:gap-3">
             {visibleTemplates.map((tpl) => {
               const meta = t.docTypes[tpl.docType];
               return (
@@ -340,14 +340,14 @@ export function WorkspaceHome({
                       tpl.payload
                     )
                   }
-                  className="group text-left p-3.5 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] hover:border-blue-500 transition-colors flex items-start justify-between gap-3 cursor-pointer"
+                  className="group text-left p-3.5 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] hover:border-blue-500 transition-colors flex items-start justify-between gap-3 cursor-pointer min-w-0"
                 >
                   <div className="min-w-0 space-y-1">
                     <div className="flex items-center gap-2">
                       <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300 font-semibold">
                         {tpl.badge}
                       </span>
-                      <span className="font-mono text-[11px] text-slate-400">{meta.domain}</span>
+                      <span className="font-mono text-[11px] text-slate-400 truncate">{meta.domain}</span>
                     </div>
                     <div className="font-display text-xs sm:text-sm font-semibold text-slate-900 dark:text-white group-hover:text-blue-600 dark:group-hover:text-blue-400 truncate">
                       {tpl.name[lang]}
@@ -367,7 +367,7 @@ export function WorkspaceHome({
       {/* Filter Tabs & Live Search */}
       <section aria-label={t.home.recentFiles} className="space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="flex items-center gap-1 p-1 rounded-lg bg-slate-100 dark:bg-[#161A23] overflow-x-auto">
+          <div className="flex items-center gap-1 p-1 rounded-lg bg-slate-100 dark:bg-[#161A23] overflow-x-auto no-scrollbar max-w-full">
             {(
               [
                 { id: 'all', label: t.home.filterAll },
@@ -415,12 +415,12 @@ export function WorkspaceHome({
             {[0, 1, 2, 3, 4].map((i) => (
               <div key={i} className="h-12 px-4 flex items-center gap-4">
                 <div className="w-6 h-6 rounded bg-slate-200/70 dark:bg-[#1C202B] animate-pulse" />
-                <div className="h-3.5 w-64 rounded bg-slate-200/70 dark:bg-[#1C202B] animate-pulse" />
+                <div className="h-3.5 w-48 sm:w-64 rounded bg-slate-200/70 dark:bg-[#1C202B] animate-pulse" />
               </div>
             ))}
           </div>
         ) : visibleDocs.length === 0 ? (
-          <div className="p-10 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] text-center">
+          <div className="p-8 sm:p-10 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] text-center">
             <h3 className="font-display text-base font-semibold text-slate-900 dark:text-white">
               {t.home.emptyTitle}
             </h3>
@@ -437,15 +437,15 @@ export function WorkspaceHome({
             </button>
           </div>
         ) : (
-          <div className="overflow-x-auto rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732]">
-            <table className="w-full text-left border-collapse text-sm">
+          <div className="overflow-x-hidden sm:overflow-x-auto rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732]">
+            <table className="w-full table-fixed sm:table-auto text-left border-collapse text-sm">
               <thead>
                 <tr className="border-b border-slate-200 dark:border-[#232732] bg-slate-50/70 dark:bg-[#161A23] text-xs font-medium text-slate-500 dark:text-slate-400">
-                  <th className="py-2.5 pl-4 pr-3">{t.home.colTitle}</th>
+                  <th className="py-2.5 pl-3 sm:pl-4 pr-2 sm:pr-3">{t.home.colTitle}</th>
                   <th className="py-2.5 px-3 hidden sm:table-cell">{t.home.colType}</th>
                   <th className="py-2.5 px-3 hidden md:table-cell">{t.home.colAccess}</th>
                   <th className="py-2.5 px-3 text-right hidden lg:table-cell">{t.home.colUpdated}</th>
-                  <th className="py-2.5 pl-3 pr-4 text-right">{t.home.colActions}</th>
+                  <th className="py-2.5 pl-2 pr-3 sm:pr-4 text-right w-24 sm:w-auto">{t.home.colActions}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-[#1E232D]">
@@ -457,8 +457,8 @@ export function WorkspaceHome({
                       key={doc.id}
                       className="hover:bg-slate-50/80 dark:hover:bg-[#181C25] transition-colors"
                     >
-                      <td className="py-2.5 pl-4 pr-3">
-                        <div className="flex items-center gap-3 min-w-0">
+                      <td className="py-2.5 pl-3 sm:pl-4 pr-2 sm:pr-3 min-w-0">
+                        <div className="flex items-center gap-2 sm:gap-3 min-w-0">
                           <button
                             type="button"
                             onClick={() => onToggleStar(doc)}
@@ -479,17 +479,17 @@ export function WorkspaceHome({
                             onClick={() => onOpenDocument(doc)}
                             className="text-left min-w-0 flex-1 group cursor-pointer focus-visible:outline-none focus-visible:underline"
                           >
-                            <div className="font-medium text-slate-900 dark:text-white group-hover:text-blue-600 dark:group-hover:text-blue-400 truncate max-w-[260px] sm:max-w-sm">
+                            <div className="font-medium text-slate-900 dark:text-white group-hover:text-blue-600 dark:group-hover:text-blue-400 truncate">
                               {doc.title}
                             </div>
-                            <div className="text-xs text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
-                              <span>{doc.ownerName}</span>
+                            <div className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 flex items-center gap-1.5 truncate">
+                              <span className="truncate">{doc.ownerName}</span>
                               <span aria-hidden="true">·</span>
-                              <span className="font-mono tabular-nums">v{doc.version}</span>
+                              <span className="font-mono tabular-nums shrink-0">v{doc.version}</span>
                               {peers > 0 && (
                                 <>
                                   <span aria-hidden="true">·</span>
-                                  <span className="text-emerald-600 dark:text-emerald-400 font-mono tabular-nums">
+                                  <span className="text-emerald-600 dark:text-emerald-400 font-mono tabular-nums shrink-0">
                                     {peers} live
                                   </span>
                                 </>
@@ -522,12 +522,12 @@ export function WorkspaceHome({
                       <td className="py-2.5 px-3 hidden lg:table-cell text-right font-mono text-xs tabular-nums text-slate-500 dark:text-slate-400 whitespace-nowrap">
                         {formatUpdated(doc.updatedAt)}
                       </td>
-                      <td className="py-2.5 pl-3 pr-4 text-right whitespace-nowrap">
-                        <div className="inline-flex items-center gap-1">
+                      <td className="py-2.5 pl-1 sm:pl-3 pr-2.5 sm:pr-4 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-0.5 sm:gap-1">
                           <button
                             type="button"
                             onClick={() => onOpenDocument(doc)}
-                            className="px-2.5 py-1 rounded-md text-xs font-medium text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-500/10 cursor-pointer"
+                            className="hidden sm:inline-flex px-2.5 py-1 rounded-md text-xs font-medium text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-500/10 cursor-pointer"
                           >
                             {t.home.openAction}
                           </button>

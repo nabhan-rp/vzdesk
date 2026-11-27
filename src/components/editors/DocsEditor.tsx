@@ -33,7 +33,9 @@ type ViewMode = 'write' | 'split' | 'preview';
 
 export function DocsEditor({ doc, lang, onChangeContent }: DocsEditorProps) {
   const t = DESK_COPY[lang].editors.docs;
-  const [mode, setMode] = useState<ViewMode>('split');
+  const [mode, setMode] = useState<ViewMode>(() =>
+    typeof window !== 'undefined' && window.innerWidth < 768 ? 'write' : 'split'
+  );
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const content = doc.docContent ?? '';
   const stats = computeDocumentStats(content);
@@ -81,23 +83,25 @@ export function DocsEditor({ doc, lang, onChangeContent }: DocsEditorProps) {
   };
 
   return (
-    <div className="flex flex-col h-[calc(100vh-3.5rem)]">
-      {/* Formatting & Export Toolbar */}
-      <div className="px-4 sm:px-6 py-2 bg-white dark:bg-[#13161C] border-b border-slate-200 dark:border-[#232732] flex flex-wrap items-center justify-between gap-3 no-print">
-        <div className="flex items-center gap-1 flex-wrap">
-          <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-[#1C202B] mr-2">
+    <div className="flex flex-col h-[calc(100dvh-3.5rem)] max-w-full overflow-x-hidden">
+      {/* Formatting & Export Toolbar (Single-row touch scroll on mobile) */}
+      <div className="px-3 sm:px-6 py-2 bg-white dark:bg-[#13161C] border-b border-slate-200 dark:border-[#232732] mobile-toolbar-scroll flex md:flex-wrap items-center justify-between gap-2 sm:gap-3 no-print">
+        <div className="flex items-center gap-1 shrink-0">
+          <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-[#1C202B] mr-1 sm:mr-2 shrink-0">
             {(
               [
-                { id: 'write', icon: Pencil, label: t.writeMode },
-                { id: 'split', icon: Columns2, label: t.splitMode },
-                { id: 'preview', icon: Eye, label: t.previewMode },
+                { id: 'write', icon: Pencil, label: t.writeMode, hideMobile: false },
+                { id: 'split', icon: Columns2, label: t.splitMode, hideMobile: true },
+                { id: 'preview', icon: Eye, label: t.previewMode, hideMobile: false },
               ] as const
-            ).map(({ id, icon: Icon, label }) => (
+            ).map(({ id, icon: Icon, label, hideMobile }) => (
               <button
                 key={id}
                 type="button"
                 onClick={() => setMode(id)}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                className={`${
+                  hideMobile ? 'hidden md:inline-flex' : 'inline-flex'
+                } items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
                   mode === id
                     ? 'bg-white dark:bg-[#262C3B] text-slate-900 dark:text-white shadow-xs'
                     : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
@@ -110,7 +114,7 @@ export function DocsEditor({ doc, lang, onChangeContent }: DocsEditorProps) {
           </div>
 
           {mode !== 'preview' && (
-            <div className="flex items-center gap-0.5 border-l border-slate-200 dark:border-[#232732] pl-2">
+            <div className="flex items-center gap-0.5 border-l border-slate-200 dark:border-[#232732] pl-2 shrink-0">
               <button
                 type="button"
                 onClick={() => insertSnippet('# ', '', 'Heading')}
@@ -191,7 +195,7 @@ export function DocsEditor({ doc, lang, onChangeContent }: DocsEditorProps) {
           )}
         </div>
 
-        <div className="flex items-center gap-1.5 flex-wrap">
+        <div className="flex items-center gap-1.5 shrink-0">
           {templates.map((tpl) => (
             <button
               key={tpl.id}

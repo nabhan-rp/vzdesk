@@ -46,6 +46,7 @@ interface SidebarProps {
   onOpenEcosystem: (tab: EcosystemTab) => void;
   onQuickCreate: (type: DeskDocType) => void;
   onExitSubdomainMode: () => void;
+  onSwitchHost?: (hostname: string) => void;
   onOpenAuthPanel: () => void;
   isOwner?: boolean;
 }
@@ -72,6 +73,7 @@ export function Sidebar({
   onOpenEcosystem,
   onQuickCreate,
   onExitSubdomainMode,
+  onSwitchHost,
   onOpenAuthPanel,
   isOwner = false,
 }: SidebarProps) {
@@ -135,6 +137,33 @@ export function Sidebar({
           <X className="w-4 h-4" />
         </button>
       </div>
+
+      {/* Mobile-Only Subdomain Switcher (since TopBar hides the dropdown on < sm) */}
+      {onSwitchHost && (
+        <div className="sm:hidden px-3 py-2 border-b border-slate-200 dark:border-[#232732] bg-[#FAFAFA] dark:bg-[#0E1117]">
+          <label className="block text-[10px] font-mono text-slate-500 dark:text-slate-400 mb-1">
+            {lang === 'id' ? 'Mode Subdomain Aktif' : 'Active Subdomain Mode'}
+          </label>
+          <select
+            aria-label="Mobile subdomain switcher"
+            value={hostContext.hostname}
+            onChange={(e) => {
+              onSwitchHost(e.target.value);
+              onCloseMobile();
+            }}
+            className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] font-mono text-xs text-slate-800 dark:text-slate-200"
+          >
+            <option value="desk.vz.gay">desk.vz.gay (Hub)</option>
+            {VZ_DESK_SUITE_APPS.map((app) => (
+              <option key={app.id} value={app.domain}>
+                {app.domain} — {app.name[lang]}
+              </option>
+            ))}
+            <option value="view.vz.gay">view.vz.gay (Publikasi SEO)</option>
+            <option value="pub.vz.gay">pub.vz.gay (Alias Publikasi)</option>
+          </select>
+        </div>
+      )}
 
       {/* Dedicated Subdomain Focus Banner */}
       {isDedicatedApp && (
