@@ -47,9 +47,11 @@ import type {
   DocPageNumberPosition,
   DocPageOrientation,
   DocPaperSize,
+  DocProfileMode,
   DocRichSettings,
   Language,
   UserCustomFont,
+  WorkspaceAssetItem,
 } from '../../types/desk';
 import {
   analyzeDocComplexityForMdLock,
@@ -85,9 +87,11 @@ import {
 import { formatDocPageNumber, type PrintExportOptions } from '../../utils/pdfPrintEngine';
 import { CitationManagerModal } from '../CitationManagerModal';
 import { ColorPickerPopover } from '../ColorPickerPopover';
+import { CustomFontManagerModal } from '../CustomFontManagerModal';
 import { EmojiSymbolPicker } from '../EmojiSymbolPicker';
 import { PrintExportButtons } from '../PrintExportButtons';
 import { TemplatesModal } from '../TemplatesModal';
+import { addWorkspaceAssetFile } from '../../utils/workspaceAssets';
 
 interface DocsEditorProps {
   doc: DeskDocument;
@@ -146,14 +150,27 @@ export function DocsEditor({
     debounceMs: 160,
   });
 
+  const docProfile: DocProfileMode = pageLayout.docProfile || 'flexi';
   const editorMode: DocEditorMode =
-    pageLayout.editorMode || (externalContent.trim().startsWith('#') ? 'markdown' : 'clean');
+    docProfile === 'fixed_complex'
+      ? 'clean'
+      : pageLayout.editorMode || (externalContent.trim().startsWith('#') ? 'markdown' : 'clean');
+  const autoMarkdownTagging: boolean =
+    docProfile === 'fixed_complex'
+      ? false
+      : docProfile === 'fixed_md'
+      ? true
+      : pageLayout.autoMarkdownTagging !== false;
+
   const [mode, setMode] = useState<ViewMode>(() =>
     typeof window !== 'undefined' && window.innerWidth < 768 ? 'write' : 'split'
   );
   const [activeRibbonTab, setActiveRibbonTab] = useState<RibbonTab>('home');
   const [templatesModalOpen, setTemplatesModalOpen] = useState(false);
   const [citationModalOpen, setCitationModalOpen] = useState(false);
+  const [assetsFontsModalOpen, setAssetsFontsModalOpen] = useState(false);
+  const [assetsFontsInitialTab, setAssetsFontsInitialTab] = useState<'assets' | 'fonts'>('assets');
+  const [autoTagNotice, setAutoTagNotice] = useState<string | null>(null);
   const [customFonts, setCustomFonts] = useState<UserCustomFont[]>(() => loadUserCustomFonts());
   const cleanEditableRef = useRef<HTMLDivElement | null>(null);
   const [cleanHydrateTick, setCleanHydrateTick] = useState(0);
@@ -257,22 +274,171 @@ export function DocsEditor({
     });
   };
 
-  const switchEditorMode = (nextMode: DocEditorMode) => {
-    updatePageLayout({ editorMode: nextMode });
+  const switchEditorMode = (nextMode: DocEditorMode, nextAutoMd?: boolean) => {
+    const patch: Partial<DocPageLayoutConfig> = { editorMode: nextMode };
+    if (typeof nextAutoMd === 'boolean') {
+      patch.autoMarkdownTagging = nextAutoMd;
+    }
+    updatePageLayout(patch);
     if (nextMode === 'markdown') {
-      if (!content.trim()) {
-        applyProgrammaticEdit(
-          lang === 'id'
-            ? `# ${doc.title || 'Berkas Baru VZ Docs'}\n\nMulai menulis dokumen kolaboratif Anda di sini.\n\n## Poin Utama\n\n- Kolaborasi real-time bersama tim dari browser\n- Berbagi terbatas lewat email SSO atau publikasi terindeks di \`view.vz.gay\`\n`
-            : `# ${doc.title || 'New VZ Docs Document'}\n\nStart writing your collaborative document here.\n\n## Key Points\n\n- Real-time team collaboration right in the browser\n- Restricted sharing via SSO email or indexed publishing on \`view.vz.gay\`\n`
-        );
-      }
       if (mode === 'write' && typeof window !== 'undefined' && window.innerWidth >= 768) {
         setMode('split');
       }
     } else {
       isCleanLocalInputRef.current = false;
       setCleanHydrateTick((n) => n + 1);
+    }
+  };
+
+  const handleCleanPaperAutoMarkdownKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (!autoMarkdownTagging) return;
+    if (e.key !== ' ' && e.key !== 'Enter') return;
+    if (typeof window === 'undefined') return;
+
+    const sel = window.getSelection();
+    if (!sel || !sel.rangeCount || !sel.isCollapsed) return;
+    const anchorNode = sel.anchorNode;
+    if (!anchorNode || anchorNode.nodeType !== Node.TEXT_NODE) return;
+
+    const textNode = anchorNode as Text;
+    const rawText = textNode.data || '';
+    const offset = sel.anchorOffset;
+    const beforeCaret = rawText.slice(0, offset);
+    const afterCaret = rawText.slice(offset);
+    const trimmedLine = beforeCaret.replace(/^\u00a0+/, '');
+
+    const syncDomToMarkdown = (badgeLabel: string) => {
+      setAutoTagNotice(badgeLabel);
+      setTimeout(() => setAutoTagNotice((prev) => (prev === badgeLabel ? null : prev)), 1800);
+      if (cleanEditableRef.current) {
+        isCleanLocalInputRef.current = true;
+        const md = cleanDomElementToMarkdown(cleanEditableRef.current);
+        handleBufferedChange(md);
+      }
+    };
+
+    const replaceBlockWithTag = (tagName: 'h1' | 'h2' | 'h3' | 'blockquote', badgeLabel: string) => {
+      e.preventDefault();
+      const el = document.createElement(tagName);
+      if (afterCaret.trim()) {
+        el.textContent = afterCaret;
+      } else {
+        el.appendChild(document.createElement('br'));
+      }
+      const parentElem = textNode.parentElement;
+      const rootEditor = cleanEditableRef.current;
+      if (
+        parentElem &&
+        parentElem !== rootEditor &&
+        ['P', 'DIV', 'SPAN', 'H1', 'H2', 'H3', 'BLOCKQUOTE'].includes(parentElem.tagName)
+      ) {
+        parentElem.replaceWith(el);
+      } else {
+        textNode.replaceWith(el);
+      }
+      const nextRange = document.createRange();
+      nextRange.selectNodeContents(el);
+      nextRange.collapse(true);
+      sel.removeAllRanges();
+      sel.addRange(nextRange);
+      syncDomToMarkdown(badgeLabel);
+    };
+
+    if (e.key === ' ') {
+      if (trimmedLine === '#') {
+        replaceBlockWithTag('h1', 'Auto-MD: # → Heading 1');
+        return;
+      }
+      if (trimmedLine === '##') {
+        replaceBlockWithTag('h2', 'Auto-MD: ## → Heading 2');
+        return;
+      }
+      if (trimmedLine === '###') {
+        replaceBlockWithTag('h3', 'Auto-MD: ### → Heading 3');
+        return;
+      }
+      if (trimmedLine === '>') {
+        replaceBlockWithTag('blockquote', 'Auto-MD: > → Kutipan (Blockquote)');
+        return;
+      }
+      if (trimmedLine === '-' || trimmedLine === '*') {
+        e.preventDefault();
+        textNode.data = afterCaret;
+        document.execCommand('insertUnorderedList');
+        syncDomToMarkdown('Auto-MD: - → Daftar Poin (Bullet List)');
+        return;
+      }
+      if (trimmedLine === '1.') {
+        e.preventDefault();
+        textNode.data = afterCaret;
+        document.execCommand('insertOrderedList');
+        syncDomToMarkdown('Auto-MD: 1. → Daftar Bernomor');
+        return;
+      }
+
+      // Inline **bold** + Space
+      const boldMatch = beforeCaret.match(/\*\*([^*]+)\*\*$/);
+      if (boldMatch) {
+        e.preventDefault();
+        const prefixText = beforeCaret.slice(0, beforeCaret.length - boldMatch[0].length);
+        const strong = document.createElement('strong');
+        strong.textContent = boldMatch[1];
+        const trailingSpace = document.createTextNode(`\u00a0${afterCaret}`);
+        const frag = document.createDocumentFragment();
+        if (prefixText) frag.appendChild(document.createTextNode(prefixText));
+        frag.appendChild(strong);
+        frag.appendChild(trailingSpace);
+        textNode.replaceWith(frag);
+        const nextRange = document.createRange();
+        nextRange.setStart(trailingSpace, 1);
+        nextRange.collapse(true);
+        sel.removeAllRanges();
+        sel.addRange(nextRange);
+        syncDomToMarkdown('Auto-MD: **teks** → Tebal (Bold)');
+        return;
+      }
+
+      // Inline `code` + Space
+      const codeMatch = beforeCaret.match(/`([^`]+)`$/);
+      if (codeMatch) {
+        e.preventDefault();
+        const prefixText = beforeCaret.slice(0, beforeCaret.length - codeMatch[0].length);
+        const codeEl = document.createElement('code');
+        codeEl.textContent = codeMatch[1];
+        const trailingSpace = document.createTextNode(`\u00a0${afterCaret}`);
+        const frag = document.createDocumentFragment();
+        if (prefixText) frag.appendChild(document.createTextNode(prefixText));
+        frag.appendChild(codeEl);
+        frag.appendChild(trailingSpace);
+        textNode.replaceWith(frag);
+        const nextRange = document.createRange();
+        nextRange.setStart(trailingSpace, 1);
+        nextRange.collapse(true);
+        sel.removeAllRanges();
+        sel.addRange(nextRange);
+        syncDomToMarkdown('Auto-MD: `kode` → Inline Code');
+        return;
+      }
+    }
+
+    if (e.key === 'Enter' && trimmedLine === '---') {
+      e.preventDefault();
+      const hr = document.createElement('hr');
+      const nextP = document.createElement('p');
+      nextP.appendChild(document.createElement('br'));
+      const parentElem = textNode.parentElement;
+      const rootEditor = cleanEditableRef.current;
+      if (parentElem && parentElem !== rootEditor && ['P', 'DIV'].includes(parentElem.tagName)) {
+        parentElem.replaceWith(hr, nextP);
+      } else {
+        textNode.replaceWith(hr, nextP);
+      }
+      const nextRange = document.createRange();
+      nextRange.selectNodeContents(nextP);
+      nextRange.collapse(true);
+      sel.removeAllRanges();
+      sel.addRange(nextRange);
+      syncDomToMarkdown('Auto-MD: --- → Garis Pemisah');
     }
   };
 
@@ -371,12 +537,21 @@ export function DocsEditor({
     setMediaError(null);
     setCompressingMedia(true);
     try {
+      // Also register in Shared Workspace Assets Library (/assets/$FILENAME) with SHA-256 deduplication
+      let assetPathLabel = '';
+      try {
+        const assetRes = await addWorkspaceAssetFile(file);
+        assetPathLabel = ` · ${assetRes.item.virtualPath}`;
+      } catch {
+        // Ignore if asset library slot full; still allow inline compressed image
+      }
+
       const compressed = await compressUploadedImageFile(file, {
         targetFormat: targetImageFormat,
         quality: 0.82,
         maxDimension: 1200,
       });
-      setMediaCompressionBadge(compressed.summaryBadge);
+      setMediaCompressionBadge(`${compressed.summaryBadge}${assetPathLabel}`);
       const cleanAlt = file.name.replace(/\.[^.]+$/, '').replace(/[\]()]/g, '');
       insertSnippet(`\n![${cleanAlt} (${compressed.actualFormatLabel})](${compressed.dataUrl})\n`, '', '');
     } catch (err) {
@@ -385,6 +560,12 @@ export function DocsEditor({
       setCompressingMedia(false);
       e.target.value = '';
     }
+  };
+
+  const handleInsertWorkspaceAsset = (asset: WorkspaceAssetItem) => {
+    const cleanAlt = asset.fileName.replace(/\.[^.]+$/, '').replace(/[\]()]/g, '');
+    insertSnippet(`\n![${cleanAlt} (${asset.virtualPath})](${asset.dataUrl})\n`, '', '');
+    setMediaCompressionBadge(`Disisipkan dari Pustaka ${asset.virtualPath} (SHA256:${asset.sha256.slice(0, 8)})`);
   };
 
   const handleImportContactsToMailMerge = () => {
@@ -477,32 +658,132 @@ export function DocsEditor({
           ))}
         </div>
 
-        <div className="flex items-center gap-2 pb-1.5 shrink-0">
-          {/* Clean Paper Editor vs Markdown (MD) Mode Switcher */}
-          <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-[#1C202B] text-[11px] font-semibold">
-            <button
-              type="button"
-              onClick={() => switchEditorMode('clean')}
-              className={`px-2 py-1 rounded-md cursor-pointer transition-colors ${
-                editorMode === 'clean'
-                  ? 'bg-white dark:bg-[#262C3B] text-slate-900 dark:text-white shadow-xs'
-                  : 'text-slate-500 dark:text-slate-400'
-              }`}
+        <div className="flex flex-wrap items-center gap-2 pb-1.5 shrink-0">
+          {/* Document Profile Selector (a. Flexi 3-Mode, b. Fixed .md, c. Fixed Complex) */}
+          <select
+            aria-label={lang === 'id' ? 'Profil Dokumen VZ Docs' : 'VZ Docs Document Profile'}
+            data-testid="docs-profile-mode-select"
+            value={docProfile}
+            onChange={(e) => {
+              const nextProfile = e.target.value as DocProfileMode;
+              if (nextProfile === 'fixed_complex') {
+                updatePageLayout({
+                  docProfile: 'fixed_complex',
+                  editorMode: 'clean',
+                  autoMarkdownTagging: false,
+                });
+              } else if (nextProfile === 'fixed_md') {
+                updatePageLayout({
+                  docProfile: 'fixed_md',
+                  autoMarkdownTagging: true,
+                });
+              } else {
+                updatePageLayout({
+                  docProfile: 'flexi',
+                  autoMarkdownTagging: true,
+                });
+              }
+            }}
+            className="px-2 py-1 rounded-lg bg-slate-100 dark:bg-[#1C202B] border border-slate-200 dark:border-[#232732] text-[11px] font-semibold text-slate-800 dark:text-slate-200"
+          >
+            <option value="flexi">
+              {lang === 'id' ? 'Profil: Flexi (3 Mode)' : 'Profile: Flexi (3 Modes)'}
+            </option>
+            <option value="fixed_md">
+              {lang === 'id' ? 'Profil: Fixed Simplified (.md)' : 'Profile: Fixed Simplified (.md)'}
+            </option>
+            <option value="fixed_complex">
+              {lang === 'id' ? 'Profil: Fixed Complex (Non-.md)' : 'Profile: Fixed Complex (Non-.md)'}
+            </option>
+          </select>
+
+          {/* 3-Mode Toolbar Switcher for Flexi, or Profile-Specific Switcher */}
+          {docProfile === 'flexi' && (
+            <div
+              data-testid="docs-flexi-3mode-switcher"
+              className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-[#1C202B] text-[11px] font-semibold"
             >
-              {lang === 'id' ? 'Kertas Bersih' : 'Clean Paper'}
-            </button>
-            <button
-              type="button"
-              onClick={() => switchEditorMode('markdown')}
-              className={`px-2 py-1 rounded-md cursor-pointer transition-colors ${
-                editorMode === 'markdown'
-                  ? 'bg-white dark:bg-[#262C3B] text-slate-900 dark:text-white shadow-xs'
-                  : 'text-slate-500 dark:text-slate-400'
-              }`}
-            >
-              Markdown (MD)
-            </button>
-          </div>
+              <button
+                type="button"
+                data-testid="docs-mode-clean-automd"
+                onClick={() => switchEditorMode('clean', true)}
+                title={
+                  lang === 'id'
+                    ? 'Kertas Bersih dengan Auto-Tagging Markdown (# jadi Heading, - jadi List, **teks** jadi Bold)'
+                    : 'Clean Paper with Live Markdown Auto-Tagging (# to Heading, - to List)'
+                }
+                className={`px-2 py-1 rounded-md cursor-pointer transition-colors whitespace-nowrap ${
+                  editorMode === 'clean' && autoMarkdownTagging
+                    ? 'bg-blue-600 text-white shadow-xs'
+                    : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                }`}
+              >
+                {lang === 'id' ? 'Kertas Auto-.md' : 'Auto-.md Paper'}
+              </button>
+              <button
+                type="button"
+                data-testid="docs-mode-clean-strict"
+                onClick={() => switchEditorMode('clean', false)}
+                title={
+                  lang === 'id'
+                    ? 'Kertas Bersih Murni tanpa auto-tagging Markdown (simbol # dan * tertulis apa adanya)'
+                    : 'Pure Clean Paper without Markdown auto-tagging (# and * stay literal)'
+                }
+                className={`px-2 py-1 rounded-md cursor-pointer transition-colors whitespace-nowrap ${
+                  editorMode === 'clean' && !autoMarkdownTagging
+                    ? 'bg-white dark:bg-[#262C3B] text-slate-900 dark:text-white shadow-xs'
+                    : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                }`}
+              >
+                {lang === 'id' ? 'Kertas Murni' : 'Pure Paper'}
+              </button>
+              <button
+                type="button"
+                data-testid="docs-mode-raw-markdown"
+                onClick={() => switchEditorMode('markdown', true)}
+                className={`px-2 py-1 rounded-md cursor-pointer transition-colors whitespace-nowrap ${
+                  editorMode === 'markdown'
+                    ? 'bg-white dark:bg-[#262C3B] text-slate-900 dark:text-white shadow-xs'
+                    : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                }`}
+              >
+                {lang === 'id' ? 'Kode .md' : 'Raw .md'}
+              </button>
+            </div>
+          )}
+
+          {docProfile === 'fixed_md' && (
+            <div className="inline-flex items-center p-0.5 rounded-lg bg-indigo-50 dark:bg-indigo-950/50 text-[11px] font-semibold">
+              <button
+                type="button"
+                onClick={() => switchEditorMode('clean', true)}
+                className={`px-2 py-1 rounded-md cursor-pointer transition-colors whitespace-nowrap ${
+                  editorMode === 'clean'
+                    ? 'bg-indigo-600 text-white shadow-xs'
+                    : 'text-indigo-700 dark:text-indigo-300'
+                }`}
+              >
+                {lang === 'id' ? 'Kertas Auto-.md' : 'Auto-.md Paper'}
+              </button>
+              <button
+                type="button"
+                onClick={() => switchEditorMode('markdown', true)}
+                className={`px-2 py-1 rounded-md cursor-pointer transition-colors whitespace-nowrap ${
+                  editorMode === 'markdown'
+                    ? 'bg-indigo-600 text-white shadow-xs'
+                    : 'text-indigo-700 dark:text-indigo-300'
+                }`}
+              >
+                {lang === 'id' ? 'Kode .md' : 'Raw .md'}
+              </button>
+            </div>
+          )}
+
+          {docProfile === 'fixed_complex' && (
+            <span className="px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 text-[11px] font-mono whitespace-nowrap">
+              {lang === 'id' ? 'Kertas Kompleks (Auto-.md Nonaktif)' : 'Complex Paper (Auto-.md Off)'}
+            </span>
+          )}
 
           {/* Preview & Split buttons ONLY in Markdown mode */}
           {editorMode === 'markdown' && (
@@ -573,6 +854,23 @@ export function DocsEditor({
                 </optgroup>
               )}
             </select>
+
+            <button
+              type="button"
+              data-testid="docs-open-fonts-manager-btn"
+              onClick={() => {
+                setAssetsFontsInitialTab('fonts');
+                setAssetsFontsModalOpen(true);
+              }}
+              title={
+                lang === 'id'
+                  ? 'Kelola & Jelajahi Koleksi Font Kustom (/fonts) serta Aset (/assets)'
+                  : 'Browse & Manage Custom Fonts (/fonts) and Assets (/assets)'
+              }
+              className="px-2 py-1 rounded-lg border border-indigo-200 dark:border-indigo-800/70 bg-indigo-50/70 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 text-[11px] font-semibold hover:bg-indigo-100 whitespace-nowrap cursor-pointer"
+            >
+              {lang === 'id' ? '+ Font / Aset' : '+ Fonts / Assets'}
+            </button>
 
             {/* Font Size */}
             <select
@@ -746,7 +1044,7 @@ export function DocsEditor({
               </select>
               <label className="px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-medium inline-flex items-center gap-1.5 cursor-pointer">
                 <ImageIcon className="w-3.5 h-3.5" />
-                <span>{compressingMedia ? 'Mengompresi...' : lang === 'id' ? 'Sisipkan Gambar' : 'Insert Image'}</span>
+                <span>{compressingMedia ? 'Mengompresi...' : lang === 'id' ? 'Unggah Gambar Baru' : 'Upload New Image'}</span>
                 <input
                   type="file"
                   accept="image/png,image/jpeg,image/webp,image/avif,image/jxl,image/gif"
@@ -754,6 +1052,22 @@ export function DocsEditor({
                   className="hidden"
                 />
               </label>
+              <button
+                type="button"
+                data-testid="docs-pick-workspace-asset-btn"
+                onClick={() => {
+                  setAssetsFontsInitialTab('assets');
+                  setAssetsFontsModalOpen(true);
+                }}
+                className="px-2.5 py-1 rounded-lg border border-emerald-300 dark:border-emerald-700 bg-emerald-50/80 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 font-semibold inline-flex items-center gap-1.5 hover:bg-emerald-100 cursor-pointer whitespace-nowrap"
+              >
+                <ImageIcon className="w-3.5 h-3.5" />
+                <span>
+                  {lang === 'id'
+                    ? 'Sisipkan dari Galeri Aset (/assets)'
+                    : 'Insert from Assets Gallery (/assets)'}
+                </span>
+              </button>
               {mediaCompressionBadge && (
                 <span className="font-mono text-[11px] px-2 py-0.5 rounded bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
                   ✓ {mediaCompressionBadge}
@@ -1331,14 +1645,26 @@ export function DocsEditor({
               )}
 
               <div className="relative flex-1 flex flex-col">
+                {autoTagNotice && (
+                  <div
+                    data-testid="docs-autotag-toast"
+                    className="mb-2 self-end px-2.5 py-1 rounded-md bg-blue-50 dark:bg-blue-950/60 border border-blue-200 dark:border-blue-800 text-[11px] font-mono text-blue-700 dark:text-blue-300"
+                  >
+                    {autoTagNotice}
+                  </div>
+                )}
                 {!content.trim() && (
                   <div
                     aria-hidden="true"
                     className="pointer-events-none absolute top-0 left-0 text-slate-400 dark:text-slate-500 select-none"
                   >
-                    {lang === 'id'
-                      ? 'Mulai mengetik langsung di kertas bersih ini… (beralih ke Markdown di kiri atas kapan saja untuk sintaks MD & pratinjau belah)'
-                      : 'Start typing directly on this blank paper… (switch to Markdown top-left anytime for MD syntax & split preview)'}
+                    {autoMarkdownTagging
+                      ? lang === 'id'
+                        ? 'Kertas Pintar Auto-MD aktif: ketik # + Spasi untuk Heading 1, ## untuk Subheading, - untuk Daftar Poin, atau **teks** untuk Tebal…'
+                        : 'Smart Auto-MD Paper active: type # + Space for Heading 1, ## for Subheading, - for Bullet List, or **text** for Bold…'
+                      : lang === 'id'
+                      ? 'Kertas Bersih Murni aktif (Auto-Tagging .md Nonaktif): mulai mengetik dokumen kompleks Anda, simbol # dan * akan tertulis apa adanya…'
+                      : 'Pure Clean Paper active (Auto-Tagging .md Off): start typing your rich document, # and * will stay literal…'}
                   </div>
                 )}
                 <div
@@ -1349,9 +1675,12 @@ export function DocsEditor({
                   role="textbox"
                   aria-multiline="true"
                   aria-label={doc.title}
+                  onKeyDown={handleCleanPaperAutoMarkdownKeyDown}
                   onInput={(e) => {
                     isCleanLocalInputRef.current = true;
-                    const md = cleanDomElementToMarkdown(e.currentTarget);
+                    const md = cleanDomElementToMarkdown(e.currentTarget, {
+                      preserveLiteralParagraphPrefixes: !autoMarkdownTagging,
+                    });
                     handleBufferedChange(md);
                   }}
                   style={{
@@ -1651,6 +1980,18 @@ export function DocsEditor({
           onChangeContent(`${content.trim()}\n\n${bibMd}\n`);
         }}
         onClose={() => setCitationModalOpen(false)}
+      />
+
+      {/* Shared Image Assets (/assets) & Custom Fonts (/fonts) Picker Modal */}
+      <CustomFontManagerModal
+        open={assetsFontsModalOpen}
+        onClose={() => setAssetsFontsModalOpen(false)}
+        lang={lang}
+        initialSubTab={assetsFontsInitialTab}
+        onSelectAsset={handleInsertWorkspaceAsset}
+        onSelectFont={(fontFamily) => {
+          updatePageLayout({ fontFamily });
+        }}
       />
     </div>
   );

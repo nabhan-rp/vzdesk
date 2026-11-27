@@ -120,10 +120,30 @@ export interface UserCustomFont {
   id: string;
   familyName: string;
   fileName: string;
+  virtualPath?: string;
   format: 'woff2' | 'ttf' | 'otf';
   sizeBytes: number;
+  sha256?: string;
   dataUrl: string;
   uploadedAt: string;
+  trashedAt?: string;
+}
+
+export type WorkspaceAssetFormat = 'png' | 'jpeg' | 'webp' | 'avif' | 'gif' | 'svg';
+
+export interface WorkspaceAssetItem {
+  id: string;
+  fileName: string;
+  virtualPath: string;
+  mimeType: string;
+  format: WorkspaceAssetFormat;
+  sizeBytes: number;
+  sha256: string;
+  dataUrl: string;
+  width?: number;
+  height?: number;
+  uploadedAt: string;
+  trashedAt?: string;
 }
 
 export interface SharedBucket {
@@ -714,6 +734,7 @@ export type DocPageNumberFormat =
   | 'alpha';
 export type DocPrintPlacement = 'none' | 'header' | 'footer';
 export type DocEditorMode = 'clean' | 'markdown';
+export type DocProfileMode = 'flexi' | 'fixed_md' | 'fixed_complex';
 
 export interface DocPageLayoutConfig {
   paperSize: DocPaperSize;
@@ -735,6 +756,8 @@ export interface DocPageLayoutConfig {
   highlightColor?: string;
   pageBgColor?: string;
   editorMode?: DocEditorMode;
+  docProfile?: DocProfileMode;
+  autoMarkdownTagging?: boolean;
   watermarkText?: string;
 }
 

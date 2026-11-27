@@ -41,6 +41,7 @@ import {
   UGC_ALIAS_HOST,
   UGC_CANONICAL_HOST,
 } from '../utils/hybridRouter';
+import { PWAInstallButton } from './PWAInstallControl';
 
 interface TopBarProps {
   lang: Language;
@@ -486,6 +487,8 @@ export function TopBar({
             )}
           </>
         )}
+
+        {!isEditor && <PWAInstallButton lang={lang} compact />}
 
         {!isEditor && activeView !== 'vault' && (
           <button

@@ -1,4 +1,6 @@
 import type { DeskDocType, DeskDocument } from '../types/desk';
+import { loadAllUserCustomFontsRaw } from './customFonts';
+import { loadAllWorkspaceAssetsRaw } from './workspaceAssets';
 
 /**
  * Default per-user D1/R2 workspace document storage quota (250 MB compressed).
@@ -26,6 +28,8 @@ export interface UserStorageSummary {
   userOwnedCount: number;
   userOwnedDocCount: number;
   userOwnedFileCount: number;
+  assetsBytes?: number;
+  fontsBytes?: number;
   workspaceTotalBytes: number;
   workspaceTotalFormatted: string;
   allVisibleFormatted: string;
@@ -139,9 +143,19 @@ export function computeUserStorageSummary(
     };
   }
 
+  // Include reusable workspace assets & custom fonts (active + in Recycle Bin)
+  const allAssets = loadAllWorkspaceAssetsRaw();
+  const allFonts = loadAllUserCustomFontsRaw();
+  const assetsBytes = allAssets.reduce((acc, a) => acc + Math.max(0, a.sizeBytes || 0), 0);
+  const fontsBytes = allFonts.reduce((acc, f) => acc + Math.max(0, f.sizeBytes || 0), 0);
+  const extraFilesCount = allAssets.length + allFonts.length;
+
+  workspaceTotalBytes += assetsBytes + fontsBytes;
+
   // If user hasn't created custom documents yet, reflect their active workspace footprint
-  const effectiveUserBytes = userOwnedCount > 0 ? userOwnedBytes : workspaceTotalBytes;
-  const effectiveUserCount = userOwnedCount > 0 ? userOwnedCount : documents.length;
+  const baseUserDocBytes = userOwnedCount > 0 ? userOwnedBytes : workspaceTotalBytes - (assetsBytes + fontsBytes);
+  const effectiveUserBytes = baseUserDocBytes + assetsBytes + fontsBytes;
+  const effectiveUserCount = (userOwnedCount > 0 ? userOwnedCount : documents.length) + extraFilesCount;
   const quotaUsedPercent = Math.min(
     100,
     Number(((effectiveUserBytes / Math.max(1, quotaBytes)) * 100).toFixed(2))
@@ -153,13 +167,15 @@ export function computeUserStorageSummary(
     userOwnedBytes: effectiveUserBytes,
     userOwnedFormatted: formatStorageBytes(effectiveUserBytes),
     userOwnedCount: effectiveUserCount,
-    userOwnedDocCount: effectiveUserCount,
+    userOwnedDocCount: userOwnedCount > 0 ? userOwnedCount : documents.length,
     userOwnedFileCount: effectiveUserCount,
+    assetsBytes,
+    fontsBytes,
     workspaceTotalBytes,
     workspaceTotalFormatted: formatStorageBytes(workspaceTotalBytes),
     allVisibleFormatted: formatStorageBytes(workspaceTotalBytes),
-    workspaceTotalCount: documents.length,
-    workspaceFileCount: documents.length,
+    workspaceTotalCount: documents.length + extraFilesCount,
+    workspaceFileCount: documents.length + extraFilesCount,
     quotaBytes,
     quotaFormatted: formatStorageBytes(quotaBytes),
     quotaUsedPercent,

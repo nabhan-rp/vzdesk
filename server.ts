@@ -801,6 +801,52 @@ async function startServer() {
     res.send(buildSitemapXml(Array.from(documentsStore.values()).filter((d) => !d.deletedAt)));
   });
 
+  app.get('/manifest.webmanifest', (_req, res) => {
+    res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+    res.send(
+      JSON.stringify({
+        id: '/',
+        name: 'VZ Desk — Ruang Kerja Kolaboratif 17 Aplikasi',
+        short_name: 'VZ Desk',
+        description:
+          'Ruang kerja kolaboratif 17 aplikasi dalam ekosistem vz.gay dengan dukungan OpenDocument/Office, publikasi view.vz.gay, dan enkripsi Brankas .anf.',
+        theme_color: '#0B0D11',
+        background_color: '#0B0D11',
+        display: 'standalone',
+        start_url: '/',
+        scope: '/',
+        icons: [
+          {
+            src: '/pwa-192x192.png',
+            sizes: '192x192',
+            type: 'image/png',
+            purpose: 'any',
+          },
+          {
+            src: '/pwa-512x512.png',
+            sizes: '512x512',
+            type: 'image/png',
+            purpose: 'any',
+          },
+          {
+            src: '/pwa-maskable-512x512.png',
+            sizes: '512x512',
+            type: 'image/png',
+            purpose: 'maskable',
+          },
+        ],
+      })
+    );
+  });
+
+  app.get('/dev-sw.js', (_req, res) => {
+    res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store');
+    res.send(
+      "self.addEventListener('install', () => self.skipWaiting()); self.addEventListener('activate', () => { self.registration.unregister(); });"
+    );
+  });
+
   app.get('/api/app-icon.svg', (req, res) => {
     res.setHeader('Content-Type', 'image/svg+xml; charset=utf-8');
     res.setHeader('Cache-Control', 'public, max-age=86400');

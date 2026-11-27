@@ -1,13 +1,22 @@
 /**
  * Shared Custom Font Manager for VZ Desk (all 17 apps).
- * Stores validated user-uploaded .woff2 / .ttf / .otf fonts in a shared user folder
- * and dynamically registers them into document.fonts via FontFace API.
+ * Stores validated user-uploaded .woff2 / .ttf / .otf fonts in a shared user folder,
+ * deduplicates via SHA-256 hash (/fonts/$FILENAME), moves deleted fonts to Recycle Bin first,
+ * and dynamically registers active fonts into document.fonts via FontFace API.
  */
 import type { UserCustomFont } from '../types/desk';
+import { computeSha256Hex, sanitizeAssetFileName } from './workspaceAssets';
 
 const STORAGE_KEY = 'vz_desk_shared_custom_fonts_v1';
 export const MAX_CUSTOM_FONT_BYTES = 1.5 * 1024 * 1024; // 1.5 MB max font file
-export const MAX_CUSTOM_FONTS_PER_USER = 12;
+export const MAX_CUSTOM_FONTS_PER_USER = 16;
+
+export interface CustomFontUploadResult {
+  font: UserCustomFont;
+  status: 'uploaded_new' | 'reused_identical_hash' | 'renamed_different_hash' | 'restored_from_trash';
+  conflictingPath?: string;
+  message: { id: string; en: string };
+}
 
 export const BUILTIN_DESK_FONTS: { id: string; label: string; cssFamily: string }[] = [
   { id: 'sans', label: 'Inter / Sans', cssFamily: "'Inter', system-ui, sans-serif" },
@@ -18,7 +27,7 @@ export const BUILTIN_DESK_FONTS: { id: string; label: string; cssFamily: string 
   { id: 'arial', label: 'Arial / Helvetica', cssFamily: "Arial, Helvetica, sans-serif" },
 ];
 
-export function loadUserCustomFonts(): UserCustomFont[] {
+export function loadAllUserCustomFontsRaw(): UserCustomFont[] {
   if (typeof window === 'undefined') return [];
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
@@ -30,24 +39,49 @@ export function loadUserCustomFonts(): UserCustomFont[] {
   }
 }
 
+export function loadUserCustomFonts(): UserCustomFont[] {
+  return loadAllUserCustomFontsRaw().filter((f) => !f.trashedAt);
+}
+
 export const loadCustomFonts = loadUserCustomFonts;
 
-export function saveUserCustomFonts(fonts: UserCustomFont[]): void {
+export function loadTrashedUserCustomFonts(): UserCustomFont[] {
+  return loadAllUserCustomFontsRaw().filter((f) => Boolean(f.trashedAt));
+}
+
+export function saveAllUserCustomFontsRaw(fonts: UserCustomFont[]): void {
   if (typeof window === 'undefined') return;
   try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(fonts.slice(0, MAX_CUSTOM_FONTS_PER_USER)));
+    window.localStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify(fonts.slice(0, MAX_CUSTOM_FONTS_PER_USER * 2))
+    );
     window.dispatchEvent(new CustomEvent('vz:custom-fonts-updated'));
   } catch {
     // quota fallback
   }
 }
 
-export function validateCustomFontFile(file: { name: string; size: number }): {
+export function saveUserCustomFonts(fonts: UserCustomFont[]): void {
+  const trashed = loadTrashedUserCustomFonts();
+  saveAllUserCustomFontsRaw([...fonts.slice(0, MAX_CUSTOM_FONTS_PER_USER), ...trashed]);
+}
+
+export function validateCustomFontFile(
+  file: { name: string; size: number },
+  bytes?: Uint8Array
+): {
   valid: boolean;
   format?: 'woff2' | 'ttf' | 'otf';
   error?: string;
 } {
-  const lower = String(file.name || '').toLowerCase();
+  const lower = String(file.name || '').trim().toLowerCase();
+  if (/\.(php\d*|exe|sh|bat|js|html|htm|svg)(\.|$)/i.test(lower)) {
+    return {
+      valid: false,
+      error: 'Berkas font ditolak: terdeteksi ekstensi ganda atau skrip berbahaya.',
+    };
+  }
   const ext = lower.endsWith('.woff2')
     ? 'woff2'
     : lower.endsWith('.ttf')
@@ -64,6 +98,35 @@ export function validateCustomFontFile(file: { name: string; size: number }): {
   if (file.size > MAX_CUSTOM_FONT_BYTES) {
     return { valid: false, error: 'Ukuran font melebihi batas 1,5 MB.' };
   }
+
+  // Optional magic-byte verification when binary buffer is provided
+  if (bytes && bytes.byteLength >= 4) {
+    const sig = String.fromCharCode(bytes[0], bytes[1], bytes[2], bytes[3]);
+    const isWoff2 = sig === 'wOF2';
+    const isOtf = sig === 'OTTO';
+    const isTtf =
+      (bytes[0] === 0x00 && bytes[1] === 0x01 && bytes[2] === 0x00 && bytes[3] === 0x00) ||
+      sig === 'true' ||
+      sig === 'typ1';
+
+    const headText = new TextDecoder('utf-8', { fatal: false }).decode(
+      bytes.subarray(0, Math.min(bytes.byteLength, 1024))
+    );
+    if (/(<\?php|<script\b|<!DOCTYPE\s+html|<html\b)/i.test(headText)) {
+      return {
+        valid: false,
+        error: 'Berkas font ditolak: terdeteksi payload skrip atau HTML di dalam biner font.',
+      };
+    }
+
+    if (!isWoff2 && !isOtf && !isTtf) {
+      return {
+        valid: false,
+        error: 'Header biner berkas tidak cocok dengan tanda tangan font WOFF2, TTF, atau OTF.',
+      };
+    }
+  }
+
   return { valid: true, format: ext };
 }
 
@@ -88,16 +151,131 @@ export async function hydrateAllCustomFonts(): Promise<UserCustomFont[]> {
   return fonts;
 }
 
-export async function addUserCustomFontFile(file: File): Promise<UserCustomFont> {
+export async function addUserCustomFontFromBuffer(params: {
+  fileName: string;
+  bytes: Uint8Array;
+  dataUrl: string;
+}): Promise<CustomFontUploadResult> {
+  const check = validateCustomFontFile(
+    { name: params.fileName, size: params.bytes.byteLength },
+    params.bytes
+  );
+  if (!check.valid || !check.format) {
+    throw new Error(check.error || 'Berkas font tidak valid.');
+  }
+
+  const sha256 = await computeSha256Hex(params.bytes);
+  const allFonts = loadAllUserCustomFontsRaw();
+  const activeFonts = allFonts.filter((f) => !f.trashedAt);
+
+  // 1. Check identical SHA-256 in active fonts
+  const identicalActive = activeFonts.find((f) => f.sha256 && f.sha256 === sha256);
+  if (identicalActive) {
+    return {
+      font: identicalActive,
+      status: 'reused_identical_hash',
+      message: {
+        id: `Font dengan hash SHA-256 identik (${sha256.slice(0, 10)}…) sudah terpasang sebagai "${identicalActive.familyName}" (${identicalActive.virtualPath || `/fonts/${identicalActive.fileName}`}).`,
+        en: `Font with identical SHA-256 hash (${sha256.slice(0, 10)}…) is already installed as "${identicalActive.familyName}".`,
+      },
+    };
+  }
+
+  // 2. Check identical SHA-256 in Recycle Bin -> restore
+  const identicalTrashed = allFonts.find((f) => Boolean(f.trashedAt) && f.sha256 === sha256);
+  if (identicalTrashed) {
+    const restored: UserCustomFont = { ...identicalTrashed, trashedAt: undefined };
+    await registerCustomFontFace(restored);
+    saveAllUserCustomFontsRaw(allFonts.map((f) => (f.id === restored.id ? restored : f)));
+    return {
+      font: restored,
+      status: 'restored_from_trash',
+      message: {
+        id: `Font "${restored.familyName}" ditemukan di Recycle Bin dengan hash identik dan telah dipulihkan.`,
+        en: `Font "${restored.familyName}" found in Recycle Bin with identical hash and restored.`,
+      },
+    };
+  }
+
+  if (activeFonts.length >= MAX_CUSTOM_FONTS_PER_USER) {
+    throw new Error(`Maksimal ${MAX_CUSTOM_FONTS_PER_USER} font kustom aktif per pengguna.`);
+  }
+
+  const cleanFileName = sanitizeAssetFileName(params.fileName);
+  const baseVirtualPath = `/fonts/${cleanFileName}`;
+  const baseName = cleanFileName
+    .replace(/\.(woff2|ttf|otf)$/i, '')
+    .replace(/[^a-zA-Z0-9 \-]/g, ' ')
+    .trim();
+  let familyName = baseName || `VZ Custom Font ${activeFonts.length + 1}`;
+  let virtualPath = baseVirtualPath;
+  let finalFileName = cleanFileName;
+  let hadCollision = false;
+  let conflictingPath: string | undefined;
+
+  const collision = activeFonts.find(
+    (f) =>
+      ((f.virtualPath || `/fonts/${f.fileName}`).toLowerCase() === baseVirtualPath.toLowerCase() ||
+        f.familyName.toLowerCase() === familyName.toLowerCase()) &&
+      f.sha256 !== sha256
+  );
+
+  if (collision) {
+    hadCollision = true;
+    conflictingPath = collision.virtualPath || `/fonts/${collision.fileName}`;
+    const shortHash = sha256.slice(0, 6);
+    const lastDot = cleanFileName.lastIndexOf('.');
+    const namePart = lastDot > 0 ? cleanFileName.slice(0, lastDot) : cleanFileName;
+    const extPart = lastDot > 0 ? cleanFileName.slice(lastDot) : `.${check.format}`;
+    finalFileName = `${namePart}-2-${shortHash}${extPart}`;
+    virtualPath = `/fonts/${finalFileName}`;
+    familyName = `${familyName} (${shortHash.slice(0, 4)})`;
+  }
+
+  const entry: UserCustomFont = {
+    id: `font-${Date.now().toString(36)}-${sha256.slice(0, 6)}`,
+    familyName,
+    fileName: finalFileName,
+    virtualPath,
+    format: check.format,
+    sizeBytes: params.bytes.byteLength,
+    sha256,
+    dataUrl: params.dataUrl,
+    uploadedAt: new Date().toISOString(),
+  };
+
+  await registerCustomFontFace(entry);
+  saveAllUserCustomFontsRaw([entry, ...allFonts]);
+
+  if (hadCollision) {
+    return {
+      font: entry,
+      status: 'renamed_different_hash',
+      conflictingPath,
+      message: {
+        id: `Nama berkas font sudah ada di ${conflictingPath} namun hash SHA-256 berbeda. Disimpan sebagai ${entry.virtualPath} ("${entry.familyName}").`,
+        en: `Font filename already exists at ${conflictingPath} with a different hash. Saved as ${entry.virtualPath} ("${entry.familyName}").`,
+      },
+    };
+  }
+
+  return {
+    font: entry,
+    status: 'uploaded_new',
+    message: {
+      id: `Font "${entry.familyName}" berhasil dipasang di ${entry.virtualPath} dan tersedia di seluruh 17 aplikasi VZ Desk.`,
+      en: `Font "${entry.familyName}" installed at ${entry.virtualPath} and available across all 17 VZ Desk apps.`,
+    },
+  };
+}
+
+export async function addUserCustomFontFileWithReport(file: File): Promise<CustomFontUploadResult> {
   const check = validateCustomFontFile(file);
   if (!check.valid || !check.format) {
     throw new Error(check.error || 'Berkas font tidak valid.');
   }
-  const existing = loadUserCustomFonts();
-  if (existing.length >= MAX_CUSTOM_FONTS_PER_USER) {
-    throw new Error(`Maksimal ${MAX_CUSTOM_FONTS_PER_USER} font kustom tersimpan per pengguna.`);
-  }
-
+  const buffer = await file.arrayBuffer();
+  const bytes = new Uint8Array(buffer);
   const dataUrl = await new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(String(reader.result || ''));
@@ -105,27 +283,62 @@ export async function addUserCustomFontFile(file: File): Promise<UserCustomFont>
     reader.readAsDataURL(file);
   });
 
-  const baseName = file.name.replace(/\.(woff2|ttf|otf)$/i, '').replace(/[^a-zA-Z0-9 \-]/g, ' ').trim();
-  const familyName = baseName || `VZ Custom Font ${existing.length + 1}`;
-  const entry: UserCustomFont = {
-    id: `font-${Date.now().toString(36)}`,
-    familyName,
+  return addUserCustomFontFromBuffer({
     fileName: file.name,
-    format: check.format,
-    sizeBytes: file.size,
+    bytes,
     dataUrl,
-    uploadedAt: new Date().toISOString(),
-  };
-
-  await registerCustomFontFace(entry);
-  saveUserCustomFonts([entry, ...existing]);
-  return entry;
+  });
 }
 
-export function deleteUserCustomFont(id: string): UserCustomFont[] {
-  const next = loadUserCustomFonts().filter((f) => f.id !== id);
-  saveUserCustomFonts(next);
-  return next;
+export async function addUserCustomFontFile(file: File): Promise<UserCustomFont> {
+  const res = await addUserCustomFontFileWithReport(file);
+  return res.font;
+}
+
+/**
+ * Soft-deletes a custom font by moving it to the Recycle Bin (14-day retention).
+ */
+export function trashUserCustomFont(id: string): UserCustomFont[] {
+  const now = new Date().toISOString();
+  const updated = loadAllUserCustomFontsRaw().map((f) =>
+    f.id === id ? { ...f, trashedAt: now } : f
+  );
+  saveAllUserCustomFontsRaw(updated);
+  return updated.filter((f) => !f.trashedAt);
+}
+
+export const deleteUserCustomFont = trashUserCustomFont;
+
+/**
+ * Restores a trashed custom font from the Recycle Bin.
+ */
+export function restoreUserCustomFont(id: string): UserCustomFont[] {
+  const updated = loadAllUserCustomFontsRaw().map((f) =>
+    f.id === id ? { ...f, trashedAt: undefined } : f
+  );
+  saveAllUserCustomFontsRaw(updated);
+  const restored = updated.find((f) => f.id === id);
+  if (restored) {
+    void registerCustomFontFace(restored);
+  }
+  return updated.filter((f) => Boolean(f.trashedAt));
+}
+
+/**
+ * Permanently removes a custom font from the Recycle Bin.
+ */
+export function deleteUserCustomFontPermanently(id: string): UserCustomFont[] {
+  const updated = loadAllUserCustomFontsRaw().filter((f) => f.id !== id);
+  saveAllUserCustomFontsRaw(updated);
+  return updated.filter((f) => Boolean(f.trashedAt));
+}
+
+/**
+ * Permanently empties all trashed custom fonts in the Recycle Bin.
+ */
+export function emptyTrashedUserCustomFonts(): void {
+  const activeOnly = loadAllUserCustomFontsRaw().filter((f) => !f.trashedAt);
+  saveAllUserCustomFontsRaw(activeOnly);
 }
 
 export function resolveFontFamilyCss(fontId?: string): string {

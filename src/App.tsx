@@ -9,12 +9,14 @@ import { BugReportModal } from './components/BugReportModal';
 import { ChangelogView } from './components/ChangelogView';
 import { CiteWorkspaceView } from './components/CiteWorkspaceView';
 import { CustomFontManagerModal } from './components/CustomFontManagerModal';
+import { DocsProfilePickerModal } from './components/DocsProfilePickerModal';
 import { DocumentActivityPanel } from './components/DocumentActivityPanel';
 import { EcosystemSyncView } from './components/EcosystemSyncView';
 import { InAppBrowserBanner } from './components/InAppBrowserBanner';
 import { LegalCenterView } from './components/LegalCenterView';
 import { MobileBottomNav } from './components/MobileBottomNav';
 import { NewDocumentModal } from './components/NewDocumentModal';
+import { OfflineIndicator } from './components/PWAInstallControl';
 import { PrintPreviewModal } from './components/PrintPreviewModal';
 import { PublicViewerPage } from './components/PublicViewerPage';
 import { RecycleBinView } from './components/RecycleBinView';
@@ -68,6 +70,7 @@ import type {
   DeskDocType,
   DeskDocument,
   DiaryData,
+  DocProfileMode,
   DocumentActivityEntry,
   DrawData,
   EcosystemFileRecord,
@@ -200,6 +203,7 @@ export default function App() {
   const [savingSnapshot, setSavingSnapshot] = useState(false);
   const [snapshotSavedFlash, setSnapshotSavedFlash] = useState(false);
   const [newDocModalOpen, setNewDocModalOpen] = useState(false);
+  const [docsProfilePickerOpen, setDocsProfilePickerOpen] = useState(false);
   const [globalTemplatesOpen, setGlobalTemplatesOpen] = useState(false);
   const [vaultState, setVaultState] = useState<{ open: boolean; tab: 'encrypt' | 'decrypt' }>({
     open: false,
@@ -1195,6 +1199,43 @@ export default function App() {
     [bearerToken, getAuth0AccessToken, lang, user]
   );
 
+  const handleCreateDocumentWithProfile = useCallback(
+    async (type: DeskDocType, docsProfile?: DocProfileMode) => {
+      if (type !== 'docs') {
+        await handleCreateDocument(type);
+        return;
+      }
+      if (!docsProfile) {
+        setDocsProfilePickerOpen(true);
+        return;
+      }
+      const settings = createDefaultDocRichSettings();
+      settings.pageLayout = {
+        ...settings.pageLayout,
+        editorMode: 'clean',
+        docProfile: docsProfile,
+        autoMarkdownTagging: docsProfile !== 'fixed_complex',
+      };
+      const title =
+        docsProfile === 'fixed_md'
+          ? lang === 'id'
+            ? 'Dokumen Baru Markdown (.md)'
+            : 'Untitled Markdown (.md)'
+          : docsProfile === 'fixed_complex'
+          ? lang === 'id'
+            ? 'Dokumen Baru Kertas Kompleks'
+            : 'Untitled Complex Paper'
+          : lang === 'id'
+          ? 'Dokumen Baru VZ Docs (Flexi)'
+          : 'Untitled VZ Docs (Flexi)';
+      await handleCreateDocument('docs', title, {
+        docContent: '',
+        docSettings: settings,
+      });
+    },
+    [handleCreateDocument, lang]
+  );
+
   const handleRestoreDecryptedDocument = useCallback(
     async (restored: RestoredDeskDocument) => {
       clearSpecialPathIfNeeded();
@@ -1928,7 +1969,7 @@ export default function App() {
         }}
         onQuickCreate={(type) => {
           clearSpecialPathIfNeeded();
-          void handleCreateDocument(type);
+          void handleCreateDocumentWithProfile(type);
         }}
         onOpenNewFilePicker={() => setNewDocModalOpen(true)}
         onExitSubdomainMode={() => navigateToHost(DESK_HUB_HOST)}
@@ -2010,7 +2051,9 @@ export default function App() {
               onAddShortcutSharedDocument={(doc) => void handleAddShortcutSharedDocument(doc)}
               onFilterChange={setHomeFilter}
               onSearchChange={setSearchQuery}
-              onCreateDocument={(type) => void handleCreateDocument(type)}
+              onCreateDocument={(type, docsProfile) =>
+                void handleCreateDocumentWithProfile(type, docsProfile)
+              }
               onCreateFromTemplate={(type, title, payload) =>
                 void handleCreateDocument(type, title, payload)
               }
@@ -2021,6 +2064,10 @@ export default function App() {
               onDeleteDocument={(doc) => void handleDeleteDocument(doc)}
               onOpenVaultDecrypt={() => setVaultState({ open: true, tab: 'decrypt' })}
               onSwitchHost={navigateToHost}
+              onOpenRecycleBin={() => {
+                clearSpecialPathIfNeeded();
+                setActiveView('trash');
+              }}
               searchInputRef={homeSearchInputRef}
             />
           )}
@@ -2375,7 +2422,7 @@ export default function App() {
           }}
           onQuickCreate={(type) => {
             clearSpecialPathIfNeeded();
-            void handleCreateDocument(type);
+            void handleCreateDocumentWithProfile(type);
           }}
           onSelectUgc={() => {
             clearSpecialPathIfNeeded();
@@ -2448,12 +2495,23 @@ export default function App() {
         open={newDocModalOpen}
         lang={lang}
         onClose={() => setNewDocModalOpen(false)}
-        onCreateDocType={(type) => {
+        onCreateDocType={(type, docsProfile) => {
           clearSpecialPathIfNeeded();
-          void handleCreateDocument(type);
+          void handleCreateDocumentWithProfile(type, docsProfile);
         }}
         onOpenTemplates={() => setGlobalTemplatesOpen(true)}
         onOpenOfficeConverter={() => officeImportInputRef.current?.click()}
+      />
+
+      <DocsProfilePickerModal
+        open={docsProfilePickerOpen}
+        lang={lang}
+        onClose={() => setDocsProfilePickerOpen(false)}
+        onSelectProfile={(profile) => {
+          setDocsProfilePickerOpen(false);
+          clearSpecialPathIfNeeded();
+          void handleCreateDocumentWithProfile('docs', profile);
+        }}
       />
 
       <TemplatesModal
@@ -2495,6 +2553,10 @@ export default function App() {
         open={customFontsModalOpen}
         onClose={() => setCustomFontsModalOpen(false)}
         lang={lang}
+        onOpenRecycleBin={() => {
+          clearSpecialPathIfNeeded();
+          setActiveView('trash');
+        }}
       />
 
       <BugReportModal
@@ -2527,6 +2589,7 @@ export default function App() {
         onSignupWithAuth0={signupWithAuth0}
         onSignOut={signOut}
       />
+      <OfflineIndicator lang={lang} />
       {actionToast && (
         <div
           role="alert"

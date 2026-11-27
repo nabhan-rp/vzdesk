@@ -393,7 +393,7 @@ export function countCharacters(markdown: string): number {
 export function markdownToSafeHtml(markdown: string): string {
   // Handle embedded base64 data:image/* markdown images safely
   const withImages = (markdown || '').replace(
-    /!\[([^\]]*)\]\((data:image\/(?:png|jpeg|jpg|webp|avif|jxl|gif);base64,[A-Za-z0-9+/=]+)\)/gi,
+    /!\[([^\]]*)\]\((data:image\/(?:png|jpeg|jpg|webp|avif|jxl|gif|svg\+xml);base64,[A-Za-z0-9+/=]+)\)/gi,
     (_m, alt: string, src: string) =>
       `<figure data-vz-img-alt="${escapeHtml(alt)}" data-vz-img-src="${escapeHtml(
         src
@@ -441,7 +441,18 @@ export function markdownToSafeHtml(markdown: string): string {
  * Preserves headings, lists, blockquotes, tables, bold, italic, underline, strikethrough,
  * double-strikethrough, highlights, LaTeX math boxes, citations, and embedded images.
  */
-export function cleanDomElementToMarkdown(root: HTMLElement): string {
+export function cleanDomElementToMarkdown(
+  root: HTMLElement,
+  options?: { preserveLiteralParagraphPrefixes?: boolean }
+): string {
+  const preserveLiteral = Boolean(options?.preserveLiteralParagraphPrefixes);
+  const guardLiteralParagraph = (txt: string): string => {
+    if (!preserveLiteral) return txt;
+    if (/^(#{1,3}\s|>|[-*+]\s|\d+\.\s|-{3,})/.test(txt)) {
+      return `\u200B${txt}`;
+    }
+    return txt;
+  };
   const serializeInline = (node: Node): string => {
     if (node.nodeType === 3) {
       return (node.textContent || '').replace(/\u00A0/g, ' ');
@@ -496,7 +507,7 @@ export function cleanDomElementToMarkdown(root: HTMLElement): string {
   for (const child of Array.from(root.childNodes)) {
     if (child.nodeType === 3) {
       const txt = (child.textContent || '').replace(/\u00A0/g, ' ').trim();
-      if (txt) blocks.push(txt);
+      if (txt) blocks.push(guardLiteralParagraph(txt));
       continue;
     }
     if (child.nodeType !== 1) continue;
@@ -575,7 +586,7 @@ export function cleanDomElementToMarkdown(root: HTMLElement): string {
     }
 
     const txt = Array.from(el.childNodes).map(serializeInline).join('').trim();
-    if (txt) blocks.push(txt);
+    if (txt) blocks.push(guardLiteralParagraph(txt));
   }
 
   return blocks.join('\n\n');

@@ -12,6 +12,7 @@ import {
   FolderTree,
   Globe,
   HardDrive,
+  Image as ImageIcon,
   LayoutTemplate,
   Link2,
   List,
@@ -21,6 +22,7 @@ import {
   Share2,
   Star,
   Trash2,
+  Type,
   Users,
   X,
 } from 'lucide-react';
@@ -33,6 +35,7 @@ import type {
   CitationStyle,
   DeskDocType,
   DeskDocument,
+  DocProfileMode,
   HostContext,
   Language,
   VzDeskGroupId,
@@ -49,8 +52,10 @@ import {
 import { evaluateSharePermissionsMatrix } from '../utils/securityPolicy';
 import { computeUserStorageSummary, formatBytesHuman } from '../utils/storageMeter';
 import { CitationManagerModal } from './CitationManagerModal';
+import { DocsProfilePickerModal } from './DocsProfilePickerModal';
 import { ServiceIcon } from './ServiceIcon';
 import { TemplatesModal } from './TemplatesModal';
+import { WorkspaceAssetsFontsPanel } from './WorkspaceAssetsFontsPanel';
 
 interface WorkspaceHomeProps {
   lang: Language;
@@ -69,7 +74,7 @@ interface WorkspaceHomeProps {
   onAddShortcutSharedDocument?: (doc: DeskDocument) => void;
   onFilterChange: (next: 'all' | 'starred' | DeskDocType) => void;
   onSearchChange: (q: string) => void;
-  onCreateDocument: (type: DeskDocType) => void;
+  onCreateDocument: (type: DeskDocType, docsProfile?: DocProfileMode) => void;
   onCreateFromTemplate?: (type: DeskDocType, title: string, payload: Partial<DeskDocument>) => void;
   onOpenDocument: (doc: DeskDocument) => void;
   onOpenShareModal: (doc: DeskDocument) => void;
@@ -78,6 +83,7 @@ interface WorkspaceHomeProps {
   onDeleteDocument: (doc: DeskDocument) => void;
   onOpenVaultDecrypt: () => void;
   onSwitchHost: (hostname: string) => void;
+  onOpenRecycleBin?: () => void;
   searchInputRef?: RefObject<HTMLInputElement | null>;
 }
 
@@ -118,12 +124,15 @@ export function WorkspaceHome({
   onDeleteDocument,
   onOpenVaultDecrypt,
   onSwitchHost,
+  onOpenRecycleBin,
   searchInputRef,
 }: WorkspaceHomeProps) {
   const t = DESK_COPY[lang];
   const [launchCategory, setLaunchCategory] = useState<VzDeskGroupId>('documents_publishing');
   const [templatesModalOpen, setTemplatesModalOpen] = useState(false);
   const [citationModalOpen, setCitationModalOpen] = useState(false);
+  const [docsProfileModalOpen, setDocsProfileModalOpen] = useState(false);
+  const [fileManagerTab, setFileManagerTab] = useState<'documents' | 'assets' | 'fonts'>('documents');
   const [citationStyle, setCitationStyle] = useState<CitationStyle>('apa7');
   const [citationItems, setCitationItems] = useState<CitationItem[]>(
     DEFAULT_DOC_RICH_SETTINGS.citations.items
@@ -141,6 +150,14 @@ export function WorkspaceHome({
   const [creatingFolder, setCreatingFolder] = useState(false);
   const [newFolderName, setNewFolderName] = useState('');
   const [pendingDeleteDoc, setPendingDeleteDoc] = useState<DeskDocument | null>(null);
+
+  const handleRequestCreateDoc = (type: DeskDocType) => {
+    if (type === 'docs') {
+      setDocsProfileModalOpen(true);
+      return;
+    }
+    onCreateDocument(type);
+  };
 
   const isDedicatedApp = hostContext.mode === 'app' && Boolean(hostContext.appType);
   const dedicatedType = hostContext.appType;
@@ -696,7 +713,7 @@ export function WorkspaceHome({
                 </button>
                 <button
                   type="button"
-                  onClick={() => onCreateDocument(dedicatedType)}
+                  onClick={() => handleRequestCreateDoc(dedicatedType)}
                   className="flex-1 sm:flex-initial justify-center px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
                 >
                   <Plus className="w-4 h-4" />
@@ -748,7 +765,7 @@ export function WorkspaceHome({
                     >
                       <button
                         type="button"
-                        onClick={() => onCreateDocument(app.docType)}
+                        onClick={() => handleRequestCreateDoc(app.docType)}
                         className="text-left cursor-pointer min-w-0"
                       >
                         <div className="flex items-center justify-between">
@@ -825,10 +842,70 @@ export function WorkspaceHome({
         </>
       )}
 
-      {/* Filter Tabs, View Mode (List vs Folder Tree), Create Custom Folder & Live Search */}
+      {/* Unified File Manager Primary Tabs: Documents vs Assets Gallery (/assets) vs Custom Fonts (/fonts) */}
       <section aria-label={t.home.recentFiles} className="space-y-4">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-          <div className="flex items-center gap-1 p-1 rounded-lg bg-slate-100 dark:bg-[#161A23] overflow-x-auto no-scrollbar max-w-full">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 dark:border-[#232732] pb-3">
+          <div className="flex items-center gap-1.5 p-1 rounded-xl bg-slate-100 dark:bg-[#161A23] overflow-x-auto no-scrollbar max-w-full">
+            <button
+              type="button"
+              data-testid="file-manager-tab-documents"
+              onClick={() => setFileManagerTab('documents')}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                fileManagerTab === 'documents'
+                  ? 'bg-white dark:bg-[#242A37] text-slate-900 dark:text-white shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              <Folder className="w-3.5 h-3.5 text-blue-600" />
+              <span>
+                {lang === 'id' ? 'Berkas Dokumen' : 'Document Files'} ({visibleDocs.length})
+              </span>
+            </button>
+            <button
+              type="button"
+              data-testid="file-manager-tab-assets"
+              onClick={() => setFileManagerTab('assets')}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                fileManagerTab === 'assets'
+                  ? 'bg-white dark:bg-[#242A37] text-slate-900 dark:text-white shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              <ImageIcon className="w-3.5 h-3.5 text-emerald-600" />
+              <span>{lang === 'id' ? 'Galeri Aset (/assets)' : 'Assets Gallery (/assets)'}</span>
+            </button>
+            <button
+              type="button"
+              data-testid="file-manager-tab-fonts"
+              onClick={() => setFileManagerTab('fonts')}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                fileManagerTab === 'fonts'
+                  ? 'bg-white dark:bg-[#242A37] text-slate-900 dark:text-white shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              <Type className="w-3.5 h-3.5 text-indigo-600" />
+              <span>{lang === 'id' ? 'Koleksi Font (/fonts)' : 'Custom Fonts (/fonts)'}</span>
+            </button>
+          </div>
+
+          <span className="text-xs text-slate-500 dark:text-slate-400 font-mono">
+            {lang === 'id'
+              ? 'File Manager Serverless · Deduplikasi SHA-256 · Recycle Bin 14 Hari'
+              : 'Serverless File Manager · SHA-256 Deduplication · 14-Day Recycle Bin'}
+          </span>
+        </div>
+
+        {fileManagerTab !== 'documents' ? (
+          <WorkspaceAssetsFontsPanel
+            lang={lang}
+            initialSubTab={fileManagerTab === 'fonts' ? 'fonts' : 'assets'}
+            onOpenRecycleBin={onOpenRecycleBin}
+          />
+        ) : (
+          <>
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+              <div className="flex items-center gap-1 p-1 rounded-lg bg-slate-100 dark:bg-[#161A23] overflow-x-auto no-scrollbar max-w-full">
             {(
               [
                 { id: 'all', label: t.home.filterAll },
@@ -1068,7 +1145,19 @@ export function WorkspaceHome({
             </table>
           </div>
         )}
+        </>
+        )}
       </section>
+
+      {/* VZ Docs 3-Profile Picker Modal */}
+      <DocsProfilePickerModal
+        open={docsProfileModalOpen}
+        lang={lang}
+        onClose={() => setDocsProfileModalOpen(false)}
+        onSelectProfile={(profile) => {
+          onCreateDocument('docs', profile);
+        }}
+      />
 
       {/* Delete Confirmation Modal (Moves to 14-day Recycle Bin) */}
       {pendingDeleteDoc && (

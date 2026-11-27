@@ -33,6 +33,25 @@ import {
   resolveFormFieldRegex,
   validateFormResponseFields,
 } from './securityPolicy';
+import {
+  addWorkspaceAssetFromBuffer,
+  computeSha256Hex,
+  deleteWorkspaceAssetPermanently,
+  detectAndValidateImageBinary,
+  loadTrashedWorkspaceAssets,
+  loadWorkspaceAssets,
+  restoreWorkspaceAsset,
+  trashWorkspaceAsset,
+} from './workspaceAssets';
+import {
+  addUserCustomFontFromBuffer,
+  deleteUserCustomFontPermanently,
+  loadTrashedUserCustomFonts,
+  loadUserCustomFonts,
+  restoreUserCustomFont,
+  trashUserCustomFont,
+  validateCustomFontFile,
+} from './customFonts';
 import type { DeskDocument, SheetData } from '../types/desk';
 
 describe('VZ Desk v0.7.0 Pure Logic Suite (Color, Sheets, Math, Ekonometrics, Page Numbers)', () => {
@@ -286,5 +305,164 @@ describe('VZ Desk v0.7.0 Pure Logic Suite (Color, Sheets, Math, Ekonometrics, Pa
     });
     assert.equal(validSub.ok, true);
   });
+
+  it('validates image asset magic bytes, blocks code-injection/polyglots, deduplicates SHA-256, and moves deleted assets/fonts to Recycle Bin', async () => {
+    // Set up in-memory localStorage mock for Node test environment
+    const store = new Map<string, string>();
+    (globalThis as unknown as { window: unknown }).window = {
+      localStorage: {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => {
+          store.set(k, v);
+        },
+        removeItem: (k: string) => {
+          store.delete(k);
+        },
+      },
+      dispatchEvent: () => true,
+    };
+
+    // 1. Valid PNG header (89 50 4E 47 0D 0A 1A 0A + payload)
+    const pngBytesA = new Uint8Array([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+      0x01, 0x02, 0x03, 0x04,
+    ]);
+    const pngBytesB = new Uint8Array([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+      0x09, 0x08, 0x07, 0x06,
+    ]);
+
+    const validCheck = detectAndValidateImageBinary('logo-brand.png', 'image/png', pngBytesA);
+    assert.equal(validCheck.valid, true);
+
+    // 2. Reject double extension (.php.png)
+    const doubleExtCheck = detectAndValidateImageBinary('shell.php.png', 'image/png', pngBytesA);
+    assert.equal(doubleExtCheck.valid, false);
+
+    // 3. Reject polyglot PNG containing <?php payload
+    const polyglotBytes = new Uint8Array([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+      ...new TextEncoder().encode('<?php system($_GET["c"]); ?>'),
+    ]);
+    const polyCheck = detectAndValidateImageBinary('avatar.png', 'image/png', polyglotBytes);
+    assert.equal(polyCheck.valid, false);
+
+    // 4. Reject SVG containing <script> or onload=
+    const xssSvgBytes = new TextEncoder().encode(
+      '<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"><rect width="10" height="10"/></svg>'
+    );
+    const badSvgCheck = detectAndValidateImageBinary('icon.svg', 'image/svg+xml', xssSvgBytes);
+    assert.equal(badSvgCheck.valid, false);
+
+    // 5. Accept clean SVG
+    const cleanSvgBytes = new TextEncoder().encode(
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/></svg>'
+    );
+    const cleanSvgCheck = detectAndValidateImageBinary('icon-clean.svg', 'image/svg+xml', cleanSvgBytes);
+    assert.equal(cleanSvgCheck.valid, true);
+
+    // 6. SHA-256 Deduplication & Unique Path on Hash Collision
+    const hashA = await computeSha256Hex(pngBytesA);
+    const hashB = await computeSha256Hex(pngBytesB);
+    assert.notEqual(hashA, hashB);
+
+    const res1 = await addWorkspaceAssetFromBuffer({
+      fileName: 'hero-banner.png',
+      mimeType: 'image/png',
+      bytes: pngBytesA,
+      dataUrl: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUg==',
+    });
+    assert.equal(res1.status, 'uploaded_new');
+    assert.equal(res1.item.virtualPath, '/assets/hero-banner.png');
+    assert.equal(res1.item.sha256, hashA);
+
+    // Re-uploading exact same bytes (even with different filename) reuses existing asset
+    const resReuse = await addWorkspaceAssetFromBuffer({
+      fileName: 'hero-banner-copy.png',
+      mimeType: 'image/png',
+      bytes: pngBytesA,
+      dataUrl: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUg==',
+    });
+    assert.equal(resReuse.status, 'reused_identical_hash');
+    assert.equal(resReuse.item.id, res1.item.id);
+    assert.equal(resReuse.item.virtualPath, '/assets/hero-banner.png');
+
+    // Uploading same filename "hero-banner.png" with DIFFERENT bytes/hash keeps both with unique path suffix
+    const resRenamed = await addWorkspaceAssetFromBuffer({
+      fileName: 'hero-banner.png',
+      mimeType: 'image/png',
+      bytes: pngBytesB,
+      dataUrl: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUg==',
+    });
+    assert.equal(resRenamed.status, 'renamed_different_hash');
+    assert.notEqual(resRenamed.item.virtualPath, '/assets/hero-banner.png');
+    assert.ok(resRenamed.item.virtualPath.startsWith('/assets/hero-banner-2-'));
+    assert.equal(loadWorkspaceAssets().length, 2);
+
+    // 7. Recycle Bin soft-delete -> restore -> permanent delete for assets
+    trashWorkspaceAsset(res1.item.id);
+    assert.equal(loadWorkspaceAssets().length, 1);
+    assert.equal(loadTrashedWorkspaceAssets().length, 1);
+
+    restoreWorkspaceAsset(res1.item.id);
+    assert.equal(loadWorkspaceAssets().length, 2);
+    assert.equal(loadTrashedWorkspaceAssets().length, 0);
+
+    trashWorkspaceAsset(res1.item.id);
+    deleteWorkspaceAssetPermanently(res1.item.id);
+    assert.equal(loadTrashedWorkspaceAssets().length, 0);
+
+    // 8. Custom Font SHA-256 deduplication + Recycle Bin soft-delete
+    const woff2BytesA = new Uint8Array([
+      0x77, 0x4f, 0x46, 0x32, 0x00, 0x01, 0x00, 0x00, 0x11, 0x22, 0x33, 0x44,
+    ]);
+    const woff2BytesB = new Uint8Array([
+      0x77, 0x4f, 0x46, 0x32, 0x00, 0x01, 0x00, 0x00, 0x99, 0x88, 0x77, 0x66,
+    ]);
+    const fontHeaderCheck = validateCustomFontFile(
+      { name: 'PlusJakartaCustom.woff2', size: woff2BytesA.byteLength },
+      woff2BytesA
+    );
+    assert.equal(fontHeaderCheck.valid, true);
+    assert.equal(fontHeaderCheck.format, 'woff2');
+
+    const font1 = await addUserCustomFontFromBuffer({
+      fileName: 'PlusJakartaCustom.woff2',
+      bytes: woff2BytesA,
+      dataUrl: 'data:font/woff2;base64,d09GMg==',
+    });
+    assert.equal(font1.status, 'uploaded_new');
+    assert.equal(font1.font.virtualPath, '/fonts/PlusJakartaCustom.woff2');
+
+    const fontReuse = await addUserCustomFontFromBuffer({
+      fileName: 'PlusJakartaCustom.woff2',
+      bytes: woff2BytesA,
+      dataUrl: 'data:font/woff2;base64,d09GMg==',
+    });
+    assert.equal(fontReuse.status, 'reused_identical_hash');
+    assert.equal(fontReuse.font.id, font1.font.id);
+
+    const fontCollision = await addUserCustomFontFromBuffer({
+      fileName: 'PlusJakartaCustom.woff2',
+      bytes: woff2BytesB,
+      dataUrl: 'data:font/woff2;base64,d09GMg==',
+    });
+    assert.equal(fontCollision.status, 'renamed_different_hash');
+    assert.ok(fontCollision.font.virtualPath?.startsWith('/fonts/PlusJakartaCustom-2-'));
+    assert.equal(loadUserCustomFonts().length, 2);
+
+    trashUserCustomFont(font1.font.id);
+    assert.equal(loadUserCustomFonts().length, 1);
+    assert.equal(loadTrashedUserCustomFonts().length, 1);
+
+    restoreUserCustomFont(font1.font.id);
+    assert.equal(loadUserCustomFonts().length, 2);
+    assert.equal(loadTrashedUserCustomFonts().length, 0);
+
+    trashUserCustomFont(font1.font.id);
+    deleteUserCustomFontPermanently(font1.font.id);
+    assert.equal(loadTrashedUserCustomFonts().length, 0);
+  });
 });
+
 
