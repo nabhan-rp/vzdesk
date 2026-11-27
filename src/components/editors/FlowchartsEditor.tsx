@@ -9,7 +9,7 @@ import type {
   Language,
 } from '../../types/desk';
 import { downloadTextFile, slugifyFilename } from '../../utils/download';
-import { svgToOdgXml } from '../../utils/exportFormats';
+import { exportSvgElementAsRaster, svgToOdgXml } from '../../utils/exportFormats';
 import { getTemplatesForDocType } from '../../data/templatesGallery';
 
 interface FlowchartsEditorProps {
@@ -127,8 +127,8 @@ export function FlowchartsEditor({
     if (!svg) return { x: 0, y: 0 };
     const rect = svg.getBoundingClientRect();
     return {
-      x: ((e.clientX - rect.left) / rect.width) * 900,
-      y: ((e.clientY - rect.top) / rect.height) * 520,
+      x: ((e.clientX - rect.left) / (rect.width || 1)) * 900,
+      y: ((e.clientY - rect.top) / (rect.height || 1)) * 520,
     };
   };
 
@@ -179,29 +179,7 @@ export function FlowchartsEditor({
   };
 
   const handleExportPng = () => {
-    const svgEl = svgRef.current;
-    if (!svgEl) return;
-    const xml = new XMLSerializer().serializeToString(svgEl);
-    const img = new window.Image();
-    const blob = new Blob([xml], { type: 'image/svg+xml;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    img.onload = () => {
-      const canvas = document.createElement('canvas');
-      canvas.width = 1800;
-      canvas.height = 1040;
-      const ctx = canvas.getContext('2d');
-      if (ctx) {
-        ctx.fillStyle = '#FFFFFF';
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
-        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-        const link = document.createElement('a');
-        link.href = canvas.toDataURL('image/png');
-        link.download = slugifyFilename(doc.title, 'png');
-        link.click();
-      }
-      URL.revokeObjectURL(url);
-    };
-    img.src = url;
+    exportSvgElementAsRaster(svgRef.current, doc.title, 'png', 1800, 1040, '#FFFFFF');
   };
 
   return (
@@ -310,6 +288,7 @@ export function FlowchartsEditor({
               className="w-full h-full max-h-[600px] select-none touch-none"
               onPointerMove={handlePointerMove}
               onPointerUp={() => setDragging(null)}
+              onPointerCancel={() => setDragging(null)}
               onPointerLeave={() => setDragging(null)}
             >
               <defs>

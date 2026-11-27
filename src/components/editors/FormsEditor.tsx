@@ -9,6 +9,7 @@ import type {
   FormFieldType,
   Language,
 } from '../../types/desk';
+import { copyTextToClipboard } from '../../utils/browserCompat';
 import { downloadTextFile, slugifyFilename } from '../../utils/download';
 import { downloadRowsOds, sanitizeCsvCell } from '../../utils/exportFormats';
 import { buildUnlistedShareUrl } from '../../utils/hybridRouter';
@@ -19,6 +20,7 @@ interface FormsEditorProps {
   onChangeForm: (form: FormDataModel) => void;
   onSubmitResponse: (respondent: string, values: Record<string, string>) => Promise<void>;
   onOpenResponsesInSheets: () => void;
+  onEnablePublicFormLink?: () => Promise<string>;
 }
 
 type FormTab = 'builder' | 'preview' | 'responses';
@@ -29,6 +31,7 @@ export function FormsEditor({
   onChangeForm,
   onSubmitResponse,
   onOpenResponsesInSheets,
+  onEnablePublicFormLink,
 }: FormsEditorProps) {
   const t = DESK_COPY[lang].editors.forms;
   const form: FormDataModel = doc.formData ?? {
@@ -45,6 +48,10 @@ export function FormsEditor({
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [copiedFormLink, setCopiedFormLink] = useState(false);
+  const [activatingLink, setActivatingLink] = useState(false);
+
+  const isPublicFormActive =
+    doc.sharing.visibility === 'unlisted' || doc.sharing.visibility === 'published';
 
   const formSubdomainShareUrl = buildUnlistedShareUrl(
     'forms',
@@ -52,8 +59,23 @@ export function FormsEditor({
   );
   const templates = getTemplatesForDocType('forms');
 
-  const copyFormSubdomainUrl = () => {
-    navigator.clipboard.writeText(formSubdomainShareUrl).catch(() => {});
+  const copyFormSubdomainUrl = async () => {
+    let urlToCopy = formSubdomainShareUrl;
+    if (!isPublicFormActive && onEnablePublicFormLink) {
+      setActivatingLink(true);
+      try {
+        const activeToken = await onEnablePublicFormLink();
+        if (activeToken) {
+          urlToCopy = buildUnlistedShareUrl('forms', activeToken);
+        }
+      } catch {
+        setActivatingLink(false);
+        return;
+      } finally {
+        setActivatingLink(false);
+      }
+    }
+    await copyTextToClipboard(urlToCopy);
     setCopiedFormLink(true);
     window.setTimeout(() => setCopiedFormLink(false), 1800);
   };
@@ -167,9 +189,20 @@ export function FormsEditor({
 
           <button
             type="button"
-            onClick={copyFormSubdomainUrl}
-            title={formSubdomainShareUrl}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-blue-200 dark:border-blue-500/30 bg-blue-50/70 dark:bg-blue-500/10 text-xs font-mono font-medium text-blue-700 dark:text-blue-300 hover:bg-blue-100/70 dark:hover:bg-blue-500/20 cursor-pointer whitespace-nowrap"
+            disabled={activatingLink}
+            onClick={() => void copyFormSubdomainUrl()}
+            title={
+              isPublicFormActive
+                ? formSubdomainShareUrl
+                : lang === 'id'
+                ? 'Formulir masih privat — klik untuk mengaktifkan tautan responden forms.vz.gay/s/...'
+                : 'Form is private — click to enable respondent link forms.vz.gay/s/...'
+            }
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-mono font-medium cursor-pointer whitespace-nowrap disabled:opacity-60 ${
+              isPublicFormActive
+                ? 'border-blue-200 dark:border-blue-500/30 bg-blue-50/70 dark:bg-blue-500/10 text-blue-700 dark:text-blue-300 hover:bg-blue-100/70 dark:hover:bg-blue-500/20'
+                : 'border-amber-300 dark:border-amber-500/40 bg-amber-50/80 dark:bg-amber-500/10 text-amber-800 dark:text-amber-300 hover:bg-amber-100/80 dark:hover:bg-amber-500/20'
+            }`}
           >
             {copiedFormLink ? (
               <Check className="w-3.5 h-3.5 text-emerald-600" />
@@ -177,11 +210,19 @@ export function FormsEditor({
               <Link2 className="w-3.5 h-3.5" />
             )}
             <span>
-              {copiedFormLink
+              {activatingLink
+                ? lang === 'id'
+                  ? 'Mengaktifkan tautan...'
+                  : 'Activating link...'
+                : copiedFormLink
                 ? lang === 'id'
                   ? 'Tautan forms.vz.gay Disalin!'
                   : 'forms.vz.gay Link Copied!'
-                : 'forms.vz.gay/s/...'}
+                : isPublicFormActive
+                ? 'forms.vz.gay/s/...'
+                : lang === 'id'
+                ? 'Aktifkan & Salin forms.vz.gay'
+                : 'Enable & Copy forms.vz.gay'}
             </span>
           </button>
         </div>

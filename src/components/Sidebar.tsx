@@ -487,7 +487,7 @@ export function Sidebar({
 
   return (
     <>
-      <aside className="hidden lg:block w-64 shrink-0 h-screen sticky top-0 no-print">
+      <aside className="hidden lg:block w-64 shrink-0 h-[100dvh] sticky top-0 no-print">
         {navContent}
       </aside>
 
@@ -498,7 +498,7 @@ export function Sidebar({
             onClick={onCloseMobile}
             aria-hidden="true"
           />
-          <aside className="relative z-10 w-72 max-w-[85vw] h-full">{navContent}</aside>
+          <aside className="relative z-10 w-72 max-w-[85vw] h-[100dvh] pb-safe">{navContent}</aside>
         </div>
       )}
     </>

@@ -11,6 +11,8 @@ export type RealtimeStatus = 'connected' | 'connecting' | 'offline';
 interface UseRealtimeRoomOptions {
   docId: string | null;
   user: AuthUser | null;
+  bearerToken?: string | null;
+  getAuth0AccessToken?: () => Promise<string | null>;
   onRemoteSync: (doc: DeskDocument) => void;
   onAck?: (version: number, updatedAt: string, activityLog?: DocumentActivityEntry[]) => void;
 }
@@ -18,6 +20,8 @@ interface UseRealtimeRoomOptions {
 export function useRealtimeRoom({
   docId,
   user,
+  bearerToken,
+  getAuth0AccessToken,
   onRemoteSync,
   onAck,
 }: UseRealtimeRoomOptions) {
@@ -27,8 +31,10 @@ export function useRealtimeRoom({
   const clientIdRef = useRef<string>(`cli_${Math.random().toString(36).slice(2, 10)}`);
   const reconnectTimerRef = useRef<number | null>(null);
   const attemptsRef = useRef(0);
-  const callbacksRef = useRef({ onRemoteSync, onAck });
-  callbacksRef.current = { onRemoteSync, onAck };
+  const callbacksRef = useRef({ onRemoteSync, onAck, getAuth0AccessToken });
+  callbacksRef.current = { onRemoteSync, onAck, getAuth0AccessToken };
+  const tokenRef = useRef<string | null>(bearerToken ?? null);
+  tokenRef.current = bearerToken ?? null;
 
   useEffect(() => {
     if (!docId || !user) {
@@ -39,16 +45,63 @@ export function useRealtimeRoom({
 
     let disposed = false;
 
-    const connect = () => {
+    const connect = async () => {
       if (disposed) return;
       setStatus('connecting');
+
+      const token =
+        tokenRef.current ||
+        (callbacksRef.current.getAuth0AccessToken
+          ? await callbacksRef.current.getAuth0AccessToken()
+          : null);
+      if (disposed) return;
+      if (!token) {
+        setStatus('offline');
+        return;
+      }
+
+      let ticket = '';
+      try {
+        const ticketRes = await fetch('/api/realtime/ticket', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({ docId, color: user.color }),
+        });
+        if (!ticketRes.ok) {
+          if (disposed) return;
+          setStatus('offline');
+          if (ticketRes.status !== 401 && ticketRes.status !== 403) {
+            const delay = Math.min(10000, 1500 * Math.pow(2, attemptsRef.current));
+            attemptsRef.current += 1;
+            reconnectTimerRef.current = window.setTimeout(() => {
+              void connect();
+            }, delay);
+          }
+          return;
+        }
+        const ticketData = (await ticketRes.json()) as { ticket?: string };
+        ticket = typeof ticketData.ticket === 'string' ? ticketData.ticket : '';
+      } catch {
+        if (disposed) return;
+        setStatus('offline');
+        const delay = Math.min(10000, 1500 * Math.pow(2, attemptsRef.current));
+        attemptsRef.current += 1;
+        reconnectTimerRef.current = window.setTimeout(() => {
+          void connect();
+        }, delay);
+        return;
+      }
+
+      if (disposed || !ticket) return;
+
       const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       const qs = new URLSearchParams({
         docId,
         clientId: clientIdRef.current,
-        name: user.name,
-        email: user.email,
-        color: user.color,
+        ticket,
       });
       const wsUrl = `${protocol}//${window.location.host}/ws?${qs.toString()}`;
 
@@ -69,8 +122,6 @@ export function useRealtimeRoom({
               docId,
               clientId: clientIdRef.current,
               user: {
-                name: user.name,
-                email: user.email,
                 color: user.color,
               },
             })
@@ -114,7 +165,9 @@ export function useRealtimeRoom({
           setStatus('offline');
           const delay = Math.min(8000, 1000 * Math.pow(2, attemptsRef.current));
           attemptsRef.current += 1;
-          reconnectTimerRef.current = window.setTimeout(connect, delay);
+          reconnectTimerRef.current = window.setTimeout(() => {
+            void connect();
+          }, delay);
         };
 
         ws.onerror = () => {
@@ -125,7 +178,7 @@ export function useRealtimeRoom({
       }
     };
 
-    connect();
+    void connect();
 
     return () => {
       disposed = true;
@@ -137,7 +190,7 @@ export function useRealtimeRoom({
         wsRef.current = null;
       }
     };
-  }, [docId, user?.name, user?.email, user?.color]);
+  }, [docId, user?.sub, user?.color, bearerToken]);
 
   const sendPatch = useCallback((patch: Partial<DeskDocument>): boolean => {
     const ws = wsRef.current;

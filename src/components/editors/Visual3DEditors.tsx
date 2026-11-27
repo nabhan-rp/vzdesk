@@ -53,6 +53,7 @@ import {
   exportMotionAsVideo,
   exportSvgElementAsRaster,
 } from '../../utils/exportFormats';
+import { isSafeDesignImageHref } from '../../utils/quantEngine';
 
 const COLOR_PALETTE = [
   '#2563EB',
@@ -693,6 +694,7 @@ export function DrawEditor({
             onPointerDown={handleCanvasPointerDown}
             onPointerMove={handleCanvasPointerMove}
             onPointerUp={handleCanvasPointerUp}
+            onPointerCancel={handleCanvasPointerUp}
             onPointerLeave={handleCanvasPointerUp}
             className={`w-full max-w-[840px] rounded-xl border border-slate-200 dark:border-[#232732] shadow-xs select-none touch-none ${
               tool === 'brush' ? 'cursor-crosshair' : 'cursor-default'
@@ -1332,6 +1334,7 @@ export function CraftEditor({
             onPointerDown={handleViewportPointerDown}
             onPointerMove={handleViewportPointerMove}
             onPointerUp={handleViewportPointerUp}
+            onPointerCancel={handleViewportPointerUp}
             onPointerLeave={handleViewportPointerUp}
             onWheel={handleViewportWheel}
             className={`w-full max-w-[780px] rounded-xl bg-[#0F131A] border border-[#232732] select-none touch-none ${
@@ -1751,12 +1754,65 @@ export function DesignEditor({
     setSelectedId(l.id);
   };
 
+  const [uploadError, setUploadError] = useState<string | null>(null);
+
   const handleUploadPhoto = (file: File) => {
+    setUploadError(null);
+    const allowedMimes = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
+    if (!allowedMimes.has(file.type.toLowerCase())) {
+      setUploadError(
+        lang === 'id'
+          ? 'Format foto harus PNG, JPG, WebP, atau GIF (SVG tidak diizinkan demi keamanan).'
+          : 'Photo must be PNG, JPG, WebP, or GIF (SVG uploads are blocked for security).'
+      );
+      return;
+    }
+    if (file.size > 8 * 1024 * 1024) {
+      setUploadError(
+        lang === 'id'
+          ? 'Ukuran foto melebihi batas maksimum 8 MB.'
+          : 'Photo exceeds the 8 MB maximum file size.'
+      );
+      return;
+    }
+
     const reader = new FileReader();
     reader.onload = () => {
-      if (typeof reader.result === 'string' && reader.result.startsWith('data:image/')) {
-        addLayer('image', reader.result);
+      const rawDataUrl = typeof reader.result === 'string' ? reader.result : '';
+      if (!/^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(rawDataUrl)) {
+        setUploadError(
+          lang === 'id' ? 'Berkas gambar tidak valid.' : 'Invalid image file.'
+        );
+        return;
       }
+
+      // Re-encode raster image through an offscreen canvas to cap dimensions (<= 1280px)
+      // so payloads fit cleanly inside D1/API limits and strip embedded metadata.
+      const img = new window.Image();
+      img.onload = () => {
+        const maxDim = 1280;
+        const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
+        const targetW = Math.max(1, Math.round((img.width || 640) * scale));
+        const targetH = Math.max(1, Math.round((img.height || 480) * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = targetW;
+        canvas.height = targetH;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          addLayer('image', rawDataUrl);
+          return;
+        }
+        ctx.drawImage(img, 0, 0, targetW, targetH);
+        const outMime = file.type === 'image/png' ? 'image/png' : 'image/jpeg';
+        const compressed = canvas.toDataURL(outMime, 0.84);
+        addLayer('image', compressed);
+      };
+      img.onerror = () => {
+        setUploadError(
+          lang === 'id' ? 'Gagal memproses berkas gambar.' : 'Failed to process image file.'
+        );
+      };
+      img.src = rawDataUrl;
     };
     reader.readAsDataURL(file);
   };
@@ -1877,7 +1933,7 @@ export function DesignEditor({
           <input
             ref={photoInputRef}
             type="file"
-            accept="image/*"
+            accept="image/png,image/jpeg,image/webp,image/gif"
             className="hidden"
             onChange={(e) => {
               const file = e.target.files?.[0];
@@ -1989,6 +2045,22 @@ export function DesignEditor({
         </div>
       </div>
 
+      {uploadError && (
+        <div
+          role="alert"
+          className="px-4 py-2 bg-rose-50 dark:bg-rose-950/40 border-b border-rose-200 dark:border-rose-500/30 text-xs text-rose-700 dark:text-rose-200 flex items-center justify-between gap-3"
+        >
+          <span>{uploadError}</span>
+          <button
+            type="button"
+            onClick={() => setUploadError(null)}
+            className="px-2 py-0.5 rounded bg-rose-100 dark:bg-rose-900/50 hover:bg-rose-200 dark:hover:bg-rose-800/60 font-medium cursor-pointer shrink-0"
+          >
+            {lang === 'id' ? 'Tutup' : 'Dismiss'}
+          </button>
+        </div>
+      )}
+
       {/* Main Artboard + Layer & Adobe-style Photo Filter Inspector */}
       <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-[1fr_310px]">
         <div className="bg-[#F4F6F9] dark:bg-[#0B0D11] p-3 sm:p-8 flex items-center justify-center overflow-auto">
@@ -1997,6 +2069,7 @@ export function DesignEditor({
             viewBox={`0 0 ${data.width} ${data.height}`}
             onPointerMove={handleArtboardPointerMove}
             onPointerUp={() => setDraggingLayer(null)}
+            onPointerCancel={() => setDraggingLayer(null)}
             onPointerLeave={() => setDraggingLayer(null)}
             className="max-w-[780px] max-h-[540px] w-full rounded-2xl shadow-lg border border-slate-200 dark:border-[#232732] select-none touch-none"
             style={{ backgroundColor: data.background }}
@@ -2061,7 +2134,7 @@ export function DesignEditor({
                       fill={l.fill}
                       opacity={l.opacity}
                     />
-                  ) : l.kind === 'image' && l.imageUrl ? (
+                  ) : l.kind === 'image' && isSafeDesignImageHref(l.imageUrl) ? (
                     <image
                       href={l.imageUrl}
                       x={l.x}

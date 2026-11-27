@@ -21,6 +21,7 @@ import {
   escalationEmailForCategory,
   evaluateDocumentAccess,
   isAdminDeployPath,
+  isPublicHttpTargetUrl,
   isValidEmailFormat,
   normalizeSsoEmail,
   resolveEffectiveRequestHostname,
@@ -150,12 +151,149 @@ async function sha256Hex(input: string): Promise<string> {
     .join('');
 }
 
+const EDGE_RATE_LIMIT_MEM = new Map<string, number[]>();
+
+const HTML_CSP_HEADER = [
+  "default-src 'self'",
+  "script-src 'self' 'unsafe-inline'",
+  "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+  "font-src 'self' https://fonts.gstatic.com data:",
+  "img-src 'self' data: blob: https:",
+  "connect-src 'self' https://accounts.vz.gay https://*.vz.gay wss://*.vz.gay https://imy.li",
+  "frame-src 'self' https://accounts.vz.gay",
+  "object-src 'none'",
+  "base-uri 'self'",
+  "form-action 'self' https://accounts.vz.gay",
+].join('; ');
+
+function applySecurityHeaders(headers: Headers, isHtml: boolean, isHttps = true): void {
+  headers.set('X-Content-Type-Options', 'nosniff');
+  headers.set('Referrer-Policy', 'strict-origin-when-cross-origin');
+  headers.set('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=()');
+  if (isHttps) {
+    headers.set('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  }
+  if (isHtml) {
+    headers.set('Content-Security-Policy', HTML_CSP_HEADER);
+  }
+}
+
+function isAllowedWsOrigin(originHeader: string | null, requestHost: string): boolean {
+  if (!originHeader) return false;
+  let parsed: URL;
+  try {
+    parsed = new URL(originHeader);
+  } catch {
+    return false;
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (host === requestHost.toLowerCase()) return true;
+  if (
+    parsed.protocol === 'https:' &&
+    (host === 'vz.gay' || host.endsWith('.vz.gay') || host === 'vzdesk.nabhanrp.workers.dev')
+  ) {
+    return true;
+  }
+  if ((parsed.protocol === 'http:' || parsed.protocol === 'https:') && (host === 'localhost' || host === '127.0.0.1')) {
+    return true;
+  }
+  return false;
+}
+
+async function readBoundedJson<T>(
+  request: Request,
+  maxBytes = 3_000_000
+): Promise<{ ok: true; data: T } | { ok: false; status: number; error: string }> {
+  const declaredLen = Number(request.headers.get('content-length') || '0');
+  if (Number.isFinite(declaredLen) && declaredLen > maxBytes) {
+    return { ok: false, status: 413, error: 'Ukuran payload melebihi batas maksimum (3 MB).' };
+  }
+  let rawText: string;
+  try {
+    rawText = await request.text();
+  } catch {
+    return { ok: false, status: 400, error: 'Failed to read request body.' };
+  }
+  if (rawText.length > maxBytes) {
+    return { ok: false, status: 413, error: 'Ukuran payload melebihi batas maksimum (3 MB).' };
+  }
+  try {
+    return { ok: true, data: JSON.parse(rawText) as T };
+  } catch {
+    return { ok: false, status: 400, error: 'Invalid JSON payload.' };
+  }
+}
+
+function getTrustedAuthEmail(user: VerifiedAuth0User | null): string | undefined {
+  if (!user || !user.email) return undefined;
+  if (user.emailVerified === false) return undefined;
+  return user.email;
+}
+
+async function checkEdgeRateLimit(
+  env: DeskWorkerEnv,
+  scope: string,
+  clientIp: string,
+  maxRequests: number,
+  windowSec: number
+): Promise<boolean> {
+  const ipHash = (await sha256Hex(`${scope}:${clientIp || 'unknown'}`)).slice(0, 24);
+  const now = Date.now();
+  const windowMs = windowSec * 1000;
+
+  if (env.DESK_KV) {
+    const kvKey = `rl:${scope}:${ipHash}`;
+    try {
+      const raw = await env.DESK_KV.get(kvKey, 'text');
+      const timestamps = typeof raw === 'string' && raw
+        ? (JSON.parse(raw) as number[]).filter((ts) => typeof ts === 'number' && now - ts < windowMs)
+        : [];
+      if (timestamps.length >= maxRequests) {
+        return false;
+      }
+      timestamps.push(now);
+      await env.DESK_KV.put(kvKey, JSON.stringify(timestamps), { expirationTtl: windowSec + 60 });
+      return true;
+    } catch {
+      // Fall through to in-memory isolate rate limit
+    }
+  }
+
+  const memKey = `${scope}:${ipHash}`;
+  const recent = (EDGE_RATE_LIMIT_MEM.get(memKey) || []).filter((ts) => now - ts < windowMs);
+  if (recent.length >= maxRequests) {
+    return false;
+  }
+  recent.push(now);
+  EDGE_RATE_LIMIT_MEM.set(memKey, recent);
+  return true;
+}
+
+async function syncDocumentToRoom(
+  env: DeskWorkerEnv,
+  doc: DeskDocument,
+  senderClientId?: string
+): Promise<void> {
+  if (!env.DESK_ROOMS) return;
+  try {
+    const stub = env.DESK_ROOMS.get(env.DESK_ROOMS.idFromName(doc.id));
+    await stub.fetch('https://desk-room.internal/__room/sync', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ document: doc, senderClientId }),
+    });
+  } catch {
+    // Non-fatal room broadcast failure
+  }
+}
+
 function jsonRes(data: unknown, status = 200, extraHeaders: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(data), {
     status,
     headers: {
       'Content-Type': 'application/json; charset=utf-8',
       'X-Content-Type-Options': 'nosniff',
+      'Referrer-Policy': 'strict-origin-when-cross-origin',
       'Cache-Control': 'no-store',
       ...extraHeaders,
     },
@@ -163,17 +301,33 @@ function jsonRes(data: unknown, status = 200, extraHeaders: Record<string, strin
 }
 
 function sanitizeDocumentForPublic(doc: DeskDocument): DeskDocument {
+  const base = stripPrivateActivityForPublic(doc);
   return {
-    ...stripPrivateActivityForPublic(doc),
+    ...base,
     ownerSub: 'public',
     ownerEmail: 'published@vz.gay',
+    formData: base.formData
+      ? {
+          ...base.formData,
+          responses: [],
+        }
+      : undefined,
     sharing: {
-      ...doc.sharing,
+      ...base.sharing,
       allowedEmails: [],
       allowedGroupIds: [],
-      unlistedToken: doc.sharing.visibility === 'unlisted' ? doc.sharing.unlistedToken : '',
+      unlistedToken: base.sharing.visibility === 'unlisted' ? base.sharing.unlistedToken : '',
     },
   };
+}
+
+function buildForwardedServiceHeaders(request: Request): Headers {
+  const headers = new Headers({ Accept: 'application/json' });
+  const auth = request.headers.get('Authorization');
+  if (auth) headers.set('Authorization', auth);
+  const ct = request.headers.get('Content-Type');
+  if (ct) headers.set('Content-Type', ct);
+  return headers;
 }
 
 function applyDocumentPayloadPatch(
@@ -576,16 +730,80 @@ function isStarterSeedDocument(doc: DeskDocument): boolean {
   );
 }
 
+function canUserReadDoc(
+  doc: DeskDocument,
+  user: VerifiedAuth0User | null,
+  allDocs: DeskDocument[],
+  env: DeskWorkerEnv
+): boolean {
+  if (isStarterSeedDocument(doc)) return true;
+  if (doc.sharing.visibility === 'published') return true;
+  if (!user) return false;
+  const trustedEmail = getTrustedAuthEmail(user);
+  if (isOwnerSsoEmail(trustedEmail, env.ADMIN_OWNER_EMAIL)) return true;
+  const access = evaluateDocumentAccess(doc, {
+    sub: user.sub,
+    email: trustedEmail,
+    groupMemberEmails: collectGroupMemberEmails(allDocs),
+  });
+  return access.allowed;
+}
+
+function canUserManageDoc(
+  doc: DeskDocument,
+  user: VerifiedAuth0User | null,
+  env: DeskWorkerEnv
+): boolean {
+  if (!user) return false;
+  const trustedEmail = getTrustedAuthEmail(user);
+  if (isOwnerSsoEmail(trustedEmail, env.ADMIN_OWNER_EMAIL)) return true;
+  if (isStarterSeedDocument(doc)) return false;
+  const callerEmail = normalizeSsoEmail(trustedEmail || '');
+  const ownerEmail = normalizeSsoEmail(doc.ownerEmail || '');
+  return (
+    (Boolean(user.sub) && Boolean(doc.ownerSub) && user.sub === doc.ownerSub) ||
+    (Boolean(callerEmail) && Boolean(ownerEmail) && callerEmail === ownerEmail)
+  );
+}
+
+function sanitizeDocumentForCaller(
+  doc: DeskDocument,
+  user: VerifiedAuth0User | null,
+  allDocs: DeskDocument[],
+  env: DeskWorkerEnv
+): DeskDocument {
+  if (canUserManageDoc(doc, user, env)) return doc;
+  const canWrite = canUserWriteDoc(doc, user, allDocs, env);
+  return {
+    ...doc,
+    formData:
+      doc.formData && !canWrite
+        ? {
+            ...doc.formData,
+            responses: [],
+          }
+        : doc.formData,
+    sharing: {
+      ...doc.sharing,
+      allowedEmails: [],
+      allowedGroupIds: [],
+      unlistedToken: canWrite ? doc.sharing.unlistedToken : '',
+    },
+  };
+}
+
 function canUserWriteDoc(
   doc: DeskDocument,
   user: VerifiedAuth0User | null,
-  allDocs: DeskDocument[]
+  allDocs: DeskDocument[],
+  env: DeskWorkerEnv
 ): boolean {
-  if (!user) return true;
-  if (isStarterSeedDocument(doc) || isOwnerSsoEmail(user.email)) return true;
+  if (!user) return false;
+  const trustedEmail = getTrustedAuthEmail(user);
+  if (isStarterSeedDocument(doc) || isOwnerSsoEmail(trustedEmail, env.ADMIN_OWNER_EMAIL)) return true;
   const access = evaluateDocumentAccess(doc, {
     sub: user.sub,
-    email: user.email,
+    email: trustedEmail,
     groupMemberEmails: collectGroupMemberEmails(allDocs),
   });
   return access.allowed && (access.role === 'owner' || access.role === 'editor');
@@ -597,13 +815,21 @@ export default {
     const hostname = resolveEffectiveRequestHostname(url.hostname, request.headers);
     const effectiveOrigin = `${url.protocol}//${hostname}${url.port ? `:${url.port}` : ''}`;
     const pathname = url.pathname;
+    const isHttps = url.protocol === 'https:';
 
-    // 1. WebSocket Collaboration & VZ Chat Upgrade -> Durable Object DeskRoomDO
+    // 1. WebSocket Collaboration & VZ Chat Upgrade -> Durable Object DeskRoomDO (authenticated via single-use ticket)
     if (pathname === '/ws' && request.headers.get('upgrade')?.toLowerCase() === 'websocket') {
       if (!env.DESK_ROOMS) {
         return jsonRes({ error: 'Realtime collaboration service temporarily unavailable.' }, 503);
       }
-      const roomId = url.searchParams.get('docId') || 'global-lobby';
+      if (!isAllowedWsOrigin(request.headers.get('origin'), hostname)) {
+        return jsonRes({ error: 'Forbidden WebSocket origin.' }, 403);
+      }
+      const roomId = url.searchParams.get('docId') || '';
+      const ticket = url.searchParams.get('ticket') || '';
+      if (!ID_PATTERN.test(roomId) || !/^[a-f0-9]{32,64}$/i.test(ticket)) {
+        return jsonRes({ error: 'Valid docId and single-use realtime ticket are required.' }, 401);
+      }
       const stub = env.DESK_ROOMS.get(env.DESK_ROOMS.idFromName(roomId));
       return stub.fetch(request);
     }
@@ -663,6 +889,75 @@ export default {
       });
     }
 
+    if (pathname === '/api/auth/me' && request.method === 'GET') {
+      const { user } = await verifyAuth0Bearer(request, env);
+      if (!user) {
+        return jsonRes({ authenticated: false, isOwner: false });
+      }
+      return jsonRes({
+        authenticated: true,
+        isOwner: isOwnerSsoEmail(getTrustedAuthEmail(user), env.ADMIN_OWNER_EMAIL),
+        sub: user.sub,
+        email: user.email || '',
+        name: user.name || '',
+      });
+    }
+
+    if (pathname === '/api/realtime/ticket' && request.method === 'POST') {
+      const { user } = await verifyAuth0Bearer(request, env);
+      if (!user) {
+        return jsonRes({ error: 'Auth0 SSO sign-in required for realtime collaboration.' }, 401);
+      }
+      if (!env.DESK_ROOMS) {
+        return jsonRes({ error: 'Realtime collaboration service temporarily unavailable.' }, 503);
+      }
+      let body: { docId?: string; color?: string };
+      try {
+        body = (await request.json()) as { docId?: string; color?: string };
+      } catch {
+        return jsonRes({ error: 'Invalid JSON payload.' }, 400);
+      }
+      const docId = typeof body.docId === 'string' ? body.docId.trim() : '';
+      if (!ID_PATTERN.test(docId)) {
+        return jsonRes({ error: 'Invalid document ID.' }, 400);
+      }
+      const doc = await loadDocumentById(env, docId);
+      if (!doc) {
+        return jsonRes({ error: 'Document not found.' }, 404);
+      }
+      const allDocs = await loadAllDocuments(env);
+      if (!canUserReadDoc(doc, user, allDocs, env)) {
+        return jsonRes({ error: 'Forbidden — insufficient permission to access this document room.' }, 403);
+      }
+      const canWrite = canUserWriteDoc(doc, user, allDocs, env);
+      const ticket = randomHex(24);
+      const color =
+        typeof body.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(body.color)
+          ? body.color
+          : '#2563EB';
+      const stub = env.DESK_ROOMS.get(env.DESK_ROOMS.idFromName(docId));
+      const regRes = await stub.fetch('https://desk-room.internal/__room/ticket', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ticket,
+          user: {
+            sub: user.sub,
+            name: user.name || user.email || 'Collaborator',
+            email: user.email || '',
+            color,
+          },
+          canWrite,
+          expiresAt: Date.now() + 60_000,
+          document: doc,
+        }),
+      });
+      if (!regRes.ok) {
+        return jsonRes({ error: 'Failed to issue realtime collaboration ticket.' }, 500);
+      }
+      return jsonRes({ ticket, canWrite, expiresInSec: 60 }, 201);
+    }
+
     if (pathname === '/api/auth/session') {
       return jsonRes(
         { error: 'Local collaborator sessions are disabled. Please sign in with Auth0 SSO (accounts.vz.gay).' },
@@ -673,7 +968,7 @@ export default {
     // 4. Core 17-App Document CRUD, Snapshots, Sharing & Forms
     if (pathname === '/api/documents' && request.method === 'GET') {
       const { user } = await verifyAuth0Bearer(request, env);
-      if (env.AUTH0_CLIENT_ID && !user) {
+      if (!user) {
         return jsonRes({ error: 'Auth0 SSO sign-in required.' }, 401);
       }
 
@@ -681,7 +976,8 @@ export default {
       const q = (url.searchParams.get('q') || '').trim().toLowerCase();
       const starredOnly = url.searchParams.get('starred') === 'true';
 
-      let list = await loadAllDocuments(env);
+      const allDocs = await loadAllDocuments(env);
+      let list = allDocs.filter((d) => canUserReadDoc(d, user, allDocs, env));
       if (typeFilter && isValidDocType(typeFilter)) {
         list = list.filter((d) => d.type === typeFilter);
       }
@@ -699,21 +995,23 @@ export default {
       }
 
       list.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-      return jsonRes({ documents: list, activeCollaborators: {} });
+      return jsonRes({
+        documents: list.map((d) => sanitizeDocumentForCaller(d, user, allDocs, env)),
+        activeCollaborators: {},
+      });
     }
 
     if (pathname === '/api/documents' && request.method === 'POST') {
       const { user } = await verifyAuth0Bearer(request, env);
-      if (env.AUTH0_CLIENT_ID && !user) {
+      if (!user) {
         return jsonRes({ error: 'Auth0 SSO sign-in required.' }, 401);
       }
 
-      let body: Record<string, unknown>;
-      try {
-        body = (await request.json()) as Record<string, unknown>;
-      } catch {
-        return jsonRes({ error: 'Invalid JSON payload.' }, 400);
+      const parsedBody = await readBoundedJson<Record<string, unknown>>(request, 3_000_000);
+      if (!parsedBody.ok) {
+        return jsonRes({ error: parsedBody.error }, parsedBody.status);
       }
+      const body = parsedBody.data;
 
       const type = body.type;
       if (!isValidDocType(type)) {
@@ -740,17 +1038,9 @@ export default {
         folder,
         starred: Boolean(body.starred),
         version: 1,
-        ownerSub: user?.sub || 'auth0|workspace-user',
-        ownerName:
-          user?.name ||
-          (typeof body.ownerName === 'string' && body.ownerName.trim()
-            ? body.ownerName.trim().slice(0, 60)
-            : 'Tim VZ Desk'),
-        ownerEmail:
-          user?.email ||
-          (typeof body.ownerEmail === 'string' && body.ownerEmail.trim()
-            ? normalizeSsoEmail(body.ownerEmail.trim().slice(0, 120))
-            : 'tim@vz.gay'),
+        ownerSub: user.sub,
+        ownerName: user.name || user.email || 'Pengguna SSO',
+        ownerEmail: user.email || '',
         createdAt: now,
         updatedAt: now,
         sharing: createDefaultSharePolicy(`tok_${randomHex(10)}`),
@@ -792,16 +1082,49 @@ export default {
         return jsonRes({ error: 'Invalid document ID.' }, 400);
       }
 
-      // POST /api/documents/:id/responses (public/authenticated VZ Forms submission)
+      // POST /api/documents/:id/responses (public for unlisted/published forms; owner/editor for private preview)
       if (subAction === 'responses' && request.method === 'POST') {
+        const clientIp =
+          request.headers.get('cf-connecting-ip') ||
+          request.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ||
+          'unknown';
+        const allowedRate = await checkEdgeRateLimit(env, `form:${docId}`, clientIp, 20, 15 * 60);
+        if (!allowedRate) {
+          return jsonRes(
+            { error: 'Terlalu banyak kiriman formulir dari alamat ini. Coba lagi dalam beberapa menit.' },
+            429
+          );
+        }
+
         const existing = await loadDocumentById(env, docId);
         if (!existing || existing.type !== 'forms' || !existing.formData) {
           return jsonRes({ error: 'Form document not found.' }, 404);
         }
 
+        const isPubliclyAccepting =
+          existing.sharing.visibility === 'unlisted' || existing.sharing.visibility === 'published';
+        if (!isPubliclyAccepting) {
+          const { user } = await verifyAuth0Bearer(request, env);
+          const allDocs = await loadAllDocuments(env);
+          if (!user || !canUserReadDoc(existing, user, allDocs, env)) {
+            return jsonRes(
+              { error: 'Formulir ini bersifat privat dan belum menerima respons publik.' },
+              403
+            );
+          }
+        }
+
+        if (existing.formData.responses.length >= 500) {
+          return jsonRes({ error: 'Batas maksimum penyimpanan respons formulir (500) telah tercapai.' }, 429);
+        }
+
         let body: { respondent?: string; values?: Record<string, string> };
         try {
-          body = (await request.json()) as { respondent?: string; values?: Record<string, string> };
+          const rawText = await request.text();
+          if (rawText.length > 50_000) {
+            return jsonRes({ error: 'Payload respons terlalu besar (maks 50 KB).' }, 413);
+          }
+          body = JSON.parse(rawText) as { respondent?: string; values?: Record<string, string> };
         } catch {
           return jsonRes({ error: 'Invalid JSON payload.' }, 400);
         }
@@ -861,6 +1184,7 @@ export default {
         };
 
         const saved = await saveDocument(env, updated);
+        await syncDocumentToRoom(env, saved);
         if (env.DESK_DB) {
           try {
             await env.DESK_DB.prepare(
@@ -873,69 +1197,69 @@ export default {
             // Optional secondary table
           }
         }
-        return jsonRes({ response: record, document: saved }, 201);
+        return jsonRes({ response: record, document: sanitizeDocumentForPublic(saved) }, 201);
       }
 
       // Authenticated document routes below
       const { user } = await verifyAuth0Bearer(request, env);
+      if (!user) {
+        return jsonRes({ error: 'Auth0 SSO sign-in required.' }, 401);
+      }
 
       // GET /api/documents/:id
       if (!subAction && request.method === 'GET') {
         const doc = await loadDocumentById(env, docId);
         if (!doc) return jsonRes({ error: 'Document not found.' }, 404);
         const allDocs = await loadAllDocuments(env);
-        const access = evaluateDocumentAccess(doc, {
-          sub: user?.sub,
-          email: user?.email,
-          groupMemberEmails: collectGroupMemberEmails(allDocs),
-        });
-        if (!access.allowed && !(env.AUTH0_CLIENT_ID && user)) {
+        if (!canUserReadDoc(doc, user, allDocs, env)) {
           return jsonRes({ error: 'Forbidden — SSO email not granted access.' }, 403);
         }
-        return jsonRes({ document: doc, access }, 200, { 'X-Robots-Tag': access.robotsHeader });
-      }
-
-      if (env.AUTH0_CLIENT_ID && !user) {
-        return jsonRes({ error: 'Auth0 SSO sign-in required.' }, 401);
+        const access = evaluateDocumentAccess(doc, {
+          sub: user.sub,
+          email: getTrustedAuthEmail(user),
+          groupMemberEmails: collectGroupMemberEmails(allDocs),
+        });
+        return jsonRes(
+          { document: sanitizeDocumentForCaller(doc, user, allDocs, env), access },
+          200,
+          { 'X-Robots-Tag': access.robotsHeader }
+        );
       }
 
       // PUT /api/documents/:id
       if (!subAction && request.method === 'PUT') {
         const existing = await loadDocumentById(env, docId);
         if (!existing) return jsonRes({ error: 'Document not found.' }, 404);
-        if (env.AUTH0_CLIENT_ID && user) {
-          const allDocs = await loadAllDocuments(env);
-          if (!canUserWriteDoc(existing, user, allDocs)) {
-            return jsonRes({ error: 'Forbidden — insufficient permission to edit this document.' }, 403);
-          }
+        const allDocs = await loadAllDocuments(env);
+        if (!canUserWriteDoc(existing, user, allDocs, env)) {
+          return jsonRes({ error: 'Forbidden — insufficient permission to edit this document.' }, 403);
         }
 
-        let body: Partial<DeskDocument> & { actor?: ActivityActor };
-        try {
-          body = (await request.json()) as Partial<DeskDocument> & { actor?: ActivityActor };
-        } catch {
-          return jsonRes({ error: 'Invalid JSON payload.' }, 400);
+        const parsedBody = await readBoundedJson<
+          Partial<DeskDocument> & { actor?: ActivityActor; clientId?: string }
+        >(request, 3_000_000);
+        if (!parsedBody.ok) {
+          return jsonRes({ error: parsedBody.error }, parsedBody.status);
         }
+        const body = parsedBody.data;
 
         const actor: ActivityActor = {
-          name: user?.name || body.actor?.name,
-          email: user?.email || body.actor?.email,
+          name: user.name || body.actor?.name,
+          email: user.email || body.actor?.email,
           color: body.actor?.color,
         };
         const updated = applyDocumentPayloadPatch(existing, body, actor);
         const saved = await saveDocument(env, updated);
-        return jsonRes({ document: saved });
+        await syncDocumentToRoom(env, saved, typeof body.clientId === 'string' ? body.clientId : undefined);
+        return jsonRes({ document: sanitizeDocumentForCaller(saved, user, allDocs, env) });
       }
 
-      // DELETE /api/documents/:id
+      // DELETE /api/documents/:id (owner-only)
       if (!subAction && request.method === 'DELETE') {
         const existing = await loadDocumentById(env, docId);
         if (!existing) return jsonRes({ error: 'Document not found.' }, 404);
-        if (env.AUTH0_CLIENT_ID && user) {
-          const allDocs = await loadAllDocuments(env);
-          if (!canUserWriteDoc(existing, user, allDocs)) {
-            return jsonRes({ error: 'Forbidden — insufficient permission to delete this document.' }, 403);
-          }
+        if (!canUserManageDoc(existing, user, env)) {
+          return jsonRes({ error: 'Forbidden — only the document owner can delete this file.' }, 403);
         }
         const deleted = await deleteDocumentById(env, docId);
         if (!deleted) return jsonRes({ error: 'Document not found.' }, 404);
@@ -946,23 +1270,20 @@ export default {
       if (subAction === 'snapshot' && request.method === 'POST') {
         const existing = await loadDocumentById(env, docId);
         if (!existing) return jsonRes({ error: 'Document not found.' }, 404);
-        if (env.AUTH0_CLIENT_ID && user) {
-          const allDocs = await loadAllDocuments(env);
-          if (!canUserWriteDoc(existing, user, allDocs)) {
-            return jsonRes({ error: 'Forbidden — insufficient permission to snapshot this document.' }, 403);
-          }
+        const allDocs = await loadAllDocuments(env);
+        if (!canUserWriteDoc(existing, user, allDocs, env)) {
+          return jsonRes({ error: 'Forbidden — insufficient permission to snapshot this document.' }, 403);
         }
 
-        let body: { note?: string; patch?: Partial<DeskDocument>; actor?: ActivityActor };
-        try {
-          body = (await request.json()) as {
-            note?: string;
-            patch?: Partial<DeskDocument>;
-            actor?: ActivityActor;
-          };
-        } catch {
-          body = {};
+        const parsedSnap = await readBoundedJson<{
+          note?: string;
+          patch?: Partial<DeskDocument>;
+          actor?: ActivityActor;
+        }>(request, 3_000_000);
+        if (!parsedSnap.ok && parsedSnap.status === 413) {
+          return jsonRes({ error: parsedSnap.error }, 413);
         }
+        const body = parsedSnap.ok ? parsedSnap.data : {};
 
         const actor: ActivityActor = {
           name: user?.name || body.actor?.name,
@@ -1004,18 +1325,16 @@ export default {
         };
 
         const saved = await saveDocument(env, updated);
-        return jsonRes({ document: saved }, 201);
+        await syncDocumentToRoom(env, saved);
+        return jsonRes({ document: sanitizeDocumentForCaller(saved, user, allDocs, env) }, 201);
       }
 
-      // PUT /api/documents/:id/sharing
+      // PUT /api/documents/:id/sharing (owner-only)
       if (subAction === 'sharing' && request.method === 'PUT') {
         const existing = await loadDocumentById(env, docId);
         if (!existing) return jsonRes({ error: 'Document not found.' }, 404);
-        if (env.AUTH0_CLIENT_ID && user) {
-          const allDocs = await loadAllDocuments(env);
-          if (!canUserWriteDoc(existing, user, allDocs)) {
-            return jsonRes({ error: 'Forbidden — insufficient permission to update sharing settings.' }, 403);
-          }
+        if (!canUserManageDoc(existing, user, env)) {
+          return jsonRes({ error: 'Forbidden — only the document owner can change sharing settings.' }, 403);
         }
 
         let body: Partial<SharePolicy> & { actor?: ActivityActor };
@@ -1140,6 +1459,7 @@ export default {
         };
 
         const saved = await saveDocument(env, updated);
+        await syncDocumentToRoom(env, saved);
         return jsonRes({ document: saved, seoMeta: buildUgcSeoMeta(saved) });
       }
     }
@@ -1223,6 +1543,9 @@ export default {
 
     // 6. Hybrid Ecosystem Sync Routes (Zero code merge — preserves existing vzmail/vzlinks/vzfiles data)
     if (pathname === '/api/ecosystem/links' && request.method === 'GET') {
+      const { user } = await verifyAuth0Bearer(request, env);
+      if (!user) return jsonRes({ error: 'Auth0 SSO token required to access VZ Links.' }, 401);
+
       if (env.LINKS_DB) {
         try {
           const rows = await env.LINKS_DB.prepare(
@@ -1249,7 +1572,9 @@ export default {
       if (env.VZMAIL_SERVICE) {
         try {
           const upstream = await env.VZMAIL_SERVICE.fetch(
-            new Request('https://links.vz.gay/api/links/shortlinks', { headers: request.headers })
+            new Request('https://links.vz.gay/api/links/shortlinks', {
+              headers: buildForwardedServiceHeaders(request),
+            })
           );
           if (upstream.ok) {
             const data = (await upstream.json()) as { shortlinks?: unknown[] };
@@ -1269,6 +1594,9 @@ export default {
     }
 
     if (pathname === '/api/ecosystem/links/shorten' && request.method === 'POST') {
+      const { user } = await verifyAuth0Bearer(request, env);
+      if (!user) return jsonRes({ error: 'Auth0 SSO token required to shorten links.' }, 401);
+
       let body: { targetUrl?: string; customSlug?: string; title?: string };
       try {
         body = (await request.json()) as { targetUrl?: string; customSlug?: string; title?: string };
@@ -1277,15 +1605,10 @@ export default {
       }
 
       const targetUrl = typeof body.targetUrl === 'string' ? body.targetUrl.trim() : '';
-      let parsedUrl: URL;
-      try {
-        parsedUrl = new URL(targetUrl);
-        if (parsedUrl.protocol !== 'https:' && parsedUrl.protocol !== 'http:') {
-          throw new Error('Invalid protocol');
-        }
-      } catch {
-        return jsonRes({ error: 'URL tujuan tidak valid (harus https:// atau http://).' }, 400);
+      if (!isPublicHttpTargetUrl(targetUrl)) {
+        return jsonRes({ error: 'URL tujuan tidak valid atau menunjuk jaringan privat.' }, 400);
       }
+      const parsedUrl = new URL(targetUrl);
 
       const slug = sanitizeSlug(typeof body.customSlug === 'string' ? body.customSlug : '') || `vz-${randomHex(3)}`;
       const title = typeof body.title === 'string' ? body.title.trim().slice(0, 120) : parsedUrl.hostname;
@@ -1389,12 +1712,15 @@ export default {
     }
 
     if (pathname.startsWith('/api/ecosystem/mail')) {
+      const { user } = await verifyAuth0Bearer(request, env);
+      if (!user) return jsonRes({ error: 'Auth0 SSO token required to access VZ Mail.' }, 401);
+
       if (env.VZMAIL_SERVICE) {
         try {
           const targetPath = pathname.replace('/api/ecosystem/mail', '/api/mail');
           const forwardReq = new Request(`https://mail.vz.gay${targetPath}${url.search}`, {
             method: request.method,
-            headers: request.headers,
+            headers: buildForwardedServiceHeaders(request),
             body: request.method === 'GET' || request.method === 'HEAD' ? undefined : request.body,
           });
           const upstream = await env.VZMAIL_SERVICE.fetch(forwardReq);
@@ -1417,6 +1743,19 @@ export default {
 
     // 7. Legal Abuse, DMCA & UU PDP Report Intake + Brevo API v3 Dispatch + Owner DESK_KV Moderation Queue
     if (pathname === '/api/legal/abuse-report' && request.method === 'POST') {
+      const clientIp =
+        request.headers.get('cf-connecting-ip') ||
+        request.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ||
+        'unknown';
+      const allowedRate = await checkEdgeRateLimit(env, 'abuse', clientIp, 10, 15 * 60);
+      if (!allowedRate) {
+        return jsonRes(
+          { error: 'Terlalu banyak laporan dari alamat ini. Coba lagi dalam 15 menit.' },
+          429,
+          { 'X-Robots-Tag': 'noindex, nofollow, noarchive' }
+        );
+      }
+
       let body: unknown;
       try {
         body = await request.json();
@@ -1464,7 +1803,7 @@ export default {
           'X-Robots-Tag': 'noindex, nofollow, noarchive',
         });
       }
-      if (!isOwnerSsoEmail(user.email, env.ADMIN_OWNER_EMAIL)) {
+      if (!isOwnerSsoEmail(getTrustedAuthEmail(user), env.ADMIN_OWNER_EMAIL)) {
         return jsonRes({ error: 'Forbidden — Owner SSO access required.' }, 403, {
           'X-Robots-Tag': 'noindex, nofollow, noarchive',
         });
@@ -1513,7 +1852,7 @@ export default {
           'X-Robots-Tag': 'noindex, nofollow, noarchive',
         });
       }
-      if (!isOwnerSsoEmail(user.email, env.ADMIN_OWNER_EMAIL)) {
+      if (!isOwnerSsoEmail(getTrustedAuthEmail(user), env.ADMIN_OWNER_EMAIL)) {
         return jsonRes({ error: 'Forbidden — Owner SSO access required.' }, 403, {
           'X-Robots-Tag': 'noindex, nofollow, noarchive',
         });
@@ -1540,8 +1879,15 @@ export default {
     // 8. Server-side Deep Thinking AI Assistant (Gemini REST API via GEMINI_API_KEY secret)
     if (pathname === '/api/ai/think' && request.method === 'POST') {
       const { user } = await verifyAuth0Bearer(request, env);
-      if (env.AUTH0_CLIENT_ID && !user) {
+      if (!user) {
         return jsonRes({ error: 'Auth0 SSO sign-in required.' }, 401);
+      }
+      const aiRateAllowed = await checkEdgeRateLimit(env, 'ai', user.sub, 20, 600);
+      if (!aiRateAllowed) {
+        return jsonRes(
+          { error: 'Batas permintaan asisten AI tercapai sementara. Coba lagi dalam beberapa menit.' },
+          429
+        );
       }
 
       let body: {
@@ -1647,6 +1993,7 @@ export default {
     ) {
       const nextHeaders = new Headers(assetResponse.headers);
       nextHeaders.set('X-Robots-Tag', 'noindex, nofollow, noarchive');
+      applySecurityHeaders(nextHeaders, contentType.includes('text/html'), isHttps);
       if (contentType.includes('text/html')) {
         const hostCtx = resolveHostContext(hostname, pathname, url.search);
         const seo = buildSubdomainSeoMeta(hostCtx);
@@ -1672,6 +2019,7 @@ export default {
             const html = await assetResponse.text();
             const nextHeaders = new Headers(assetResponse.headers);
             nextHeaders.set('X-Robots-Tag', 'index, follow');
+            applySecurityHeaders(nextHeaders, true, isHttps);
             return new Response(injectSeoIntoHtml(html, seo), { status: 200, headers: nextHeaders });
           }
         }
@@ -1682,12 +2030,18 @@ export default {
       const html = await assetResponse.text();
       const nextHeaders = new Headers(assetResponse.headers);
       nextHeaders.set('X-Robots-Tag', seo.robots);
+      applySecurityHeaders(nextHeaders, true, isHttps);
       return new Response(injectSeoIntoHtml(html, seo), {
         status: assetResponse.status,
         headers: nextHeaders,
       });
     }
 
-    return assetResponse;
+    const assetHeaders = new Headers(assetResponse.headers);
+    applySecurityHeaders(assetHeaders, false, isHttps);
+    return new Response(assetResponse.body, {
+      status: assetResponse.status,
+      headers: assetHeaders,
+    });
   },
 };

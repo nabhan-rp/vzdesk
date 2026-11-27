@@ -412,44 +412,154 @@ export function parseVcfContacts(vcfText: string): Omit<ContactEntry, 'id'>[] {
   return parsed;
 }
 
-function escapeSvg(val: string): string {
-  return val
+function escapeSvg(val?: string): string {
+  return String(val ?? '')
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;');
 }
 
+const TRUSTED_BUILTIN_DESIGN_PRESETS = new Set<string>([
+  'data:image/svg+xml;utf8,' +
+    encodeURIComponent(
+      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 300"><defs><linearGradient id="a" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#2563EB"/><stop offset="50%" stop-color="#9333EA"/><stop offset="100%" stop-color="#10B981"/></linearGradient></defs><rect width="400" height="300" rx="18" fill="url(#a)"/><circle cx="310" cy="75" r="42" fill="#FDE047" opacity="0.9"/><path d="M0 220 L120 130 L230 210 L310 140 L400 210 L400 300 L0 300 Z" fill="#0F172A" opacity="0.5"/></svg>`
+    ),
+  'data:image/svg+xml;utf8,' +
+    encodeURIComponent(
+      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 300"><defs><linearGradient id="b" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#F97316"/><stop offset="60%" stop-color="#E11D48"/><stop offset="100%" stop-color="#1E1B4B"/></linearGradient></defs><rect width="400" height="300" rx="18" fill="url(#b)"/><circle cx="200" cy="130" r="56" fill="#FEF08A" opacity="0.88"/><path d="M0 240 L100 150 L210 230 L300 140 L400 230 L400 300 L0 300 Z" fill="#090D16" opacity="0.7"/></svg>`
+    ),
+  'data:image/svg+xml;utf8,' +
+    encodeURIComponent(
+      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 520"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#2563EB"/><stop offset="50%" stop-color="#7C3AED"/><stop offset="100%" stop-color="#10B981"/></linearGradient></defs><rect width="400" height="520" rx="24" fill="url(#g)"/><circle cx="290" cy="120" r="55" fill="#FDE047" opacity="0.9"/><path d="M0 390 L130 250 L240 350 L320 270 L400 350 L400 520 L0 520 Z" fill="#0F172A" opacity="0.55"/><text x="32" y="470" fill="#FFFFFF" font-family="sans-serif" font-size="24" font-weight="bold">VZ Design Studio</text></svg>`
+    ),
+]);
+
+export function isSafeSvgImageHref(url?: string): boolean {
+  if (!url || typeof url !== 'string') return false;
+  const trimmed = url.trim();
+  return (
+    /^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(trimmed) ||
+    /^https:\/\//i.test(trimmed)
+  );
+}
+
+export function isSafeDesignImageHref(url?: string): boolean {
+  if (!url || typeof url !== 'string') return false;
+  const trimmed = url.trim();
+  return isSafeSvgImageHref(trimmed) || TRUSTED_BUILTIN_DESIGN_PRESETS.has(trimmed);
+}
+
+function buildDrawPolygonPoints(kind: string, x: number, y: number, w: number, h: number): string {
+  const cx = x + w / 2;
+  const cy = y + h / 2;
+  if (kind === 'diamond') {
+    return `${cx},${y} ${x + w},${cy} ${cx},${y + h} ${x},${cy}`;
+  }
+  if (kind === 'triangle') {
+    return `${cx},${y} ${x + w},${y + h} ${x},${y + h}`;
+  }
+  if (kind === 'star') {
+    const outerR = Math.min(Math.abs(w), Math.abs(h)) / 2;
+    const innerR = outerR * 0.42;
+    const pts: string[] = [];
+    for (let i = 0; i < 10; i++) {
+      const r = i % 2 === 0 ? outerR : innerR;
+      const angle = (Math.PI / 5) * i - Math.PI / 2;
+      pts.push(`${(cx + Math.cos(angle) * r).toFixed(1)},${(cy + Math.sin(angle) * r).toFixed(1)}`);
+    }
+    return pts.join(' ');
+  }
+  return '';
+}
+
 export function exportDrawToSvg(data: DrawData): string {
   const els = data.shapes
     .map((s) => {
-      if (s.kind === 'rect') {
-        return `  <rect x="${s.x}" y="${s.y}" width="${s.w}" height="${s.h}" rx="8" fill="${escapeSvg(s.fill)}" stroke="${escapeSvg(s.stroke)}" stroke-width="${s.strokeWidth}" />`;
+      const opacity = typeof s.opacity === 'number' ? s.opacity : 1;
+      const dashAttr =
+        s.dash === 'dashed'
+          ? ' stroke-dasharray="8 5"'
+          : s.dash === 'dotted'
+          ? ' stroke-dasharray="2 5"'
+          : '';
+      const rot = s.rotation
+        ? ` transform="rotate(${s.rotation} ${(s.x + s.w / 2).toFixed(1)} ${(s.y + s.h / 2).toFixed(1)})"`
+        : '';
+
+      if (s.kind === 'path' && Array.isArray(s.points) && s.points.length > 0) {
+        const d = s.points
+          .map((pt, idx) => `${idx === 0 ? 'M' : 'L'} ${pt.x.toFixed(1)} ${pt.y.toFixed(1)}`)
+          .join(' ');
+        return `  <path d="${d}" fill="none" stroke="${escapeSvg(s.stroke)}" stroke-width="${s.strokeWidth}" stroke-linecap="round" stroke-linejoin="round" opacity="${opacity}"${dashAttr}${rot} />`;
       }
       if (s.kind === 'ellipse') {
-        return `  <ellipse cx="${s.x + s.w / 2}" cy="${s.y + s.h / 2}" rx="${Math.abs(s.w / 2)}" ry="${Math.abs(s.h / 2)}" fill="${escapeSvg(s.fill)}" stroke="${escapeSvg(s.stroke)}" stroke-width="${s.strokeWidth}" />`;
+        return `  <ellipse cx="${s.x + s.w / 2}" cy="${s.y + s.h / 2}" rx="${Math.abs(s.w / 2)}" ry="${Math.abs(s.h / 2)}" fill="${escapeSvg(s.fill)}" stroke="${escapeSvg(s.stroke)}" stroke-width="${s.strokeWidth}" opacity="${opacity}"${dashAttr}${rot} />`;
       }
-      if (s.kind === 'line') {
-        return `  <line x1="${s.x}" y1="${s.y}" x2="${s.x + s.w}" y2="${s.y + s.h}" stroke="${escapeSvg(s.stroke)}" stroke-width="${s.strokeWidth}" stroke-linecap="round" />`;
+      if (s.kind === 'line' || s.kind === 'arrow') {
+        const marker = s.kind === 'arrow' ? ' marker-end="url(#vz-draw-arrow)"' : '';
+        return `  <line x1="${s.x}" y1="${s.y}" x2="${s.x + s.w}" y2="${s.y + s.h}" stroke="${escapeSvg(s.stroke)}" stroke-width="${s.strokeWidth}" stroke-linecap="round" opacity="${opacity}"${dashAttr}${marker}${rot} />`;
       }
-      return `  <text x="${s.x}" y="${s.y + 20}" fill="${escapeSvg(s.stroke)}" font-family="Plus Jakarta Sans, sans-serif" font-size="18" font-weight="600">${escapeSvg(s.text || 'Label')}</text>`;
+      if (s.kind === 'diamond' || s.kind === 'triangle' || s.kind === 'star') {
+        const pts = buildDrawPolygonPoints(s.kind, s.x, s.y, s.w, s.h);
+        return `  <polygon points="${pts}" fill="${escapeSvg(s.fill)}" stroke="${escapeSvg(s.stroke)}" stroke-width="${s.strokeWidth}" opacity="${opacity}"${dashAttr}${rot} />`;
+      }
+      if (s.kind === 'cylinder') {
+        const rx = Math.abs(s.w / 2);
+        const ry = Math.min(16, Math.abs(s.h) * 0.22);
+        const cx = s.x + s.w / 2;
+        return `  <g opacity="${opacity}"${rot}><rect x="${s.x}" y="${s.y + ry}" width="${s.w}" height="${Math.max(4, s.h - ry * 2)}" fill="${escapeSvg(s.fill)}" stroke="${escapeSvg(s.stroke)}" stroke-width="${s.strokeWidth}"${dashAttr} /><ellipse cx="${cx}" cy="${s.y + s.h - ry}" rx="${rx}" ry="${ry}" fill="${escapeSvg(s.fill)}" stroke="${escapeSvg(s.stroke)}" stroke-width="${s.strokeWidth}" /><ellipse cx="${cx}" cy="${s.y + ry}" rx="${rx}" ry="${ry}" fill="${escapeSvg(s.fill)}" stroke="${escapeSvg(s.stroke)}" stroke-width="${s.strokeWidth}" /></g>`;
+      }
+      if (s.kind === 'callout') {
+        const bodyH = Math.max(24, s.h - 14);
+        return `  <g opacity="${opacity}"${rot}><rect x="${s.x}" y="${s.y}" width="${s.w}" height="${bodyH}" rx="10" fill="${escapeSvg(s.fill)}" stroke="${escapeSvg(s.stroke)}" stroke-width="${s.strokeWidth}"${dashAttr} /><polygon points="${s.x + 22},${s.y + bodyH} ${s.x + 38},${s.y + bodyH} ${s.x + 18},${s.y + s.h}" fill="${escapeSvg(s.fill)}" stroke="${escapeSvg(s.stroke)}" stroke-width="${s.strokeWidth}" />${s.text ? `<text x="${s.x + s.w / 2}" y="${s.y + bodyH / 2 + 5}" text-anchor="middle" fill="${escapeSvg(s.stroke)}" font-family="Plus Jakarta Sans, sans-serif" font-size="${s.fontSize || 14}" font-weight="600">${escapeSvg(s.text)}</text>` : ''}</g>`;
+      }
+      if (s.kind === 'text') {
+        const fs = s.fontSize || 18;
+        return `  <text x="${s.x}" y="${s.y + fs}" fill="${escapeSvg(s.stroke)}" font-family="Plus Jakarta Sans, sans-serif" font-size="${fs}" font-weight="600" opacity="${opacity}"${rot}>${escapeSvg(s.text || 'Label')}</text>`;
+      }
+      return `  <g opacity="${opacity}"${rot}><rect x="${s.x}" y="${s.y}" width="${s.w}" height="${s.h}" rx="8" fill="${escapeSvg(s.fill)}" stroke="${escapeSvg(s.stroke)}" stroke-width="${s.strokeWidth}"${dashAttr} />${s.text ? `<text x="${s.x + s.w / 2}" y="${s.y + s.h / 2 + 5}" text-anchor="middle" fill="${escapeSvg(s.stroke)}" font-family="Plus Jakarta Sans, sans-serif" font-size="${s.fontSize || 14}" font-weight="600">${escapeSvg(s.text)}</text>` : ''}</g>`;
     })
     .join('\n');
 
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${data.width} ${data.height}" width="${data.width}" height="${data.height}">\n  <rect width="100%" height="100%" fill="${escapeSvg(data.background)}" />\n${els}\n</svg>`;
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${data.width} ${data.height}" width="${data.width}" height="${data.height}">\n  <defs><marker id="vz-draw-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="context-stroke" /></marker></defs>\n  <rect width="100%" height="100%" fill="${escapeSvg(data.background || '#FFFFFF')}" />\n${els}\n</svg>`;
 }
 
 export function exportDesignToSvg(data: DesignData): string {
   const els = data.layers
     .map((l) => {
+      const rot = l.rotation
+        ? ` transform="rotate(${l.rotation} ${(l.x + l.w / 2).toFixed(1)} ${(l.y + l.h / 2).toFixed(1)})"`
+        : '';
+      const fontStack =
+        l.fontFamily === 'mono'
+          ? 'JetBrains Mono, monospace'
+          : l.fontFamily === 'serif'
+          ? 'Georgia, serif'
+          : 'Plus Jakarta Sans, sans-serif';
+      const weight = l.fontWeight === 'normal' ? '400' : l.fontWeight === 'semibold' ? '600' : '700';
+
       if (l.kind === 'rect') {
-        return `  <rect x="${l.x}" y="${l.y}" width="${l.w}" height="${l.h}" rx="${l.radius ?? 0}" fill="${escapeSvg(l.fill)}" opacity="${l.opacity}" />`;
+        return `  <rect x="${l.x}" y="${l.y}" width="${l.w}" height="${l.h}" rx="${l.radius ?? 0}" fill="${escapeSvg(l.fill)}" opacity="${l.opacity}"${rot} />`;
       }
       if (l.kind === 'circle') {
-        const r = Math.min(l.w, l.h) / 2;
-        return `  <circle cx="${l.x + l.w / 2}" cy="${l.y + l.h / 2}" r="${r}" fill="${escapeSvg(l.fill)}" opacity="${l.opacity}" />`;
+        return `  <ellipse cx="${l.x + l.w / 2}" cy="${l.y + l.h / 2}" rx="${Math.abs(l.w / 2)}" ry="${Math.abs(l.h / 2)}" fill="${escapeSvg(l.fill)}" opacity="${l.opacity}"${rot} />`;
       }
-      return `  <text x="${l.x}" y="${l.y + (l.fontSize || 28)}" fill="${escapeSvg(l.textColor || l.fill)}" font-family="Plus Jakarta Sans, sans-serif" font-size="${l.fontSize || 28}" font-weight="700" opacity="${l.opacity}">${escapeSvg(l.text || l.name)}</text>`;
+      if (l.kind === 'badge') {
+        const fs = l.fontSize || 13;
+        return `  <g opacity="${l.opacity}"${rot}><rect x="${l.x}" y="${l.y}" width="${l.w}" height="${l.h}" rx="${l.radius ?? 999}" fill="${escapeSvg(l.fill)}" /><text x="${l.x + l.w / 2}" y="${l.y + l.h / 2 + fs * 0.35}" text-anchor="middle" fill="${escapeSvg(l.textColor || '#FFFFFF')}" font-family="JetBrains Mono, monospace" font-size="${fs}" font-weight="700">${escapeSvg(l.text || l.name)}</text></g>`;
+      }
+      if (l.kind === 'line') {
+        return `  <line x1="${l.x}" y1="${l.y}" x2="${l.x + l.w}" y2="${l.y + l.h}" stroke="${escapeSvg(l.stroke || l.fill)}" stroke-width="${l.strokeWidth || 3}" stroke-linecap="round" opacity="${l.opacity}"${rot} />`;
+      }
+      if (l.kind === 'image' && isSafeSvgImageHref(l.imageUrl)) {
+        const f = l.filters;
+        const filterStyle = f
+          ? ` style="filter: brightness(${f.brightness}%) contrast(${f.contrast}%) saturate(${f.saturate}%) grayscale(${f.grayscale}%) sepia(${f.sepia}%) blur(${f.blur}px) hue-rotate(${f.hueRotate}deg)"`
+          : '';
+        return `  <image href="${escapeSvg(l.imageUrl!)}" x="${l.x}" y="${l.y}" width="${l.w}" height="${l.h}" preserveAspectRatio="xMidYMid slice" opacity="${l.opacity}"${filterStyle}${rot} />`;
+      }
+      return `  <text x="${l.x}" y="${l.y + (l.fontSize || 28)}" fill="${escapeSvg(l.textColor || l.fill)}" font-family="${fontStack}" font-size="${l.fontSize || 28}" font-weight="${weight}" opacity="${l.opacity}"${rot}>${escapeSvg(l.text || l.name)}</text>`;
     })
     .join('\n');
 

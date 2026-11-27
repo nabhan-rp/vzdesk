@@ -405,12 +405,21 @@ export function buildSubdomainSeoMeta(
   };
 }
 
-function escapeHtmlAttr(str: string): string {
-  return str
+function escapeHtmlAttr(str?: string): string {
+  return String(str ?? '')
     .replace(/&/g, '&amp;')
     .replace(/"/g, '&quot;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;');
+}
+
+export function escapeJsonForScriptTag(value: unknown): string {
+  return JSON.stringify(value)
+    .replace(/</g, '\\u003c')
+    .replace(/>/g, '\\u003e')
+    .replace(/&/g, '\\u0026')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029');
 }
 
 /**
@@ -422,11 +431,22 @@ export function injectSeoIntoHtml(html: string, seo: SubdomainSeoConfig): string
   const safeUrl = escapeHtmlAttr(seo.canonicalUrl);
   const safeSiteName = escapeHtmlAttr(seo.siteName);
   const safeKeywords = escapeHtmlAttr(seo.keywords);
-  const jsonLdScript = `<script id="vz-schema-jsonld" type="application/ld+json">${JSON.stringify(
+  const safeRobots = escapeHtmlAttr(seo.robots);
+  const jsonLdScript = `<script id="vz-schema-jsonld" type="application/ld+json">${escapeJsonForScriptTag(
     seo.jsonLd
   )}</script>`;
 
-  return html
+  // Strip existing tags that we are going to inject freshly so there are never duplicate canonical/meta tags.
+  const stripped = html
+    .replace(/<link\s+rel="canonical"[^>]*>\s*/gi, '')
+    .replace(/<meta\s+name="robots"[^>]*>\s*/gi, '')
+    .replace(/<meta\s+name="keywords"[^>]*>\s*/gi, '')
+    .replace(/<meta\s+property="og:url"[^>]*>\s*/gi, '')
+    .replace(/<meta\s+name="twitter:title"[^>]*>\s*/gi, '')
+    .replace(/<meta\s+name="twitter:description"[^>]*>\s*/gi, '')
+    .replace(/<script\s+id="vz-schema-jsonld"[^>]*>[\s\S]*?<\/script>\s*/gi, '');
+
+  return stripped
     .replace(/<title>[\s\S]*?<\/title>/i, `<title>${safeTitle}</title>`)
     .replace(
       /<meta\s+name="description"\s+content="[^"]*"\s*\/?>/i,
@@ -446,7 +466,7 @@ export function injectSeoIntoHtml(html: string, seo: SubdomainSeoConfig): string
     )
     .replace(
       /<\/head>/i,
-      `  <link rel="canonical" href="${safeUrl}" />\n    <meta name="robots" content="${seo.robots}" />\n    <meta name="keywords" content="${safeKeywords}" />\n    <meta property="og:url" content="${safeUrl}" />\n    <meta name="twitter:title" content="${safeTitle}" />\n    <meta name="twitter:description" content="${safeDesc}" />\n    ${jsonLdScript}\n  </head>`
+      `  <link rel="canonical" href="${safeUrl}" />\n    <meta name="robots" content="${safeRobots}" />\n    <meta name="keywords" content="${safeKeywords}" />\n    <meta property="og:url" content="${safeUrl}" />\n    <meta name="twitter:title" content="${safeTitle}" />\n    <meta name="twitter:description" content="${safeDesc}" />\n    ${jsonLdScript}\n  </head>`
     );
 }
 

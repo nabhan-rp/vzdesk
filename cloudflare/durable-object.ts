@@ -26,12 +26,82 @@ export interface CfDurableObjectState {
 
 interface AttachedPeer {
   clientId: string;
+  sub: string;
   name: string;
   email: string;
   color: string;
+  canWrite: boolean;
   activeCell?: string;
   activeSlide?: number;
   activeNodeId?: string;
+}
+
+interface PendingRoomTicket {
+  user: {
+    sub: string;
+    name: string;
+    email: string;
+    color: string;
+  };
+  canWrite: boolean;
+  expiresAt: number;
+}
+
+const ALLOWED_WS_PATCH_KEYS = new Set<string>([
+  'title',
+  'folder',
+  'starred',
+  'docContent',
+  'sheetData',
+  'presentationData',
+  'flowchartData',
+  'formData',
+  'diaryData',
+  'pressData',
+  'drawData',
+  'craftData',
+  'designData',
+  'motionData',
+  'mathData',
+  'ekonometricsData',
+  'metricsData',
+  'chatData',
+  'groupsData',
+  'contactsData',
+]);
+
+function filterAllowedWsPatch(patch: Record<string, unknown>): Record<string, unknown> {
+  const clean: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(patch)) {
+    if (ALLOWED_WS_PATCH_KEYS.has(k)) {
+      clean[k] = v;
+    }
+  }
+  return clean;
+}
+
+function sanitizeDocForWsPeer(
+  doc: Record<string, unknown>,
+  canWrite: boolean
+): Record<string, unknown> {
+  const next: Record<string, unknown> = { ...doc };
+  if (doc.sharing && typeof doc.sharing === 'object') {
+    const sharing = doc.sharing as Record<string, unknown>;
+    next.sharing = {
+      ...sharing,
+      allowedEmails: [],
+      allowedGroupIds: [],
+      unlistedToken: '',
+    };
+  }
+  if (!canWrite && doc.formData && typeof doc.formData === 'object') {
+    const formData = doc.formData as Record<string, unknown>;
+    next.formData = {
+      ...formData,
+      responses: [],
+    };
+  }
+  return next;
 }
 
 function doJson(data: unknown, status = 200): Response {
@@ -43,9 +113,29 @@ function doJson(data: unknown, status = 200): Response {
 
 export class DeskRoomDO {
   private readonly state: CfDurableObjectState;
+  private readonly pendingTickets = new Map<string, PendingRoomTicket>();
 
   constructor(state: CfDurableObjectState) {
     this.state = state;
+  }
+
+  private pruneExpiredTickets(): void {
+    const now = Date.now();
+    for (const [key, entry] of this.pendingTickets.entries()) {
+      if (entry.expiresAt <= now) {
+        this.pendingTickets.delete(key);
+      }
+    }
+  }
+
+  private async syncAuthoritativeDoc(doc: Record<string, unknown>): Promise<void> {
+    if (!doc || typeof doc.id !== 'string' || typeof doc.type !== 'string') return;
+    const current = await this.state.storage.get<Record<string, unknown>>('latest_doc');
+    const incomingVer = typeof doc.version === 'number' ? doc.version : 0;
+    const currentVer = typeof current?.version === 'number' ? current.version : 0;
+    if (!current || incomingVer >= currentVer) {
+      await this.state.storage.put('latest_doc', doc);
+    }
   }
 
   private async ensureSeeded(): Promise<void> {
@@ -97,6 +187,73 @@ export class DeskRoomDO {
     return doJson({ error: 'Internal store route not found.' }, 404);
   }
 
+  private async handleInternalRoomRequest(request: Request, url: URL): Promise<Response> {
+    if (url.pathname === '/__room/ticket' && request.method === 'POST') {
+      this.pruneExpiredTickets();
+      const body = (await request.json()) as {
+        ticket?: string;
+        user?: { sub?: string; name?: string; email?: string; color?: string };
+        canWrite?: boolean;
+        expiresAt?: number;
+        document?: Record<string, unknown>;
+      };
+      if (!body.ticket || !body.user?.sub) {
+        return doJson({ error: 'Invalid ticket registration payload.' }, 400);
+      }
+      this.pendingTickets.set(body.ticket, {
+        user: {
+          sub: String(body.user.sub).slice(0, 128),
+          name: String(body.user.name || 'Collaborator').slice(0, 60),
+          email: String(body.user.email || '').slice(0, 120),
+          color:
+            typeof body.user.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(body.user.color)
+              ? body.user.color
+              : '#2563EB',
+        },
+        canWrite: Boolean(body.canWrite),
+        expiresAt:
+          typeof body.expiresAt === 'number' ? body.expiresAt : Date.now() + 60_000,
+      });
+
+      if (body.document) {
+        await this.syncAuthoritativeDoc(body.document);
+      }
+      return doJson({ ok: true });
+    }
+
+    if (url.pathname === '/__room/sync' && request.method === 'POST') {
+      const body = (await request.json()) as {
+        document?: Record<string, unknown>;
+        senderClientId?: string;
+      };
+      if (body.document) {
+        await this.syncAuthoritativeDoc(body.document);
+        const latest = await this.state.storage.get<Record<string, unknown>>('latest_doc');
+        if (latest && typeof latest.id === 'string' && typeof latest.type === 'string') {
+          const senderId = body.senderClientId || '__rest__';
+          for (const sock of this.state.getWebSockets()) {
+            const peer = sock.deserializeAttachment() as AttachedPeer | null;
+            if (body.senderClientId && peer?.clientId === body.senderClientId) continue;
+            try {
+              sock.send(
+                JSON.stringify({
+                  type: 'doc:synced',
+                  document: sanitizeDocForWsPeer(latest, Boolean(peer?.canWrite)),
+                  senderId,
+                })
+              );
+            } catch {
+              // Socket closing
+            }
+          }
+        }
+      }
+      return doJson({ ok: true });
+    }
+
+    return doJson({ error: 'Internal room route not found.' }, 404);
+  }
+
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
 
@@ -105,9 +262,23 @@ export class DeskRoomDO {
       return this.handleInternalStoreRequest(request, url);
     }
 
+    // Strictly internal Worker-to-DO ticket issuance & authoritative D1 room sync
+    if (url.pathname.startsWith('/__room/')) {
+      return this.handleInternalRoomRequest(request, url);
+    }
+
     if (request.headers.get('Upgrade')?.toLowerCase() !== 'websocket') {
       return new Response('Expected WebSocket upgrade', { status: 426 });
     }
+
+    // Validate and consume single-use authenticated ticket issued by Worker
+    this.pruneExpiredTickets();
+    const ticketKey = url.searchParams.get('ticket') || '';
+    const ticket = ticketKey ? this.pendingTickets.get(ticketKey) : undefined;
+    if (!ticket || ticket.expiresAt <= Date.now()) {
+      return doJson({ error: 'Unauthorized WebSocket connection — invalid or expired ticket.' }, 401);
+    }
+    this.pendingTickets.delete(ticketKey);
 
     // Standard Cloudflare Worker WebSocketPair global
     const pairCtor = (
@@ -117,22 +288,31 @@ export class DeskRoomDO {
     const clientSocket = pair[0];
     const serverSocket = pair[1];
 
-    const clientId = url.searchParams.get('clientId') || crypto.randomUUID().slice(0, 8);
-    const name = (url.searchParams.get('name') || 'Collaborator').slice(0, 60);
-    const email = (url.searchParams.get('email') || 'member@vz.gay').slice(0, 120);
-    const color = url.searchParams.get('color') || '#2563EB';
+    const rawClientId = url.searchParams.get('clientId') || '';
+    const clientId = /^[a-zA-Z0-9_-]{4,48}$/.test(rawClientId)
+      ? rawClientId
+      : `cli_${crypto.randomUUID().slice(0, 8)}`;
 
     this.state.acceptWebSocket(serverSocket, [clientId]);
-    const attachment: AttachedPeer = { clientId, name, email, color };
+    const attachment: AttachedPeer = {
+      clientId,
+      sub: ticket.user.sub,
+      name: ticket.user.name,
+      email: ticket.user.email,
+      color: ticket.user.color,
+      canWrite: ticket.canWrite,
+    };
     serverSocket.serializeAttachment(attachment);
 
     const latestDoc = await this.state.storage.get<Record<string, unknown>>('latest_doc');
-    const hasCompleteDoc = Boolean(latestDoc && typeof latestDoc.id === 'string' && typeof latestDoc.type === 'string');
+    const hasCompleteDoc = Boolean(
+      latestDoc && typeof latestDoc.id === 'string' && typeof latestDoc.type === 'string'
+    );
 
     serverSocket.send(
       JSON.stringify({
         type: 'doc:init',
-        document: hasCompleteDoc ? latestDoc : null,
+        document: hasCompleteDoc && latestDoc ? sanitizeDocForWsPeer(latestDoc, ticket.canWrite) : null,
         collaborators: this.collectPeers(),
         clientId,
       })
@@ -149,6 +329,8 @@ export class DeskRoomDO {
 
   async webSocketMessage(ws: CfWebSocket, message: string | ArrayBuffer): Promise<void> {
     if (typeof message !== 'string') return;
+    if (message.length > 512 * 1024) return;
+
     let parsed: Record<string, unknown>;
     try {
       parsed = JSON.parse(message) as Record<string, unknown>;
@@ -156,23 +338,22 @@ export class DeskRoomDO {
       return;
     }
 
-    const peer = (ws.deserializeAttachment() as AttachedPeer | null) ?? {
-      clientId: 'unknown',
-      name: 'Collaborator',
-      email: 'member@vz.gay',
-      color: '#2563EB',
-    };
+    const peer = ws.deserializeAttachment() as AttachedPeer | null;
+    if (!peer || !peer.sub) {
+      ws.close(4001, 'Unauthorized peer');
+      return;
+    }
 
     if (parsed.type === 'room:join') {
+      // Identity (sub, name, email, canWrite) is immutable and server-verified via ticket.
       const user = (parsed.user as Record<string, unknown> | undefined) ?? {};
-      const updatedPeer: AttachedPeer = {
-        ...peer,
-        clientId: typeof parsed.clientId === 'string' && parsed.clientId ? parsed.clientId.slice(0, 64) : peer.clientId,
-        name: typeof user.name === 'string' && user.name.trim() ? user.name.trim().slice(0, 60) : peer.name,
-        email: typeof user.email === 'string' && user.email.trim() ? user.email.trim().slice(0, 120) : peer.email,
-        color: typeof user.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(user.color) ? user.color : peer.color,
-      };
-      ws.serializeAttachment(updatedPeer);
+      const nextColor =
+        typeof user.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(user.color)
+          ? user.color
+          : peer.color;
+      if (nextColor !== peer.color) {
+        ws.serializeAttachment({ ...peer, color: nextColor });
+      }
       this.broadcastPeers();
       return;
     }
@@ -190,11 +371,18 @@ export class DeskRoomDO {
     }
 
     if (parsed.type === 'doc:update' && parsed.patch && typeof parsed.patch === 'object') {
+      if (!peer.canWrite) {
+        ws.send(JSON.stringify({ type: 'error', message: 'Forbidden — read-only document access.' }));
+        return;
+      }
+      const cleanPatch = filterAllowedWsPatch(parsed.patch as Record<string, unknown>);
+      if (Object.keys(cleanPatch).length === 0) return;
+
       const current = (await this.state.storage.get<Record<string, unknown>>('latest_doc')) ?? {};
       const nextVersion = typeof current.version === 'number' ? current.version + 1 : 1;
       const updated: Record<string, unknown> = {
         ...current,
-        ...(parsed.patch as Record<string, unknown>),
+        ...cleanPatch,
         version: nextVersion,
         updatedAt: new Date().toISOString(),
       };
@@ -202,10 +390,20 @@ export class DeskRoomDO {
 
       ws.send(JSON.stringify({ type: 'doc:ack', version: nextVersion, updatedAt: updated.updatedAt }));
       if (typeof updated.id === 'string' && typeof updated.type === 'string') {
-        const payload = JSON.stringify({ type: 'doc:synced', document: updated, senderId: peer.clientId });
         for (const sock of this.state.getWebSockets()) {
           if (sock !== ws) {
-            sock.send(payload);
+            const targetPeer = sock.deserializeAttachment() as AttachedPeer | null;
+            try {
+              sock.send(
+                JSON.stringify({
+                  type: 'doc:synced',
+                  document: sanitizeDocForWsPeer(updated, Boolean(targetPeer?.canWrite)),
+                  senderId: peer.clientId,
+                })
+              );
+            } catch {
+              // Socket closing
+            }
           }
         }
       }
@@ -216,11 +414,20 @@ export class DeskRoomDO {
     this.broadcastPeers(ws);
   }
 
-  private collectPeers(): AttachedPeer[] {
+  private collectPeers(): Array<Omit<AttachedPeer, 'sub' | 'canWrite'>> {
     return this.state
       .getWebSockets()
       .map((s) => s.deserializeAttachment() as AttachedPeer | null)
-      .filter((p): p is AttachedPeer => Boolean(p));
+      .filter((p): p is AttachedPeer => Boolean(p))
+      .map(({ clientId, name, email, color, activeCell, activeSlide, activeNodeId }) => ({
+        clientId,
+        name,
+        email,
+        color,
+        activeCell,
+        activeSlide,
+        activeNodeId,
+      }));
   }
 
   private broadcastPeers(exclude?: CfWebSocket): void {

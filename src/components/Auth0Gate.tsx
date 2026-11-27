@@ -44,14 +44,15 @@ export function Auth0Gate({
     theme === 'dark' ||
     (theme === 'system' &&
       typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
       window.matchMedia('(prefers-color-scheme: dark)').matches);
 
   const toggleTheme = () => onChangeTheme(isDark ? 'light' : 'dark');
 
   return (
-    <div className="min-h-screen flex flex-col bg-[#FAFAFA] dark:bg-[#0B0D11] text-slate-900 dark:text-slate-100">
+    <div className="min-h-[100dvh] flex flex-col bg-[#FAFAFA] dark:bg-[#0B0D11] text-slate-900 dark:text-slate-100">
       {/* Minimal Top Bar */}
-      <header className="h-14 border-b border-slate-200 dark:border-[#232732] bg-white/95 dark:bg-[#13161C]/95 px-4 sm:px-8 flex items-center justify-between gap-6">
+      <header className="min-h-14 pt-safe border-b border-slate-200 dark:border-[#232732] bg-white/95 dark:bg-[#13161C]/95 px-4 sm:px-8 flex items-center justify-between gap-4 sm:gap-6">
         <div className="flex items-center gap-3 min-w-0">
           <span className="font-display text-base font-semibold tracking-tight text-slate-900 dark:text-white whitespace-nowrap shrink-0">
             VZ Desk

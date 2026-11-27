@@ -14,6 +14,7 @@ import {
   escalationEmailForCategory,
   evaluateDocumentAccess,
   isAdminDeployPath,
+  isPublicHttpTargetUrl,
   isValidDocType,
   isValidEmailFormat,
   normalizeSsoEmail,
@@ -218,6 +219,77 @@ const documentsStore = loadDocumentsFromStore();
 let localShortlinksStore = loadLocalShortlinks();
 const abuseReportsStore = loadAbuseReports();
 const abuseRateWindow = new Map<string, number[]>();
+const formRateWindow = new Map<string, number[]>();
+
+interface PendingWsTicket {
+  docId: string;
+  user: {
+    sub: string;
+    name: string;
+    email: string;
+    color: string;
+  };
+  canWrite: boolean;
+  expiresAt: number;
+}
+
+const pendingWsTickets = new Map<string, PendingWsTicket>();
+
+const ALLOWED_WS_PATCH_KEYS = new Set<string>([
+  'title',
+  'folder',
+  'starred',
+  'docContent',
+  'sheetData',
+  'presentationData',
+  'flowchartData',
+  'formData',
+  'diaryData',
+  'pressData',
+  'drawData',
+  'craftData',
+  'designData',
+  'motionData',
+  'mathData',
+  'ekonometricsData',
+  'metricsData',
+  'chatData',
+  'groupsData',
+  'contactsData',
+]);
+
+function filterAllowedWsPatch(patch: Record<string, unknown>): Record<string, unknown> {
+  const clean: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(patch)) {
+    if (ALLOWED_WS_PATCH_KEYS.has(k)) {
+      clean[k] = v;
+    }
+  }
+  return clean;
+}
+
+function isAllowedWsOrigin(originHeader: string | undefined, requestHost: string): boolean {
+  if (!originHeader) return false;
+  let parsed: URL;
+  try {
+    parsed = new URL(originHeader);
+  } catch {
+    return false;
+  }
+  const host = parsed.hostname.toLowerCase();
+  const reqHostname = requestHost.split(':')[0].toLowerCase();
+  if (host === reqHostname) return true;
+  if (
+    parsed.protocol === 'https:' &&
+    (host === 'vz.gay' || host.endsWith('.vz.gay') || host === 'vzdesk.nabhanrp.workers.dev')
+  ) {
+    return true;
+  }
+  if ((parsed.protocol === 'http:' || parsed.protocol === 'https:') && (host === 'localhost' || host === '127.0.0.1')) {
+    return true;
+  }
+  return false;
+}
 
 const localMailStore: EcosystemMailPacket[] = [
   {
@@ -337,29 +409,124 @@ function isStarterSeedDocument(doc: DeskDocument): boolean {
   );
 }
 
-function canCallerWriteDoc(
-  doc: DeskDocument,
-  caller: { sub?: string; email?: string; provider?: 'auth0' }
-): boolean {
-  // When verified via real Auth0 SSO token, enforce ACL write checks
-  if (caller.provider !== 'auth0' || (!caller.sub && !caller.email)) return true;
-  if (isStarterSeedDocument(doc) || isOwnerSsoEmail(caller.email)) return true;
+type AuthCaller = {
+  sub?: string;
+  email?: string;
+  emailVerified?: boolean;
+  provider?: 'auth0';
+};
+
+function getTrustedCallerEmail(caller: AuthCaller): string | undefined {
+  if (!caller.email) return undefined;
+  if (caller.emailVerified === false) return undefined;
+  return caller.email;
+}
+
+function canCallerReadDoc(doc: DeskDocument, caller: AuthCaller): boolean {
+  if (isStarterSeedDocument(doc)) return true;
+  if (doc.sharing.visibility === 'published') return true;
+  if (caller.provider !== 'auth0' || !caller.sub) return false;
+  const trustedEmail = getTrustedCallerEmail(caller);
+  if (isOwnerSsoEmail(trustedEmail, process.env.ADMIN_OWNER_EMAIL)) return true;
   const access = evaluateDocumentAccess(doc, {
     sub: caller.sub,
-    email: caller.email,
+    email: trustedEmail,
+    groupMemberEmails: collectGroupMemberEmails(),
+  });
+  return access.allowed;
+}
+
+function canCallerManageDoc(doc: DeskDocument, caller: AuthCaller): boolean {
+  if (caller.provider !== 'auth0' || !caller.sub) return false;
+  const trustedEmail = getTrustedCallerEmail(caller);
+  if (isOwnerSsoEmail(trustedEmail, process.env.ADMIN_OWNER_EMAIL)) return true;
+  if (isStarterSeedDocument(doc)) return false;
+  const callerEmail = normalizeSsoEmail(trustedEmail || '');
+  const ownerEmail = normalizeSsoEmail(doc.ownerEmail || '');
+  return (
+    (Boolean(caller.sub) && Boolean(doc.ownerSub) && caller.sub === doc.ownerSub) ||
+    (Boolean(callerEmail) && Boolean(ownerEmail) && callerEmail === ownerEmail)
+  );
+}
+
+function sanitizeDocumentForCaller(doc: DeskDocument, caller: AuthCaller): DeskDocument {
+  if (canCallerManageDoc(doc, caller)) return doc;
+  const canWrite = canCallerWriteDoc(doc, caller);
+  return {
+    ...doc,
+    formData:
+      doc.formData && !canWrite
+        ? {
+            ...doc.formData,
+            responses: [],
+          }
+        : doc.formData,
+    sharing: {
+      ...doc.sharing,
+      allowedEmails: [],
+      allowedGroupIds: [],
+      unlistedToken: canWrite ? doc.sharing.unlistedToken : '',
+    },
+  };
+}
+
+function canCallerWriteDoc(doc: DeskDocument, caller: AuthCaller): boolean {
+  if (caller.provider !== 'auth0' || !caller.sub) return false;
+  const trustedEmail = getTrustedCallerEmail(caller);
+  if (isStarterSeedDocument(doc) || isOwnerSsoEmail(trustedEmail, process.env.ADMIN_OWNER_EMAIL)) return true;
+  const access = evaluateDocumentAccess(doc, {
+    sub: caller.sub,
+    email: trustedEmail,
     groupMemberEmails: collectGroupMemberEmails(),
   });
   return access.allowed && (access.role === 'owner' || access.role === 'editor');
 }
 
 function sanitizeDocumentForPublic(doc: DeskDocument): DeskDocument {
-  return stripPrivateActivityForPublic(doc);
+  const base = stripPrivateActivityForPublic(doc);
+  return {
+    ...base,
+    ownerSub: 'public',
+    ownerEmail: 'published@vz.gay',
+    formData: base.formData
+      ? {
+          ...base.formData,
+          responses: [],
+        }
+      : undefined,
+    sharing: {
+      ...base.sharing,
+      allowedEmails: [],
+      allowedGroupIds: [],
+      unlistedToken: base.sharing.visibility === 'unlisted' ? base.sharing.unlistedToken : '',
+    },
+  };
+}
+
+function sanitizeDocForWsPeer(doc: DeskDocument, canWrite: boolean): DeskDocument {
+  return {
+    ...doc,
+    formData:
+      doc.formData && !canWrite
+        ? {
+            ...doc.formData,
+            responses: [],
+          }
+        : doc.formData,
+    sharing: {
+      ...doc.sharing,
+      allowedEmails: [],
+      allowedGroupIds: [],
+      unlistedToken: '',
+    },
+  };
 }
 
 // WebSocket Collaboration Room State
 interface RoomClient {
   ws: WebSocket;
   presence: CollaboratorPresence;
+  canWrite: boolean;
 }
 
 const collaborationRooms = new Map<string, Map<string, RoomClient>>();
@@ -378,6 +545,28 @@ function broadcastToRoom(docId: string, payload: unknown, excludeClientId?: stri
     if (excludeClientId && cid === excludeClientId) continue;
     if (client.ws.readyState === WebSocket.OPEN) {
       client.ws.send(serialized);
+    }
+  }
+}
+
+function broadcastDocSyncToRoom(
+  docId: string,
+  doc: DeskDocument,
+  senderId = '__rest__',
+  excludeClientId?: string
+): void {
+  const room = collaborationRooms.get(docId);
+  if (!room) return;
+  for (const [cid, client] of room.entries()) {
+    if (excludeClientId && cid === excludeClientId) continue;
+    if (client.ws.readyState === WebSocket.OPEN) {
+      client.ws.send(
+        JSON.stringify({
+          type: 'doc:synced',
+          document: sanitizeDocForWsPeer(doc, client.canWrite),
+          senderId,
+        })
+      );
     }
   }
 }
@@ -463,6 +652,7 @@ async function startServer() {
   app.use((req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=()');
     // Strictly block search engine indexing on unlisted /s/*, /api/*, moderation, and admin deploy routes
     if (
       req.path.startsWith('/s/') ||
@@ -542,19 +732,84 @@ async function startServer() {
     res.json(config);
   });
 
+  app.get('/api/auth/me', async (req, res) => {
+    const caller = await resolveCallerFromRequest(req);
+    if (caller.provider !== 'auth0' || !caller.sub) {
+      res.json({ authenticated: false, isOwner: false });
+      return;
+    }
+    res.json({
+      authenticated: true,
+      isOwner: isOwnerSsoEmail(getTrustedCallerEmail(caller), process.env.ADMIN_OWNER_EMAIL),
+      sub: caller.sub,
+      email: caller.email || '',
+      name: caller.name || '',
+    });
+  });
+
+  app.post('/api/realtime/ticket', async (req, res) => {
+    const caller = await resolveCallerFromRequest(req);
+    if (caller.provider !== 'auth0' || !caller.sub) {
+      res.status(401).json({ error: 'Auth0 SSO sign-in required for realtime collaboration.' });
+      return;
+    }
+    const body = (req.body || {}) as { docId?: string; color?: string };
+    const docId = typeof body.docId === 'string' ? body.docId.trim() : '';
+    if (!ID_PATTERN.test(docId)) {
+      res.status(400).json({ error: 'Invalid document ID.' });
+      return;
+    }
+    const doc = documentsStore.get(docId);
+    if (!doc) {
+      res.status(404).json({ error: 'Document not found.' });
+      return;
+    }
+    if (!canCallerReadDoc(doc, caller)) {
+      res.status(403).json({ error: 'Forbidden — insufficient permission to access this document room.' });
+      return;
+    }
+    const now = Date.now();
+    for (const [k, v] of pendingWsTickets.entries()) {
+      if (v.expiresAt <= now) pendingWsTickets.delete(k);
+    }
+    const ticket = crypto.randomBytes(24).toString('hex');
+    const canWrite = canCallerWriteDoc(doc, caller);
+    const color =
+      typeof body.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(body.color)
+        ? body.color
+        : '#2563EB';
+    pendingWsTickets.set(ticket, {
+      docId,
+      user: {
+        sub: caller.sub,
+        name: caller.name || caller.email || 'Collaborator',
+        email: caller.email || '',
+        color,
+      },
+      canWrite,
+      expiresAt: now + 60_000,
+    });
+    res.status(201).json({ ticket, canWrite, expiresInSec: 60 });
+  });
+
   app.post('/api/auth/session', (_req, res) => {
     res.status(410).json({
       error: 'Local collaborator sessions are disabled. Please sign in with Auth0 SSO (accounts.vz.gay).',
     });
   });
 
-  // Document listing
-  app.get('/api/documents', (req, res) => {
+  // Document listing (authenticated & ACL-filtered)
+  app.get('/api/documents', async (req, res) => {
+    const caller = await resolveCallerFromRequest(req);
+    if (caller.provider !== 'auth0' || !caller.sub) {
+      res.status(401).json({ error: 'Auth0 SSO sign-in required.' });
+      return;
+    }
     const typeFilter = typeof req.query.type === 'string' ? req.query.type : '';
     const q = typeof req.query.q === 'string' ? req.query.q.trim().toLowerCase() : '';
     const starredOnly = req.query.starred === 'true';
 
-    let list = Array.from(documentsStore.values());
+    let list = Array.from(documentsStore.values()).filter((d) => canCallerReadDoc(d, caller));
     if (typeFilter && isValidDocType(typeFilter)) {
       list = list.filter((d) => d.type === typeFilter);
     }
@@ -573,7 +828,7 @@ async function startServer() {
 
     list.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
     res.json({
-      documents: list,
+      documents: list.map((d) => sanitizeDocumentForCaller(d, caller)),
       activeCollaborators: Object.fromEntries(
         list.map((d) => [d.id, getRoomCollaborators(d.id).length])
       ),
@@ -586,25 +841,38 @@ async function startServer() {
       res.status(400).json({ error: 'Invalid document ID.' });
       return;
     }
+    const caller = await resolveCallerFromRequest(req);
+    if (caller.provider !== 'auth0' || !caller.sub) {
+      res.status(401).json({ error: 'Auth0 SSO sign-in required.' });
+      return;
+    }
     const doc = documentsStore.get(id);
     if (!doc) {
       res.status(404).json({ error: 'Document not found.' });
       return;
     }
-    const caller = await resolveCallerFromRequest(req);
+    if (!canCallerReadDoc(doc, caller)) {
+      res.status(403).json({ error: 'Forbidden — SSO email not granted access.' });
+      return;
+    }
     const access = evaluateDocumentAccess(doc, {
       sub: caller.sub,
-      email: caller.email || doc.ownerEmail,
+      email: getTrustedCallerEmail(caller),
       groupMemberEmails: collectGroupMemberEmails(),
     });
     res.json({
-      document: doc,
+      document: sanitizeDocumentForCaller(doc, caller),
       access,
       collaborators: getRoomCollaborators(id),
     });
   });
 
   app.post('/api/documents', async (req, res) => {
+    const caller = await resolveCallerFromRequest(req);
+    if (caller.provider !== 'auth0' || !caller.sub) {
+      res.status(401).json({ error: 'Auth0 SSO sign-in required.' });
+      return;
+    }
     const body = req.body as Record<string, unknown>;
     const rawType = typeof body.type === 'string' ? body.type : '';
     if (!isValidDocType(rawType)) {
@@ -612,7 +880,6 @@ async function startServer() {
       return;
     }
     const type: DeskDocType = rawType;
-    const caller = await resolveCallerFromRequest(req);
 
     const title =
       typeof body.title === 'string' && body.title.trim().length > 0
@@ -634,15 +901,9 @@ async function startServer() {
       folder,
       starred: Boolean(body.starred),
       version: 1,
-      ownerSub: caller.sub || 'auth0|workspace-user',
-      ownerName:
-        caller.name ||
-        (typeof body.ownerName === 'string' ? body.ownerName.slice(0, 60) : 'Tim VZ Desk'),
-      ownerEmail:
-        caller.email ||
-        (typeof body.ownerEmail === 'string'
-          ? normalizeSsoEmail(body.ownerEmail.slice(0, 120))
-          : 'tim@vz.gay'),
+      ownerSub: caller.sub,
+      ownerName: caller.name || caller.email || 'Pengguna SSO',
+      ownerEmail: caller.email || '',
       createdAt: now,
       updatedAt: now,
       sharing: createDefaultSharePolicy(`tok_${crypto.randomBytes(10).toString('hex')}`),
@@ -682,18 +943,22 @@ async function startServer() {
       res.status(400).json({ error: 'Invalid document ID.' });
       return;
     }
+    const caller = await resolveCallerFromRequest(req);
+    if (caller.provider !== 'auth0' || !caller.sub) {
+      res.status(401).json({ error: 'Auth0 SSO sign-in required.' });
+      return;
+    }
     const existing = documentsStore.get(id);
     if (!existing) {
       res.status(404).json({ error: 'Document not found.' });
       return;
     }
 
-    const caller = await resolveCallerFromRequest(req);
     if (!canCallerWriteDoc(existing, caller)) {
       res.status(403).json({ error: 'Forbidden — insufficient permission to edit this document.' });
       return;
     }
-    const body = (req.body || {}) as Partial<DeskDocument> & { actor?: ActivityActor };
+    const body = (req.body || {}) as Partial<DeskDocument> & { actor?: ActivityActor; clientId?: string };
     const actor: ActivityActor = {
       name: caller.name || body.actor?.name,
       email: caller.email || body.actor?.email,
@@ -704,12 +969,14 @@ async function startServer() {
     documentsStore.set(id, updated);
     persistDocumentsToStore(documentsStore);
 
-    broadcastToRoom(id, {
-      type: 'doc:synced',
-      document: updated,
-    });
+    broadcastDocSyncToRoom(
+      id,
+      updated,
+      typeof body.clientId === 'string' ? body.clientId : '__rest__',
+      typeof body.clientId === 'string' ? body.clientId : undefined
+    );
 
-    res.json({ document: updated });
+    res.json({ document: sanitizeDocumentForCaller(updated, caller) });
   });
 
   // Explicit Save Snapshot endpoint (triggered via Ctrl/Cmd+S or Activity Log sidebar)
@@ -719,13 +986,16 @@ async function startServer() {
       res.status(400).json({ error: 'Invalid document ID.' });
       return;
     }
+    const caller = await resolveCallerFromRequest(req);
+    if (caller.provider !== 'auth0' || !caller.sub) {
+      res.status(401).json({ error: 'Auth0 SSO sign-in required.' });
+      return;
+    }
     const existing = documentsStore.get(id);
     if (!existing) {
       res.status(404).json({ error: 'Document not found.' });
       return;
     }
-
-    const caller = await resolveCallerFromRequest(req);
     if (!canCallerWriteDoc(existing, caller)) {
       res.status(403).json({ error: 'Forbidden — insufficient permission to snapshot this document.' });
       return;
@@ -776,9 +1046,9 @@ async function startServer() {
 
     documentsStore.set(id, updated);
     persistDocumentsToStore(documentsStore);
-    broadcastToRoom(id, { type: 'doc:synced', document: updated });
+    broadcastDocSyncToRoom(id, updated);
 
-    res.status(201).json({ document: updated });
+    res.status(201).json({ document: sanitizeDocumentForCaller(updated, caller) });
   });
 
   // 4-Tier Sharing & UGC Publishing Policy endpoint
@@ -788,15 +1058,18 @@ async function startServer() {
       res.status(400).json({ error: 'Invalid document ID.' });
       return;
     }
+    const caller = await resolveCallerFromRequest(req);
+    if (caller.provider !== 'auth0' || !caller.sub) {
+      res.status(401).json({ error: 'Auth0 SSO sign-in required.' });
+      return;
+    }
     const existing = documentsStore.get(id);
     if (!existing) {
       res.status(404).json({ error: 'Document not found.' });
       return;
     }
-
-    const caller = await resolveCallerFromRequest(req);
-    if (!canCallerWriteDoc(existing, caller)) {
-      res.status(403).json({ error: 'Forbidden — insufficient permission to update sharing settings.' });
+    if (!canCallerManageDoc(existing, caller)) {
+      res.status(403).json({ error: 'Forbidden — only the document owner can change sharing settings.' });
       return;
     }
     const body = req.body as Partial<SharePolicy> & { actor?: ActivityActor };
@@ -917,7 +1190,7 @@ async function startServer() {
 
     documentsStore.set(id, updated);
     persistDocumentsToStore(documentsStore);
-    broadcastToRoom(id, { type: 'doc:synced', document: updated });
+    broadcastDocSyncToRoom(id, updated);
 
     res.json({
       document: updated,
@@ -931,14 +1204,18 @@ async function startServer() {
       res.status(400).json({ error: 'Invalid document ID.' });
       return;
     }
+    const caller = await resolveCallerFromRequest(req);
+    if (caller.provider !== 'auth0' || !caller.sub) {
+      res.status(401).json({ error: 'Auth0 SSO sign-in required.' });
+      return;
+    }
     const existing = documentsStore.get(id);
     if (!existing) {
       res.status(404).json({ error: 'Document not found.' });
       return;
     }
-    const caller = await resolveCallerFromRequest(req);
-    if (!canCallerWriteDoc(existing, caller)) {
-      res.status(403).json({ error: 'Forbidden — insufficient permission to delete this document.' });
+    if (!canCallerManageDoc(existing, caller)) {
+      res.status(403).json({ error: 'Forbidden — only the document owner can delete this file.' });
       return;
     }
     documentsStore.delete(id);
@@ -1018,16 +1295,47 @@ async function startServer() {
     });
   });
 
-  // Form submissions
-  app.post('/api/documents/:id/responses', (req, res) => {
+  // Form submissions (public for unlisted/published forms; authenticated reader for private preview)
+  app.post('/api/documents/:id/responses', async (req, res) => {
     const { id } = req.params;
     if (!ID_PATTERN.test(id)) {
       res.status(400).json({ error: 'Invalid document ID.' });
       return;
     }
+    const ipKey = `${id}:${(req.ip || req.socket.remoteAddress || 'unknown').slice(0, 64)}`;
+    const nowMs = Date.now();
+    const recent = (formRateWindow.get(ipKey) || []).filter((ts) => nowMs - ts < 15 * 60 * 1000);
+    if (recent.length >= 20) {
+      res.status(429).json({
+        error: 'Terlalu banyak kiriman formulir dari alamat ini. Coba lagi dalam beberapa menit.',
+      });
+      return;
+    }
+    recent.push(nowMs);
+    formRateWindow.set(ipKey, recent);
+
     const existing = documentsStore.get(id);
     if (!existing || existing.type !== 'forms' || !existing.formData) {
       res.status(404).json({ error: 'Form document not found.' });
+      return;
+    }
+
+    const isPubliclyAccepting =
+      existing.sharing.visibility === 'unlisted' || existing.sharing.visibility === 'published';
+    if (!isPubliclyAccepting) {
+      const caller = await resolveCallerFromRequest(req);
+      if (!canCallerReadDoc(existing, caller)) {
+        res.status(403).json({
+          error: 'Formulir ini bersifat privat dan belum menerima respons publik.',
+        });
+        return;
+      }
+    }
+
+    if (existing.formData.responses.length >= 500) {
+      res.status(429).json({
+        error: 'Batas maksimum penyimpanan respons formulir (500) telah tercapai.',
+      });
       return;
     }
 
@@ -1090,8 +1398,8 @@ async function startServer() {
 
     documentsStore.set(id, updated);
     persistDocumentsToStore(documentsStore);
-    broadcastToRoom(id, { type: 'doc:synced', document: updated });
-    res.status(201).json({ response: record, document: updated });
+    broadcastDocSyncToRoom(id, updated);
+    res.status(201).json({ response: record, document: sanitizeDocumentForPublic(updated) });
   });
 
   // ============================================================================
@@ -1099,9 +1407,13 @@ async function startServer() {
   // ============================================================================
   app.get('/api/ecosystem/links', async (req, res) => {
     const caller = await resolveCallerFromRequest(req);
+    if (caller.provider !== 'auth0' || !caller.sub) {
+      res.status(401).json({ error: 'Auth0 SSO token required to access VZ Links.' });
+      return;
+    }
     try {
       const headers: Record<string, string> = { Accept: 'application/json' };
-      if (caller.provider === 'auth0' && caller.rawBearer) {
+      if (caller.rawBearer) {
         headers.Authorization = `Bearer ${caller.rawBearer}`;
       }
       const upstream = await fetch(`${ECOSYSTEM_HOSTS.links}/api/links/shortlinks`, {
@@ -1149,18 +1461,18 @@ async function startServer() {
   });
 
   app.post('/api/ecosystem/links/shorten', async (req, res) => {
-    const body = req.body as { targetUrl?: string; customSlug?: string; title?: string };
-    const targetUrl = typeof body.targetUrl === 'string' ? body.targetUrl.trim() : '';
-    let parsedUrl: URL;
-    try {
-      parsedUrl = new URL(targetUrl);
-      if (parsedUrl.protocol !== 'https:' && parsedUrl.protocol !== 'http:') {
-        throw new Error('Invalid protocol');
-      }
-    } catch {
-      res.status(400).json({ error: 'URL tujuan tidak valid (harus https:// atau http://).' });
+    const caller = await resolveCallerFromRequest(req);
+    if (caller.provider !== 'auth0' || !caller.sub) {
+      res.status(401).json({ error: 'Auth0 SSO token required to shorten links.' });
       return;
     }
+    const body = req.body as { targetUrl?: string; customSlug?: string; title?: string };
+    const targetUrl = typeof body.targetUrl === 'string' ? body.targetUrl.trim() : '';
+    if (!isPublicHttpTargetUrl(targetUrl)) {
+      res.status(400).json({ error: 'URL tujuan tidak valid atau menunjuk jaringan privat.' });
+      return;
+    }
+    const parsedUrl = new URL(targetUrl);
 
     const slug =
       sanitizeSlug(typeof body.customSlug === 'string' ? body.customSlug : '') ||
@@ -1203,7 +1515,11 @@ async function startServer() {
 
   app.get('/api/ecosystem/files', async (req, res) => {
     const caller = await resolveCallerFromRequest(req);
-    if (caller.provider === 'auth0' && caller.rawBearer) {
+    if (caller.provider !== 'auth0' || !caller.sub) {
+      res.status(401).json({ error: 'Auth0 SSO token required to sync VZ Files.' });
+      return;
+    }
+    if (caller.rawBearer) {
       try {
         const upstream = await fetch(`${ECOSYSTEM_HOSTS.files}/api/history`, {
           headers: {
@@ -1249,7 +1565,12 @@ async function startServer() {
     } satisfies EcosystemSyncResponse<EcosystemFileRecord>);
   });
 
-  app.get('/api/ecosystem/mail', (_req, res) => {
+  app.get('/api/ecosystem/mail', async (req, res) => {
+    const caller = await resolveCallerFromRequest(req);
+    if (caller.provider !== 'auth0' || !caller.sub) {
+      res.status(401).json({ error: 'Auth0 SSO token required to access VZ Mail.' });
+      return;
+    }
     res.json({
       service: 'mail',
       source: 'local-preview',
@@ -1260,7 +1581,12 @@ async function startServer() {
     } satisfies EcosystemSyncResponse<EcosystemMailPacket>);
   });
 
-  app.post('/api/ecosystem/mail/send', (req, res) => {
+  app.post('/api/ecosystem/mail/send', async (req, res) => {
+    const caller = await resolveCallerFromRequest(req);
+    if (caller.provider !== 'auth0' || !caller.sub) {
+      res.status(401).json({ error: 'Auth0 SSO token required to send VZ Mail.' });
+      return;
+    }
     const body = req.body as { to?: string; subject?: string; text?: string; from?: string };
     const to = typeof body.to === 'string' ? body.to.trim() : '';
     const subject = typeof body.subject === 'string' ? body.subject.trim() : '';
@@ -1272,7 +1598,7 @@ async function startServer() {
 
     const packet: EcosystemMailPacket = {
       id: `pkt-${crypto.randomUUID().slice(0, 6)}`,
-      from: typeof body.from === 'string' && body.from.trim() ? body.from.trim() : 'tim@imy.li',
+      from: caller.email || 'tim@imy.li',
       to,
       subject: subject.slice(0, 140),
       snippet: text.slice(0, 220),
@@ -1338,7 +1664,7 @@ async function startServer() {
       res.status(401).json({ error: 'Auth0 SSO sign-in required.' });
       return;
     }
-    if (!isOwnerSsoEmail(caller.email, process.env.ADMIN_OWNER_EMAIL)) {
+    if (!isOwnerSsoEmail(getTrustedCallerEmail(caller), process.env.ADMIN_OWNER_EMAIL)) {
       res.status(403).json({ error: 'Forbidden — Owner SSO access required.' });
       return;
     }
@@ -1354,7 +1680,7 @@ async function startServer() {
       res.status(401).json({ error: 'Auth0 SSO sign-in required.' });
       return;
     }
-    if (!isOwnerSsoEmail(caller.email, process.env.ADMIN_OWNER_EMAIL)) {
+    if (!isOwnerSsoEmail(getTrustedCallerEmail(caller), process.env.ADMIN_OWNER_EMAIL)) {
       res.status(403).json({ error: 'Forbidden — Owner SSO access required.' });
       return;
     }
@@ -1374,8 +1700,26 @@ async function startServer() {
     res.json({ deleted: true, ticketId });
   });
 
-  // Server-side Deep Thinking AI route using @google/genai (ThinkingLevel.HIGH, no maxOutputTokens)
+  // Server-side Deep Thinking AI route using @google/genai (Auth0 required + per-user rate limit)
+  const aiThinkRateLimit = new Map<string, { count: number; resetAt: number }>();
   app.post('/api/ai/think', async (req, res) => {
+    const caller = await resolveCallerFromRequest(req);
+    if (caller.provider !== 'auth0' || !caller.sub) {
+      res.status(401).json({ error: 'Auth0 SSO sign-in required.' });
+      return;
+    }
+    const nowMs = Date.now();
+    const rateBucket = aiThinkRateLimit.get(caller.sub);
+    if (!rateBucket || nowMs > rateBucket.resetAt) {
+      aiThinkRateLimit.set(caller.sub, { count: 1, resetAt: nowMs + 10 * 60_000 });
+    } else if (rateBucket.count >= 20) {
+      res.status(429).json({
+        error: 'Batas permintaan asisten AI tercapai sementara. Coba lagi dalam beberapa menit.',
+      });
+      return;
+    } else {
+      rateBucket.count += 1;
+    }
     const body = req.body as {
       prompt?: string;
       docTitle?: string;
@@ -1439,164 +1783,177 @@ async function startServer() {
   const wss = new WebSocketServer({ noServer: true });
 
   httpServer.on('upgrade', (request, socket, head) => {
-    const reqUrl = new URL(request.url || '/', `http://${request.headers.host || 'localhost'}`);
-    if (reqUrl.pathname === '/ws') {
-      wss.handleUpgrade(request, socket, head, (ws) => {
-        wss.emit('connection', ws, request);
-      });
-    } else {
+    const reqHost = request.headers.host || 'localhost';
+    const reqUrl = new URL(request.url || '/', `http://${reqHost}`);
+    if (reqUrl.pathname !== '/ws') {
       socket.destroy();
+      return;
     }
+    if (!isAllowedWsOrigin(request.headers.origin, reqHost)) {
+      socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+    const docId = reqUrl.searchParams.get('docId') || '';
+    const ticketKey = reqUrl.searchParams.get('ticket') || '';
+    const ticket = ticketKey ? pendingWsTickets.get(ticketKey) : undefined;
+    if (!ticket || ticket.expiresAt <= Date.now() || ticket.docId !== docId || !documentsStore.has(docId)) {
+      socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+    pendingWsTickets.delete(ticketKey);
+
+    const rawClientId = reqUrl.searchParams.get('clientId') || '';
+    const verifiedClientId = ID_PATTERN.test(rawClientId)
+      ? rawClientId
+      : `cli_${crypto.randomUUID().slice(0, 8)}`;
+
+    wss.handleUpgrade(request, socket, head, (ws) => {
+      wss.emit('connection', ws, request, ticket, verifiedClientId);
+    });
   });
 
-  wss.on('connection', (ws) => {
-    let joinedDocId: string | null = null;
-    let clientId: string = `cli_${crypto.randomUUID().slice(0, 8)}`;
+  wss.on(
+    'connection',
+    (ws: WebSocket, _request: http.IncomingMessage, ticket: PendingWsTicket, verifiedClientId: string) => {
+      const joinedDocId = ticket.docId;
+      const clientId = verifiedClientId;
+      const canWrite = ticket.canWrite;
 
-    ws.on('message', (raw) => {
-      let msg: Record<string, unknown>;
-      try {
-        msg = JSON.parse(String(raw)) as Record<string, unknown>;
-      } catch {
-        return;
+      const presence: CollaboratorPresence = {
+        clientId,
+        name: ticket.user.name,
+        email: ticket.user.email,
+        color: ticket.user.color,
+        lastSeen: Date.now(),
+      };
+
+      let room = collaborationRooms.get(joinedDocId);
+      if (!room) {
+        room = new Map();
+        collaborationRooms.set(joinedDocId, room);
       }
+      room.set(clientId, { ws, presence, canWrite });
 
-      const type = msg.type;
+      const initialDoc = documentsStore.get(joinedDocId);
+      ws.send(
+        JSON.stringify({
+          type: 'doc:init',
+          document: initialDoc ? sanitizeDocForWsPeer(initialDoc, canWrite) : null,
+          collaborators: getRoomCollaborators(joinedDocId),
+          clientId,
+        })
+      );
 
-      if (type === 'room:join') {
-        const docId = typeof msg.docId === 'string' ? msg.docId : '';
-        if (!ID_PATTERN.test(docId) || !documentsStore.has(docId)) {
-          ws.send(JSON.stringify({ type: 'error', message: 'Document room not found.' }));
+      broadcastToRoom(
+        joinedDocId,
+        {
+          type: 'presence:list',
+          collaborators: getRoomCollaborators(joinedDocId),
+        },
+        clientId
+      );
+
+      ws.on('message', (raw) => {
+        const text = String(raw);
+        if (text.length > 512 * 1024) return;
+        let msg: Record<string, unknown>;
+        try {
+          msg = JSON.parse(text) as Record<string, unknown>;
+        } catch {
           return;
         }
 
-        if (joinedDocId && joinedDocId !== docId) {
-          const prevRoom = collaborationRooms.get(joinedDocId);
-          prevRoom?.delete(clientId);
+        const type = msg.type;
+        const activeRoom = collaborationRooms.get(joinedDocId);
+        const member = activeRoom?.get(clientId);
+        if (!member) return;
+
+        if (type === 'room:join') {
+          // Identity is server-verified via ticket; only color preference may update
+          const user = (msg.user as Record<string, unknown>) || {};
+          if (typeof user.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(user.color)) {
+            member.presence.color = user.color;
+          }
+          member.presence.lastSeen = Date.now();
+          broadcastToRoom(joinedDocId, {
+            type: 'presence:list',
+            collaborators: getRoomCollaborators(joinedDocId),
+          });
+          return;
+        }
+
+        if (type === 'presence:update') {
+          member.presence = {
+            ...member.presence,
+            activeCell: typeof msg.activeCell === 'string' ? msg.activeCell.slice(0, 10) : undefined,
+            activeSlide: typeof msg.activeSlide === 'number' ? msg.activeSlide : undefined,
+            activeNodeId: typeof msg.activeNodeId === 'string' ? msg.activeNodeId.slice(0, 40) : undefined,
+            cursorLine: typeof msg.cursorLine === 'number' ? msg.cursorLine : undefined,
+            lastSeen: Date.now(),
+          };
+          broadcastToRoom(
+            joinedDocId,
+            {
+              type: 'presence:list',
+              collaborators: getRoomCollaborators(joinedDocId),
+            },
+            clientId
+          );
+          return;
+        }
+
+        if (type === 'doc:update') {
+          if (!canWrite) {
+            ws.send(JSON.stringify({ type: 'error', message: 'Forbidden — read-only document access.' }));
+            return;
+          }
+          const existing = documentsStore.get(joinedDocId);
+          if (!existing || !msg.patch || typeof msg.patch !== 'object') return;
+          const cleanPatch = filterAllowedWsPatch(msg.patch as Record<string, unknown>);
+          if (Object.keys(cleanPatch).length === 0) return;
+
+          const updated = applyDocumentPayloadPatch(
+            existing,
+            cleanPatch as Partial<DeskDocument>,
+            {
+              name: member.presence.name,
+              email: member.presence.email,
+              color: member.presence.color,
+            }
+          );
+
+          documentsStore.set(joinedDocId, updated);
+          persistDocumentsToStore(documentsStore);
+
+          ws.send(
+            JSON.stringify({
+              type: 'doc:ack',
+              version: updated.version,
+              updatedAt: updated.updatedAt,
+              activityLog: updated.activityLog,
+            })
+          );
+          broadcastDocSyncToRoom(joinedDocId, updated, clientId, clientId);
+        }
+      });
+
+      ws.on('close', () => {
+        const activeRoom = collaborationRooms.get(joinedDocId);
+        if (!activeRoom) return;
+        activeRoom.delete(clientId);
+        if (activeRoom.size === 0) {
+          collaborationRooms.delete(joinedDocId);
+        } else {
           broadcastToRoom(joinedDocId, {
             type: 'presence:list',
             collaborators: getRoomCollaborators(joinedDocId),
           });
         }
-
-        joinedDocId = docId;
-        if (typeof msg.clientId === 'string' && ID_PATTERN.test(msg.clientId)) {
-          clientId = msg.clientId;
-        }
-
-        const user = (msg.user as Record<string, unknown>) || {};
-        const presence: CollaboratorPresence = {
-          clientId,
-          name: typeof user.name === 'string' && user.name.trim() ? user.name.trim().slice(0, 60) : 'Guest',
-          email: typeof user.email === 'string' ? user.email.trim().slice(0, 120) : 'guest@vz.gay',
-          color: typeof user.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(user.color) ? user.color : '#2563EB',
-          lastSeen: Date.now(),
-        };
-
-        let room = collaborationRooms.get(docId);
-        if (!room) {
-          room = new Map();
-          collaborationRooms.set(docId, room);
-        }
-        room.set(clientId, { ws, presence });
-
-        const doc = documentsStore.get(docId)!;
-        ws.send(
-          JSON.stringify({
-            type: 'doc:init',
-            document: doc,
-            collaborators: getRoomCollaborators(docId),
-            clientId,
-          })
-        );
-
-        broadcastToRoom(
-          docId,
-          {
-            type: 'presence:list',
-            collaborators: getRoomCollaborators(docId),
-          },
-          clientId
-        );
-        return;
-      }
-
-      if (!joinedDocId) return;
-      const room = collaborationRooms.get(joinedDocId);
-      const member = room?.get(clientId);
-      if (!member) return;
-
-      if (type === 'presence:update') {
-        member.presence = {
-          ...member.presence,
-          activeCell: typeof msg.activeCell === 'string' ? msg.activeCell.slice(0, 10) : undefined,
-          activeSlide: typeof msg.activeSlide === 'number' ? msg.activeSlide : undefined,
-          activeNodeId: typeof msg.activeNodeId === 'string' ? msg.activeNodeId.slice(0, 40) : undefined,
-          cursorLine: typeof msg.cursorLine === 'number' ? msg.cursorLine : undefined,
-          lastSeen: Date.now(),
-        };
-        broadcastToRoom(
-          joinedDocId,
-          {
-            type: 'presence:list',
-            collaborators: getRoomCollaborators(joinedDocId),
-          },
-          clientId
-        );
-        return;
-      }
-
-      if (type === 'doc:update') {
-        const existing = documentsStore.get(joinedDocId);
-        if (!existing) return;
-        const updated = applyDocumentPayloadPatch(
-          existing,
-          (msg.patch as Partial<DeskDocument>) || {},
-          {
-            name: member.presence.name,
-            email: member.presence.email,
-            color: member.presence.color,
-          }
-        );
-
-        documentsStore.set(joinedDocId, updated);
-        persistDocumentsToStore(documentsStore);
-
-        ws.send(
-          JSON.stringify({
-            type: 'doc:ack',
-            version: updated.version,
-            updatedAt: updated.updatedAt,
-            activityLog: updated.activityLog,
-          })
-        );
-        broadcastToRoom(
-          joinedDocId,
-          {
-            type: 'doc:synced',
-            document: updated,
-            senderId: clientId,
-          },
-          clientId
-        );
-      }
-    });
-
-    ws.on('close', () => {
-      if (!joinedDocId) return;
-      const room = collaborationRooms.get(joinedDocId);
-      if (!room) return;
-      room.delete(clientId);
-      if (room.size === 0) {
-        collaborationRooms.delete(joinedDocId);
-      } else {
-        broadcastToRoom(joinedDocId, {
-          type: 'presence:list',
-          collaborators: getRoomCollaborators(joinedDocId),
-        });
-      }
-    });
-  });
+      });
+    }
+  );
 
   if (!IS_PROD) {
     const { createServer: createViteServer } = await import('vite');

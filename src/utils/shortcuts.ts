@@ -1,4 +1,5 @@
 import type { ShortcutActionId, ShortcutCategory } from '../types/desk';
+import { safeStorageGet, safeStorageSet } from './browserCompat';
 
 export interface ShortcutDefinition {
   id: ShortcutActionId;
@@ -99,12 +100,15 @@ const MODIFIER_KEYS = new Set(['Control', 'Meta', 'Alt', 'Shift', 'AltGraph', 'O
 
 export function detectIsMac(): boolean {
   if (typeof navigator === 'undefined') return false;
-  const platform =
-    (navigator as Navigator & { userAgentData?: { platform?: string } }).userAgentData?.platform ||
-    navigator.platform ||
-    navigator.userAgent ||
-    '';
-  return /mac|iphone|ipad|ipod/i.test(platform);
+  const nav = navigator as Navigator & {
+    userAgentData?: { platform?: string };
+    maxTouchPoints?: number;
+  };
+  const platform = nav.userAgentData?.platform || nav.platform || nav.userAgent || '';
+  if (/mac|iphone|ipad|ipod/i.test(platform)) return true;
+  // iPadOS 13+ desktop Safari reports MacIntel with touch points
+  if (platform === 'MacIntel' && (nav.maxTouchPoints ?? 0) > 1) return true;
+  return false;
 }
 
 /**
@@ -120,10 +124,14 @@ export function normalizePrimaryKey(key: string, code?: string, altKey = false):
     if (code === 'Slash') return '/';
   }
 
-  if (key === ' ') return 'Space';
+  if (key === ' ' || key === 'Spacebar') return 'Space';
   if (key === 'Esc' || key === 'Escape') return 'Escape';
   if (key === 'Return') return 'Enter';
   if (key === 'Del') return 'Delete';
+  if (key === 'Up') return 'ArrowUp';
+  if (key === 'Down') return 'ArrowDown';
+  if (key === 'Left') return 'ArrowLeft';
+  if (key === 'Right') return 'ArrowRight';
   if (key.length === 1) {
     return key.length === 1 && /[a-z]/i.test(key) ? key.toUpperCase() : key;
   }
@@ -315,7 +323,7 @@ export function mergeShortcutBindings(
 export function loadStoredShortcutBindings(): ShortcutBindingMap {
   if (typeof window === 'undefined') return { ...DEFAULT_SHORTCUT_BINDINGS };
   try {
-    const raw = window.localStorage.getItem(SHORTCUT_STORAGE_KEY);
+    const raw = safeStorageGet(SHORTCUT_STORAGE_KEY);
     if (!raw) return { ...DEFAULT_SHORTCUT_BINDINGS };
     const parsed = JSON.parse(raw) as Partial<Record<string, unknown>>;
     return mergeShortcutBindings(parsed);
@@ -326,9 +334,5 @@ export function loadStoredShortcutBindings(): ShortcutBindingMap {
 
 export function saveStoredShortcutBindings(bindings: ShortcutBindingMap): void {
   if (typeof window === 'undefined') return;
-  try {
-    window.localStorage.setItem(SHORTCUT_STORAGE_KEY, JSON.stringify(bindings));
-  } catch {
-    // Ignore storage quota errors gracefully
-  }
+  safeStorageSet(SHORTCUT_STORAGE_KEY, JSON.stringify(bindings));
 }

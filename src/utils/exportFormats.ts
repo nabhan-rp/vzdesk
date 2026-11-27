@@ -8,6 +8,11 @@ import type {
   SheetData,
 } from '../types/desk';
 import { downloadBlobFile, downloadTextFile, slugifyFilename } from './download';
+import {
+  prepareSvgXmlForRasterization,
+  resolveActualCanvasFormat,
+  selectBestVideoRecordingConfig,
+} from './browserCompat';
 import { splitSlides } from './markdownEngine';
 import { evaluateScientificExpr } from './quantEngine';
 import { colIndexToLetter, evaluateSheet, formatCellRef } from './sheetEngine';
@@ -325,13 +330,24 @@ export function presentationToOdpXml(
 </office:document>`;
 }
 
+export function utf8ToBase64(input: string): string {
+  const bytes = new TextEncoder().encode(input);
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const chunk = bytes.subarray(i, i + chunkSize);
+    binary += String.fromCharCode(...chunk);
+  }
+  return btoa(binary);
+}
+
 export function svgToOdgXml(
   title: string,
   svgMarkup: string,
   widthPx = 800,
   heightPx = 450
 ): string {
-  const encodedSvg = btoa(unescape(encodeURIComponent(svgMarkup)));
+  const encodedSvg = utf8ToBase64(svgMarkup);
   return `<?xml version="1.0" encoding="UTF-8"?>
 <office:document
   xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
@@ -435,7 +451,7 @@ export function diaryToOneNoteHtml(title: string, diary: DiaryData): string {
   <meta charset="utf-8" />
   <meta name="ProgId" content="OneNote.File" />
   <meta name="Generator" content="Microsoft OneNote / VZ Diary (diary.vz.gay)" />
-  <title>${escapeXml(title)}</title>
+  <title>${escapeXml(String(title ?? '').replace(/[\r\n]+/g, ' ').trim())}</title>
 </head>
 <body style="font-family:'Calibri',sans-serif;max-width:780px;margin:28px auto;padding:0 16px;background:#f8fafc;color:#0f172a;">
   <header style="border-bottom:2px solid #2563eb;padding-bottom:12px;margin-bottom:24px;">
@@ -450,10 +466,15 @@ export function diaryToOneNoteHtml(title: string, diary: DiaryData): string {
 
 export function diaryToOneNoteMht(title: string, diary: DiaryData): string {
   const html = diaryToOneNoteHtml(title, diary);
+  const safeSubject =
+    String(title ?? '')
+      .replace(/[\r\n\x00-\x1f\x7f]+/g, ' ')
+      .trim()
+      .slice(0, 140) || 'VZ Diary';
   const boundary = '----=_NextPart_VZDiary_OneNote_2026';
   return [
     'From: <Saved by VZ Diary (diary.vz.gay) for Microsoft OneNote>',
-    `Subject: ${title}`,
+    `Subject: ${safeSubject}`,
     `Date: ${new Date().toUTCString()}`,
     'MIME-Version: 1.0',
     `Content-Type: multipart/related; type="text/html"; boundary="${boundary}"`,
@@ -954,76 +975,78 @@ export async function exportMotionAsVideo(
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
 
-  const mimeCandidates: Record<typeof format, string[]> = {
-    mp4: ['video/mp4;codecs=avc1', 'video/mp4', 'video/webm;codecs=vp9', 'video/webm'],
-    mpeg: ['video/mpeg', 'video/mp4', 'video/webm;codecs=vp8', 'video/webm'],
-    '3gp': ['video/3gpp', 'video/mp4', 'video/webm'],
-    webm: ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'],
-  };
+  const recordingConfig = selectBestVideoRecordingConfig(format);
 
-  const targetMime =
-    typeof MediaRecorder !== 'undefined'
-      ? mimeCandidates[format].find((m) => MediaRecorder.isTypeSupported(m)) || ''
-      : '';
+  if (
+    recordingConfig &&
+    typeof MediaRecorder !== 'undefined' &&
+    typeof canvas.captureStream === 'function'
+  ) {
+    let stream: MediaStream | null = null;
+    try {
+      // Draw initial frame before captureStream so Firefox/Safari never record a blank first keyframe
+      renderMotionFrameToCanvas(ctx, width, height, data, 0);
+      stream = canvas.captureStream(Math.min(60, Math.max(15, data.fps || 30)));
+      const recorder = new MediaRecorder(stream, { mimeType: recordingConfig.mimeType });
+      const chunks: BlobPart[] = [];
+      let recorderFailed = false;
 
-  if (typeof MediaRecorder !== 'undefined' && typeof canvas.captureStream === 'function') {
-    const stream = canvas.captureStream(Math.min(60, Math.max(15, data.fps || 30)));
-    const recorder = targetMime
-      ? new MediaRecorder(stream, { mimeType: targetMime })
-      : new MediaRecorder(stream);
-    const chunks: BlobPart[] = [];
-
-    recorder.ondataavailable = (ev) => {
-      if (ev.data && ev.data.size > 0) chunks.push(ev.data);
-    };
-
-    const donePromise = new Promise<void>((resolve) => {
-      recorder.onstop = () => {
-        const outMime =
-          format === '3gp'
-            ? 'video/3gpp'
-            : format === 'mpeg'
-            ? 'video/mpeg'
-            : format === 'mp4'
-            ? 'video/mp4'
-            : 'video/webm';
-        const blob = new Blob(chunks, { type: outMime });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = slugifyFilename(title, format);
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        setTimeout(() => URL.revokeObjectURL(url), 1000);
-        resolve();
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) chunks.push(ev.data);
       };
-    });
 
-    recorder.start();
-    const totalMs = Math.min(5000, Math.max(1000, data.durationSec * 1000));
-    const start = performance.now();
-
-    await new Promise<void>((resolve) => {
-      const step = (now: number) => {
-        const elapsed = now - start;
-        const tNorm = Math.min(1, elapsed / totalMs);
-        renderMotionFrameToCanvas(ctx, width, height, data, tNorm);
-        if (elapsed < totalMs) {
-          requestAnimationFrame(step);
-        } else {
+      const donePromise = new Promise<void>((resolve) => {
+        recorder.onerror = () => {
+          recorderFailed = true;
           resolve();
-        }
-      };
-      requestAnimationFrame(step);
-    });
+        };
+        recorder.onstop = () => {
+          if (recorderFailed || chunks.length === 0) {
+            exportMotionAsGif(title, data);
+            resolve();
+            return;
+          }
+          const blob = new Blob(chunks, { type: recordingConfig.outputMime });
+          downloadBlobFile(
+            slugifyFilename(title, recordingConfig.extension),
+            blob,
+            recordingConfig.outputMime
+          );
+          resolve();
+        };
+      });
 
-    recorder.stop();
-    await donePromise;
-    return;
+      recorder.start();
+      const totalMs = Math.min(5000, Math.max(1000, data.durationSec * 1000));
+      const start = performance.now();
+
+      await new Promise<void>((resolve) => {
+        const step = (now: number) => {
+          const elapsed = now - start;
+          const tNorm = Math.min(1, elapsed / totalMs);
+          renderMotionFrameToCanvas(ctx, width, height, data, tNorm);
+          if (elapsed < totalMs) {
+            requestAnimationFrame(step);
+          } else {
+            resolve();
+          }
+        };
+        requestAnimationFrame(step);
+      });
+
+      if (recorder.state !== 'inactive') {
+        recorder.stop();
+      }
+      await donePromise;
+      return;
+    } catch {
+      // Fall through cleanly to universal GIF89a export on restricted browsers/WebViews
+    } finally {
+      stream?.getTracks().forEach((track) => track.stop());
+    }
   }
 
-  // Fallback for environments without MediaRecorder: export high-compatibility animated frame stream
+  // Fallback for environments without MediaRecorder or unsupported codecs: export animated GIF89a
   exportMotionAsGif(title, data);
 }
 
@@ -1039,29 +1062,52 @@ export function exportSvgElementAsRaster(
   background = '#FFFFFF'
 ): void {
   if (!svgEl) return;
-  const xml = new XMLSerializer().serializeToString(svgEl);
+  const rawXml = new XMLSerializer().serializeToString(svgEl);
+  const xml = prepareSvgXmlForRasterization(rawXml, width, height);
   const blob = new Blob([xml], { type: 'image/svg+xml;charset=utf-8' });
   const url = URL.createObjectURL(blob);
   const img = new window.Image();
+  img.crossOrigin = 'anonymous';
   img.onload = () => {
-    const canvas = document.createElement('canvas');
-    canvas.width = width;
-    canvas.height = height;
-    const ctx = canvas.getContext('2d');
-    if (ctx) {
-      ctx.fillStyle = background;
-      ctx.fillRect(0, 0, width, height);
-      ctx.drawImage(img, 0, 0, width, height);
-      const mime =
-        format === 'jpg' ? 'image/jpeg' : format === 'webp' ? 'image/webp' : 'image/png';
-      const dataUrl = canvas.toDataURL(mime, 0.94);
-      const link = document.createElement('a');
-      link.href = dataUrl;
-      link.download = slugifyFilename(title, format);
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
+    try {
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext('2d');
+      if (ctx) {
+        ctx.fillStyle = background;
+        ctx.fillRect(0, 0, width, height);
+        ctx.drawImage(img, 0, 0, width, height);
+        const requestedMime =
+          format === 'jpg' ? 'image/jpeg' : format === 'webp' ? 'image/webp' : 'image/png';
+        if (typeof canvas.toBlob === 'function') {
+          canvas.toBlob(
+            (outBlob) => {
+              if (!outBlob) return;
+              const resolved = resolveActualCanvasFormat(format, outBlob.type || requestedMime);
+              downloadBlobFile(slugifyFilename(title, resolved.ext), outBlob, resolved.mime);
+            },
+            requestedMime,
+            0.94
+          );
+        } else {
+          const dataUrl = canvas.toDataURL(requestedMime, 0.94);
+          const resolved = resolveActualCanvasFormat(format, dataUrl);
+          const link = document.createElement('a');
+          link.href = dataUrl;
+          link.download = slugifyFilename(title, resolved.ext);
+          link.rel = 'noopener';
+          link.style.display = 'none';
+          document.body.appendChild(link);
+          link.click();
+          document.body.removeChild(link);
+        }
+      }
+    } finally {
+      URL.revokeObjectURL(url);
     }
+  };
+  img.onerror = () => {
     URL.revokeObjectURL(url);
   };
   img.src = url;

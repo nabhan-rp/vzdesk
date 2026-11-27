@@ -11,7 +11,7 @@ import {
   type UgcSeoMeta,
 } from '../utils/hybridRouter';
 import { splitSlides } from '../utils/markdownEngine';
-import { computeOlsRegression, evaluateScientificExpr } from '../utils/quantEngine';
+import { computeOlsRegression, evaluateScientificExpr, isSafeDesignImageHref } from '../utils/quantEngine';
 import { applyClientSeoMeta, buildSubdomainSeoMeta } from '../utils/seoManager';
 import { evaluateSheet, formatCellRef } from '../utils/sheetEngine';
 import { BrandFooter } from './BrandFooter';
@@ -324,52 +324,218 @@ export function PublicViewerPage({
       );
     }
     if (item.type === 'draw' && item.drawData) {
+      const renderPolygonPoints = (kind: string, x: number, y: number, w: number, h: number) => {
+        const cx = x + w / 2;
+        const cy = y + h / 2;
+        if (kind === 'diamond') return `${cx},${y} ${x + w},${cy} ${cx},${y + h} ${x},${cy}`;
+        if (kind === 'triangle') return `${cx},${y} ${x + w},${y + h} ${x},${y + h}`;
+        const outerR = Math.min(Math.abs(w), Math.abs(h)) / 2;
+        const innerR = outerR * 0.42;
+        const pts: string[] = [];
+        for (let i = 0; i < 10; i++) {
+          const r = i % 2 === 0 ? outerR : innerR;
+          const angle = (Math.PI / 5) * i - Math.PI / 2;
+          pts.push(`${(cx + Math.cos(angle) * r).toFixed(1)},${(cy + Math.sin(angle) * r).toFixed(1)}`);
+        }
+        return pts.join(' ');
+      };
       return (
         <svg
           viewBox={`0 0 ${item.drawData.width} ${item.drawData.height}`}
           className="w-full rounded-xl border border-slate-200 dark:border-[#232732]"
           style={{ backgroundColor: item.drawData.background }}
         >
-          {item.drawData.shapes.map((s) =>
-            s.kind === 'ellipse' ? (
-              <ellipse
-                key={s.id}
-                cx={s.x + s.w / 2}
-                cy={s.y + s.h / 2}
-                rx={s.w / 2}
-                ry={s.h / 2}
-                fill={s.fill}
-                stroke={s.stroke}
-                strokeWidth={s.strokeWidth}
-              />
-            ) : s.kind === 'line' ? (
-              <line
-                key={s.id}
-                x1={s.x}
-                y1={s.y}
-                x2={s.x + s.w}
-                y2={s.y + s.h}
-                stroke={s.stroke}
-                strokeWidth={s.strokeWidth}
-              />
-            ) : s.kind === 'text' ? (
-              <text key={s.id} x={s.x} y={s.y + 20} fill={s.fill} fontSize="18" fontWeight="700">
-                {s.text || ''}
-              </text>
-            ) : (
-              <rect
-                key={s.id}
-                x={s.x}
-                y={s.y}
-                width={s.w}
-                height={s.h}
-                rx="8"
-                fill={s.fill}
-                stroke={s.stroke}
-                strokeWidth={s.strokeWidth}
-              />
-            )
-          )}
+          <defs>
+            <marker
+              id="pub-draw-arrow"
+              viewBox="0 0 10 10"
+              refX="8"
+              refY="5"
+              markerWidth="6"
+              markerHeight="6"
+              orient="auto-start-reverse"
+            >
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="context-stroke" />
+            </marker>
+          </defs>
+          {item.drawData.shapes.map((s) => {
+            const opacity = typeof s.opacity === 'number' ? s.opacity : 1;
+            const dashArray =
+              s.dash === 'dashed' ? '8 5' : s.dash === 'dotted' ? '2 5' : undefined;
+            const transform = s.rotation
+              ? `rotate(${s.rotation} ${s.x + s.w / 2} ${s.y + s.h / 2})`
+              : undefined;
+
+            if (s.kind === 'path' && Array.isArray(s.points) && s.points.length > 0) {
+              const d = s.points
+                .map((pt, idx) => `${idx === 0 ? 'M' : 'L'} ${pt.x} ${pt.y}`)
+                .join(' ');
+              return (
+                <path
+                  key={s.id}
+                  d={d}
+                  fill="none"
+                  stroke={s.stroke}
+                  strokeWidth={s.strokeWidth}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  strokeDasharray={dashArray}
+                  opacity={opacity}
+                  transform={transform}
+                />
+              );
+            }
+            if (s.kind === 'ellipse') {
+              return (
+                <ellipse
+                  key={s.id}
+                  cx={s.x + s.w / 2}
+                  cy={s.y + s.h / 2}
+                  rx={Math.abs(s.w / 2)}
+                  ry={Math.abs(s.h / 2)}
+                  fill={s.fill}
+                  stroke={s.stroke}
+                  strokeWidth={s.strokeWidth}
+                  strokeDasharray={dashArray}
+                  opacity={opacity}
+                  transform={transform}
+                />
+              );
+            }
+            if (s.kind === 'line' || s.kind === 'arrow') {
+              return (
+                <line
+                  key={s.id}
+                  x1={s.x}
+                  y1={s.y}
+                  x2={s.x + s.w}
+                  y2={s.y + s.h}
+                  stroke={s.stroke}
+                  strokeWidth={s.strokeWidth}
+                  strokeLinecap="round"
+                  strokeDasharray={dashArray}
+                  markerEnd={s.kind === 'arrow' ? 'url(#pub-draw-arrow)' : undefined}
+                  opacity={opacity}
+                  transform={transform}
+                />
+              );
+            }
+            if (s.kind === 'diamond' || s.kind === 'triangle' || s.kind === 'star') {
+              return (
+                <polygon
+                  key={s.id}
+                  points={renderPolygonPoints(s.kind, s.x, s.y, s.w, s.h)}
+                  fill={s.fill}
+                  stroke={s.stroke}
+                  strokeWidth={s.strokeWidth}
+                  strokeDasharray={dashArray}
+                  opacity={opacity}
+                  transform={transform}
+                />
+              );
+            }
+            if (s.kind === 'cylinder') {
+              const rx = Math.abs(s.w / 2);
+              const ry = Math.min(16, Math.abs(s.h) * 0.22);
+              const cx = s.x + s.w / 2;
+              return (
+                <g key={s.id} opacity={opacity} transform={transform}>
+                  <rect
+                    x={s.x}
+                    y={s.y + ry}
+                    width={s.w}
+                    height={Math.max(4, s.h - ry * 2)}
+                    fill={s.fill}
+                    stroke={s.stroke}
+                    strokeWidth={s.strokeWidth}
+                    strokeDasharray={dashArray}
+                  />
+                  <ellipse cx={cx} cy={s.y + s.h - ry} rx={rx} ry={ry} fill={s.fill} stroke={s.stroke} strokeWidth={s.strokeWidth} />
+                  <ellipse cx={cx} cy={s.y + ry} rx={rx} ry={ry} fill={s.fill} stroke={s.stroke} strokeWidth={s.strokeWidth} />
+                </g>
+              );
+            }
+            if (s.kind === 'callout') {
+              const bodyH = Math.max(24, s.h - 14);
+              return (
+                <g key={s.id} opacity={opacity} transform={transform}>
+                  <rect
+                    x={s.x}
+                    y={s.y}
+                    width={s.w}
+                    height={bodyH}
+                    rx="10"
+                    fill={s.fill}
+                    stroke={s.stroke}
+                    strokeWidth={s.strokeWidth}
+                    strokeDasharray={dashArray}
+                  />
+                  <polygon
+                    points={`${s.x + 22},${s.y + bodyH} ${s.x + 38},${s.y + bodyH} ${s.x + 18},${s.y + s.h}`}
+                    fill={s.fill}
+                    stroke={s.stroke}
+                    strokeWidth={s.strokeWidth}
+                  />
+                  {s.text && (
+                    <text
+                      x={s.x + s.w / 2}
+                      y={s.y + bodyH / 2 + 5}
+                      textAnchor="middle"
+                      fill={s.stroke}
+                      fontSize={s.fontSize || 14}
+                      fontWeight="600"
+                    >
+                      {s.text}
+                    </text>
+                  )}
+                </g>
+              );
+            }
+            if (s.kind === 'text') {
+              const fs = s.fontSize || 18;
+              return (
+                <text
+                  key={s.id}
+                  x={s.x}
+                  y={s.y + fs}
+                  fill={s.stroke || s.fill}
+                  fontSize={fs}
+                  fontWeight="700"
+                  opacity={opacity}
+                  transform={transform}
+                >
+                  {s.text || ''}
+                </text>
+              );
+            }
+            return (
+              <g key={s.id} opacity={opacity} transform={transform}>
+                <rect
+                  x={s.x}
+                  y={s.y}
+                  width={s.w}
+                  height={s.h}
+                  rx="8"
+                  fill={s.fill}
+                  stroke={s.stroke}
+                  strokeWidth={s.strokeWidth}
+                  strokeDasharray={dashArray}
+                />
+                {s.text && (
+                  <text
+                    x={s.x + s.w / 2}
+                    y={s.y + s.h / 2 + 5}
+                    textAnchor="middle"
+                    fill={s.stroke}
+                    fontSize={s.fontSize || 14}
+                    fontWeight="600"
+                  >
+                    {s.text}
+                  </text>
+                )}
+              </g>
+            );
+          })}
         </svg>
       );
     }
@@ -380,30 +546,105 @@ export function PublicViewerPage({
           className="w-full rounded-xl border border-slate-200 dark:border-[#232732]"
           style={{ backgroundColor: item.designData.background }}
         >
-          {item.designData.layers.map((l) =>
-            l.kind === 'text' ? (
-              <text
-                key={l.id}
-                x={l.x}
-                y={l.y + (l.fontSize || 24)}
-                fill={l.textColor || l.fill}
-                fontSize={l.fontSize || 24}
-                fontWeight="700"
-                opacity={l.opacity}
-              >
-                {l.text || ''}
-              </text>
-            ) : l.kind === 'circle' ? (
-              <ellipse
-                key={l.id}
-                cx={l.x + l.w / 2}
-                cy={l.y + l.h / 2}
-                rx={l.w / 2}
-                ry={l.h / 2}
-                fill={l.fill}
-                opacity={l.opacity}
-              />
-            ) : (
+          {item.designData.layers.map((l) => {
+            const transform = l.rotation
+              ? `rotate(${l.rotation} ${l.x + l.w / 2} ${l.y + l.h / 2})`
+              : undefined;
+            const fontStack =
+              l.fontFamily === 'mono'
+                ? 'JetBrains Mono, monospace'
+                : l.fontFamily === 'serif'
+                ? 'Georgia, serif'
+                : 'Plus Jakarta Sans, sans-serif';
+            const fontWeight = l.fontWeight === 'normal' ? '400' : l.fontWeight === 'semibold' ? '600' : '700';
+
+            if (l.kind === 'text') {
+              return (
+                <text
+                  key={l.id}
+                  x={l.x}
+                  y={l.y + (l.fontSize || 24)}
+                  fill={l.textColor || l.fill}
+                  fontSize={l.fontSize || 24}
+                  fontFamily={fontStack}
+                  fontWeight={fontWeight}
+                  opacity={l.opacity}
+                  transform={transform}
+                >
+                  {l.text || ''}
+                </text>
+              );
+            }
+            if (l.kind === 'badge') {
+              const fs = l.fontSize || 13;
+              return (
+                <g key={l.id} opacity={l.opacity} transform={transform}>
+                  <rect x={l.x} y={l.y} width={l.w} height={l.h} rx={l.radius ?? 999} fill={l.fill} />
+                  <text
+                    x={l.x + l.w / 2}
+                    y={l.y + l.h / 2 + fs * 0.35}
+                    textAnchor="middle"
+                    fill={l.textColor || '#FFFFFF'}
+                    fontSize={fs}
+                    fontWeight="700"
+                    fontFamily="JetBrains Mono, monospace"
+                  >
+                    {l.text || l.name}
+                  </text>
+                </g>
+              );
+            }
+            if (l.kind === 'line') {
+              return (
+                <line
+                  key={l.id}
+                  x1={l.x}
+                  y1={l.y}
+                  x2={l.x + l.w}
+                  y2={l.y + l.h}
+                  stroke={l.stroke || l.fill}
+                  strokeWidth={l.strokeWidth || 3}
+                  strokeLinecap="round"
+                  opacity={l.opacity}
+                  transform={transform}
+                />
+              );
+            }
+            if (l.kind === 'image' && isSafeDesignImageHref(l.imageUrl)) {
+              const f = l.filters;
+              const filterStr = f
+                ? `brightness(${f.brightness}%) contrast(${f.contrast}%) saturate(${f.saturate}%) grayscale(${f.grayscale}%) sepia(${f.sepia}%) blur(${f.blur}px) hue-rotate(${f.hueRotate}deg)`
+                : undefined;
+              return (
+                <image
+                  key={l.id}
+                  href={l.imageUrl}
+                  x={l.x}
+                  y={l.y}
+                  width={l.w}
+                  height={l.h}
+                  preserveAspectRatio="xMidYMid slice"
+                  opacity={l.opacity}
+                  transform={transform}
+                  style={{ filter: filterStr }}
+                />
+              );
+            }
+            if (l.kind === 'circle') {
+              return (
+                <ellipse
+                  key={l.id}
+                  cx={l.x + l.w / 2}
+                  cy={l.y + l.h / 2}
+                  rx={Math.abs(l.w / 2)}
+                  ry={Math.abs(l.h / 2)}
+                  fill={l.fill}
+                  opacity={l.opacity}
+                  transform={transform}
+                />
+              );
+            }
+            return (
               <rect
                 key={l.id}
                 x={l.x}
@@ -413,9 +654,10 @@ export function PublicViewerPage({
                 rx={l.radius || 0}
                 fill={l.fill}
                 opacity={l.opacity}
+                transform={transform}
               />
-            )
-          )}
+            );
+          })}
         </svg>
       );
     }
@@ -689,8 +931,8 @@ export function PublicViewerPage({
   };
 
   return (
-    <div className="min-h-screen flex flex-col bg-[#FAFAFA] dark:bg-[#0B0D11] text-slate-900 dark:text-slate-100">
-      <header className="h-14 sticky top-0 z-30 bg-white/95 dark:bg-[#13161C]/95 backdrop-blur border-b border-slate-200 dark:border-[#232732] px-4 sm:px-6 flex items-center justify-between gap-4">
+    <div className="min-h-[100dvh] flex flex-col bg-[#FAFAFA] dark:bg-[#0B0D11] text-slate-900 dark:text-slate-100">
+      <header className="min-h-14 pt-safe sticky top-0 z-30 bg-white/95 dark:bg-[#13161C]/95 backdrop-blur border-b border-slate-200 dark:border-[#232732] px-4 sm:px-6 flex items-center justify-between gap-4">
         <div className="flex items-center gap-3 min-w-0">
           <span className="w-7 h-7 rounded-lg bg-blue-600 text-white font-display font-bold text-xs flex items-center justify-center shrink-0">
             VZ

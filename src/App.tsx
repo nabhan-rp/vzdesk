@@ -87,7 +87,6 @@ import {
   UGC_ALIAS_HOST,
   UGC_CANONICAL_HOST,
 } from './utils/hybridRouter';
-import { isOwnerSsoEmail } from './utils/brevoAbuseMailer';
 import { applyClientSeoMeta, buildSubdomainSeoMeta } from './utils/seoManager';
 import { formatCellRef } from './utils/sheetEngine';
 import { formatComboInline } from './utils/shortcuts';
@@ -168,10 +167,46 @@ export default function App() {
     [documents, shareDocId]
   );
 
-  const isOwner = useMemo(
-    () => Boolean(auth0Authenticated && user?.email && isOwnerSsoEmail(user.email)),
-    [auth0Authenticated, user?.email]
-  );
+  const [isOwner, setIsOwner] = useState(false);
+  const [actionToast, setActionToast] = useState<string | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+
+  const showActionToast = useCallback((message: string) => {
+    setActionToast(message);
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => {
+      setActionToast(null);
+    }, 3600);
+  }, []);
+
+  // Resolve server-authoritative owner flag via /api/auth/me (zero owner email data in client bundle)
+  useEffect(() => {
+    let active = true;
+    if (!auth0Authenticated) {
+      setIsOwner(false);
+      return;
+    }
+    const resolveMe = async () => {
+      try {
+        const token = bearerToken || (await getAuth0AccessToken());
+        if (!token || !active) return;
+        const res = await fetch('/api/auth/me', {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (!res.ok || !active) return;
+        const data = (await res.json()) as { isOwner?: boolean };
+        if (active) setIsOwner(Boolean(data.isOwner));
+      } catch {
+        if (active) setIsOwner(false);
+      }
+    };
+    void resolveMe();
+    return () => {
+      active = false;
+    };
+  }, [auth0Authenticated, bearerToken, getAuth0AccessToken]);
 
   // Silently normalize deprecated /deploy or /cloudflare paths back to Home
   useEffect(() => {
@@ -400,12 +435,38 @@ export default function App() {
     void fetchDocuments();
   }, [fetchDocuments]);
 
-  // Handle incoming remote sync from WebSocket room
+  // Handle incoming remote sync from WebSocket room (monotonic version guard prevents stale overwrites)
   const handleRemoteSync = useCallback((remoteDoc: DeskDocument) => {
     setDocuments((prev) => {
-      const exists = prev.some((d) => d.id === remoteDoc.id);
-      if (!exists) return [remoteDoc, ...prev];
-      return prev.map((d) => (d.id === remoteDoc.id ? remoteDoc : d));
+      const existing = prev.find((d) => d.id === remoteDoc.id);
+      if (!existing) return [remoteDoc, ...prev];
+      if (typeof existing.version === 'number' && typeof remoteDoc.version === 'number') {
+        if (remoteDoc.version < existing.version) {
+          return prev;
+        }
+        if (remoteDoc.version === existing.version && remoteDoc.updatedAt < existing.updatedAt) {
+          return prev;
+        }
+      }
+      return prev.map((d) =>
+        d.id === remoteDoc.id
+          ? {
+              ...remoteDoc,
+              sharing: {
+                ...remoteDoc.sharing,
+                allowedEmails:
+                  remoteDoc.sharing.allowedEmails.length > 0
+                    ? remoteDoc.sharing.allowedEmails
+                    : d.sharing.allowedEmails,
+                allowedGroupIds:
+                  remoteDoc.sharing.allowedGroupIds.length > 0
+                    ? remoteDoc.sharing.allowedGroupIds
+                    : d.sharing.allowedGroupIds,
+                unlistedToken: remoteDoc.sharing.unlistedToken || d.sharing.unlistedToken,
+              },
+            }
+          : d
+      );
     });
   }, []);
 
@@ -418,8 +479,8 @@ export default function App() {
           d.id === activeDocId
             ? {
                 ...d,
-                version,
-                updatedAt,
+                version: Math.max(d.version || 0, version),
+                updatedAt: updatedAt >= d.updatedAt ? updatedAt : d.updatedAt,
                 activityLog: activityLog ?? d.activityLog,
               }
             : d
@@ -429,17 +490,19 @@ export default function App() {
     [activeDocId]
   );
 
-  const { status: realtimeStatus, collaborators, clientId, sendPatch, sendPresence } =
+  const { status: realtimeStatus, collaborators, clientId, sendPresence } =
     useRealtimeRoom({
       docId: activeView === 'editor' && hostContext.mode !== 'ugc' && hostContext.mode !== 'unlisted'
         ? activeDocId
         : null,
       user,
+      bearerToken,
+      getAuth0AccessToken,
       onRemoteSync: handleRemoteSync,
       onAck: handleAck,
     });
 
-  // Optimistic local edit + real-time WebSocket & REST persistence
+  // Optimistic local edit + authoritative REST persistence (server pushes synced version to room peers)
   const patchActiveDocument = useCallback(
     (patch: Partial<DeskDocument>) => {
       if (!activeDocId) return;
@@ -461,7 +524,6 @@ export default function App() {
         pendingPatchRef.current = null;
         persistTimerRef.current = null;
 
-        sendPatch(mergedPatch);
         try {
           const token = bearerToken || (await getAuth0AccessToken());
           const headers: Record<string, string> = { 'Content-Type': 'application/json' };
@@ -471,6 +533,7 @@ export default function App() {
             headers,
             body: JSON.stringify({
               ...mergedPatch,
+              clientId,
               actor: user
                 ? {
                     name: user.name,
@@ -485,13 +548,25 @@ export default function App() {
             setDocuments((prev) =>
               prev.map((d) => (d.id === data.document.id ? data.document : d))
             );
+          } else {
+            showActionToast(
+              lang === 'id'
+                ? 'Perubahan gagal disimpan ke server. Periksa hak akses atau koneksi Anda.'
+                : 'Failed to save changes to server. Please check permissions or connection.'
+            );
           }
+        } catch {
+          showActionToast(
+            lang === 'id'
+              ? 'Koneksi terputus saat menyimpan perubahan.'
+              : 'Connection lost while saving changes.'
+          );
         } finally {
           setSaveState('saved');
         }
       }, 220);
     },
-    [activeDocId, bearerToken, getAuth0AccessToken, sendPatch, user]
+    [activeDocId, bearerToken, clientId, getAuth0AccessToken, lang, showActionToast, user]
   );
 
   const handleSaveSnapshot = useCallback(
@@ -598,18 +673,33 @@ export default function App() {
   };
 
   const handleToggleStar = async (doc: DeskDocument) => {
-    const nextStarred = !doc.starred;
+    const prevStarred = doc.starred;
+    const nextStarred = !prevStarred;
     setDocuments((prev) =>
       prev.map((d) => (d.id === doc.id ? { ...d, starred: nextStarred } : d))
     );
-    const token = bearerToken || (await getAuth0AccessToken());
-    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-    if (token) headers.Authorization = `Bearer ${token}`;
-    await fetch(`/api/documents/${doc.id}`, {
-      method: 'PUT',
-      headers,
-      body: JSON.stringify({ starred: nextStarred }),
-    });
+    try {
+      const token = bearerToken || (await getAuth0AccessToken());
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (token) headers.Authorization = `Bearer ${token}`;
+      const res = await fetch(`/api/documents/${doc.id}`, {
+        method: 'PUT',
+        headers,
+        body: JSON.stringify({ starred: nextStarred }),
+      });
+      if (!res.ok) {
+        throw new Error('Star update failed');
+      }
+    } catch {
+      setDocuments((prev) =>
+        prev.map((d) => (d.id === doc.id ? { ...d, starred: prevStarred } : d))
+      );
+      showActionToast(
+        lang === 'id'
+          ? 'Gagal memperbarui status bintang dokumen.'
+          : 'Failed to update star status.'
+      );
+    }
   };
 
   const handleDuplicateDocument = async (doc: DeskDocument) => {
@@ -636,15 +726,34 @@ export default function App() {
   };
 
   const handleDeleteDocument = async (doc: DeskDocument) => {
+    const prevDocs = documents;
+    const prevActiveId = activeDocId;
+    const prevActiveView = activeView;
+
     setDocuments((prev) => prev.filter((d) => d.id !== doc.id));
     if (activeDocId === doc.id) {
       setActiveDocId(null);
       setActiveView('home');
     }
-    const token = bearerToken || (await getAuth0AccessToken());
-    const headers: Record<string, string> = {};
-    if (token) headers.Authorization = `Bearer ${token}`;
-    await fetch(`/api/documents/${doc.id}`, { method: 'DELETE', headers });
+
+    try {
+      const token = bearerToken || (await getAuth0AccessToken());
+      const headers: Record<string, string> = {};
+      if (token) headers.Authorization = `Bearer ${token}`;
+      const res = await fetch(`/api/documents/${doc.id}`, { method: 'DELETE', headers });
+      if (!res.ok) {
+        throw new Error('Delete failed');
+      }
+    } catch {
+      setDocuments(prevDocs);
+      setActiveDocId(prevActiveId);
+      setActiveView(prevActiveView);
+      showActionToast(
+        lang === 'id'
+          ? 'Gagal menghapus dokumen. Periksa hak akses atau koneksi Anda.'
+          : 'Failed to delete document. Please check your permissions or connection.'
+      );
+    }
   };
 
   const handleSaveSharing = async (docId: string, policy: SharePolicy): Promise<DeskDocument> => {
@@ -962,7 +1071,7 @@ export default function App() {
   }
 
   return (
-    <div className="min-h-screen w-full max-w-[100vw] overflow-x-hidden flex bg-[#FAFAFA] dark:bg-[#0B0D11] text-slate-900 dark:text-slate-100">
+    <div className="min-h-[100dvh] w-full max-w-full overflow-x-clip flex bg-[#FAFAFA] dark:bg-[#0B0D11] text-slate-900 dark:text-slate-100">
       <Sidebar
         lang={lang}
         hostContext={hostContext}
@@ -1208,6 +1317,13 @@ export default function App() {
                   onChangeForm={(formData: FormDataModel) => patchActiveDocument({ formData })}
                   onSubmitResponse={handleSubmitFormResponse}
                   onOpenResponsesInSheets={() => void handleOpenFormResponsesInSheets()}
+                  onEnablePublicFormLink={async () => {
+                    const updated = await handleSaveSharing(activeDoc.id, {
+                      ...activeDoc.sharing,
+                      visibility: 'unlisted',
+                    });
+                    return updated.sharing.unlistedToken;
+                  }}
                 />
               )}
 
@@ -1426,6 +1542,14 @@ export default function App() {
         onSignupWithAuth0={signupWithAuth0}
         onSignOut={signOut}
       />
+      {actionToast && (
+        <div
+          role="alert"
+          className="fixed bottom-20 md:bottom-5 right-4 z-50 max-w-sm rounded-xl border border-rose-200 dark:border-rose-500/40 bg-rose-50 dark:bg-[#1E1419] px-4 py-2.5 text-xs font-medium text-rose-800 dark:text-rose-200 shadow-lg"
+        >
+          {actionToast}
+        </div>
+      )}
     </div>
   );
 }

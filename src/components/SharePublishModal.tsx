@@ -14,6 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import { DESK_COPY } from '../data/i18n';
+import { copyTextToClipboard } from '../utils/browserCompat';
 import type {
   ContactEntry,
   DeskDocument,
@@ -109,9 +110,12 @@ export function SharePublishModal({
   const aliasUgcUrl = `https://${UGC_ALIAS_HOST}/${cleanSlug}`;
 
   const copyText = (key: string, value: string) => {
-    navigator.clipboard.writeText(value).catch(() => {});
-    setCopiedKey(key);
-    window.setTimeout(() => setCopiedKey(null), 1800);
+    void copyTextToClipboard(value).then((ok) => {
+      if (ok) {
+        setCopiedKey(key);
+        window.setTimeout(() => setCopiedKey(null), 1800);
+      }
+    });
   };
 
   const handleAddEmail = (emailInput?: string) => {

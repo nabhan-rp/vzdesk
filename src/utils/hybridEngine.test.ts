@@ -576,3 +576,251 @@ test('OpenDocument (.odt, .ods, .odp, .odg, .odf), OneNote (.one.html, .mht), 3D
   assert.ok(getTemplatesForDocType('docs').length >= 1);
   assert.ok(getTemplatesForDocType('design').length >= 1);
 });
+
+test('security & integrity: JSON-LD script-tag XSS escaping and canonical/OG/Twitter meta deduplication', async () => {
+  const { escapeJsonForScriptTag, injectSeoIntoHtml } = await import('./seoManager');
+
+  const escaped = escapeJsonForScriptTag({
+    name: 'Attack </script><script>alert(1)</script> & Test',
+  });
+  assert.ok(!escaped.includes('</script>'), 'JSON-LD must never contain raw </script>');
+  assert.ok(escaped.includes('\\u003c/script\\u003e'));
+  assert.ok(escaped.includes('\\u0026'));
+
+  const baseHtml = `<!doctype html>
+<html>
+<head>
+  <title>Default</title>
+  <meta name="description" content="Default" />
+  <meta name="robots" content="index, follow" />
+  <link rel="canonical" href="https://desk.vz.gay/" />
+  <meta property="og:title" content="Default" />
+  <meta property="og:description" content="Default" />
+  <meta property="og:url" content="https://desk.vz.gay/" />
+  <meta name="twitter:title" content="Default" />
+  <meta name="twitter:description" content="Default" />
+  <script id="vz-schema-jsonld" type="application/ld+json">{"old":true}</script>
+</head>
+<body></body>
+</html>`;
+
+  const injected = injectSeoIntoHtml(baseHtml, {
+    title: 'Doc </script><script>alert(1)</script>',
+    description: 'Desc </script>',
+    canonicalUrl: 'https://view.vz.gay/safe-doc',
+    siteName: 'VZ Desk',
+    robots: 'index, follow',
+    ogType: 'article',
+    keywords: 'vz desk, docs',
+    jsonLd: {
+      '@context': 'https://schema.org',
+      '@type': 'Article',
+      headline: 'Doc </script><script>alert(1)</script>',
+    },
+  });
+
+  // No duplicate canonical, og:url, twitter:title, twitter:description, or vz-schema-jsonld tags
+  assert.equal((injected.match(/rel="canonical"/gi) || []).length, 1);
+  assert.equal((injected.match(/property="og:url"/gi) || []).length, 1);
+  assert.equal((injected.match(/name="twitter:title"/gi) || []).length, 1);
+  assert.equal((injected.match(/name="twitter:description"/gi) || []).length, 1);
+  assert.equal((injected.match(/id="vz-schema-jsonld"/gi) || []).length, 1);
+
+  // Script tag breakout neutralized
+  const jsonLdMatch = injected.match(/<script id="vz-schema-jsonld"[^>]*>([\s\S]*?)<\/script>/i);
+  assert.ok(jsonLdMatch);
+  assert.ok(!jsonLdMatch[1].includes('</script>'));
+  assert.ok(!jsonLdMatch[1].includes('<script>'));
+});
+
+test('data integrity: Indonesian and US decimal parsing in sheetEngine and UTF-8 Base64 in exportFormats', async () => {
+  const { parseSheetNumericValue, evaluateCellValue } = await import('./sheetEngine');
+  const { utf8ToBase64, svgToOdgXml } = await import('./exportFormats');
+
+  assert.equal(parseSheetNumericValue('1.000,50'), 1000.5);
+  assert.equal(parseSheetNumericValue('1.250.000'), 1250000);
+  assert.equal(parseSheetNumericValue('12,5'), 12.5);
+  assert.equal(parseSheetNumericValue('1,000.50'), 1000.5);
+  assert.equal(parseSheetNumericValue('1,250,000'), 1250000);
+  assert.equal(parseSheetNumericValue('-2.500,75'), -2500.75);
+  assert.equal(parseSheetNumericValue('Bukan Angka'), null);
+
+  const cells = {
+    A1: '1.000,50',
+    A2: '2.500,25',
+    A3: '=SUM(A1:A2)',
+  };
+  const evaluated = evaluateCellValue('A3', cells);
+  assert.equal(evaluated.numeric, 3500.75);
+  assert.equal(evaluated.error, null);
+
+  const sampleUnicode = 'Halo VZ Desk — Catatan Harian & Rumus π ≈ 3,14 ✨';
+  const encoded = utf8ToBase64(sampleUnicode);
+  const decoded = Buffer.from(encoded, 'base64').toString('utf8');
+  assert.equal(decoded, sampleUnicode);
+
+  const odgUnicode = svgToOdgXml('Grafik π ✨', '<svg><text>Halo π ✨</text></svg>', 400, 300);
+  assert.ok(odgUnicode.includes('office:binary-data'));
+});
+
+test('SVG export parity & safety for VZ Draw shapes and VZ Design layers', async () => {
+  const { exportDrawToSvg, exportDesignToSvg } = await import('./quantEngine');
+
+  const drawSvg = exportDrawToSvg({
+    width: 800,
+    height: 500,
+    background: '#FFFFFF',
+    shapes: [
+      { id: 's1', kind: 'diamond', x: 50, y: 50, w: 100, h: 80, stroke: '#2563EB', fill: '#EFF6FF', strokeWidth: 2, opacity: 0.85, dash: 'dashed', rotation: 15, text: 'Decision' },
+      { id: 's2', kind: 'arrow', x: 160, y: 90, w: 120, h: 0, stroke: '#0F172A', fill: 'none', strokeWidth: 2 },
+      { id: 's3', kind: 'path', x: 10, y: 10, w: 40, h: 40, stroke: '#10B981', fill: 'none', strokeWidth: 3, points: [{ x: 10, y: 10 }, { x: 30, y: 40 }, { x: 50, y: 20 }] },
+      { id: 's4', kind: 'star', x: 300, y: 60, w: 80, h: 80, stroke: '#F59E0B', fill: '#FEF3C7', strokeWidth: 2 },
+    ],
+  });
+  assert.ok(drawSvg.includes('<polygon'));
+  assert.ok(drawSvg.includes('<path d="M 10.0 10.0 L 30.0 40.0 L 50.0 20.0"'));
+  assert.ok(drawSvg.includes('stroke-dasharray="8 5"'));
+  assert.ok(drawSvg.includes('opacity="0.85"'));
+  assert.ok(drawSvg.includes('rotate(15'));
+  assert.ok(drawSvg.includes('vz-draw-arrow'));
+
+  const designSvg = exportDesignToSvg({
+    preset: '16:9',
+    width: 800,
+    height: 450,
+    background: '#0F172A',
+    layers: [
+      { id: 'l1', name: 'Badge', kind: 'badge', x: 20, y: 20, w: 140, h: 36, fill: '#2563EB', text: 'BARU', textColor: '#FFFFFF', opacity: 1 },
+      { id: 'l2', name: 'Safe Photo', kind: 'image', x: 100, y: 80, w: 200, h: 150, fill: '#1E293B', opacity: 1, imageUrl: 'data:image/png;base64,iVBORw0KGgo=', filters: { brightness: 110, contrast: 105, saturate: 100, grayscale: 0, sepia: 0, blur: 0, hueRotate: 0 } },
+      { id: 'l3', name: 'Blocked SVG', kind: 'image', x: 350, y: 80, w: 100, h: 100, fill: '#1E293B', opacity: 1, imageUrl: 'data:image/svg+xml;base64,PHN2Zz48c2NyaXB0PmFsZXJ0KDEpPC9zY3JpcHQ+PC9zdmc+' },
+      { id: 'l4', name: 'Blocked UTF8 SVG', kind: 'image', x: 380, y: 80, w: 100, h: 100, fill: '#1E293B', opacity: 1, imageUrl: 'data:image/svg+xml;utf8,<svg onload=alert(1)></svg>' },
+      { id: 'l5', name: 'Blocked JS', kind: 'image', x: 460, y: 80, w: 100, h: 100, fill: '#1E293B', opacity: 1, imageUrl: 'javascript:alert(1)' },
+    ],
+  });
+  assert.ok(designSvg.includes('BARU'));
+  assert.ok(designSvg.includes('data:image/png;base64,iVBORw0KGgo='));
+  assert.ok(!designSvg.includes('data:image/svg+xml'), 'SVG data URIs must be blocked in exported Design SVG');
+  assert.ok(!designSvg.includes('javascript:alert'), 'javascript: URLs must be blocked in exported Design SVG');
+});
+
+test('multi-browser & multi-OS compatibility: accurate video container matching, Firefox/Safari SVG rasterization, WebP fallback, safe storage, and legacy keys', async () => {
+  const {
+    prepareSvgXmlForRasterization,
+    resolveActualCanvasFormat,
+    safeStorageGet,
+    safeStorageRemove,
+    safeStorageSet,
+    selectBestVideoRecordingConfig,
+  } = await import('./browserCompat');
+  const { normalizePrimaryKey } = await import('./shortcuts');
+
+  // Chrome/Firefox/Linux that only supports WebM must NOT save WebM bytes with a .mp4 extension
+  const chromeMp4Request = selectBestVideoRecordingConfig(
+    'mp4',
+    (m) => m.startsWith('video/webm')
+  );
+  assert.ok(chromeMp4Request);
+  assert.equal(chromeMp4Request.extension, 'webm');
+  assert.equal(chromeMp4Request.outputMime, 'video/webm');
+
+  // Safari/Edge that supports native MP4/AVC1 keeps .mp4 container
+  const safariMp4Request = selectBestVideoRecordingConfig(
+    'mp4',
+    (m) => m.startsWith('video/mp4')
+  );
+  assert.ok(safariMp4Request);
+  assert.equal(safariMp4Request.extension, 'mp4');
+  assert.equal(safariMp4Request.outputMime, 'video/mp4');
+
+  // Browsers without MediaRecorder support return null (triggering GIF89a fallback)
+  assert.equal(selectBestVideoRecordingConfig('mp4', () => false), null);
+
+  // Firefox/Safari SVG canvas rasterization requires explicit xmlns and numeric width/height
+  const normalizedSvg = prepareSvgXmlForRasterization(
+    '<svg viewBox="0 0 800 500" width="100%" height="100%"><rect /></svg>',
+    1600,
+    1000
+  );
+  assert.ok(normalizedSvg.includes('xmlns="http://www.w3.org/2000/svg"'));
+  assert.ok(normalizedSvg.includes('width="1600"'));
+  assert.ok(normalizedSvg.includes('height="1000"'));
+  assert.ok(!normalizedSvg.includes('width="100%"'));
+
+  // Safari WebP->PNG canvas fallback extension correction
+  assert.deepEqual(
+    resolveActualCanvasFormat('webp', 'data:image/png;base64,abc'),
+    { ext: 'png', mime: 'image/png' }
+  );
+  assert.deepEqual(
+    resolveActualCanvasFormat('webp', 'image/webp'),
+    { ext: 'webp', mime: 'image/webp' }
+  );
+
+  // Safe storage works in non-DOM/restricted environments via session memory fallback
+  safeStorageSet('vz_compat_test', 'ok');
+  assert.equal(safeStorageGet('vz_compat_test'), 'ok');
+  safeStorageRemove('vz_compat_test');
+  assert.equal(safeStorageGet('vz_compat_test'), null);
+
+  // Legacy Firefox/Edge keyboard key names normalize consistently
+  assert.equal(normalizePrimaryKey('Spacebar'), 'Space');
+  assert.equal(normalizePrimaryKey('Esc'), 'Escape');
+  assert.equal(normalizePrimaryKey('Up'), 'ArrowUp');
+  assert.equal(normalizePrimaryKey('Down'), 'ArrowDown');
+  assert.equal(normalizePrimaryKey('Left'), 'ArrowLeft');
+  assert.equal(normalizePrimaryKey('Right'), 'ArrowRight');
+});
+
+test('round-2 security hardening: public URL allowlist and OneNote MHT header injection protection', async () => {
+  const { isPublicHttpTargetUrl } = await import('./hybridRouter');
+  const { diaryToOneNoteMht } = await import('./exportFormats');
+
+  assert.equal(isPublicHttpTargetUrl('https://forms.vz.gay/s/tok_abc123'), true);
+  assert.equal(isPublicHttpTargetUrl('https://view.vz.gay/riset-2026'), true);
+  assert.equal(isPublicHttpTargetUrl('http://127.0.0.1:3000/admin'), false);
+  assert.equal(isPublicHttpTargetUrl('http://localhost:8080/'), false);
+  assert.equal(isPublicHttpTargetUrl('http://169.254.169.254/latest/meta-data/'), false);
+  assert.equal(isPublicHttpTargetUrl('http://10.0.0.5/internal'), false);
+  assert.equal(isPublicHttpTargetUrl('http://192.168.1.1/router'), false);
+  assert.equal(isPublicHttpTargetUrl('http://172.16.0.2/'), false);
+  assert.equal(isPublicHttpTargetUrl('http://[::1]/'), false);
+  assert.equal(isPublicHttpTargetUrl('https://user:pass@desk.vz.gay/'), false);
+  assert.equal(isPublicHttpTargetUrl('javascript:alert(1)'), false);
+
+  const mht = diaryToOneNoteMht('Judul\r\nX-Injected: evil', {
+    notebookName: 'Buku',
+    entries: [],
+  });
+  const headerSection = mht.split('\r\n\r\n')[0] || '';
+  const subjectLine = headerSection.split('\r\n').find((line) => line.startsWith('Subject: '));
+  assert.equal(subjectLine, 'Subject: Judul X-Injected: evil');
+  assert.ok(!headerSection.includes('\r\nX-Injected:'), 'CR/LF must not inject new MIME headers');
+});
+
+test('round-3 security hardening: strict design image href validation and PBKDF2 iteration bounds', async () => {
+  const { isSafeDesignImageHref, isSafeSvgImageHref } = await import('./quantEngine');
+  const { decryptFromVzVault } = await import('./vaultCrypto');
+
+  assert.equal(isSafeSvgImageHref('data:image/png;base64,iVBORw0KGgo='), true);
+  assert.equal(isSafeSvgImageHref('https://files.vz.gay/banner.webp'), true);
+  assert.equal(isSafeSvgImageHref('javascript:alert(1)'), false);
+  assert.equal(isSafeSvgImageHref('data:image/svg+xml;utf8,<svg onload=alert(1)></svg>'), false);
+  assert.equal(isSafeDesignImageHref('data:image/svg+xml;utf8,<svg onload=alert(1)></svg>'), false);
+  assert.equal(isSafeDesignImageHref('data:text/html;base64,PHNjcmlwdD4='), false);
+  assert.equal(isSafeDesignImageHref('http://insecure.example.com/a.png'), false);
+
+  const maliciousEnc = JSON.stringify({
+    format: 'vz-desk-enc-v1',
+    cipher: 'AES-256-GCM',
+    kdf: 'PBKDF2-SHA256',
+    iterations: 999_999_999,
+    salt: 'AAAAAAAAAAAAAAAAAAAAAA==',
+    iv: 'AAAAAAAAAAAAAAAA',
+    ciphertext: 'AAAA',
+    meta: { title: 'Test', docType: 'docs', encryptedAt: new Date().toISOString() },
+  });
+  await assert.rejects(
+    () => decryptFromVzVault(maliciousEnc, 'secret1234'),
+    /batas aman/
+  );
+});

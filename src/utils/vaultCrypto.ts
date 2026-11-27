@@ -20,6 +20,17 @@ export const LEGACY_CVP_POLYGLOT_MARKER = '---CV_PRO_v3_SIG---';
 export const DEFAULT_ANF_ITERATIONS = 200_000;
 export const LEGACY_CVP_ITERATIONS = 100_000;
 export const PIN_VAULT_ITERATIONS = 150_000;
+const MIN_DECRYPT_ITERATIONS = 10_000;
+const MAX_DECRYPT_ITERATIONS = 1_000_000;
+
+function clampDecryptIterations(raw: unknown, fallback: number): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return fallback;
+  const rounded = Math.floor(raw);
+  if (rounded < MIN_DECRYPT_ITERATIONS || rounded > MAX_DECRYPT_ITERATIONS) {
+    throw new Error('Parameter iterasi enkripsi berkas di luar batas aman (10.000–1.000.000).');
+  }
+  return rounded;
+}
 
 export type AnfContainerMode = 'standard' | 'polyglot';
 
@@ -315,7 +326,11 @@ export async function decryptMnemonicWithPin(
   const salt = base64ToBytes(record.salt);
   const iv = base64ToBytes(record.iv);
   const ciphertext = base64ToBytes(record.ciphertext);
-  const key = await deriveAesKey(cleanPin, salt, record.iterations || PIN_VAULT_ITERATIONS);
+  const key = await deriveAesKey(
+    cleanPin,
+    salt,
+    clampDecryptIterations(record.iterations ?? PIN_VAULT_ITERATIONS, PIN_VAULT_ITERATIONS)
+  );
 
   try {
     const decrypted = await globalThis.crypto.subtle.decrypt(
@@ -561,7 +576,7 @@ function parseContainerBytes(input: ArrayBuffer | Uint8Array): ParsedContainerIn
           salt: base64ToBytes(meta.salt),
           iv: base64ToBytes(meta.iv),
           ciphertext: uint8.slice(headerOffset, anfMarkerIdx),
-          iterations: meta.iterations || DEFAULT_ANF_ITERATIONS,
+          iterations: clampDecryptIterations(meta.iterations ?? DEFAULT_ANF_ITERATIONS, DEFAULT_ANF_ITERATIONS),
         };
       }
     } catch {
@@ -634,10 +649,10 @@ function parseContainerBytes(input: ArrayBuffer | Uint8Array): ParsedContainerIn
         salt: base64ToBytes(parsed.salt),
         iv: base64ToBytes(parsed.iv),
         ciphertext: base64ToBytes(parsed.content),
-        iterations:
-          typeof parsed.iterations === 'number' && parsed.iterations > 0
-            ? parsed.iterations
-            : DEFAULT_ANF_ITERATIONS,
+        iterations: clampDecryptIterations(
+          parsed.iterations ?? DEFAULT_ANF_ITERATIONS,
+          DEFAULT_ANF_ITERATIONS
+        ),
       };
     }
 
@@ -696,7 +711,7 @@ function parseContainerBytes(input: ArrayBuffer | Uint8Array): ParsedContainerIn
         salt: base64ToBytes(parsed.salt),
         iv: base64ToBytes(parsed.iv),
         ciphertext: base64ToBytes(parsed.ciphertext),
-        iterations: parsed.iterations,
+        iterations: clampDecryptIterations(parsed.iterations, 120_000),
       };
     }
   } catch {
@@ -991,7 +1006,11 @@ export async function decryptFromVzVault(
   const salt = base64ToBytes(parsed.salt);
   const iv = base64ToBytes(parsed.iv);
   const ciphertext = base64ToBytes(parsed.ciphertext);
-  const key = await deriveAesKey(passphrase, salt, parsed.iterations);
+  const key = await deriveAesKey(
+    passphrase,
+    salt,
+    clampDecryptIterations(parsed.iterations, 120_000)
+  );
 
   try {
     const decrypted = await globalThis.crypto.subtle.decrypt(

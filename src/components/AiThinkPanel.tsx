@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { ArrowDownToLine, BrainCircuit, Check, Copy, Loader2, Send, X } from 'lucide-react';
 import { DESK_COPY } from '../data/i18n';
 import type { DeskDocument, Language } from '../types/desk';
+import { copyTextToClipboard } from '../utils/browserCompat';
 import { sheetToCsv } from '../utils/sheetEngine';
 import { MarkdownRenderer } from './editors/MarkdownRenderer';
 
@@ -99,9 +100,12 @@ export function AiThinkPanel({
 
   const handleCopy = () => {
     if (!result) return;
-    navigator.clipboard?.writeText(result).catch(() => {});
-    setCopied(true);
-    window.setTimeout(() => setCopied(false), 1800);
+    void copyTextToClipboard(result).then((ok) => {
+      if (ok) {
+        setCopied(true);
+        window.setTimeout(() => setCopied(false), 1800);
+      }
+    });
   };
 
   const canInsert =

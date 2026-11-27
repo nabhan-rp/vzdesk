@@ -3,16 +3,24 @@
 
 @layer base {
   :root {
-    --font-display: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
-    --font-body: 'DM Sans', -apple-system, BlinkMacSystemFont, sans-serif;
-    --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+    --font-display: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    --font-body: 'DM Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    color-scheme: light;
+    scrollbar-color: rgba(148, 163, 184, 0.5) transparent;
+    scrollbar-width: thin;
+  }
+
+  :root.dark {
+    color-scheme: dark;
+    scrollbar-color: rgba(71, 85, 105, 0.7) transparent;
   }
 
   html,
   body,
   #root {
-    max-width: 100vw;
-    overflow-x: hidden;
+    max-width: 100%;
+    overflow-x: clip;
     overscroll-behavior-x: none;
     -webkit-tap-highlight-color: transparent;
   }
@@ -21,6 +29,9 @@
     font-family: var(--font-body);
     scroll-behavior: smooth;
     -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
   }
 
   h1, h2, h3, h4, .font-display {
@@ -31,6 +42,15 @@
     font-family: var(--font-mono);
     font-variant-numeric: tabular-nums;
   }
+
+  /* Prevent iOS Safari auto-zoom when focusing form inputs on touch devices */
+  @media (max-width: 767px) and (pointer: coarse) {
+    input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='color']):not([type='file']),
+    textarea,
+    select {
+      font-size: 16px;
+    }
+  }
 }
 
 .tabular-nums {
@@ -39,6 +59,41 @@
 
 .text-balance {
   text-wrap: balance;
+}
+
+/* Safe-area padding helpers for iOS notch / Home Indicator & Android gesture bar */
+.pb-safe {
+  padding-bottom: max(0.75rem, env(safe-area-inset-bottom, 0px));
+}
+.pt-safe {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+/* Fallback for older Safari (<15.4), Firefox (<101), and legacy Android WebViews without dvh */
+@supports not (height: 100dvh) {
+  .min-h-\[100dvh\] {
+    min-height: 100vh;
+  }
+  .h-\[100dvh\] {
+    height: 100vh;
+  }
+  .h-\[calc\(100dvh-3\.5rem\)\] {
+    height: calc(100vh - 3.5rem);
+  }
+}
+
+/* Respect OS-level reduced motion preference (macOS, Windows, iOS, Android, Linux) */
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }
 
 /* Hide scrollbars on horizontal touch-scroll strips while keeping smooth momentum scroll */
@@ -73,5 +128,11 @@
 @media print {
   .no-print {
     display: none !important;
+  }
+  body {
+    background: #ffffff !important;
+    color: #0f172a !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
   }
 }

@@ -14,6 +14,7 @@ import {
 import { DESK_COPY } from '../data/i18n';
 import { LEGAL_CONTACTS, LEGAL_CONTENT, type LegalSectionItem } from '../data/legalContent';
 import type { AbuseReportCategory, AbuseReportRecord, Language, LegalTab } from '../types/desk';
+import { copyTextToClipboard } from '../utils/browserCompat';
 
 interface LegalCenterViewProps {
   lang: Language;
@@ -49,12 +50,10 @@ export function LegalCenterView({
     content.abuseCategories.find((c) => c.id === category) || content.abuseCategories[0];
 
   const handleCopyEmail = async (email: string) => {
-    try {
-      await navigator.clipboard.writeText(email);
+    const ok = await copyTextToClipboard(email);
+    if (ok) {
       setCopiedEmail(email);
       window.setTimeout(() => setCopiedEmail(null), 1800);
-    } catch {
-      // Ignore clipboard permission errors
     }
   };
 

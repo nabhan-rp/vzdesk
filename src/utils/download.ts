@@ -22,10 +22,13 @@ export function downloadBlobFile(
   const link = document.createElement('a');
   link.href = url;
   link.download = filename;
+  link.rel = 'noopener';
+  link.style.display = 'none';
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  // Longer revocation delay prevents Safari/iOS and slower mobile downloads from aborting mid-save
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }
 
 export function slugifyFilename(title: string, ext: string): string {

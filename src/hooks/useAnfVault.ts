@@ -6,6 +6,7 @@ import {
   normalizeMnemonicInput,
   type EncryptedLocalVaultRecord,
 } from '../utils/vaultCrypto';
+import { safeStorageGet, safeStorageRemove, safeStorageSet } from '../utils/browserCompat';
 
 const STORAGE_KEY = 'vz_desk_anf_pin_vault_v1';
 
@@ -14,7 +15,7 @@ export type LocalVaultStatus = 'uninitialized' | 'locked' | 'unlocked';
 function loadEncryptedVaultRecord(): EncryptedLocalVaultRecord | null {
   if (typeof window === 'undefined') return null;
   try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
+    const raw = safeStorageGet(STORAGE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<EncryptedLocalVaultRecord>;
     if (
@@ -50,7 +51,7 @@ export function useAnfVault() {
     try {
       const words = generateMnemonic(12);
       const encrypted = await encryptMnemonicWithPin(words, pin);
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(encrypted));
+      safeStorageSet(STORAGE_KEY, JSON.stringify(encrypted));
       setRecord(encrypted);
       setMnemonic(words);
       return words;
@@ -67,7 +68,7 @@ export function useAnfVault() {
     setBusy(true);
     try {
       const encrypted = await encryptMnemonicWithPin(words, pin);
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(encrypted));
+      safeStorageSet(STORAGE_KEY, JSON.stringify(encrypted));
       setRecord(encrypted);
       setMnemonic(words);
       return words;
@@ -96,7 +97,7 @@ export function useAnfVault() {
   }, []);
 
   const resetVault = useCallback(() => {
-    window.localStorage.removeItem(STORAGE_KEY);
+    safeStorageRemove(STORAGE_KEY);
     setRecord(null);
     setMnemonic(null);
   }, []);

@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { DESK_COPY } from '../data/i18n';
 import type { AbuseReportCategory, AbuseReportRecord, Language } from '../types/desk';
+import { copyTextToClipboard } from '../utils/browserCompat';
 
 interface AbuseInboxViewProps {
   lang: Language;
@@ -91,12 +92,10 @@ export function AbuseInboxView({
   }, [fetchReports]);
 
   const handleCopy = async (key: string, value: string) => {
-    try {
-      await navigator.clipboard.writeText(value);
+    const ok = await copyTextToClipboard(value);
+    if (ok) {
       setCopiedKey(key);
       window.setTimeout(() => setCopiedKey(null), 1600);
-    } catch {
-      // Ignore clipboard failure
     }
   };
 

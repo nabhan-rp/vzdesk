@@ -140,6 +140,46 @@ export interface EvaluatedCell {
   error: string | null;
 }
 
+export function parseSheetNumericValue(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+
+  // Indonesian / EU format: 1.000,50 or 1.250.000,75
+  if (/^[+-]?\d{1,3}(?:\.\d{3})+,\d+$/.test(trimmed)) {
+    const normalized = trimmed.replace(/\./g, '').replace(',', '.');
+    const n = Number(normalized);
+    return Number.isFinite(n) ? n : null;
+  }
+
+  // Indonesian dot-grouped integer: 1.000.000 (at least two dot-separated 3-digit groups)
+  if (/^[+-]?\d{1,3}(?:\.\d{3}){2,}$/.test(trimmed)) {
+    const normalized = trimmed.replace(/\./g, '');
+    const n = Number(normalized);
+    return Number.isFinite(n) ? n : null;
+  }
+
+  // Single comma decimal without dot: 12,5 or 0,75 (not 3-digit thousands like 1,000)
+  if (/^[+-]?\d+,\d{1,2}$/.test(trimmed) || /^[+-]?\d+,\d{4,}$/.test(trimmed)) {
+    const normalized = trimmed.replace(',', '.');
+    const n = Number(normalized);
+    return Number.isFinite(n) ? n : null;
+  }
+
+  // US / standard format: 1,000.50 or 1,250,000 or 1234.56
+  if (/^[+-]?\d{1,3}(?:,\d{3})+(?:\.\d+)?$/.test(trimmed)) {
+    const normalized = trimmed.replace(/,/g, '');
+    const n = Number(normalized);
+    return Number.isFinite(n) ? n : null;
+  }
+
+  if (/^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/.test(trimmed)) {
+    const n = Number(trimmed);
+    return Number.isFinite(n) ? n : null;
+  }
+
+  return null;
+}
+
 export function evaluateCellValue(
   ref: string,
   cells: Record<string, string>,
@@ -154,8 +194,7 @@ export function evaluateCellValue(
   const trimmed = raw.trim();
 
   if (!trimmed.startsWith('=')) {
-    const cleanedNum = trimmed.replace(/,/g, '');
-    const numeric = cleanedNum !== '' && !Number.isNaN(Number(cleanedNum)) ? Number(cleanedNum) : null;
+    const numeric = parseSheetNumericValue(trimmed);
     const res: EvaluatedCell = {
       raw,
       display: raw,

@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Bold,
   Code,
@@ -18,6 +18,7 @@ import {
 import { DESK_COPY } from '../../data/i18n';
 import type { DeskDocument, Language } from '../../types/desk';
 import { downloadTextFile, slugifyFilename } from '../../utils/download';
+import { addMediaQueryListener } from '../../utils/browserCompat';
 import { markdownToOdtXml, markdownToRtf } from '../../utils/exportFormats';
 import { computeDocumentStats, markdownToWordHtml } from '../../utils/markdownEngine';
 import { getTemplatesForDocType } from '../../data/templatesGallery';
@@ -40,6 +41,18 @@ export function DocsEditor({ doc, lang, onChangeContent }: DocsEditorProps) {
   const content = doc.docContent ?? '';
   const stats = computeDocumentStats(content);
   const templates = getTemplatesForDocType('docs');
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(max-width: 767px)');
+    const handleViewportChange = (e: MediaQueryListEvent | MediaQueryList) => {
+      if (e.matches) {
+        setMode((prev) => (prev === 'split' ? 'write' : prev));
+      }
+    };
+    handleViewportChange(mq);
+    return addMediaQueryListener(mq, handleViewportChange);
+  }, []);
 
   const insertSnippet = (before: string, after = '', placeholder = '') => {
     const el = textareaRef.current;

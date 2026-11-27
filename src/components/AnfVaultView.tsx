@@ -22,6 +22,7 @@ import {
 import { DESK_COPY } from '../data/i18n';
 import type { useAnfVault } from '../hooks/useAnfVault';
 import type { DeskDocument, Language } from '../types/desk';
+import { copyTextToClipboard } from '../utils/browserCompat';
 import { downloadBlobFile } from '../utils/download';
 import {
   ANF_EXTENSION,
@@ -457,11 +458,11 @@ export function AnfVaultView({
 
   const handleCopyMnemonic = async () => {
     if (!vault.vaultPassphrase) return;
-    try {
-      await navigator.clipboard.writeText(vault.vaultPassphrase);
+    const ok = await copyTextToClipboard(vault.vaultPassphrase);
+    if (ok) {
       setCopiedWords(true);
       window.setTimeout(() => setCopiedWords(false), 2000);
-    } catch {
+    } else {
       setKeyError(isId ? 'Clipboard diblokir browser.' : 'Clipboard access blocked.');
     }
   };
