@@ -13,6 +13,7 @@ import { InAppBrowserBanner } from './components/InAppBrowserBanner';
 import { LegalCenterView } from './components/LegalCenterView';
 import { MobileBottomNav } from './components/MobileBottomNav';
 import { NewDocumentModal } from './components/NewDocumentModal';
+import { PrintPreviewModal } from './components/PrintPreviewModal';
 import { PublicViewerPage } from './components/PublicViewerPage';
 import { SharePublishModal } from './components/SharePublishModal';
 import { ShortcutsModal } from './components/ShortcutsModal';
@@ -110,6 +111,7 @@ import {
   convertOfficeOrLibreFileToVzDesk,
   OFFICE_AUTO_CONVERT_ACCEPT,
 } from './utils/officeConverter';
+import type { PrintExportOptions } from './utils/pdfPrintEngine';
 import { applyClientSeoMeta, buildSubdomainSeoMeta } from './utils/seoManager';
 import { formatCellRef } from './utils/sheetEngine';
 import { formatComboInline } from './utils/shortcuts';
@@ -207,7 +209,18 @@ export default function App() {
 
   const [isOwner, setIsOwner] = useState(false);
   const [actionToast, setActionToast] = useState<string | null>(null);
+  const [printPreviewRequest, setPrintPreviewRequest] = useState<{
+    doc: DeskDocument;
+    overrides?: Partial<PrintExportOptions>;
+  } | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+
+  const handleOpenPrintPreview = useCallback(
+    (docToPrint: DeskDocument, overrides?: Partial<PrintExportOptions>) => {
+      setPrintPreviewRequest({ doc: docToPrint, overrides });
+    },
+    []
+  );
 
   const showActionToast = useCallback((message: string) => {
     setActionToast(message);
@@ -1668,6 +1681,7 @@ export default function App() {
                   onChangeContent={(docContent) => patchActiveDocument({ docContent })}
                   onChangeDocSettings={(docSettings) => patchActiveDocument({ docSettings })}
                   onPatchDocument={patchActiveDocument}
+                  onOpenPrintPreview={handleOpenPrintPreview}
                 />
               )}
 
@@ -1679,6 +1693,7 @@ export default function App() {
                   clientId={clientId}
                   onChangeSheet={(sheetData: SheetData) => patchActiveDocument({ sheetData })}
                   onActiveCellChange={(activeCell) => sendPresence({ activeCell })}
+                  onOpenPrintPreview={handleOpenPrintPreview}
                 />
               )}
 
@@ -1690,6 +1705,7 @@ export default function App() {
                     patchActiveDocument({ presentationData })
                   }
                   onSlideChange={(activeSlide) => sendPresence({ activeSlide })}
+                  onOpenPrintPreview={handleOpenPrintPreview}
                 />
               )}
 
@@ -1701,6 +1717,7 @@ export default function App() {
                     patchActiveDocument({ flowchartData })
                   }
                   onSelectNode={(activeNodeId) => sendPresence({ activeNodeId })}
+                  onOpenPrintPreview={handleOpenPrintPreview}
                 />
               )}
 
@@ -1718,6 +1735,7 @@ export default function App() {
                     });
                     return updated.sharing.unlistedToken;
                   }}
+                  onOpenPrintPreview={handleOpenPrintPreview}
                 />
               )}
 
@@ -1727,6 +1745,7 @@ export default function App() {
                   lang={lang}
                   onChangeDiary={(diaryData: DiaryData) => patchActiveDocument({ diaryData })}
                   onOpenAnfExport={() => setVaultState({ open: true, tab: 'encrypt' })}
+                  onOpenPrintPreview={handleOpenPrintPreview}
                 />
               )}
 
@@ -1735,6 +1754,7 @@ export default function App() {
                   doc={activeDoc}
                   lang={lang}
                   onChangePress={(pressData: PressData) => patchActiveDocument({ pressData })}
+                  onOpenPrintPreview={handleOpenPrintPreview}
                 />
               )}
 
@@ -1743,6 +1763,7 @@ export default function App() {
                   doc={activeDoc}
                   lang={lang}
                   onChangeDraw={(drawData: DrawData) => patchActiveDocument({ drawData })}
+                  onOpenPrintPreview={handleOpenPrintPreview}
                 />
               )}
 
@@ -1751,6 +1772,7 @@ export default function App() {
                   doc={activeDoc}
                   lang={lang}
                   onChangeCraft={(craftData: CraftData) => patchActiveDocument({ craftData })}
+                  onOpenPrintPreview={handleOpenPrintPreview}
                 />
               )}
 
@@ -1759,6 +1781,7 @@ export default function App() {
                   doc={activeDoc}
                   lang={lang}
                   onChangeDesign={(designData: DesignData) => patchActiveDocument({ designData })}
+                  onOpenPrintPreview={handleOpenPrintPreview}
                 />
               )}
 
@@ -1767,6 +1790,7 @@ export default function App() {
                   doc={activeDoc}
                   lang={lang}
                   onChangeMotion={(motionData: MotionData) => patchActiveDocument({ motionData })}
+                  onOpenPrintPreview={handleOpenPrintPreview}
                 />
               )}
 
@@ -1775,6 +1799,7 @@ export default function App() {
                   doc={activeDoc}
                   lang={lang}
                   onChangeMath={(mathData: MathData) => patchActiveDocument({ mathData })}
+                  onOpenPrintPreview={handleOpenPrintPreview}
                 />
               )}
 
@@ -1785,6 +1810,7 @@ export default function App() {
                   onChangeEkonometrics={(ekonometricsData: EkonometricsData) =>
                     patchActiveDocument({ ekonometricsData })
                   }
+                  onOpenPrintPreview={handleOpenPrintPreview}
                 />
               )}
 
@@ -1796,6 +1822,7 @@ export default function App() {
                   onChangeMetrics={(metricsData: MetricsData) =>
                     patchActiveDocument({ metricsData })
                   }
+                  onOpenPrintPreview={handleOpenPrintPreview}
                 />
               )}
 
@@ -1805,6 +1832,7 @@ export default function App() {
                   lang={lang}
                   user={user}
                   onChangeChat={(chatData: ChatData) => patchActiveDocument({ chatData })}
+                  onOpenPrintPreview={handleOpenPrintPreview}
                 />
               )}
 
@@ -1813,6 +1841,7 @@ export default function App() {
                   doc={activeDoc}
                   lang={lang}
                   onChangeGroups={(groupsData: GroupsData) => patchActiveDocument({ groupsData })}
+                  onOpenPrintPreview={handleOpenPrintPreview}
                 />
               )}
 
@@ -1823,6 +1852,7 @@ export default function App() {
                   onChangeContacts={(contactsData: ContactsData) =>
                     patchActiveDocument({ contactsData })
                   }
+                  onOpenPrintPreview={handleOpenPrintPreview}
                 />
               )}
             </>
@@ -1961,6 +1991,14 @@ export default function App() {
         }}
       />
 
+      <PrintPreviewModal
+        open={Boolean(printPreviewRequest)}
+        doc={printPreviewRequest?.doc ?? null}
+        lang={lang}
+        initialOverrides={printPreviewRequest?.overrides}
+        onClose={() => setPrintPreviewRequest(null)}
+      />
+
       <Auth0Modal
         isOpen={authModalOpen}
         lang={lang}
@@ -1977,7 +2015,7 @@ export default function App() {
       {actionToast && (
         <div
           role="alert"
-          className="fixed bottom-nav-safe lg:bottom-5 right-4 z-50 max-w-sm rounded-xl border border-rose-200 dark:border-rose-500/40 bg-rose-50 dark:bg-[#1E1419] px-4 py-2.5 text-xs font-medium text-rose-800 dark:text-rose-200 shadow-lg"
+          className="no-print fixed bottom-nav-safe lg:bottom-5 right-4 z-50 max-w-sm rounded-xl border border-rose-200 dark:border-rose-500/40 bg-rose-50 dark:bg-[#1E1419] px-4 py-2.5 text-xs font-medium text-rose-800 dark:text-rose-200 shadow-lg"
         >
           {actionToast}
         </div>

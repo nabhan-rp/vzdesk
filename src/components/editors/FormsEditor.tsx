@@ -12,7 +12,9 @@ import { copyTextToClipboard } from '../../utils/browserCompat';
 import { downloadTextFile, slugifyFilename } from '../../utils/download';
 import { downloadRowsOds, sanitizeCsvCell } from '../../utils/exportFormats';
 import { buildUnlistedShareUrl } from '../../utils/hybridRouter';
+import { PrintExportButtons } from '../PrintExportButtons';
 import { TemplatesModal } from '../TemplatesModal';
+import type { PrintExportOptions } from '../../utils/pdfPrintEngine';
 
 interface FormsEditorProps {
   doc: DeskDocument;
@@ -21,6 +23,7 @@ interface FormsEditorProps {
   onSubmitResponse: (respondent: string, values: Record<string, string>) => Promise<void>;
   onOpenResponsesInSheets: () => void;
   onEnablePublicFormLink?: () => Promise<string>;
+  onOpenPrintPreview?: (doc: DeskDocument, overrides?: Partial<PrintExportOptions>) => void;
 }
 
 type FormTab = 'builder' | 'preview' | 'responses';
@@ -32,6 +35,7 @@ export function FormsEditor({
   onSubmitResponse,
   onOpenResponsesInSheets,
   onEnablePublicFormLink,
+  onOpenPrintPreview,
 }: FormsEditorProps) {
   const t = DESK_COPY[lang].editors.forms;
   const form: FormDataModel = doc.formData ?? {
@@ -152,7 +156,7 @@ export function FormsEditor({
   return (
     <div className="flex flex-col h-[calc(100dvh-3.5rem)] max-w-full overflow-x-hidden bg-[#FAFAFA] dark:bg-[#0B0D11]">
       {/* Mode Tabs & Actions */}
-      <div className="px-3 sm:px-6 py-2 bg-white dark:bg-[#13161C] border-b border-slate-200 dark:border-[#232732] mobile-toolbar-scroll flex md:flex-wrap items-center justify-between gap-2">
+      <div className="px-3 sm:px-6 py-2 bg-white dark:bg-[#13161C] border-b border-slate-200 dark:border-[#232732] mobile-toolbar-scroll flex md:flex-wrap items-center justify-between gap-2 no-print">
         <div className="flex items-center gap-2 shrink-0">
           <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-[#1C202B] shrink-0">
             {(
@@ -266,6 +270,11 @@ export function FormsEditor({
               </button>
             </>
           )}
+          <PrintExportButtons
+            doc={doc}
+            lang={lang}
+            onOpenPrintPreview={onOpenPrintPreview}
+          />
         </div>
       </div>
 

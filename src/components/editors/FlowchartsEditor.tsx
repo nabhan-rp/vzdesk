@@ -10,13 +10,16 @@ import type {
 } from '../../types/desk';
 import { downloadTextFile, slugifyFilename } from '../../utils/download';
 import { exportSvgElementAsRaster, svgToOdgXml } from '../../utils/exportFormats';
+import { PrintExportButtons } from '../PrintExportButtons';
 import { TemplatesModal } from '../TemplatesModal';
+import type { PrintExportOptions } from '../../utils/pdfPrintEngine';
 
 interface FlowchartsEditorProps {
   doc: DeskDocument;
   lang: Language;
   onChangeFlowchart: (data: FlowchartData) => void;
   onSelectNode: (nodeId: string | undefined) => void;
+  onOpenPrintPreview?: (doc: DeskDocument, overrides?: Partial<PrintExportOptions>) => void;
 }
 
 const NODE_W = 190;
@@ -35,6 +38,7 @@ export function FlowchartsEditor({
   lang,
   onChangeFlowchart,
   onSelectNode,
+  onOpenPrintPreview,
 }: FlowchartsEditorProps) {
   const t = DESK_COPY[lang].editors.flowcharts;
   const data: FlowchartData = doc.flowchartData ?? { nodes: [], edges: [] };
@@ -254,11 +258,16 @@ export function FlowchartsEditor({
           <button
             type="button"
             onClick={handleExportPng}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-900 dark:bg-blue-600 text-white text-xs font-medium hover:bg-slate-800 dark:hover:bg-blue-500 cursor-pointer whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer whitespace-nowrap"
           >
             <ImageIcon className="w-3.5 h-3.5" />
             <span>{t.exportPng}</span>
           </button>
+          <PrintExportButtons
+            doc={doc}
+            lang={lang}
+            onOpenPrintPreview={onOpenPrintPreview}
+          />
         </div>
       </div>
 

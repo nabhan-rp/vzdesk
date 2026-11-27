@@ -41,7 +41,9 @@ import {
 } from '../../utils/mediaCompressor';
 import { detectEmbeddedMediaInDoc, formatStorageBytes } from '../../utils/storageMeter';
 import { CitationManagerModal } from '../CitationManagerModal';
+import { PrintExportButtons } from '../PrintExportButtons';
 import { TemplatesModal } from '../TemplatesModal';
+import type { PrintExportOptions } from '../../utils/pdfPrintEngine';
 import { MarkdownRenderer } from './MarkdownRenderer';
 
 interface PresentationsEditorProps {
@@ -49,6 +51,7 @@ interface PresentationsEditorProps {
   lang: Language;
   onChangePresentation: (data: PresentationData) => void;
   onSlideChange: (slideIndex: number) => void;
+  onOpenPrintPreview?: (doc: DeskDocument, overrides?: Partial<PrintExportOptions>) => void;
 }
 
 const THEME_STYLES: Record<SlideTheme, { stage: string; inverted: boolean; footer: string }> = {
@@ -74,6 +77,7 @@ export function PresentationsEditor({
   lang,
   onChangePresentation,
   onSlideChange,
+  onOpenPrintPreview,
 }: PresentationsEditorProps) {
   const t = DESK_COPY[lang].editors.presentations;
   const data: PresentationData = doc.presentationData ?? {
@@ -414,14 +418,11 @@ export function PresentationsEditor({
               <span>.md</span>
             </button>
           )}
-          <button
-            type="button"
-            onClick={() => window.print()}
-            className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer whitespace-nowrap"
-          >
-            <Printer className="w-3.5 h-3.5" />
-            <span>PDF</span>
-          </button>
+          <PrintExportButtons
+            doc={doc}
+            lang={lang}
+            onOpenPrintPreview={onOpenPrintPreview}
+          />
           <button
             type="button"
             onClick={() => setPresenting(true)}
@@ -434,7 +435,7 @@ export function PresentationsEditor({
       </div>
 
       {mediaStatus && (
-        <div className="px-4 py-1.5 bg-emerald-50 dark:bg-emerald-950/30 border-b border-emerald-200 dark:border-emerald-500/30 text-xs font-mono text-emerald-800 dark:text-emerald-200 flex items-center justify-between">
+        <div className="px-4 py-1.5 bg-emerald-50 dark:bg-emerald-950/30 border-b border-emerald-200 dark:border-emerald-500/30 text-xs font-mono text-emerald-800 dark:text-emerald-200 flex items-center justify-between no-print">
           <span>{mediaStatus}</span>
           <button
             type="button"

@@ -1,0 +1,2128 @@
+import { jsPDF } from 'jspdf';
+import type {
+  DeskDocument,
+  DocMarginPreset,
+  DocPageOrientation,
+  DocPaperSize,
+  Language,
+} from '../types/desk';
+import {
+  applyMailMergeToMarkdown,
+  buildFormattedBibliographyMarkdown,
+} from './citationEngine';
+import { downloadBlobFile, slugifyFilename } from './download';
+import { prepareSvgXmlForRasterization } from './browserCompat';
+import {
+  markdownToSafeHtml,
+  parseMarkdownBlocks,
+  splitSlides,
+} from './markdownEngine';
+import {
+  computeOlsRegression,
+  evaluateScientificExpr,
+  exportDesignToSvg,
+  exportDrawToSvg,
+  exportMotionToAnimatedSvg,
+} from './quantEngine';
+import { colIndexToLetter, evaluateSheet, formatCellRef } from './sheetEngine';
+
+export interface PrintExportOptions {
+  paperSize: DocPaperSize;
+  orientation: DocPageOrientation;
+  margin: DocMarginPreset;
+  showPageNumbers: boolean;
+  includeSpeakerNotes: boolean;
+  diaryScope: 'all' | 'active';
+  activeDiaryEntryId?: string;
+  includeFormResponses: boolean;
+  visualSnapshotDataUrl?: string;
+}
+
+export interface PdfGenerationResult {
+  bytes: Uint8Array;
+  pageCount: number;
+  fileName: string;
+}
+
+export interface IsolatedPrintDocument {
+  html: string;
+  estimatedPages: number;
+  title: string;
+}
+
+const PAPER_DIMENSIONS_MM: Record<DocPaperSize, { w: number; h: number }> = {
+  a4: { w: 210, h: 297 },
+  letter: { w: 215.9, h: 279.4 },
+  legal: { w: 215.9, h: 355.6 },
+};
+
+const MARGIN_MM: Record<DocMarginPreset, number> = {
+  narrow: 12,
+  normal: 18,
+  wide: 26,
+};
+
+export function escapeHtmlStrict(value: string): string {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+export function isSafePrintImageUri(uri?: string): boolean {
+  if (!uri || typeof uri !== 'string') return false;
+  const trimmed = uri.trim();
+  if (/^data:image\/(png|jpeg|jpg|webp|gif);base64,[a-zA-Z0-9+/=]+$/i.test(trimmed)) {
+    return true;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+export function stripMarkdownInline(text: string): string {
+  return String(text ?? '')
+    .replace(/!\[([^\]]*)\]\([^)]+\)/g, (_, alt: string) => (alt ? `[Gambar: ${alt}]` : '[Gambar]'))
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/\*\*(.+?)\*\*/g, '$1')
+    .replace(/__(.+?)__/g, '$1')
+    .replace(/\*(.+?)\*/g, '$1')
+    .replace(/_(.+?)_/g, '$1')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/~~(.+?)~~/g, '$1')
+    .trim();
+}
+
+export function getDefaultPrintOptions(
+  doc: DeskDocument,
+  overrides?: Partial<PrintExportOptions>
+): PrintExportOptions {
+  const layout = doc.docSettings?.pageLayout;
+  const isPresentation = doc.type === 'presentations';
+  const isSheet = doc.type === 'sheets';
+  const isVisual =
+    doc.type === 'flowcharts' ||
+    doc.type === 'draw' ||
+    doc.type === 'craft' ||
+    doc.type === 'design' ||
+    doc.type === 'motion';
+
+  const base: PrintExportOptions = {
+    paperSize: layout?.paperSize || 'a4',
+    orientation: isPresentation || isSheet || isVisual
+      ? 'landscape'
+      : layout?.orientation || 'portrait',
+    margin: layout?.margins || (isSheet ? 'narrow' : 'normal'),
+    showPageNumbers:
+      doc.type === 'docs'
+        ? (layout?.pageNumberPosition ?? 'bottom-right') !== 'none'
+        : true,
+    includeSpeakerNotes: true,
+    diaryScope: 'all',
+    includeFormResponses: true,
+  };
+
+  return { ...base, ...overrides };
+}
+
+/**
+ * Safely captures the primary <canvas> or <svg> inside an editor container
+ * (or generates an SVG raster from Draw/Design/Motion data) into a crisp PNG data URL.
+ */
+export async function captureVisualElementAsDataUrl(
+  doc: DeskDocument,
+  container?: HTMLElement | null
+): Promise<string | undefined> {
+  if (typeof window === 'undefined' || typeof document === 'undefined') {
+    return undefined;
+  }
+
+  // 1. Try active <canvas> (VZ Craft WebGL/2D, VZ Motion stage, etc.)
+  const root = container || document.querySelector('main') || document.body;
+  const canvas = root?.querySelector('canvas');
+  if (canvas instanceof HTMLCanvasElement && canvas.width > 0 && canvas.height > 0) {
+    try {
+      const dataUrl = canvas.toDataURL('image/png');
+      if (dataUrl && dataUrl.startsWith('data:image/png;base64,') && dataUrl.length > 100) {
+        return dataUrl;
+      }
+    } catch {
+      // Tainted canvas fallback below
+    }
+  }
+
+  // 2. Try serialized SVG directly from structured data for vector studios
+  let svgMarkup: string | null = null;
+  let svgWidth = 960;
+  let svgHeight = 540;
+
+  if (doc.type === 'draw' && doc.drawData) {
+    svgMarkup = exportDrawToSvg(doc.drawData);
+    svgWidth = Math.max(400, doc.drawData.width || 900);
+    svgHeight = Math.max(300, doc.drawData.height || 560);
+  } else if (doc.type === 'design' && doc.designData) {
+    svgMarkup = exportDesignToSvg(doc.designData);
+    svgWidth = Math.max(400, doc.designData.width || 960);
+    svgHeight = Math.max(300, doc.designData.height || 540);
+  } else if (doc.type === 'motion' && doc.motionData) {
+    svgMarkup = exportMotionToAnimatedSvg(doc.motionData);
+    svgWidth = 960;
+    svgHeight = 540;
+  } else {
+    // Try visible large <svg> in DOM (e.g., Flowcharts, Math plot, Ekonometrics scatter, Metrics chart)
+    const svgs = Array.from(root?.querySelectorAll('svg') || []);
+    const candidate = svgs.find((el) => {
+      const rect = el.getBoundingClientRect();
+      return rect.width >= 180 && rect.height >= 120;
+    });
+    if (candidate) {
+      const rect = candidate.getBoundingClientRect();
+      svgWidth = Math.max(360, Math.round(rect.width * 2));
+      svgHeight = Math.max(240, Math.round(rect.height * 2));
+      svgMarkup = new XMLSerializer().serializeToString(candidate);
+    }
+  }
+
+  if (!svgMarkup) return undefined;
+
+  try {
+    const prepared = prepareSvgXmlForRasterization(svgMarkup, svgWidth, svgHeight);
+    const blob = new Blob([prepared], { type: 'image/svg+xml;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    try {
+      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+        const image = new Image();
+        image.crossOrigin = 'anonymous';
+        image.onload = () => resolve(image);
+        image.onerror = () => reject(new Error('SVG raster load failed'));
+        image.src = url;
+      });
+      const outCanvas = document.createElement('canvas');
+      outCanvas.width = svgWidth;
+      outCanvas.height = svgHeight;
+      const ctx = outCanvas.getContext('2d');
+      if (!ctx) return undefined;
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, svgWidth, svgHeight);
+      ctx.drawImage(img, 0, 0, svgWidth, svgHeight);
+      return outCanvas.toDataURL('image/png');
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  } catch {
+    return undefined;
+  }
+}
+
+// ============================================================================
+// ENGINE 1: NATIVE BINARY MULTI-PAGE PDF GENERATOR (jsPDF) — ALL 17 APPS
+// ============================================================================
+
+function getPdfFontFamily(doc: DeskDocument): 'helvetica' | 'times' | 'courier' {
+  const family = doc.docSettings?.pageLayout?.fontFamily;
+  if (family === 'serif') return 'times';
+  if (family === 'mono') return 'courier';
+  return 'helvetica';
+}
+
+function getLineHeightFactor(doc: DeskDocument): number {
+  const sp = doc.docSettings?.pageLayout?.lineSpacing;
+  if (sp === '1.0') return 1.18;
+  if (sp === '1.5') return 1.55;
+  if (sp === '2.0') return 1.9;
+  return 1.35;
+}
+
+class MultiPagePdfWriter {
+  pdf: jsPDF;
+  pageW: number;
+  pageH: number;
+  margin: number;
+  contentW: number;
+  y: number;
+  fontFamily: 'helvetica' | 'times' | 'courier';
+  lineFactor: number;
+  headerText: string;
+  footerText: string;
+  showPageNumbers: boolean;
+  pageNumberPosition: 'none' | 'bottom-right' | 'bottom-center' | 'top-right';
+  lang: Language;
+  skipHeaderFooterOnPages: Set<number> = new Set();
+
+  constructor(
+    pdf: jsPDF,
+    margin: number,
+    fontFamily: 'helvetica' | 'times' | 'courier',
+    lineFactor: number,
+    options: {
+      headerText?: string;
+      footerText?: string;
+      showPageNumbers: boolean;
+      pageNumberPosition?: 'none' | 'bottom-right' | 'bottom-center' | 'top-right';
+      lang: Language;
+    }
+  ) {
+    this.pdf = pdf;
+    this.pageW = pdf.internal.pageSize.getWidth();
+    this.pageH = pdf.internal.pageSize.getHeight();
+    this.margin = margin;
+    this.contentW = this.pageW - margin * 2;
+    this.y = margin + (options.headerText ? 8 : 0);
+    this.fontFamily = fontFamily;
+    this.lineFactor = lineFactor;
+    this.headerText = options.headerText || '';
+    this.footerText = options.footerText || '';
+    this.showPageNumbers = options.showPageNumbers;
+    this.pageNumberPosition = options.pageNumberPosition || 'bottom-right';
+    this.lang = options.lang;
+  }
+
+  get bottomLimit(): number {
+    return this.pageH - this.margin - (this.showPageNumbers || this.footerText ? 8 : 0);
+  }
+
+  ensureSpace(heightNeededMm: number): void {
+    if (this.y + heightNeededMm > this.bottomLimit) {
+      this.newPage();
+    }
+  }
+
+  newPage(): void {
+    this.pdf.addPage();
+    this.y = this.margin + (this.headerText ? 8 : 0);
+  }
+
+  writeParagraph(
+    text: string,
+    opts?: {
+      fontSize?: number;
+      bold?: boolean;
+      italic?: boolean;
+      color?: [number, number, number];
+      indentMm?: number;
+      spacingAfterMm?: number;
+      font?: 'helvetica' | 'times' | 'courier';
+    }
+  ): void {
+    const clean = text.trim();
+    if (!clean) return;
+    const fontSize = opts?.fontSize ?? 10.5;
+    const style =
+      opts?.bold && opts?.italic
+        ? 'bolditalic'
+        : opts?.bold
+        ? 'bold'
+        : opts?.italic
+        ? 'italic'
+        : 'normal';
+    const font = opts?.font ?? this.fontFamily;
+    const indent = opts?.indentMm ?? 0;
+    const maxW = Math.max(20, this.contentW - indent);
+    const [r, g, b] = opts?.color ?? [15, 23, 42];
+
+    this.pdf.setFont(font, style);
+    this.pdf.setFontSize(fontSize);
+    this.pdf.setTextColor(r, g, b);
+
+    const lines = this.pdf.splitTextToSize(clean, maxW) as string[];
+    const lineHeightMm = fontSize * 0.352778 * this.lineFactor;
+
+    for (const line of lines) {
+      this.ensureSpace(lineHeightMm);
+      this.pdf.text(line, this.margin + indent, this.y);
+      this.y += lineHeightMm;
+    }
+
+    this.y += opts?.spacingAfterMm ?? 2.6;
+  }
+
+  writeDivider(): void {
+    this.ensureSpace(6);
+    this.pdf.setDrawColor(203, 213, 225);
+    this.pdf.setLineWidth(0.3);
+    this.pdf.line(this.margin, this.y, this.pageW - this.margin, this.y);
+    this.y += 4.5;
+  }
+
+  writeSectionHeader(title: string, subtitle?: string): void {
+    this.ensureSpace(14);
+    this.writeParagraph(title, { fontSize: 15, bold: true, spacingAfterMm: subtitle ? 1.2 : 3.5 });
+    if (subtitle) {
+      this.writeParagraph(subtitle, {
+        fontSize: 9,
+        color: [100, 116, 139],
+        spacingAfterMm: 3.5,
+      });
+    }
+    this.writeDivider();
+  }
+
+  writeTable(headers: string[], rows: string[][]): void {
+    if (headers.length === 0) return;
+    const colCount = headers.length;
+    const colW = this.contentW / colCount;
+    const fontSize = colCount > 7 ? 7.5 : colCount > 5 ? 8.2 : 9;
+    const padX = 1.8;
+    const padY = 2.0;
+    const lineH = fontSize * 0.352778 * 1.25;
+
+    const renderRow = (cells: string[], isHeader: boolean) => {
+      this.pdf.setFont(this.fontFamily, isHeader ? 'bold' : 'normal');
+      this.pdf.setFontSize(fontSize);
+
+      const wrapped = cells.map((cell) => {
+        const text = String(cell ?? '').trim() || ' ';
+        return this.pdf.splitTextToSize(text, Math.max(8, colW - padX * 2)) as string[];
+      });
+      const maxLines = Math.max(1, ...wrapped.map((w) => w.length));
+      const rowH = maxLines * lineH + padY * 2;
+
+      if (this.y + rowH > this.bottomLimit) {
+        this.newPage();
+        if (!isHeader) {
+          renderRow(headers, true);
+        }
+      }
+
+      if (isHeader) {
+        this.pdf.setFillColor(241, 245, 249);
+        this.pdf.rect(this.margin, this.y, this.contentW, rowH, 'F');
+      }
+
+      this.pdf.setDrawColor(203, 213, 225);
+      this.pdf.setLineWidth(0.2);
+
+      for (let c = 0; c < colCount; c++) {
+        const x = this.margin + c * colW;
+        this.pdf.rect(x, this.y, colW, rowH, 'S');
+        this.pdf.setTextColor(isHeader ? 15 : 30, isHeader ? 23 : 41, isHeader ? 42 : 59);
+        const cellLines = wrapped[c] || [''];
+        cellLines.forEach((ln, idx) => {
+          this.pdf.text(ln, x + padX, this.y + padY + lineH * (idx + 0.8));
+        });
+      }
+      this.y += rowH;
+    };
+
+    renderRow(headers, true);
+    for (const row of rows) {
+      const normalized = Array.from({ length: colCount }, (_, i) => row[i] ?? '');
+      renderRow(normalized, false);
+    }
+    this.y += 4;
+  }
+
+  embedImageCentered(dataUrl: string, maxHeightMm?: number): void {
+    if (!isSafePrintImageUri(dataUrl) || !dataUrl.startsWith('data:image/')) return;
+    const fmt = dataUrl.startsWith('data:image/jpeg') || dataUrl.startsWith('data:image/jpg')
+      ? 'JPEG'
+      : 'PNG';
+    const availableH = Math.min(maxHeightMm ?? 125, this.bottomLimit - this.y - 6);
+    const boxH = availableH > 40 ? availableH : 110;
+    if (availableH <= 40) {
+      this.newPage();
+    }
+    const boxW = this.contentW;
+    // Assume 16:9 default aspect unless taller box fits cleanly
+    let drawW = boxW;
+    let drawH = drawW * (9 / 16);
+    if (drawH > boxH) {
+      drawH = boxH;
+      drawW = drawH * (16 / 9);
+    }
+    const x = this.margin + (this.contentW - drawW) / 2;
+    try {
+      this.pdf.setDrawColor(226, 232, 240);
+      this.pdf.setLineWidth(0.25);
+      this.pdf.addImage(dataUrl, fmt, x, this.y, drawW, drawH, undefined, 'FAST');
+      this.pdf.rect(x, this.y, drawW, drawH, 'S');
+      this.y += drawH + 5;
+    } catch {
+      // Ignore unsupported image format cleanly
+    }
+  }
+
+  stampHeadersAndFooters(): void {
+    const total = this.pdf.getNumberOfPages();
+    for (let p = 1; p <= total; p++) {
+      if (this.skipHeaderFooterOnPages.has(p)) continue;
+      this.pdf.setPage(p);
+      this.pdf.setFont('helvetica', 'normal');
+      this.pdf.setFontSize(8.5);
+      this.pdf.setTextColor(100, 116, 139);
+
+      if (this.headerText) {
+        this.pdf.text(this.headerText, this.margin, this.margin - 4);
+      }
+
+      const pageLabel =
+        this.lang === 'id' ? `Halaman ${p} dari ${total}` : `Page ${p} of ${total}`;
+
+      if (this.showPageNumbers && this.pageNumberPosition === 'top-right') {
+        this.pdf.text(pageLabel, this.pageW - this.margin, this.margin - 4, { align: 'right' });
+      }
+
+      const footerY = this.pageH - Math.max(8, this.margin - 6);
+      if (this.footerText) {
+        this.pdf.text(this.footerText, this.margin, footerY);
+      }
+      if (this.showPageNumbers && this.pageNumberPosition !== 'top-right' && this.pageNumberPosition !== 'none') {
+        if (this.pageNumberPosition === 'bottom-center') {
+          this.pdf.text(pageLabel, this.pageW / 2, footerY, { align: 'center' });
+        } else {
+          this.pdf.text(pageLabel, this.pageW - this.margin, footerY, { align: 'right' });
+        }
+      }
+    }
+  }
+}
+
+function renderMarkdownBlocksToPdf(writer: MultiPagePdfWriter, markdown: string): void {
+  const blocks = parseMarkdownBlocks(markdown || '');
+  if (blocks.length === 0) {
+    writer.writeParagraph('(Dokumen belum berisi teks.)', {
+      italic: true,
+      color: [148, 163, 184],
+    });
+    return;
+  }
+
+  for (const block of blocks) {
+    switch (block.type) {
+      case 'heading': {
+        const size = block.level === 1 ? 18 : block.level === 2 ? 14 : 11.8;
+        writer.ensureSpace(12);
+        writer.y += block.level === 1 ? 2 : 1.5;
+        writer.writeParagraph(stripMarkdownInline(block.text), {
+          fontSize: size,
+          bold: true,
+          spacingAfterMm: block.level === 1 ? 4 : 2.8,
+        });
+        break;
+      }
+      case 'paragraph': {
+        writer.writeParagraph(stripMarkdownInline(block.text), {
+          fontSize: 10.5,
+          spacingAfterMm: 3,
+        });
+        break;
+      }
+      case 'ul': {
+        for (const item of block.items) {
+          writer.writeParagraph(`•  ${stripMarkdownInline(item)}`, {
+            fontSize: 10.2,
+            indentMm: 4,
+            spacingAfterMm: 1.5,
+          });
+        }
+        writer.y += 1.5;
+        break;
+      }
+      case 'ol': {
+        block.items.forEach((item, idx) => {
+          writer.writeParagraph(`${idx + 1}.  ${stripMarkdownInline(item)}`, {
+            fontSize: 10.2,
+            indentMm: 4,
+            spacingAfterMm: 1.5,
+          });
+        });
+        writer.y += 1.5;
+        break;
+      }
+      case 'blockquote': {
+        const clean = stripMarkdownInline(block.text);
+        writer.ensureSpace(10);
+        const startY = writer.y;
+        writer.writeParagraph(clean, {
+          fontSize: 10,
+          italic: true,
+          color: [71, 85, 105],
+          indentMm: 6,
+          spacingAfterMm: 3.5,
+        });
+        const endY = writer.y - 2;
+        if (endY > startY) {
+          writer.pdf.setDrawColor(148, 163, 184);
+          writer.pdf.setLineWidth(0.7);
+          writer.pdf.line(writer.margin + 2, startY - 3, writer.margin + 2, endY);
+        }
+        break;
+      }
+      case 'code': {
+        const lines = (block.code || '').split('\n');
+        writer.ensureSpace(10);
+        for (const ln of lines) {
+          writer.writeParagraph(ln || ' ', {
+            font: 'courier',
+            fontSize: 8.8,
+            color: [30, 41, 59],
+            indentMm: 4,
+            spacingAfterMm: 0.6,
+          });
+        }
+        writer.y += 2.5;
+        break;
+      }
+      case 'table': {
+        writer.writeTable(
+          block.headers.map((h) => stripMarkdownInline(h)),
+          block.rows.map((r) => r.map((c) => stripMarkdownInline(c)))
+        );
+        break;
+      }
+      case 'hr': {
+        writer.writeDivider();
+        break;
+      }
+    }
+  }
+}
+
+function buildPresentationsPdf(
+  doc: DeskDocument,
+  options: PrintExportOptions,
+  lang: Language
+): PdfGenerationResult {
+  const pres = doc.presentationData;
+  const slides = splitSlides(pres?.markdown || `# ${doc.title}`);
+  const speakerNotes = pres?.speakerNotes || {};
+  const theme = pres?.theme || 'editorial';
+
+  // True 16:9 widescreen slide page (297mm x 167mm)
+  const slideW = 297;
+  const slideH = options.includeSpeakerNotes ? 195 : 167;
+  const pdf = new jsPDF({
+    orientation: 'landscape',
+    unit: 'mm',
+    format: [slideW, slideH],
+    compress: true,
+  });
+
+  const themeColors =
+    theme === 'slate'
+      ? {
+          bg: [15, 23, 42] as [number, number, number],
+          title: [248, 250, 252] as [number, number, number],
+          body: [203, 213, 225] as [number, number, number],
+          accent: [56, 189, 248] as [number, number, number],
+          muted: [148, 163, 184] as [number, number, number],
+        }
+      : theme === 'blueprint'
+      ? {
+          bg: [239, 246, 255] as [number, number, number],
+          title: [30, 58, 138] as [number, number, number],
+          body: [30, 41, 59] as [number, number, number],
+          accent: [37, 99, 235] as [number, number, number],
+          muted: [71, 85, 105] as [number, number, number],
+        }
+      : {
+          bg: [255, 255, 255] as [number, number, number],
+          title: [15, 23, 42] as [number, number, number],
+          body: [51, 65, 85] as [number, number, number],
+          accent: [37, 99, 235] as [number, number, number],
+          muted: [100, 116, 139] as [number, number, number],
+        };
+
+  const slideStageH = 167;
+
+  slides.forEach((slide, idx) => {
+    if (idx > 0) pdf.addPage([slideW, slideH], 'landscape');
+
+    // Slide stage background (16:9 area)
+    pdf.setFillColor(...themeColors.bg);
+    pdf.rect(0, 0, slideW, slideStageH, 'F');
+
+    // Top thin accent bar
+    pdf.setFillColor(...themeColors.accent);
+    pdf.rect(0, 0, slideW, 2.2, 'F');
+
+    // Slide header meta
+    pdf.setFont('helvetica', 'normal');
+    pdf.setFontSize(9);
+    pdf.setTextColor(...themeColors.muted);
+    pdf.text(doc.title, 18, 13);
+    if (options.showPageNumbers) {
+      pdf.text(`Slide ${idx + 1} / ${slides.length}`, slideW - 18, 13, { align: 'right' });
+    }
+
+    // Render slide blocks cleanly inside 16:9 canvas
+    const blocks = parseMarkdownBlocks(slide.markdown || '');
+    let cursorY = 30;
+    const maxY = slideStageH - 16;
+    const contentW = slideW - 36;
+
+    for (const block of blocks) {
+      if (cursorY > maxY) break;
+      if (block.type === 'heading') {
+        const size = block.level === 1 ? 26 : block.level === 2 ? 19 : 15;
+        pdf.setFont('helvetica', 'bold');
+        pdf.setFontSize(size);
+        pdf.setTextColor(...themeColors.title);
+        const lines = pdf.splitTextToSize(stripMarkdownInline(block.text), contentW) as string[];
+        for (const ln of lines) {
+          if (cursorY > maxY) break;
+          pdf.text(ln, 18, cursorY);
+          cursorY += size * 0.42;
+        }
+        cursorY += 4;
+      } else if (block.type === 'paragraph') {
+        pdf.setFont('helvetica', 'normal');
+        pdf.setFontSize(13.5);
+        pdf.setTextColor(...themeColors.body);
+        const lines = pdf.splitTextToSize(stripMarkdownInline(block.text), contentW) as string[];
+        for (const ln of lines) {
+          if (cursorY > maxY) break;
+          pdf.text(ln, 18, cursorY);
+          cursorY += 6.5;
+        }
+        cursorY += 3;
+      } else if (block.type === 'ul' || block.type === 'ol') {
+        pdf.setFont('helvetica', 'normal');
+        pdf.setFontSize(13);
+        pdf.setTextColor(...themeColors.body);
+        block.items.forEach((item, i) => {
+          const prefix = block.type === 'ol' ? `${i + 1}. ` : '•  ';
+          const lines = pdf.splitTextToSize(
+            `${prefix}${stripMarkdownInline(item)}`,
+            contentW - 8
+          ) as string[];
+          for (const ln of lines) {
+            if (cursorY > maxY) break;
+            pdf.text(ln, 24, cursorY);
+            cursorY += 6.2;
+          }
+          cursorY += 1.5;
+        });
+        cursorY += 2;
+      } else if (block.type === 'blockquote') {
+        pdf.setFont('helvetica', 'italic');
+        pdf.setFontSize(13);
+        pdf.setTextColor(...themeColors.muted);
+        const lines = pdf.splitTextToSize(stripMarkdownInline(block.text), contentW - 12) as string[];
+        for (const ln of lines) {
+          if (cursorY > maxY) break;
+          pdf.text(ln, 26, cursorY);
+          cursorY += 6.2;
+        }
+        cursorY += 3;
+      } else if (block.type === 'code') {
+        pdf.setFont('courier', 'normal');
+        pdf.setFontSize(10);
+        pdf.setTextColor(...themeColors.body);
+        const lines = (block.code || '').split('\n').slice(0, 10);
+        for (const ln of lines) {
+          if (cursorY > maxY) break;
+          pdf.text(ln.slice(0, 100), 22, cursorY);
+          cursorY += 4.8;
+        }
+        cursorY += 3;
+      }
+    }
+
+    // Optional Speaker Notes strip directly beneath the 16:9 slide
+    if (options.includeSpeakerNotes) {
+      pdf.setFillColor(248, 250, 252);
+      pdf.rect(0, slideStageH, slideW, slideH - slideStageH, 'F');
+      pdf.setDrawColor(203, 213, 225);
+      pdf.setLineWidth(0.3);
+      pdf.line(0, slideStageH, slideW, slideStageH);
+
+      const noteLabel = lang === 'id' ? 'Catatan Pembicara:' : 'Speaker Notes:';
+      const noteText =
+        (speakerNotes[idx] || '').trim() ||
+        (lang === 'id' ? '(Tidak ada catatan pembicara untuk slide ini.)' : '(No speaker notes for this slide.)');
+
+      pdf.setFont('helvetica', 'bold');
+      pdf.setFontSize(9);
+      pdf.setTextColor(71, 85, 105);
+      pdf.text(noteLabel, 18, slideStageH + 7);
+
+      pdf.setFont('helvetica', 'normal');
+      pdf.setFontSize(9);
+      pdf.setTextColor(51, 65, 85);
+      const noteLines = (pdf.splitTextToSize(noteText, slideW - 36) as string[]).slice(0, 4);
+      noteLines.forEach((ln, lineIdx) => {
+        pdf.text(ln, 18, slideStageH + 12.5 + lineIdx * 4.2);
+      });
+    }
+  });
+
+  const arrayBuffer = pdf.output('arraybuffer');
+  return {
+    bytes: new Uint8Array(arrayBuffer),
+    pageCount: pdf.getNumberOfPages(),
+    fileName: slugifyFilename(doc.title || 'presentasi', 'pdf'),
+  };
+}
+
+export function buildDocumentPdfBytes(
+  doc: DeskDocument,
+  rawOptions?: Partial<PrintExportOptions>,
+  lang: Language = 'id'
+): PdfGenerationResult {
+  const options = getDefaultPrintOptions(doc, rawOptions);
+
+  // Presentations uses true 16:9 widescreen multi-slide geometry
+  if (doc.type === 'presentations') {
+    return buildPresentationsPdf(doc, options, lang);
+  }
+
+  const dim = PAPER_DIMENSIONS_MM[options.paperSize] || PAPER_DIMENSIONS_MM.a4;
+  const pdf = new jsPDF({
+    orientation: options.orientation,
+    unit: 'mm',
+    format: [dim.w, dim.h],
+    compress: true,
+  });
+
+  const margin = MARGIN_MM[options.margin] ?? MARGIN_MM.normal;
+  const layout = doc.docSettings?.pageLayout;
+  const writer = new MultiPagePdfWriter(
+    pdf,
+    margin,
+    getPdfFontFamily(doc),
+    getLineHeightFactor(doc),
+    {
+      headerText: layout?.headerText?.trim() || '',
+      footerText: layout?.footerText?.trim() || doc.title,
+      showPageNumbers: options.showPageNumbers,
+      pageNumberPosition:
+        doc.type === 'docs' && layout?.pageNumberPosition && layout.pageNumberPosition !== 'none'
+          ? layout.pageNumberPosition
+          : 'bottom-right',
+      lang,
+    }
+  );
+
+  switch (doc.type) {
+    case 'docs': {
+      const settings = doc.docSettings;
+      if (settings?.coverPage?.enabled) {
+        const cov = settings.coverPage;
+        writer.skipHeaderFooterOnPages.add(1);
+        writer.y = writer.pageH * 0.28;
+        writer.writeParagraph(cov.title || doc.title, {
+          fontSize: 24,
+          bold: true,
+          spacingAfterMm: 5,
+        });
+        if (cov.subtitle) {
+          writer.writeParagraph(cov.subtitle, {
+            fontSize: 13,
+            color: [71, 85, 105],
+            spacingAfterMm: 10,
+          });
+        }
+        writer.writeDivider();
+        if (cov.author) {
+          writer.writeParagraph(`${lang === 'id' ? 'Penyusun' : 'Author'}: ${cov.author}`, {
+            fontSize: 11,
+            spacingAfterMm: 2,
+          });
+        }
+        if (cov.institution) {
+          writer.writeParagraph(cov.institution, {
+            fontSize: 11,
+            color: [71, 85, 105],
+            spacingAfterMm: 2,
+          });
+        }
+        if (cov.date) {
+          writer.writeParagraph(cov.date, {
+            fontSize: 10,
+            color: [100, 116, 139],
+            spacingAfterMm: 2,
+          });
+        }
+        writer.newPage();
+      }
+
+      const mergedBody = applyMailMergeToMarkdown(doc.docContent || '', settings?.mailMerge);
+      let fullMd = mergedBody;
+      if (
+        settings?.citations &&
+        settings.citations.autoAppendBibliography &&
+        settings.citations.items.length > 0 &&
+        !/##\s+(Daftar Pustaka|References)/i.test(mergedBody)
+      ) {
+        fullMd = `${fullMd}\n\n${buildFormattedBibliographyMarkdown(
+          settings.citations.items,
+          settings.citations.style,
+          lang
+        )}`;
+      }
+      renderMarkdownBlocksToPdf(writer, fullMd);
+      break;
+    }
+
+    case 'sheets': {
+      const sheet = doc.sheetData;
+      writer.writeSectionHeader(
+        doc.title,
+        `VZ Sheets · ${sheet?.rows || 0} ${lang === 'id' ? 'baris' : 'rows'} × ${sheet?.columns || 0} ${lang === 'id' ? 'kolom' : 'cols'}`
+      );
+      if (sheet) {
+        const evaluated = evaluateSheet(sheet);
+        // Find actual populated bounding box so we never waste 15 blank pages
+        let maxR = 1;
+        let maxC = 1;
+        for (let r = 1; r <= sheet.rows; r++) {
+          for (let c = 0; c < sheet.columns; c++) {
+            const ref = formatCellRef(c, r);
+            if ((sheet.cells[ref] || '').trim()) {
+              if (r > maxR) maxR = r;
+              if (c + 1 > maxC) maxC = c + 1;
+            }
+          }
+        }
+        const colsPerBand = options.orientation === 'landscape' ? 8 : 5;
+        for (let startCol = 0; startCol < maxC; startCol += colsPerBand) {
+          if (startCol > 0) writer.newPage();
+          const endCol = Math.min(maxC, startCol + colsPerBand);
+          const headers = ['#'];
+          for (let c = startCol; c < endCol; c++) {
+            headers.push(colIndexToLetter(c));
+          }
+          const tableRows: string[][] = [];
+          for (let r = 1; r <= maxR; r++) {
+            const rowCells = [String(r)];
+            for (let c = startCol; c < endCol; c++) {
+              const ref = formatCellRef(c, r);
+              rowCells.push(evaluated[ref]?.display ?? sheet.cells[ref] ?? '');
+            }
+            tableRows.push(rowCells);
+          }
+          writer.writeTable(headers, tableRows);
+        }
+      }
+      break;
+    }
+
+    case 'forms': {
+      const form = doc.formData;
+      writer.writeSectionHeader(doc.title, form?.description || 'VZ Forms');
+      const fields = form?.fields || [];
+      fields.forEach((field, idx) => {
+        writer.ensureSpace(18);
+        const req = field.required ? ' *' : '';
+        writer.writeParagraph(`${idx + 1}. ${field.label}${req}`, {
+          fontSize: 11,
+          bold: true,
+          spacingAfterMm: 1.5,
+        });
+        if (field.type === 'select' && field.options?.length) {
+          for (const opt of field.options) {
+            writer.writeParagraph(`[  ]  ${opt}`, {
+              fontSize: 9.8,
+              indentMm: 5,
+              spacingAfterMm: 1.2,
+            });
+          }
+        } else if (field.type === 'rating') {
+          writer.writeParagraph('[ 1 ]   [ 2 ]   [ 3 ]   [ 4 ]   [ 5 ]', {
+            fontSize: 9.8,
+            indentMm: 5,
+            spacingAfterMm: 2,
+          });
+        } else {
+          writer.writeParagraph(
+            field.type === 'textarea'
+              ? '___________________________________________________________________\n___________________________________________________________________'
+              : '___________________________________________________________________',
+            { fontSize: 9.5, indentMm: 5, color: [148, 163, 184], spacingAfterMm: 3 }
+          );
+        }
+      });
+
+      if (options.includeFormResponses && form?.responses && form.responses.length > 0) {
+        writer.newPage();
+        writer.writeSectionHeader(
+          lang === 'id' ? 'Ringkasan Respons Formulir' : 'Form Responses Summary',
+          `${form.responses.length} ${lang === 'id' ? 'tanggapan tercatat' : 'recorded responses'}`
+        );
+        const headers = [
+          lang === 'id' ? 'Responden' : 'Respondent',
+          lang === 'id' ? 'Waktu' : 'Submitted',
+          ...fields.slice(0, 4).map((f) => f.label),
+        ];
+        const rows = form.responses.map((resp) => [
+          resp.respondent || '-',
+          resp.submittedAt.slice(0, 16).replace('T', ' '),
+          ...fields.slice(0, 4).map((f) => resp.values[f.id] || '-'),
+        ]);
+        writer.writeTable(headers, rows);
+      }
+      break;
+    }
+
+    case 'diary': {
+      const diary = doc.diaryData;
+      const allEntries = diary?.entries || [];
+      const entries =
+        options.diaryScope === 'active' && options.activeDiaryEntryId
+          ? allEntries.filter((e) => e.id === options.activeDiaryEntryId)
+          : allEntries;
+      const list = entries.length > 0 ? entries : allEntries;
+
+      writer.writeSectionHeader(
+        diary?.notebookName || doc.title,
+        `VZ Diary · ${list.length} ${lang === 'id' ? 'entri jurnal' : 'journal entries'}`
+      );
+      list.forEach((entry, idx) => {
+        if (idx > 0) writer.writeDivider();
+        writer.writeParagraph(`${entry.date} — ${entry.title}`, {
+          fontSize: 13,
+          bold: true,
+          spacingAfterMm: 1.5,
+        });
+        const meta = [
+          `${lang === 'id' ? 'Suasana' : 'Mood'}: ${entry.mood}`,
+          entry.tags.length ? `Tag: ${entry.tags.join(', ')}` : '',
+        ]
+          .filter(Boolean)
+          .join('  ·  ');
+        writer.writeParagraph(meta, {
+          fontSize: 9,
+          color: [100, 116, 139],
+          spacingAfterMm: 2.5,
+        });
+        renderMarkdownBlocksToPdf(writer, entry.body || '');
+      });
+      break;
+    }
+
+    case 'press': {
+      const press = doc.pressData;
+      writer.writeParagraph((press?.masthead || doc.title).toUpperCase(), {
+        fontSize: 18,
+        bold: true,
+        spacingAfterMm: 1.5,
+      });
+      writer.writeParagraph(
+        `${press?.issueLabel || 'VZ Press'} · ${press?.format?.toUpperCase() || 'A4'} · ${press?.columns || 2} ${lang === 'id' ? 'Kolom' : 'Columns'}`,
+        { fontSize: 9, color: [100, 116, 139], spacingAfterMm: 3 }
+      );
+      writer.writeDivider();
+      if (press?.leadTitle) {
+        writer.writeParagraph(press.leadTitle, { fontSize: 15, bold: true, spacingAfterMm: 2 });
+      }
+      if (press?.leadSummary) {
+        writer.writeParagraph(press.leadSummary, {
+          fontSize: 10.8,
+          italic: true,
+          color: [71, 85, 105],
+          spacingAfterMm: 5,
+        });
+      }
+      for (const sec of press?.sections || []) {
+        if (sec.kicker) {
+          writer.writeParagraph(sec.kicker.toUpperCase(), {
+            fontSize: 8.5,
+            bold: true,
+            color: [37, 99, 235],
+            spacingAfterMm: 1,
+          });
+        }
+        writer.writeParagraph(sec.heading, { fontSize: 12.5, bold: true, spacingAfterMm: 1.8 });
+        writer.writeParagraph(sec.body, { fontSize: 10.2, spacingAfterMm: 4 });
+      }
+      break;
+    }
+
+    case 'flowcharts': {
+      const fc = doc.flowchartData;
+      writer.writeSectionHeader(
+        doc.title,
+        `VZ Flowcharts · ${fc?.nodes.length || 0} node · ${fc?.edges.length || 0} relasi`
+      );
+      if (options.visualSnapshotDataUrl) {
+        writer.embedImageCentered(options.visualSnapshotDataUrl, 105);
+      }
+      if (fc?.nodes.length) {
+        writer.writeTable(
+          ['ID', 'Node', lang === 'id' ? 'Tipe' : 'Kind', lang === 'id' ? 'Subjudul' : 'Sublabel'],
+          fc.nodes.map((n) => [n.id, n.label, n.kind, n.sublabel || '-'])
+        );
+      }
+      if (fc?.edges.length) {
+        const nodeMap = new Map((fc.nodes || []).map((n) => [n.id, n.label]));
+        writer.writeTable(
+          [lang === 'id' ? 'Dari' : 'From', lang === 'id' ? 'Ke' : 'To', 'Label'],
+          fc.edges.map((e) => [
+            nodeMap.get(e.from) || e.from,
+            nodeMap.get(e.to) || e.to,
+            e.label || '-',
+          ])
+        );
+      }
+      break;
+    }
+
+    case 'draw': {
+      const draw = doc.drawData;
+      writer.writeSectionHeader(
+        doc.title,
+        `VZ Draw · ${draw?.width || 900}×${draw?.height || 560}px · ${draw?.shapes.length || 0} objek vektor`
+      );
+      if (options.visualSnapshotDataUrl) {
+        writer.embedImageCentered(options.visualSnapshotDataUrl, 120);
+      }
+      if (draw?.shapes.length) {
+        writer.writeTable(
+          ['#', lang === 'id' ? 'Bentuk' : 'Shape', 'X, Y', lang === 'id' ? 'Ukuran' : 'Size', 'Teks'],
+          draw.shapes.map((s, i) => [
+            String(i + 1),
+            s.kind,
+            `${Math.round(s.x)}, ${Math.round(s.y)}`,
+            `${Math.round(s.w)}×${Math.round(s.h)}`,
+            s.text || '-',
+          ])
+        );
+      }
+      break;
+    }
+
+    case 'craft': {
+      const craft = doc.craftData;
+      writer.writeSectionHeader(
+        doc.title,
+        `VZ Craft 3D · ${craft?.primitives.length || 0} objek 3D · Shading: ${craft?.shading || 'solid'}`
+      );
+      if (options.visualSnapshotDataUrl) {
+        writer.embedImageCentered(options.visualSnapshotDataUrl, 115);
+      }
+      if (craft?.primitives.length) {
+        writer.writeTable(
+          [lang === 'id' ? 'Nama' : 'Name', lang === 'id' ? 'Bentuk' : 'Kind', 'Pos (X,Y,Z)', 'Skala', 'Warna'],
+          craft.primitives.map((p) => [
+            p.name,
+            p.kind,
+            `${p.x}, ${p.y}, ${p.z}`,
+            `${p.sx}×${p.sy}×${p.sz}`,
+            p.color,
+          ])
+        );
+      }
+      break;
+    }
+
+    case 'design': {
+      const design = doc.designData;
+      writer.writeSectionHeader(
+        doc.title,
+        `VZ Design · Preset ${design?.preset || '16:9'} (${design?.width || 960}×${design?.height || 540}) · ${design?.layers.length || 0} layer`
+      );
+      if (options.visualSnapshotDataUrl) {
+        writer.embedImageCentered(options.visualSnapshotDataUrl, 120);
+      }
+      if (design?.layers.length) {
+        writer.writeTable(
+          ['#', 'Layer', lang === 'id' ? 'Tipe' : 'Type', 'Konten / Warna', 'Opasitas'],
+          design.layers.map((l, i) => [
+            String(i + 1),
+            l.name,
+            l.kind,
+            l.text || l.fill || '-',
+            `${Math.round((l.opacity ?? 1) * 100)}%`,
+          ])
+        );
+      }
+      break;
+    }
+
+    case 'motion': {
+      const motion = doc.motionData;
+      writer.writeSectionHeader(
+        doc.title,
+        `VZ Motion · ${motion?.durationSec || 4}s @ ${motion?.fps || 30} FPS · ${motion?.tracks.length || 0} track`
+      );
+      if (options.visualSnapshotDataUrl) {
+        writer.embedImageCentered(options.visualSnapshotDataUrl, 110);
+      }
+      if (motion?.tracks.length) {
+        writer.writeTable(
+          ['Track', lang === 'id' ? 'Bentuk' : 'Shape', 'Easing', 'Start -> End', 'Skala'],
+          motion.tracks.map((tr) => [
+            tr.name,
+            tr.shape,
+            tr.easing || 'easeInOut',
+            `(${tr.startX},${tr.startY}) -> (${tr.endX},${tr.endY})`,
+            `${tr.startScale} -> ${tr.endScale}`,
+          ])
+        );
+      }
+      break;
+    }
+
+    case 'math': {
+      const math = doc.mathData;
+      writer.writeSectionHeader(
+        doc.title,
+        `VZ Math · Plot f(x) = ${math?.plotExpression || '-'} [${math?.xMin ?? -10}, ${math?.xMax ?? 10}]`
+      );
+      if (options.visualSnapshotDataUrl) {
+        writer.embedImageCentered(options.visualSnapshotDataUrl, 85);
+      }
+      const rows = (math?.blocks || []).map((b, i) => {
+        const res = evaluateScientificExpr(b.expression);
+        return [
+          String(i + 1),
+          b.label,
+          b.expression,
+          res.ok ? String(Number(res.value.toFixed(6))) : `Error: ${res.error}`,
+          b.note || '-',
+        ];
+      });
+      writer.writeTable(
+        ['#', 'Label', lang === 'id' ? 'Ekspresi' : 'Expression', lang === 'id' ? 'Hasil' : 'Result', lang === 'id' ? 'Catatan' : 'Note'],
+        rows
+      );
+      break;
+    }
+
+    case 'ekonometrics': {
+      const ek = doc.ekonometricsData;
+      const ols = computeOlsRegression(ek?.rows || []);
+      writer.writeSectionHeader(
+        doc.title,
+        `VZ Ekonometrics · Y = ${ols.intercept.toFixed(4)} + ${ols.slope.toFixed(4)}X · R² = ${ols.rSquared.toFixed(4)} · r = ${ols.r.toFixed(4)} · n = ${ols.n}`
+      );
+      if (options.visualSnapshotDataUrl) {
+        writer.embedImageCentered(options.visualSnapshotDataUrl, 85);
+      }
+      if (ek?.notes) {
+        writer.writeParagraph(ek.notes, { fontSize: 10, spacingAfterMm: 4 });
+      }
+      writer.writeTable(
+        [
+          lang === 'id' ? 'Observasi' : 'Label',
+          ek?.xLabel || 'X',
+          ek?.yLabel || 'Y',
+          'Y-Hat',
+          'Residual',
+        ],
+        ols.points.map((pt) => [
+          pt.label,
+          pt.x.toFixed(3),
+          pt.y.toFixed(3),
+          pt.yHat.toFixed(3),
+          pt.residual.toFixed(3),
+        ])
+      );
+      break;
+    }
+
+    case 'metrics': {
+      const mt = doc.metricsData;
+      const totalViews = (mt?.series || []).reduce((s, p) => s + p.views, 0);
+      const totalVisitors = (mt?.series || []).reduce((s, p) => s + p.visitors, 0);
+      const totalUgc = (mt?.series || []).reduce((s, p) => s + p.ugcReads, 0);
+      writer.writeSectionHeader(
+        doc.title,
+        `VZ Metrics · ${mt?.siteDomain || 'view.vz.gay'} (${mt?.period || '7d'}) · Views: ${totalViews} · Visitors: ${totalVisitors} · UGC Reads: ${totalUgc}`
+      );
+      if (options.visualSnapshotDataUrl) {
+        writer.embedImageCentered(options.visualSnapshotDataUrl, 80);
+      }
+      if (mt?.series.length) {
+        writer.writeTable(
+          [lang === 'id' ? 'Tanggal' : 'Date', 'Views', 'Visitors', 'UGC Reads'],
+          mt.series.map((p) => [p.date, String(p.views), String(p.visitors), String(p.ugcReads)])
+        );
+      }
+      if (mt?.topPages.length) {
+        writer.writeTable(
+          [lang === 'id' ? 'Halaman' : 'Page', 'Slug', 'Views', 'Avg Dur (s)'],
+          mt.topPages.map((pg) => [pg.title, pg.slug, String(pg.views), String(pg.avgDurationSec)])
+        );
+      }
+      break;
+    }
+
+    case 'chat': {
+      const chat = doc.chatData;
+      writer.writeSectionHeader(
+        doc.title,
+        `VZ Chat · ${chat?.channels.length || 0} ${lang === 'id' ? 'kanal diskusi' : 'channels'}`
+      );
+      for (const ch of chat?.channels || []) {
+        writer.writeParagraph(`#${ch.name}${ch.topic ? ` — ${ch.topic}` : ''}`, {
+          fontSize: 12.5,
+          bold: true,
+          spacingAfterMm: 2,
+        });
+        for (const msg of ch.messages) {
+          writer.writeParagraph(
+            `[${msg.sentAt.slice(0, 16).replace('T', ' ')}] ${msg.senderName} (${msg.senderEmail}):`,
+            { fontSize: 8.8, bold: true, color: [71, 85, 105], spacingAfterMm: 0.5 }
+          );
+          writer.writeParagraph(msg.text, {
+            fontSize: 10,
+            indentMm: 4,
+            spacingAfterMm: 2.5,
+          });
+        }
+        writer.writeDivider();
+      }
+      break;
+    }
+
+    case 'groups': {
+      const groups = doc.groupsData;
+      writer.writeSectionHeader(
+        doc.title,
+        `VZ Groups · ${groups?.groups.length || 0} ${lang === 'id' ? 'grup tim' : 'team groups'}`
+      );
+      for (const g of groups?.groups || []) {
+        writer.writeParagraph(`${g.name} (@${g.handle})`, {
+          fontSize: 12.5,
+          bold: true,
+          spacingAfterMm: 1,
+        });
+        if (g.description) {
+          writer.writeParagraph(g.description, {
+            fontSize: 9.5,
+            color: [100, 116, 139],
+            spacingAfterMm: 2.5,
+          });
+        }
+        writer.writeTable(
+          [lang === 'id' ? 'Nama' : 'Name', 'Email SSO', lang === 'id' ? 'Peran' : 'Role'],
+          g.members.map((m) => [m.name, m.email, m.role])
+        );
+      }
+      break;
+    }
+
+    case 'contacts': {
+      const contacts = doc.contactsData;
+      writer.writeSectionHeader(
+        doc.title,
+        `VZ Contacts · ${contacts?.contacts.length || 0} ${lang === 'id' ? 'kontak' : 'contacts'}`
+      );
+      writer.writeTable(
+        [lang === 'id' ? 'Nama' : 'Name', 'Email SSO', lang === 'id' ? 'Organisasi' : 'Org', lang === 'id' ? 'Peran' : 'Role', lang === 'id' ? 'Telepon' : 'Phone'],
+        (contacts?.contacts || []).map((c) => [
+          c.name,
+          c.ssoEmail,
+          c.org || '-',
+          c.role || '-',
+          c.phone || '-',
+        ])
+      );
+      break;
+    }
+  }
+
+  writer.stampHeadersAndFooters();
+  const arrayBuffer = pdf.output('arraybuffer');
+  return {
+    bytes: new Uint8Array(arrayBuffer),
+    pageCount: pdf.getNumberOfPages(),
+    fileName: slugifyFilename(doc.title || doc.type, 'pdf'),
+  };
+}
+
+export async function downloadDocumentAsPdf(
+  doc: DeskDocument,
+  rawOptions?: Partial<PrintExportOptions>,
+  lang: Language = 'id',
+  captureRoot?: HTMLElement | null
+): Promise<PdfGenerationResult> {
+  const options = getDefaultPrintOptions(doc, rawOptions);
+  if (!options.visualSnapshotDataUrl) {
+    const needsVisual =
+      doc.type === 'flowcharts' ||
+      doc.type === 'draw' ||
+      doc.type === 'craft' ||
+      doc.type === 'design' ||
+      doc.type === 'motion' ||
+      doc.type === 'math' ||
+      doc.type === 'ekonometrics' ||
+      doc.type === 'metrics';
+    if (needsVisual) {
+      options.visualSnapshotDataUrl = await captureVisualElementAsDataUrl(doc, captureRoot);
+    }
+  }
+
+  const result = buildDocumentPdfBytes(doc, options, lang);
+  const blob = new Blob([result.bytes as unknown as BlobPart], { type: 'application/pdf' });
+  downloadBlobFile(result.fileName, blob);
+  return result;
+}
+
+// ============================================================================
+// ENGINE 2: ISOLATED SANITIZED MULTI-PAGE PRINT HTML & IFRAME PRINT SANDBOX
+// ============================================================================
+
+function renderSafeVisualImgHtml(dataUrl?: string, alt = 'Visual'): string {
+  if (!isSafePrintImageUri(dataUrl)) return '';
+  return `<figure class="visual-frame"><img src="${escapeHtmlStrict(dataUrl!)}" alt="${escapeHtmlStrict(alt)}" /></figure>`;
+}
+
+function buildHtmlTable(headers: string[], rows: string[][]): string {
+  const th = headers.map((h) => `<th>${escapeHtmlStrict(h)}</th>`).join('');
+  const trs = rows
+    .map(
+      (r) =>
+        `<tr>${headers
+          .map((_, i) => `<td>${escapeHtmlStrict(r[i] ?? '')}</td>`)
+          .join('')}</tr>`
+    )
+    .join('');
+  return `<table><thead><tr>${th}</tr></thead><tbody>${trs}</tbody></table>`;
+}
+
+export function buildIsolatedPrintDocument(
+  doc: DeskDocument,
+  rawOptions?: Partial<PrintExportOptions>,
+  lang: Language = 'id'
+): IsolatedPrintDocument {
+  const options = getDefaultPrintOptions(doc, rawOptions);
+  const marginMm = MARGIN_MM[options.margin] ?? 18;
+  const pageSizeCss =
+    doc.type === 'presentations'
+      ? `297mm ${options.includeSpeakerNotes ? '195mm' : '167mm'}`
+      : `${options.paperSize.toUpperCase()} ${options.orientation}`;
+
+  const fontCss =
+    doc.docSettings?.pageLayout?.fontFamily === 'serif'
+      ? `Georgia, 'Times New Roman', serif`
+      : doc.docSettings?.pageLayout?.fontFamily === 'mono'
+      ? `'JetBrains Mono', ui-monospace, monospace`
+      : `'DM Sans', 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif`;
+
+  const lineHeightCss = doc.docSettings?.pageLayout?.lineSpacing || '1.5';
+  const headerText = doc.docSettings?.pageLayout?.headerText?.trim() || '';
+  const footerText = doc.docSettings?.pageLayout?.footerText?.trim() || doc.title;
+
+  let bodyHtml = '';
+  let estimatedPages = 1;
+
+  if (doc.type === 'presentations') {
+    const pres = doc.presentationData;
+    const slides = splitSlides(pres?.markdown || `# ${doc.title}`);
+    const speakerNotes = pres?.speakerNotes || {};
+    const theme = pres?.theme || 'editorial';
+    estimatedPages = Math.max(1, slides.length);
+
+    bodyHtml = slides
+      .map((slide, idx) => {
+        const note = (speakerNotes[idx] || '').trim();
+        const noteHtml = options.includeSpeakerNotes
+          ? `<div class="slide-notes"><strong>${
+              lang === 'id' ? 'Catatan Pembicara' : 'Speaker Notes'
+            }:</strong> ${escapeHtmlStrict(
+              note ||
+                (lang === 'id'
+                  ? 'Tidak ada catatan pembicara untuk slide ini.'
+                  : 'No speaker notes for this slide.')
+            )}</div>`
+          : '';
+        return `
+          <section class="slide-page theme-${escapeHtmlStrict(theme)}">
+            <div class="slide-stage">
+              <div class="slide-meta">
+                <span>${escapeHtmlStrict(doc.title)}</span>
+                ${
+                  options.showPageNumbers
+                    ? `<span>Slide ${idx + 1} / ${slides.length}</span>`
+                    : ''
+                }
+              </div>
+              <div class="slide-body">${markdownToSafeHtml(slide.markdown)}</div>
+            </div>
+            ${noteHtml}
+          </section>
+        `;
+      })
+      .join('\n');
+  } else if (doc.type === 'docs') {
+    const settings = doc.docSettings;
+    let coverHtml = '';
+    if (settings?.coverPage?.enabled) {
+      const cov = settings.coverPage;
+      estimatedPages += 1;
+      coverHtml = `
+        <section class="doc-cover-page">
+          <h1>${escapeHtmlStrict(cov.title || doc.title)}</h1>
+          ${cov.subtitle ? `<p class="cover-sub">${escapeHtmlStrict(cov.subtitle)}</p>` : ''}
+          <hr />
+          <div class="cover-meta">
+            ${cov.author ? `<div><strong>${lang === 'id' ? 'Penyusun' : 'Author'}:</strong> ${escapeHtmlStrict(cov.author)}</div>` : ''}
+            ${cov.institution ? `<div>${escapeHtmlStrict(cov.institution)}</div>` : ''}
+            ${cov.date ? `<div>${escapeHtmlStrict(cov.date)}</div>` : ''}
+          </div>
+        </section>
+      `;
+    }
+
+    const mergedBody = applyMailMergeToMarkdown(doc.docContent || '', settings?.mailMerge);
+    let fullMd = mergedBody;
+    if (
+      settings?.citations &&
+      settings.citations.autoAppendBibliography &&
+      settings.citations.items.length > 0 &&
+      !/##\s+(Daftar Pustaka|References)/i.test(mergedBody)
+    ) {
+      fullMd = `${fullMd}\n\n${buildFormattedBibliographyMarkdown(
+        settings.citations.items,
+        settings.citations.style,
+        lang
+      )}`;
+    }
+    const wordCount = fullMd.trim().split(/\s+/).filter(Boolean).length;
+    estimatedPages = Math.max(estimatedPages, Math.max(1, Math.ceil(wordCount / 360)));
+
+    bodyHtml = `
+      ${coverHtml}
+      <article class="doc-flow ${settings?.pageLayout?.columns === 2 ? 'cols-2' : ''}">
+        ${headerText ? `<div class="running-header">${escapeHtmlStrict(headerText)}</div>` : ''}
+        ${markdownToSafeHtml(fullMd)}
+      </article>
+    `;
+  } else if (doc.type === 'sheets') {
+    const sheet = doc.sheetData;
+    if (sheet) {
+      const evaluated = evaluateSheet(sheet);
+      let maxR = 1;
+      let maxC = 1;
+      for (let r = 1; r <= sheet.rows; r++) {
+        for (let c = 0; c < sheet.columns; c++) {
+          const ref = formatCellRef(c, r);
+          if ((sheet.cells[ref] || '').trim()) {
+            if (r > maxR) maxR = r;
+            if (c + 1 > maxC) maxC = c + 1;
+          }
+        }
+      }
+      const headers = ['#'];
+      for (let c = 0; c < maxC; c++) headers.push(colIndexToLetter(c));
+      const rows: string[][] = [];
+      for (let r = 1; r <= maxR; r++) {
+        const line = [String(r)];
+        for (let c = 0; c < maxC; c++) {
+          const ref = formatCellRef(c, r);
+          line.push(evaluated[ref]?.display ?? sheet.cells[ref] ?? '');
+        }
+        rows.push(line);
+      }
+      estimatedPages = Math.max(1, Math.ceil(maxR / 26));
+      bodyHtml = `
+        <header class="doc-header">
+          <h1>${escapeHtmlStrict(doc.title)}</h1>
+          <p class="doc-meta">VZ Sheets · ${maxR} × ${maxC}</p>
+        </header>
+        ${buildHtmlTable(headers, rows)}
+      `;
+    }
+  } else if (doc.type === 'forms') {
+    const form = doc.formData;
+    const fields = form?.fields || [];
+    const fieldsHtml = fields
+      .map((f, idx) => {
+        const answerArea =
+          f.type === 'select' && f.options?.length
+            ? `<ul class="choice-list">${f.options
+                .map((o) => `<li>☐ ${escapeHtmlStrict(o)}</li>`)
+                .join('')}</ul>`
+            : f.type === 'rating'
+            ? `<div class="rating-row">① &nbsp; ② &nbsp; ③ &nbsp; ④ &nbsp; ⑤</div>`
+            : `<div class="answer-line ${f.type === 'textarea' ? 'tall' : ''}"></div>`;
+        return `<div class="form-item"><div class="form-q">${idx + 1}. ${escapeHtmlStrict(f.label)}${f.required ? ' <span class="req">*</span>' : ''}</div>${answerArea}</div>`;
+      })
+      .join('');
+    let respHtml = '';
+    if (options.includeFormResponses && form?.responses?.length) {
+      estimatedPages = 2;
+      respHtml = `
+        <section class="page-break-before">
+          <h2>${lang === 'id' ? 'Ringkasan Respons Formulir' : 'Form Responses Summary'} (${form.responses.length})</h2>
+          ${buildHtmlTable(
+            [
+              lang === 'id' ? 'Responden' : 'Respondent',
+              lang === 'id' ? 'Waktu' : 'Submitted',
+              ...fields.slice(0, 4).map((f) => f.label),
+            ],
+            form.responses.map((r) => [
+              r.respondent || '-',
+              r.submittedAt.slice(0, 16).replace('T', ' '),
+              ...fields.slice(0, 4).map((f) => r.values[f.id] || '-'),
+            ])
+          )}
+        </section>
+      `;
+    }
+    bodyHtml = `
+      <header class="doc-header">
+        <h1>${escapeHtmlStrict(doc.title)}</h1>
+        ${form?.description ? `<p class="doc-meta">${escapeHtmlStrict(form.description)}</p>` : ''}
+      </header>
+      ${fieldsHtml}
+      ${respHtml}
+    `;
+  } else if (doc.type === 'diary') {
+    const diary = doc.diaryData;
+    const allEntries = diary?.entries || [];
+    const filtered =
+      options.diaryScope === 'active' && options.activeDiaryEntryId
+        ? allEntries.filter((e) => e.id === options.activeDiaryEntryId)
+        : allEntries;
+    const list = filtered.length > 0 ? filtered : allEntries;
+    estimatedPages = Math.max(1, Math.ceil(list.length / 2));
+    bodyHtml = `
+      <header class="doc-header">
+        <h1>${escapeHtmlStrict(diary?.notebookName || doc.title)}</h1>
+        <p class="doc-meta">VZ Diary · ${list.length} ${lang === 'id' ? 'entri' : 'entries'}</p>
+      </header>
+      ${list
+        .map(
+          (e) => `
+          <article class="diary-entry">
+            <h2>${escapeHtmlStrict(e.date)} — ${escapeHtmlStrict(e.title)}</h2>
+            <p class="doc-meta">${escapeHtmlStrict(e.mood)}${e.tags.length ? ` · ${escapeHtmlStrict(e.tags.join(', '))}` : ''}</p>
+            <div>${markdownToSafeHtml(e.body || '')}</div>
+          </article>
+        `
+        )
+        .join('')}
+    `;
+  } else if (doc.type === 'press') {
+    const press = doc.pressData;
+    bodyHtml = `
+      <header class="press-masthead">
+        <div class="press-brand">${escapeHtmlStrict(press?.masthead || doc.title)}</div>
+        <div class="doc-meta">${escapeHtmlStrict(press?.issueLabel || 'VZ Press')}</div>
+      </header>
+      ${press?.leadTitle ? `<h1 class="press-lead">${escapeHtmlStrict(press.leadTitle)}</h1>` : ''}
+      ${press?.leadSummary ? `<p class="press-summary">${escapeHtmlStrict(press.leadSummary)}</p>` : ''}
+      <div class="press-cols cols-${press?.columns || 2}">
+        ${(press?.sections || [])
+          .map(
+            (s) => `
+            <section class="press-section">
+              ${s.kicker ? `<div class="kicker">${escapeHtmlStrict(s.kicker)}</div>` : ''}
+              <h3>${escapeHtmlStrict(s.heading)}</h3>
+              <p>${escapeHtmlStrict(s.body)}</p>
+            </section>
+          `
+          )
+          .join('')}
+      </div>
+    `;
+  } else if (doc.type === 'flowcharts') {
+    const fc = doc.flowchartData;
+    const nodeMap = new Map((fc?.nodes || []).map((n) => [n.id, n.label]));
+    bodyHtml = `
+      <header class="doc-header">
+        <h1>${escapeHtmlStrict(doc.title)}</h1>
+        <p class="doc-meta">VZ Flowcharts · ${fc?.nodes.length || 0} node · ${fc?.edges.length || 0} relasi</p>
+      </header>
+      ${renderSafeVisualImgHtml(options.visualSnapshotDataUrl, doc.title)}
+      ${buildHtmlTable(
+        ['ID', 'Node', lang === 'id' ? 'Tipe' : 'Kind', lang === 'id' ? 'Subjudul' : 'Sublabel'],
+        (fc?.nodes || []).map((n) => [n.id, n.label, n.kind, n.sublabel || '-'])
+      )}
+      ${
+        fc?.edges.length
+          ? buildHtmlTable(
+              [lang === 'id' ? 'Dari' : 'From', lang === 'id' ? 'Ke' : 'To', 'Label'],
+              fc.edges.map((e) => [nodeMap.get(e.from) || e.from, nodeMap.get(e.to) || e.to, e.label || '-'])
+            )
+          : ''
+      }
+    `;
+  } else if (doc.type === 'draw') {
+    const draw = doc.drawData;
+    bodyHtml = `
+      <header class="doc-header">
+        <h1>${escapeHtmlStrict(doc.title)}</h1>
+        <p class="doc-meta">VZ Draw · ${draw?.width || 900}×${draw?.height || 560}px · ${draw?.shapes.length || 0} objek</p>
+      </header>
+      ${renderSafeVisualImgHtml(options.visualSnapshotDataUrl, doc.title)}
+      ${
+        draw?.shapes.length
+          ? buildHtmlTable(
+              ['#', lang === 'id' ? 'Bentuk' : 'Shape', 'X, Y', lang === 'id' ? 'Ukuran' : 'Size', 'Teks'],
+              draw.shapes.map((s, i) => [String(i + 1), s.kind, `${Math.round(s.x)}, ${Math.round(s.y)}`, `${Math.round(s.w)}×${Math.round(s.h)}`, s.text || '-'])
+            )
+          : ''
+      }
+    `;
+  } else if (doc.type === 'craft') {
+    const craft = doc.craftData;
+    bodyHtml = `
+      <header class="doc-header">
+        <h1>${escapeHtmlStrict(doc.title)}</h1>
+        <p class="doc-meta">VZ Craft 3D · ${craft?.primitives.length || 0} objek · ${escapeHtmlStrict(craft?.shading || 'solid')}</p>
+      </header>
+      ${renderSafeVisualImgHtml(options.visualSnapshotDataUrl, doc.title)}
+      ${
+        craft?.primitives.length
+          ? buildHtmlTable(
+              [lang === 'id' ? 'Nama' : 'Name', lang === 'id' ? 'Bentuk' : 'Kind', 'Pos (X,Y,Z)', 'Skala', 'Warna'],
+              craft.primitives.map((p) => [p.name, p.kind, `${p.x}, ${p.y}, ${p.z}`, `${p.sx}×${p.sy}×${p.sz}`, p.color])
+            )
+          : ''
+      }
+    `;
+  } else if (doc.type === 'design') {
+    const design = doc.designData;
+    bodyHtml = `
+      <header class="doc-header">
+        <h1>${escapeHtmlStrict(doc.title)}</h1>
+        <p class="doc-meta">VZ Design · ${escapeHtmlStrict(design?.preset || '16:9')} (${design?.width || 960}×${design?.height || 540})</p>
+      </header>
+      ${renderSafeVisualImgHtml(options.visualSnapshotDataUrl, doc.title)}
+      ${
+        design?.layers.length
+          ? buildHtmlTable(
+              ['#', 'Layer', lang === 'id' ? 'Tipe' : 'Type', 'Konten / Warna', 'Opasitas'],
+              design.layers.map((l, i) => [String(i + 1), l.name, l.kind, l.text || l.fill || '-', `${Math.round((l.opacity ?? 1) * 100)}%`])
+            )
+          : ''
+      }
+    `;
+  } else if (doc.type === 'motion') {
+    const motion = doc.motionData;
+    bodyHtml = `
+      <header class="doc-header">
+        <h1>${escapeHtmlStrict(doc.title)}</h1>
+        <p class="doc-meta">VZ Motion · ${motion?.durationSec || 4}s @ ${motion?.fps || 30} FPS</p>
+      </header>
+      ${renderSafeVisualImgHtml(options.visualSnapshotDataUrl, doc.title)}
+      ${
+        motion?.tracks.length
+          ? buildHtmlTable(
+              ['Track', lang === 'id' ? 'Bentuk' : 'Shape', 'Easing', 'Start -> End', 'Skala'],
+              motion.tracks.map((tr) => [tr.name, tr.shape, tr.easing || 'easeInOut', `(${tr.startX},${tr.startY}) -> (${tr.endX},${tr.endY})`, `${tr.startScale} -> ${tr.endScale}`])
+            )
+          : ''
+      }
+    `;
+  } else if (doc.type === 'math') {
+    const math = doc.mathData;
+    bodyHtml = `
+      <header class="doc-header">
+        <h1>${escapeHtmlStrict(doc.title)}</h1>
+        <p class="doc-meta">VZ Math · f(x) = ${escapeHtmlStrict(math?.plotExpression || '-')}</p>
+      </header>
+      ${renderSafeVisualImgHtml(options.visualSnapshotDataUrl, doc.title)}
+      ${buildHtmlTable(
+        ['#', 'Label', lang === 'id' ? 'Ekspresi' : 'Expression', lang === 'id' ? 'Hasil' : 'Result', lang === 'id' ? 'Catatan' : 'Note'],
+        (math?.blocks || []).map((b, i) => {
+          const r = evaluateScientificExpr(b.expression);
+          return [String(i + 1), b.label, b.expression, r.ok ? String(Number(r.value.toFixed(6))) : `Error: ${r.error}`, b.note || '-'];
+        })
+      )}
+    `;
+  } else if (doc.type === 'ekonometrics') {
+    const ek = doc.ekonometricsData;
+    const ols = computeOlsRegression(ek?.rows || []);
+    bodyHtml = `
+      <header class="doc-header">
+        <h1>${escapeHtmlStrict(doc.title)}</h1>
+        <p class="doc-meta">VZ Ekonometrics · Y = ${ols.intercept.toFixed(4)} + ${ols.slope.toFixed(4)}X · R² = ${ols.rSquared.toFixed(4)} · r = ${ols.r.toFixed(4)}</p>
+      </header>
+      ${renderSafeVisualImgHtml(options.visualSnapshotDataUrl, doc.title)}
+      ${ek?.notes ? `<p>${escapeHtmlStrict(ek.notes)}</p>` : ''}
+      ${buildHtmlTable(
+        [lang === 'id' ? 'Observasi' : 'Label', ek?.xLabel || 'X', ek?.yLabel || 'Y', 'Y-Hat', 'Residual'],
+        ols.points.map((pt) => [pt.label, pt.x.toFixed(3), pt.y.toFixed(3), pt.yHat.toFixed(3), pt.residual.toFixed(3)])
+      )}
+    `;
+  } else if (doc.type === 'metrics') {
+    const mt = doc.metricsData;
+    const totalViews = (mt?.series || []).reduce((s, p) => s + p.views, 0);
+    const totalVisitors = (mt?.series || []).reduce((s, p) => s + p.visitors, 0);
+    bodyHtml = `
+      <header class="doc-header">
+        <h1>${escapeHtmlStrict(doc.title)}</h1>
+        <p class="doc-meta">VZ Metrics · ${escapeHtmlStrict(mt?.siteDomain || 'view.vz.gay')} · Views: ${totalViews} · Visitors: ${totalVisitors}</p>
+      </header>
+      ${renderSafeVisualImgHtml(options.visualSnapshotDataUrl, doc.title)}
+      ${buildHtmlTable(
+        [lang === 'id' ? 'Tanggal' : 'Date', 'Views', 'Visitors', 'UGC Reads'],
+        (mt?.series || []).map((p) => [p.date, String(p.views), String(p.visitors), String(p.ugcReads)])
+      )}
+      ${
+        mt?.topPages.length
+          ? buildHtmlTable(
+              [lang === 'id' ? 'Halaman' : 'Page', 'Slug', 'Views', 'Avg (s)'],
+              mt.topPages.map((pg) => [pg.title, pg.slug, String(pg.views), String(pg.avgDurationSec)])
+            )
+          : ''
+      }
+    `;
+  } else if (doc.type === 'chat') {
+    const chat = doc.chatData;
+    bodyHtml = `
+      <header class="doc-header">
+        <h1>${escapeHtmlStrict(doc.title)}</h1>
+        <p class="doc-meta">VZ Chat · ${chat?.channels.length || 0} kanal</p>
+      </header>
+      ${(chat?.channels || [])
+        .map(
+          (ch) => `
+          <section class="chat-channel">
+            <h2>#${escapeHtmlStrict(ch.name)}${ch.topic ? ` — ${escapeHtmlStrict(ch.topic)}` : ''}</h2>
+            ${ch.messages
+              .map(
+                (m) => `
+                <div class="chat-msg">
+                  <div class="chat-meta"><strong>${escapeHtmlStrict(m.senderName)}</strong> <span>${escapeHtmlStrict(m.senderEmail)} · ${escapeHtmlStrict(m.sentAt.slice(0, 16).replace('T', ' '))}</span></div>
+                  <div>${escapeHtmlStrict(m.text)}</div>
+                </div>
+              `
+              )
+              .join('')}
+          </section>
+        `
+        )
+        .join('')}
+    `;
+  } else if (doc.type === 'groups') {
+    const groups = doc.groupsData;
+    bodyHtml = `
+      <header class="doc-header">
+        <h1>${escapeHtmlStrict(doc.title)}</h1>
+        <p class="doc-meta">VZ Groups · ${groups?.groups.length || 0} grup</p>
+      </header>
+      ${(groups?.groups || [])
+        .map(
+          (g) => `
+          <section>
+            <h2>${escapeHtmlStrict(g.name)} (@${escapeHtmlStrict(g.handle)})</h2>
+            ${g.description ? `<p class="doc-meta">${escapeHtmlStrict(g.description)}</p>` : ''}
+            ${buildHtmlTable(
+              [lang === 'id' ? 'Nama' : 'Name', 'Email SSO', lang === 'id' ? 'Peran' : 'Role'],
+              g.members.map((m) => [m.name, m.email, m.role])
+            )}
+          </section>
+        `
+        )
+        .join('')}
+    `;
+  } else if (doc.type === 'contacts') {
+    const contacts = doc.contactsData;
+    bodyHtml = `
+      <header class="doc-header">
+        <h1>${escapeHtmlStrict(doc.title)}</h1>
+        <p class="doc-meta">VZ Contacts · ${contacts?.contacts.length || 0} kontak</p>
+      </header>
+      ${buildHtmlTable(
+        [lang === 'id' ? 'Nama' : 'Name', 'Email SSO', lang === 'id' ? 'Organisasi' : 'Org', lang === 'id' ? 'Peran' : 'Role', lang === 'id' ? 'Telepon' : 'Phone'],
+        (contacts?.contacts || []).map((c) => [c.name, c.ssoEmail, c.org || '-', c.role || '-', c.phone || '-'])
+      )}
+    `;
+  }
+
+  const pageCounterCss =
+    options.showPageNumbers && doc.type !== 'presentations'
+      ? `@bottom-right { content: "${lang === 'id' ? 'Halaman ' : 'Page '}" counter(page) "${lang === 'id' ? ' dari ' : ' of '}" counter(pages); font-size: 9pt; color: #64748b; }
+         @bottom-left { content: "${escapeHtmlStrict(footerText).replace(/"/g, '\\"')}"; font-size: 9pt; color: #64748b; }`
+      : '';
+
+  const html = `<!doctype html>
+<html lang="${lang === 'id' ? 'id' : 'en'}">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>${escapeHtmlStrict(doc.title)}</title>
+  <style>
+    @page {
+      size: ${pageSizeCss};
+      margin: ${doc.type === 'presentations' ? '0mm' : `${marginMm}mm`};
+      ${pageCounterCss}
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: #f1f5f9;
+      color: #0f172a;
+      font-family: ${fontCss};
+      font-size: 10.5pt;
+      line-height: ${lineHeightCss};
+      -webkit-print-color-adjust: exact;
+      print-color-adjust: exact;
+    }
+    .print-sheet-wrapper {
+      max-width: ${doc.type === 'presentations' ? '960px' : options.orientation === 'landscape' ? '1040px' : '794px'};
+      margin: 20px auto;
+      background: #ffffff;
+      padding: ${doc.type === 'presentations' ? '20px' : '44px 48px'};
+      box-shadow: 0 2px 14px rgba(15, 23, 42, 0.08);
+      border-radius: 6px;
+    }
+    @media print {
+      html, body { background: #ffffff !important; }
+      .print-sheet-wrapper {
+        max-width: none !important;
+        margin: 0 !important;
+        padding: 0 !important;
+        box-shadow: none !important;
+        border-radius: 0 !important;
+      }
+    }
+    h1 { font-size: 20pt; margin: 0 0 8pt; line-height: 1.25; color: #0f172a; }
+    h2 { font-size: 14pt; margin: 16pt 0 6pt; line-height: 1.3; color: #0f172a; break-after: avoid; }
+    h3 { font-size: 11.5pt; margin: 12pt 0 4pt; color: #1e293b; break-after: avoid; }
+    p { margin: 0 0 8pt; }
+    ul, ol { margin: 0 0 10pt; padding-left: 18pt; }
+    li { margin-bottom: 3pt; }
+    blockquote {
+      margin: 8pt 0 10pt;
+      padding: 6pt 12pt;
+      border-left: 3px solid #94a3b8;
+      color: #475569;
+      font-style: italic;
+      background: #f8fafc;
+    }
+    pre {
+      background: #f8fafc;
+      border: 1px solid #e2e8f0;
+      border-radius: 6px;
+      padding: 10pt;
+      font-family: 'JetBrains Mono', ui-monospace, monospace;
+      font-size: 8.8pt;
+      overflow-x: auto;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin: 10pt 0 14pt;
+      font-size: 9.2pt;
+    }
+    thead { display: table-header-group; }
+    tr { break-inside: avoid; }
+    th, td {
+      border: 1px solid #cbd5e1;
+      padding: 5pt 7pt;
+      text-align: left;
+      vertical-align: top;
+      word-break: break-word;
+    }
+    th { background: #f1f5f9; font-weight: 600; color: #0f172a; }
+    .doc-header { border-bottom: 1px solid #cbd5e1; padding-bottom: 10pt; margin-bottom: 14pt; }
+    .doc-meta { font-size: 9pt; color: #64748b; margin: 2pt 0 0; }
+    .running-header { font-size: 8.5pt; color: #64748b; border-bottom: 1px solid #e2e8f0; padding-bottom: 4pt; margin-bottom: 12pt; }
+    .doc-cover-page {
+      min-height: 230mm;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      break-after: page;
+      page-break-after: always;
+    }
+    .cover-sub { font-size: 13pt; color: #475569; margin-bottom: 16pt; }
+    .cover-meta { margin-top: 14pt; font-size: 10.5pt; color: #334155; display: grid; gap: 4pt; }
+    .cols-2 { column-count: 2; column-gap: 20pt; }
+    .page-break-before { break-before: page; page-break-before: always; }
+    .visual-frame { margin: 10pt 0 14pt; text-align: center; break-inside: avoid; }
+    .visual-frame img { max-width: 100%; max-height: 120mm; border: 1px solid #e2e8f0; border-radius: 6px; }
+    .form-item { margin-bottom: 12pt; break-inside: avoid; }
+    .form-q { font-weight: 600; margin-bottom: 4pt; }
+    .req { color: #dc2626; }
+    .choice-list { list-style: none; padding-left: 8pt; margin: 4pt 0; }
+    .answer-line { border-bottom: 1px solid #94a3b8; height: 22pt; }
+    .answer-line.tall { height: 54pt; border: 1px solid #cbd5e1; border-radius: 4px; }
+    .rating-row { font-size: 12pt; color: #334155; padding: 4pt 0; }
+    .diary-entry { padding-bottom: 12pt; margin-bottom: 14pt; border-bottom: 1px solid #e2e8f0; }
+    .press-masthead { text-align: center; border-bottom: 2px solid #0f172a; padding-bottom: 8pt; margin-bottom: 14pt; }
+    .press-brand { font-size: 20pt; font-weight: 800; letter-spacing: 0.04em; text-transform: uppercase; }
+    .press-lead { font-size: 18pt; margin-bottom: 6pt; }
+    .press-summary { font-size: 11pt; color: #475569; font-style: italic; margin-bottom: 14pt; }
+    .press-cols { column-gap: 18pt; }
+    .press-cols.cols-2 { column-count: 2; }
+    .press-cols.cols-3 { column-count: 3; }
+    .press-section { break-inside: avoid; margin-bottom: 12pt; }
+    .kicker { font-size: 8pt; font-weight: 700; text-transform: uppercase; color: #2563eb; letter-spacing: 0.06em; }
+    .chat-channel { margin-bottom: 14pt; }
+    .chat-msg { padding: 6pt 0; border-bottom: 1px solid #f1f5f9; break-inside: avoid; }
+    .chat-meta { font-size: 8.5pt; color: #64748b; margin-bottom: 2pt; }
+
+    /* Presentations 16:9 Multi-Slide Print & Preview */
+    .slide-page {
+      border: 1px solid #cbd5e1;
+      border-radius: 8px;
+      overflow: hidden;
+      margin-bottom: 18px;
+      break-after: page;
+      page-break-after: always;
+      break-inside: avoid;
+      display: flex;
+      flex-direction: column;
+    }
+    .slide-page:last-child {
+      break-after: auto;
+      page-break-after: auto;
+      margin-bottom: 0;
+    }
+    .slide-stage {
+      aspect-ratio: 16 / 9;
+      padding: 28px 36px;
+      display: flex;
+      flex-direction: column;
+      border-top: 4px solid #2563eb;
+    }
+    .slide-page.theme-editorial .slide-stage { background: #ffffff; color: #0f172a; }
+    .slide-page.theme-slate .slide-stage { background: #0f172a; color: #f8fafc; border-top-color: #38bdf8; }
+    .slide-page.theme-slate .slide-stage h1,
+    .slide-page.theme-slate .slide-stage h2,
+    .slide-page.theme-slate .slide-stage h3 { color: #f8fafc; }
+    .slide-page.theme-slate .slide-meta { color: #94a3b8; }
+    .slide-page.theme-blueprint .slide-stage { background: #eff6ff; color: #1e3a8a; border-top-color: #2563eb; }
+    .slide-page.theme-blueprint .slide-stage h1,
+    .slide-page.theme-blueprint .slide-stage h2 { color: #1e3a8a; }
+    .slide-meta {
+      display: flex;
+      justify-content: space-between;
+      font-size: 9pt;
+      color: #64748b;
+      margin-bottom: 14px;
+    }
+    .slide-body { flex: 1; font-size: 13pt; line-height: 1.5; }
+    .slide-body h1 { font-size: 24pt; margin-bottom: 10pt; }
+    .slide-body h2 { font-size: 18pt; margin-bottom: 8pt; }
+    .slide-notes {
+      background: #f8fafc;
+      border-top: 1px solid #cbd5e1;
+      padding: 10px 20px;
+      font-size: 9.2pt;
+      color: #334155;
+    }
+    @media print {
+      .slide-page {
+        border: none !important;
+        border-radius: 0 !important;
+        margin: 0 !important;
+        width: 297mm;
+        height: ${options.includeSpeakerNotes ? '195mm' : '167mm'};
+      }
+      .slide-stage {
+        height: 167mm;
+        aspect-ratio: auto;
+      }
+      .slide-notes {
+        height: 28mm;
+        overflow: hidden;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="print-sheet-wrapper">
+    ${bodyHtml}
+  </div>
+</body>
+</html>`;
+
+  return {
+    html,
+    estimatedPages,
+    title: doc.title,
+  };
+}
+
+/**
+ * Triggers the browser's native Print dialog strictly against a clean, isolated
+ * offscreen <iframe> so zero app ribbons, topbars, sidebars, or hamburgers appear.
+ */
+export async function printDocumentViaIsolatedIframe(
+  doc: DeskDocument,
+  rawOptions?: Partial<PrintExportOptions>,
+  lang: Language = 'id',
+  captureRoot?: HTMLElement | null
+): Promise<boolean> {
+  if (typeof window === 'undefined' || typeof document === 'undefined') {
+    return false;
+  }
+
+  const options = getDefaultPrintOptions(doc, rawOptions);
+  if (!options.visualSnapshotDataUrl) {
+    const needsVisual =
+      doc.type === 'flowcharts' ||
+      doc.type === 'draw' ||
+      doc.type === 'craft' ||
+      doc.type === 'design' ||
+      doc.type === 'motion' ||
+      doc.type === 'math' ||
+      doc.type === 'ekonometrics' ||
+      doc.type === 'metrics';
+    if (needsVisual) {
+      options.visualSnapshotDataUrl = await captureVisualElementAsDataUrl(doc, captureRoot);
+    }
+  }
+
+  const { html } = buildIsolatedPrintDocument(doc, options, lang);
+
+  return new Promise<boolean>((resolve) => {
+    const iframe = document.createElement('iframe');
+    iframe.setAttribute('aria-hidden', 'true');
+    iframe.setAttribute('data-vz-print-frame', 'true');
+    iframe.style.position = 'fixed';
+    iframe.style.right = '0';
+    iframe.style.bottom = '0';
+    iframe.style.width = '0';
+    iframe.style.height = '0';
+    iframe.style.border = '0';
+    iframe.style.opacity = '0';
+    iframe.style.pointerEvents = 'none';
+
+    let cleaned = false;
+    const cleanup = () => {
+      if (cleaned) return;
+      cleaned = true;
+      try {
+        if (iframe.parentNode) iframe.parentNode.removeChild(iframe);
+      } catch {
+        // Ignore cleanup errors
+      }
+    };
+
+    iframe.onload = () => {
+      const win = iframe.contentWindow;
+      if (!win) {
+        cleanup();
+        resolve(false);
+        return;
+      }
+      const handleAfterPrint = () => {
+        setTimeout(cleanup, 300);
+      };
+      win.addEventListener?.('afterprint', handleAfterPrint, { once: true });
+
+      setTimeout(() => {
+        try {
+          win.focus();
+          win.print();
+          resolve(true);
+        } catch {
+          cleanup();
+          resolve(false);
+        }
+        // Fallback cleanup if browser does not fire afterprint
+        setTimeout(cleanup, 60_000);
+      }, 150);
+    };
+
+    document.body.appendChild(iframe);
+    const iframeDoc = iframe.contentDocument || iframe.contentWindow?.document;
+    if (!iframeDoc) {
+      cleanup();
+      resolve(false);
+      return;
+    }
+    iframeDoc.open();
+    iframeDoc.write(html);
+    iframeDoc.close();
+  });
+}

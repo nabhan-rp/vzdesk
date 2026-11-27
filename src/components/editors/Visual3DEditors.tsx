@@ -16,7 +16,6 @@ import {
   PenTool,
   Play,
   Plus,
-  Printer,
   RotateCcw,
   Sliders,
   Sparkles,
@@ -59,6 +58,8 @@ import {
 } from '../../utils/mediaCompressor';
 import { isSafeDesignImageHref } from '../../utils/quantEngine';
 import { formatStorageBytes } from '../../utils/storageMeter';
+import type { PrintExportOptions } from '../../utils/pdfPrintEngine';
+import { PrintExportButtons } from '../PrintExportButtons';
 import { TemplatesModal } from '../TemplatesModal';
 
 const COLOR_PALETTE = [
@@ -102,10 +103,12 @@ export function DrawEditor({
   doc,
   lang,
   onChangeDraw,
+  onOpenPrintPreview,
 }: {
   doc: DeskDocument;
   lang: Language;
   onChangeDraw: (data: DrawData) => void;
+  onOpenPrintPreview?: (doc: DeskDocument, overrides?: Partial<PrintExportOptions>) => void;
 }) {
   const data: DrawData = doc.drawData ?? {
     width: 840,
@@ -512,7 +515,7 @@ export function DrawEditor({
   return (
     <div className="flex flex-col min-h-[calc(100dvh-3.5rem)] lg:h-[calc(100dvh-3.5rem)] max-w-full overflow-x-hidden">
       {/* Top Vector & Brush Studio Toolbar */}
-      <div className="px-3 sm:px-6 py-2 bg-white dark:bg-[#13161C] border-b border-slate-200 dark:border-[#232732] mobile-toolbar-scroll flex md:flex-wrap items-center justify-between gap-2">
+      <div className="no-print px-3 sm:px-6 py-2 bg-white dark:bg-[#13161C] border-b border-slate-200 dark:border-[#232732] mobile-toolbar-scroll flex md:flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-1.5 shrink-0">
           {/* Mode Switch: Select vs Freehand Brush */}
           <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-[#1C202B] mr-1 shrink-0">
@@ -626,11 +629,16 @@ export function DrawEditor({
             <FileDown className="w-3.5 h-3.5" />
             <span>.odg (LibreOffice)</span>
           </button>
+          <PrintExportButtons
+            doc={doc}
+            lang={lang}
+            onOpenPrintPreview={onOpenPrintPreview}
+          />
         </div>
       </div>
 
       {/* Quick Color Palette & Brush Strip */}
-      <div className="px-3 sm:px-6 py-1.5 bg-[#FAFAFA] dark:bg-[#0E1117] border-b border-slate-200 dark:border-[#232732] mobile-toolbar-scroll flex md:flex-wrap items-center justify-between gap-3 text-xs">
+      <div className="no-print px-3 sm:px-6 py-1.5 bg-[#FAFAFA] dark:bg-[#0E1117] border-b border-slate-200 dark:border-[#232732] mobile-toolbar-scroll flex md:flex-wrap items-center justify-between gap-3 text-xs">
         <div className="flex items-center gap-2 shrink-0">
           <span className="font-mono text-[11px] text-slate-500 whitespace-nowrap">
             {lang === 'id' ? 'Palet Garis / Kuas:' : 'Stroke / Brush Palette:'}
@@ -769,7 +777,7 @@ export function DrawEditor({
         </div>
 
         {/* Right Vector & Fill Palette Inspector */}
-        <aside className="border-l border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] p-4 space-y-4 overflow-y-auto">
+        <aside className="no-print border-l border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] p-4 space-y-4 overflow-y-auto">
           <div className="flex items-center justify-between">
             <div className="text-xs font-semibold text-slate-900 dark:text-white">
               {lang === 'id' ? 'Inspektor Vektor & Palet' : 'Vector & Palette Inspector'}
@@ -986,10 +994,12 @@ export function CraftEditor({
   doc,
   lang,
   onChangeCraft,
+  onOpenPrintPreview,
 }: {
   doc: DeskDocument;
   lang: Language;
   onChangeCraft: (data: CraftData) => void;
+  onOpenPrintPreview?: (doc: DeskDocument, overrides?: Partial<PrintExportOptions>) => void;
 }) {
   const data: CraftData = doc.craftData ?? {
     yaw: 38,
@@ -1147,7 +1157,7 @@ export function CraftEditor({
   return (
     <div className="flex flex-col min-h-[calc(100dvh-3.5rem)] lg:h-[calc(100dvh-3.5rem)] max-w-full overflow-x-hidden">
       {/* 3D Primitives, Windows 3D Presets & Multi-Format Export Toolbar */}
-      <div className="px-3 sm:px-6 py-2 bg-white dark:bg-[#13161C] border-b border-slate-200 dark:border-[#232732] mobile-toolbar-scroll flex md:flex-wrap items-center justify-between gap-2">
+      <div className="no-print px-3 sm:px-6 py-2 bg-white dark:bg-[#13161C] border-b border-slate-200 dark:border-[#232732] mobile-toolbar-scroll flex md:flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-1.5 shrink-0">
           <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-[#1C202B] mr-1 shrink-0">
             <button
@@ -1260,11 +1270,16 @@ export function CraftEditor({
             <FileDown className="w-3.5 h-3.5" />
             <span>.ply</span>
           </button>
+          <PrintExportButtons
+            doc={doc}
+            lang={lang}
+            onOpenPrintPreview={onOpenPrintPreview}
+          />
         </div>
       </div>
 
       {/* Camera Preset & Shading Control Strip */}
-      <div className="px-3 sm:px-6 py-1.5 bg-[#FAFAFA] dark:bg-[#0E1117] border-b border-slate-200 dark:border-[#232732] mobile-toolbar-scroll flex md:flex-wrap items-center justify-between gap-2 text-xs">
+      <div className="no-print px-3 sm:px-6 py-1.5 bg-[#FAFAFA] dark:bg-[#0E1117] border-b border-slate-200 dark:border-[#232732] mobile-toolbar-scroll flex md:flex-wrap items-center justify-between gap-2 text-xs">
         <div className="flex items-center gap-1.5 shrink-0">
           <span className="hidden sm:inline font-mono text-[11px] text-slate-500">
             {lang === 'id'
@@ -1563,7 +1578,7 @@ export function CraftEditor({
         </div>
 
         {/* Right 3D Object Inspector */}
-        <aside className="border-l border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] p-4 space-y-4 overflow-y-auto">
+        <aside className="no-print border-l border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] p-4 space-y-4 overflow-y-auto">
           <div className="flex items-center justify-between">
             <div className="text-xs font-semibold text-slate-900 dark:text-white">
               {lang === 'id' ? 'Objek 3D' : '3D Objects'} ({data.primitives.length})
@@ -1718,10 +1733,12 @@ export function DesignEditor({
   doc,
   lang,
   onChangeDesign,
+  onOpenPrintPreview,
 }: {
   doc: DeskDocument;
   lang: Language;
   onChangeDesign: (data: DesignData) => void;
+  onOpenPrintPreview?: (doc: DeskDocument, overrides?: Partial<PrintExportOptions>) => void;
 }) {
   const data: DesignData = doc.designData ?? {
     preset: '16:9',
@@ -1871,7 +1888,7 @@ export function DesignEditor({
   return (
     <div className="flex flex-col min-h-[calc(100dvh-3.5rem)] lg:h-[calc(100dvh-3.5rem)] max-w-full overflow-x-hidden">
       {/* Canva & Photo Studio Toolbar */}
-      <div className="px-3 sm:px-6 py-2 bg-white dark:bg-[#13161C] border-b border-slate-200 dark:border-[#232732] mobile-toolbar-scroll flex md:flex-wrap items-center justify-between gap-2">
+      <div className="no-print px-3 sm:px-6 py-2 bg-white dark:bg-[#13161C] border-b border-slate-200 dark:border-[#232732] mobile-toolbar-scroll flex md:flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-1.5 shrink-0">
           {(['16:9', '1:1', 'story', 'a4', 'card'] as const).map((p) => (
             <button
@@ -2034,21 +2051,18 @@ export function DesignEditor({
           >
             .odg
           </button>
-          <button
-            type="button"
-            onClick={() => window.print()}
-            className="px-2 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium inline-flex items-center gap-1 cursor-pointer"
-          >
-            <Printer className="w-3.5 h-3.5" />
-            <span>PDF</span>
-          </button>
+          <PrintExportButtons
+            doc={doc}
+            lang={lang}
+            onOpenPrintPreview={onOpenPrintPreview}
+          />
         </div>
       </div>
 
       {uploadError && (
         <div
           role="alert"
-          className="px-4 py-2 bg-rose-50 dark:bg-rose-950/40 border-b border-rose-200 dark:border-rose-500/30 text-xs text-rose-700 dark:text-rose-200 flex items-center justify-between gap-3"
+          className="no-print px-4 py-2 bg-rose-50 dark:bg-rose-950/40 border-b border-rose-200 dark:border-rose-500/30 text-xs text-rose-700 dark:text-rose-200 flex items-center justify-between gap-3"
         >
           <span>{uploadError}</span>
           <button
@@ -2062,7 +2076,7 @@ export function DesignEditor({
       )}
 
       {photoSavingsBadge && (
-        <div className="px-4 py-1.5 bg-emerald-50 dark:bg-emerald-950/30 border-b border-emerald-200 dark:border-emerald-500/30 text-xs font-mono text-emerald-800 dark:text-emerald-200 flex items-center justify-between gap-3">
+        <div className="no-print px-4 py-1.5 bg-emerald-50 dark:bg-emerald-950/30 border-b border-emerald-200 dark:border-emerald-500/30 text-xs font-mono text-emerald-800 dark:text-emerald-200 flex items-center justify-between gap-3">
           <span>{photoSavingsBadge}</span>
           <button
             type="button"
@@ -2190,7 +2204,7 @@ export function DesignEditor({
         </div>
 
         {/* Right Layer & Photo Adjustment Inspector */}
-        <aside className="border-l border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] p-4 space-y-4 overflow-y-auto">
+        <aside className="no-print border-l border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] p-4 space-y-4 overflow-y-auto">
           <div className="flex items-center justify-between text-xs">
             <span className="font-semibold text-slate-900 dark:text-white">Artboard BG</span>
             <div className="flex items-center gap-1.5">
@@ -2456,10 +2470,12 @@ export function MotionEditor({
   doc,
   lang,
   onChangeMotion,
+  onOpenPrintPreview,
 }: {
   doc: DeskDocument;
   lang: Language;
   onChangeMotion: (data: MotionData) => void;
+  onOpenPrintPreview?: (doc: DeskDocument, overrides?: Partial<PrintExportOptions>) => void;
 }) {
   const data: MotionData = doc.motionData ?? {
     durationSec: 3,
@@ -2552,7 +2568,7 @@ export function MotionEditor({
   return (
     <div className="flex flex-col min-h-[calc(100dvh-3.5rem)] lg:h-[calc(100dvh-3.5rem)] max-w-full overflow-x-hidden">
       {/* Top Playback, Shapes & Multi-Format Export Toolbar */}
-      <div className="px-3 sm:px-6 py-2 bg-white dark:bg-[#13161C] border-b border-slate-200 dark:border-[#232732] mobile-toolbar-scroll flex md:flex-wrap items-center justify-between gap-2">
+      <div className="no-print px-3 sm:px-6 py-2 bg-white dark:bg-[#13161C] border-b border-slate-200 dark:border-[#232732] mobile-toolbar-scroll flex md:flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
@@ -2619,6 +2635,11 @@ export function MotionEditor({
             <Download className="w-3.5 h-3.5" />
             <span>.svg</span>
           </button>
+          <PrintExportButtons
+            doc={doc}
+            lang={lang}
+            onOpenPrintPreview={onOpenPrintPreview}
+          />
         </div>
       </div>
 
@@ -2754,7 +2775,7 @@ export function MotionEditor({
         </div>
 
         {/* Right Track Keyframe & Easing Inspector */}
-        <aside className="border-l border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] p-4 space-y-3 overflow-y-auto text-xs">
+        <aside className="no-print border-l border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] p-4 space-y-3 overflow-y-auto text-xs">
           <div className="font-semibold text-slate-900 dark:text-white">
             {lang === 'id' ? 'Inspektor Keyframe & Easing' : 'Keyframe & Easing Inspector'}
           </div>

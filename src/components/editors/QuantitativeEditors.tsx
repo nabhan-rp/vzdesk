@@ -12,7 +12,9 @@ import type {
 import { downloadTextFile, slugifyFilename } from '../../utils/download';
 import { mathToOdfMathMl, sanitizeCsvCell, sheetToOdsXml } from '../../utils/exportFormats';
 import { computeOlsRegression, evaluateScientificExpr } from '../../utils/quantEngine';
+import { PrintExportButtons } from '../PrintExportButtons';
 import { TemplatesModal } from '../TemplatesModal';
+import type { PrintExportOptions } from '../../utils/pdfPrintEngine';
 
 // ============================================================================
 // 1. VZ MATH (math.vz.gay) — Scientific Equation Notebook & SVG Plotter
@@ -21,10 +23,12 @@ export function MathEditor({
   doc,
   lang,
   onChangeMath,
+  onOpenPrintPreview,
 }: {
   doc: DeskDocument;
   lang: Language;
   onChangeMath: (data: MathData) => void;
+  onOpenPrintPreview?: (doc: DeskDocument, overrides?: Partial<PrintExportOptions>) => void;
 }) {
   const data: MathData = doc.mathData ?? {
     plotExpression: 'sin(x) * 2',
@@ -115,7 +119,7 @@ export function MathEditor({
             sin, cos, tan, sqrt, abs, log, ln, exp, pow, pi, e · math.vz.gay
           </p>
         </div>
-        <div className="flex items-center gap-1.5 flex-wrap">
+        <div className="flex items-center gap-1.5 flex-wrap no-print">
           <button
             type="button"
             onClick={() => setTemplatesModalOpen(true)}
@@ -141,6 +145,11 @@ export function MathEditor({
             <Download className="w-3.5 h-3.5" />
             <span>.csv</span>
           </button>
+          <PrintExportButtons
+            doc={doc}
+            lang={lang}
+            onOpenPrintPreview={onOpenPrintPreview}
+          />
           <button
             type="button"
             onClick={addBlock}
@@ -257,10 +266,12 @@ export function EkonometricsEditor({
   doc,
   lang,
   onChangeEkonometrics,
+  onOpenPrintPreview,
 }: {
   doc: DeskDocument;
   lang: Language;
   onChangeEkonometrics: (data: EkonometricsData) => void;
+  onOpenPrintPreview?: (doc: DeskDocument, overrides?: Partial<PrintExportOptions>) => void;
 }) {
   const data: EkonometricsData = doc.ekonometricsData ?? {
     xLabel: 'X',
@@ -339,7 +350,7 @@ export function EkonometricsEditor({
             Ŷ = {ols.intercept.toFixed(3)} + {ols.slope.toFixed(3)}·X
           </h2>
         </div>
-        <div className="flex items-center gap-1.5 flex-wrap">
+        <div className="flex items-center gap-1.5 flex-wrap no-print">
           <button
             type="button"
             onClick={() => setTemplatesModalOpen(true)}
@@ -372,6 +383,11 @@ export function EkonometricsEditor({
             <Download className="w-3.5 h-3.5" />
             <span>.csv</span>
           </button>
+          <PrintExportButtons
+            doc={doc}
+            lang={lang}
+            onOpenPrintPreview={onOpenPrintPreview}
+          />
         </div>
       </div>
 
@@ -514,11 +530,13 @@ export function MetricsEditor({
   lang,
   publishedDocs,
   onChangeMetrics,
+  onOpenPrintPreview,
 }: {
   doc: DeskDocument;
   lang: Language;
   publishedDocs: DeskDocument[];
   onChangeMetrics: (data: MetricsData) => void;
+  onOpenPrintPreview?: (doc: DeskDocument, overrides?: Partial<PrintExportOptions>) => void;
 }) {
   const data: MetricsData = doc.metricsData ?? {
     siteDomain: 'view.vz.gay',
@@ -575,7 +593,7 @@ export function MetricsEditor({
           </h2>
         </div>
 
-        <div className="flex items-center gap-2 flex-wrap">
+        <div className="flex items-center gap-2 flex-wrap no-print">
           <button
             type="button"
             onClick={() => setTemplatesModalOpen(true)}
@@ -606,6 +624,11 @@ export function MetricsEditor({
             <Download className="w-3.5 h-3.5" />
             <span>.ods</span>
           </button>
+          <PrintExportButtons
+            doc={doc}
+            lang={lang}
+            onOpenPrintPreview={onOpenPrintPreview}
+          />
         </div>
       </div>
 

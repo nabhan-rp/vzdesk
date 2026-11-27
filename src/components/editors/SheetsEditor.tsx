@@ -24,7 +24,9 @@ import {
   sheetToCsv,
   sheetToExcelXml,
 } from '../../utils/sheetEngine';
+import { PrintExportButtons } from '../PrintExportButtons';
 import { TemplatesModal } from '../TemplatesModal';
+import type { PrintExportOptions } from '../../utils/pdfPrintEngine';
 
 interface SheetsEditorProps {
   doc: DeskDocument;
@@ -33,6 +35,7 @@ interface SheetsEditorProps {
   clientId: string;
   onChangeSheet: (sheet: SheetData) => void;
   onActiveCellChange: (cellRef: string) => void;
+  onOpenPrintPreview?: (doc: DeskDocument, overrides?: Partial<PrintExportOptions>) => void;
 }
 
 export function SheetsEditor({
@@ -42,6 +45,7 @@ export function SheetsEditor({
   clientId,
   onChangeSheet,
   onActiveCellChange,
+  onOpenPrintPreview,
 }: SheetsEditorProps) {
   const t = DESK_COPY[lang].editors.sheets;
   const sheet: SheetData = doc.sheetData ?? { columns: 6, rows: 14, cells: {} };
@@ -357,19 +361,17 @@ export function SheetsEditor({
             <FileSpreadsheet className="w-3.5 h-3.5" />
             <span>{t.exportXls}</span>
           </button>
-          <button
-            type="button"
-            onClick={() => window.print()}
-            className="hidden sm:inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer whitespace-nowrap"
-          >
-            <Printer className="w-3.5 h-3.5" />
-            <span>PDF</span>
-          </button>
+          <PrintExportButtons
+            doc={doc}
+            lang={lang}
+            onOpenPrintPreview={onOpenPrintPreview}
+            defaultOverrides={{ orientation: printLandscape ? 'landscape' : 'portrait' }}
+          />
         </div>
       </div>
 
       {convertNotice && (
-        <div className="px-4 py-1.5 bg-emerald-50 dark:bg-emerald-950/30 border-b border-emerald-200 dark:border-emerald-500/30 text-xs font-mono text-emerald-800 dark:text-emerald-200 flex items-center justify-between">
+        <div className="px-4 py-1.5 bg-emerald-50 dark:bg-emerald-950/30 border-b border-emerald-200 dark:border-emerald-500/30 text-xs font-mono text-emerald-800 dark:text-emerald-200 flex items-center justify-between no-print">
           <span>{convertNotice}</span>
           <button
             type="button"

@@ -70,7 +70,9 @@ import {
   type NextGenImageFormat,
 } from '../../utils/mediaCompressor';
 import { CitationManagerModal } from '../CitationManagerModal';
+import { PrintExportButtons } from '../PrintExportButtons';
 import { TemplatesModal } from '../TemplatesModal';
+import type { PrintExportOptions } from '../../utils/pdfPrintEngine';
 
 interface DocsEditorProps {
   doc: DeskDocument;
@@ -79,6 +81,7 @@ interface DocsEditorProps {
   onChangeContent: (content: string) => void;
   onChangeDocSettings?: (docSettings: DocRichSettings) => void;
   onPatchDocument?: (patch: Partial<DeskDocument>) => void;
+  onOpenPrintPreview?: (doc: DeskDocument, overrides?: Partial<PrintExportOptions>) => void;
 }
 
 type ViewMode = 'write' | 'split' | 'preview';
@@ -91,6 +94,7 @@ export function DocsEditor({
   onChangeContent,
   onChangeDocSettings,
   onPatchDocument,
+  onOpenPrintPreview,
 }: DocsEditorProps) {
   const t = DESK_COPY[lang].editors.docs;
   const content = doc.docContent ?? '';
@@ -579,14 +583,11 @@ export function DocsEditor({
             <span>.md</span>
           </button>
 
-          <button
-            type="button"
-            onClick={() => triggerPrintDialog()}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-900 dark:bg-blue-600 text-white text-xs font-medium hover:bg-slate-800 dark:hover:bg-blue-500 cursor-pointer whitespace-nowrap"
-          >
-            <Printer className="w-3.5 h-3.5" />
-            <span>{t.printPdf}</span>
-          </button>
+          <PrintExportButtons
+            doc={doc}
+            lang={lang}
+            onOpenPrintPreview={onOpenPrintPreview}
+          />
         </div>
       </div>
 

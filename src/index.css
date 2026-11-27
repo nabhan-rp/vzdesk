@@ -159,13 +159,35 @@ textarea {
 }
 
 @media print {
-  .no-print {
+  .no-print,
+  header.no-print,
+  aside.no-print,
+  nav.no-print,
+  footer.no-print {
     display: none !important;
   }
-  body {
+  html,
+  body,
+  #root,
+  main {
+    height: auto !important;
+    min-height: 0 !important;
+    max-height: none !important;
+    overflow: visible !important;
     background: #ffffff !important;
     color: #0f172a !important;
     -webkit-print-color-adjust: exact;
     print-color-adjust: exact;
+  }
+  /* Unlock fixed 100dvh / scroll-locked editor wrappers so Ctrl+P never clips at 1 viewport page */
+  main > div,
+  .editor-scroll-guard,
+  [class*="h-[calc(100dvh"],
+  [class*="overflow-y-auto"],
+  [class*="overflow-hidden"] {
+    height: auto !important;
+    min-height: 0 !important;
+    max-height: none !important;
+    overflow: visible !important;
   }
 }

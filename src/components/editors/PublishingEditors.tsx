@@ -49,7 +49,9 @@ import {
 } from '../../utils/mediaCompressor';
 import { detectEmbeddedMediaInDoc, formatStorageBytes } from '../../utils/storageMeter';
 import { CitationManagerModal } from '../CitationManagerModal';
+import { PrintExportButtons } from '../PrintExportButtons';
 import { TemplatesModal } from '../TemplatesModal';
+import type { PrintExportOptions } from '../../utils/pdfPrintEngine';
 import { MarkdownRenderer } from './MarkdownRenderer';
 
 interface DiaryEditorProps {
@@ -57,6 +59,7 @@ interface DiaryEditorProps {
   lang: Language;
   onChangeDiary: (data: DiaryData) => void;
   onOpenAnfExport?: () => void;
+  onOpenPrintPreview?: (doc: DeskDocument, overrides?: Partial<PrintExportOptions>) => void;
 }
 
 const MOOD_LABELS: Record<DiaryEntry['mood'], { id: string; en: string }> = {
@@ -66,7 +69,7 @@ const MOOD_LABELS: Record<DiaryEntry['mood'], { id: string; en: string }> = {
   reflective: { id: 'Reflektif', en: 'Reflective' },
 };
 
-export function DiaryEditor({ doc, lang, onChangeDiary, onOpenAnfExport }: DiaryEditorProps) {
+export function DiaryEditor({ doc, lang, onChangeDiary, onOpenAnfExport, onOpenPrintPreview }: DiaryEditorProps) {
   const data: DiaryData = doc.diaryData ?? {
     notebookName: doc.title,
     entries: [],
@@ -419,19 +422,17 @@ export function DiaryEditor({ doc, lang, onChangeDiary, onOpenAnfExport }: Diary
             </button>
           )}
 
-          <button
-            type="button"
-            onClick={() => window.print()}
-            className="px-3 py-1.5 rounded-lg bg-slate-900 dark:bg-blue-600 text-white text-xs font-medium hover:bg-slate-800 dark:hover:bg-blue-500 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-          >
-            <Printer className="w-3.5 h-3.5" />
-            <span>{lang === 'id' ? 'Unduh / Cetak PDF' : 'Save / Print PDF'}</span>
-          </button>
+          <PrintExportButtons
+            doc={doc}
+            lang={lang}
+            onOpenPrintPreview={onOpenPrintPreview}
+            defaultOverrides={{ activeDiaryEntryId: selectedId || undefined }}
+          />
         </div>
       </div>
 
       {mediaStatus && (
-        <div className="px-4 py-1.5 bg-emerald-50 dark:bg-emerald-950/30 border-b border-emerald-200 dark:border-emerald-500/30 text-xs font-mono text-emerald-800 dark:text-emerald-200 flex items-center justify-between">
+        <div className="px-4 py-1.5 bg-emerald-50 dark:bg-emerald-950/30 border-b border-emerald-200 dark:border-emerald-500/30 text-xs font-mono text-emerald-800 dark:text-emerald-200 flex items-center justify-between no-print">
           <span>{mediaStatus}</span>
           <button
             type="button"
@@ -618,9 +619,10 @@ interface PressEditorProps {
   doc: DeskDocument;
   lang: Language;
   onChangePress: (data: PressData) => void;
+  onOpenPrintPreview?: (doc: DeskDocument, overrides?: Partial<PrintExportOptions>) => void;
 }
 
-export function PressEditor({ doc, lang, onChangePress }: PressEditorProps) {
+export function PressEditor({ doc, lang, onChangePress, onOpenPrintPreview }: PressEditorProps) {
   const data: PressData = doc.pressData ?? {
     format: 'newsletter',
     columns: 2,
@@ -804,14 +806,12 @@ export function PressEditor({ doc, lang, onChangePress }: PressEditorProps) {
               <span>.md</span>
             </button>
           )}
-          <button
-            type="button"
-            onClick={() => window.print()}
-            className="px-3 py-1.5 rounded-lg bg-slate-900 dark:bg-blue-600 text-white text-xs font-medium hover:bg-slate-800 dark:hover:bg-blue-500 inline-flex items-center gap-1.5 cursor-pointer"
-          >
-            <Printer className="w-3.5 h-3.5" />
-            <span>{lang === 'id' ? 'Cetak PDF A4' : 'Print A4 PDF'}</span>
-          </button>
+          <PrintExportButtons
+            doc={doc}
+            lang={lang}
+            onOpenPrintPreview={onOpenPrintPreview}
+            defaultOverrides={{ showPageNumbers }}
+          />
         </div>
       </div>
 

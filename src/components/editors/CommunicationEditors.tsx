@@ -16,7 +16,9 @@ import { downloadTextFile, slugifyFilename } from '../../utils/download';
 import { markdownToOdtXml, sanitizeCsvCell, sheetToOdsXml } from '../../utils/exportFormats';
 import { isValidEmailFormat, normalizeSsoEmail } from '../../utils/hybridRouter';
 import { exportContactsToVcf, parseVcfContacts } from '../../utils/quantEngine';
+import { PrintExportButtons } from '../PrintExportButtons';
 import { TemplatesModal } from '../TemplatesModal';
+import type { PrintExportOptions } from '../../utils/pdfPrintEngine';
 
 // ============================================================================
 // 1. VZ CHAT (chat.vz.gay) — Real-Time Team Channels
@@ -26,11 +28,13 @@ export function ChatEditor({
   lang,
   user,
   onChangeChat,
+  onOpenPrintPreview,
 }: {
   doc: DeskDocument;
   lang: Language;
   user: AuthUser;
   onChangeChat: (data: ChatData) => void;
+  onOpenPrintPreview?: (doc: DeskDocument, overrides?: Partial<PrintExportOptions>) => void;
 }) {
   const data: ChatData = doc.chatData ?? { channels: [] };
   const [activeChId, setActiveChId] = useState(data.channels[0]?.id ?? '');
@@ -90,7 +94,7 @@ export function ChatEditor({
 
   return (
     <div className="grid grid-cols-1 md:grid-cols-[250px_1fr] min-h-[calc(100dvh-3.5rem)] md:h-[calc(100dvh-3.5rem)] max-w-full overflow-x-hidden">
-      <aside className="border-b md:border-b-0 md:border-r border-slate-200 dark:border-[#232732] bg-[#FAFAFA] dark:bg-[#0E1117] p-3 flex flex-col gap-2.5">
+      <aside className="border-b md:border-b-0 md:border-r border-slate-200 dark:border-[#232732] bg-[#FAFAFA] dark:bg-[#0E1117] p-3 flex flex-col gap-2.5 no-print">
         <div className="flex items-center justify-between px-2 gap-1">
           <span className="font-mono text-xs text-blue-600 dark:text-blue-400 truncate">
             chat.vz.gay
@@ -158,11 +162,19 @@ export function ChatEditor({
       <section className="flex flex-col bg-white dark:bg-[#0B0D11] min-h-0">
         {activeChannel && (
           <>
-            <div className="px-5 py-3 border-b border-slate-200 dark:border-[#232732]">
-              <div className="font-display font-semibold text-sm text-slate-900 dark:text-white">
-                {activeChannel.name}
+            <div className="px-5 py-3 border-b border-slate-200 dark:border-[#232732] flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="font-display font-semibold text-sm text-slate-900 dark:text-white">
+                  {activeChannel.name}
+                </div>
+                <div className="text-xs text-slate-500">{activeChannel.topic}</div>
               </div>
-              <div className="text-xs text-slate-500">{activeChannel.topic}</div>
+              <PrintExportButtons
+                doc={doc}
+                lang={lang}
+                onOpenPrintPreview={onOpenPrintPreview}
+                compact
+              />
             </div>
 
             <div className="flex-1 overflow-y-auto p-5 space-y-4">
@@ -182,7 +194,7 @@ export function ChatEditor({
 
             <form
               onSubmit={sendMessage}
-              className="p-4 border-t border-slate-200 dark:border-[#232732] flex items-center gap-2"
+              className="p-4 border-t border-slate-200 dark:border-[#232732] flex items-center gap-2 no-print"
             >
               <input
                 type="text"
@@ -231,10 +243,12 @@ export function GroupsEditor({
   doc,
   lang,
   onChangeGroups,
+  onOpenPrintPreview,
 }: {
   doc: DeskDocument;
   lang: Language;
   onChangeGroups: (data: GroupsData) => void;
+  onOpenPrintPreview?: (doc: DeskDocument, overrides?: Partial<PrintExportOptions>) => void;
 }) {
   const data: GroupsData = doc.groupsData ?? { groups: [] };
   const [groupName, setGroupName] = useState('');
@@ -307,7 +321,7 @@ export function GroupsEditor({
           </h2>
         </div>
 
-        <div className="flex items-center gap-2 flex-wrap">
+        <div className="flex items-center gap-2 flex-wrap no-print">
           <button
             type="button"
             onClick={() => setTemplatesModalOpen(true)}
@@ -324,6 +338,11 @@ export function GroupsEditor({
             <Download className="w-3.5 h-3.5" />
             <span>.ods</span>
           </button>
+          <PrintExportButtons
+            doc={doc}
+            lang={lang}
+            onOpenPrintPreview={onOpenPrintPreview}
+          />
           <form onSubmit={createGroup} className="flex items-center gap-2">
             <input
               type="text"
@@ -472,10 +491,12 @@ export function ContactsEditor({
   doc,
   lang,
   onChangeContacts,
+  onOpenPrintPreview,
 }: {
   doc: DeskDocument;
   lang: Language;
   onChangeContacts: (data: ContactsData) => void;
+  onOpenPrintPreview?: (doc: DeskDocument, overrides?: Partial<PrintExportOptions>) => void;
 }) {
   const data: ContactsData = doc.contactsData ?? { contacts: [] };
   const [name, setName] = useState('');
@@ -564,7 +585,7 @@ export function ContactsEditor({
           </h2>
         </div>
 
-        <div className="flex items-center gap-2 flex-wrap">
+        <div className="flex items-center gap-2 flex-wrap no-print">
           <button
             type="button"
             onClick={() => setTemplatesModalOpen(true)}
@@ -603,17 +624,22 @@ export function ContactsEditor({
                 'text/vcard;charset=utf-8'
               )
             }
-            className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+            className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer hover:bg-slate-100 dark:hover:bg-[#1C202B]"
           >
             <Download className="w-3.5 h-3.5" />
             <span>{lang === 'id' ? 'Ekspor .vcf' : 'Export .vcf'}</span>
           </button>
+          <PrintExportButtons
+            doc={doc}
+            lang={lang}
+            onOpenPrintPreview={onOpenPrintPreview}
+          />
         </div>
       </div>
 
       <form
         onSubmit={addContact}
-        className="p-4 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] grid grid-cols-1 sm:grid-cols-5 gap-2.5"
+        className="p-4 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] grid grid-cols-1 sm:grid-cols-5 gap-2.5 no-print"
       >
         <input
           type="text"
