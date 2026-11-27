@@ -1,10 +1,12 @@
-import { useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Archive,
   ArrowLeft,
   Check,
   Clock,
+  Cloud,
+  CloudDownload,
   Copy,
   Download,
   Eye,
@@ -13,6 +15,7 @@ import {
   FolderOpen,
   KeyRound,
   Lock,
+  RefreshCw,
   RotateCcw,
   Search,
   Shield,
@@ -25,11 +28,14 @@ import {
 } from 'lucide-react';
 import { DESK_COPY } from '../data/i18n';
 import type { useAnfVault } from '../hooks/useAnfVault';
-import type { DeskDocument, Language } from '../types/desk';
+import type { CloudAnfBackupItem, DeskDocument, Language } from '../types/desk';
 import { copyTextToClipboard } from '../utils/browserCompat';
 import { downloadBlobFile } from '../utils/download';
 import {
+  ANF_CLOUD_BACKUP_MAX_ITEMS,
+  ANF_CLOUD_BACKUP_MAX_TOTAL_BYTES,
   ANF_EXTENSION,
+  decodeAnfBase64ToBytes,
   decryptUniversalVault,
   encryptBytesToAnf,
   encryptMultipleToDoubleZipAnf,
@@ -46,7 +52,7 @@ import {
 } from '../utils/vaultCrypto';
 
 type VaultHandle = ReturnType<typeof useAnfVault>;
-type VaultViewTab = 'encrypt' | 'decrypt' | 'keys';
+type VaultViewTab = 'encrypt' | 'decrypt' | 'cloud' | 'keys';
 
 interface EncryptedOutputItem {
   id: string;
@@ -63,6 +69,8 @@ interface AnfVaultViewProps {
   lang: Language;
   documents: DeskDocument[];
   vault: VaultHandle;
+  bearerToken?: string | null;
+  getAuth0AccessToken?: () => Promise<string | null>;
   onRestoreDeskDocument: (restored: RestoredDeskDocument) => Promise<void>;
   onBackWorkspace: () => void;
 }
@@ -92,6 +100,8 @@ export function AnfVaultView({
   lang,
   documents,
   vault,
+  bearerToken,
+  getAuth0AccessToken,
   onRestoreDeskDocument,
   onBackWorkspace,
 }: AnfVaultViewProps) {
@@ -99,6 +109,152 @@ export function AnfVaultView({
   const isId = lang === 'id';
 
   const [activeTab, setActiveTab] = useState<VaultViewTab>('encrypt');
+
+  // --- Cloud .anf Zero-Knowledge Backups State ---
+  const [cloudBackups, setCloudBackups] = useState<CloudAnfBackupItem[]>([]);
+  const [cloudTotalBytes, setCloudTotalBytes] = useState(0);
+  const [cloudLoading, setCloudLoading] = useState(false);
+  const [cloudBusyId, setCloudBusyId] = useState<string | null>(null);
+  const [cloudError, setCloudError] = useState<string | null>(null);
+  const [cloudNotice, setCloudNotice] = useState<string | null>(null);
+  const [cloudDecryptPass, setCloudDecryptPass] = useState('');
+
+  const resolveVaultAuthHeaders = useCallback(async (): Promise<Record<string, string>> => {
+    const token = bearerToken || (getAuth0AccessToken ? await getAuth0AccessToken() : null);
+    return token ? { Authorization: `Bearer ${token}` } : {};
+  }, [bearerToken, getAuth0AccessToken]);
+
+  const fetchCloudBackups = useCallback(async () => {
+    setCloudLoading(true);
+    setCloudError(null);
+    try {
+      const headers = await resolveVaultAuthHeaders();
+      const res = await fetch('/api/vault/backups', { headers });
+      const data = (await res.json()) as {
+        backups?: CloudAnfBackupItem[];
+        totalBytes?: number;
+        error?: string;
+      };
+      if (!res.ok) {
+        throw new Error(
+          data.error ||
+            (isId ? 'Gagal memuat daftar cadangan cloud .anf.' : 'Failed to load cloud .anf backups.')
+        );
+      }
+      setCloudBackups(Array.isArray(data.backups) ? data.backups : []);
+      setCloudTotalBytes(Number(data.totalBytes || 0));
+    } catch (err) {
+      setCloudError(err instanceof Error ? err.message : 'Failed to load cloud backups');
+    } finally {
+      setCloudLoading(false);
+    }
+  }, [isId, resolveVaultAuthHeaders]);
+
+  useEffect(() => {
+    if (activeTab === 'cloud') {
+      void fetchCloudBackups();
+    }
+  }, [activeTab, fetchCloudBackups]);
+
+  const handleDownloadCloudBackup = async (item: CloudAnfBackupItem) => {
+    setCloudBusyId(item.id);
+    setCloudError(null);
+    setCloudNotice(null);
+    try {
+      const headers = await resolveVaultAuthHeaders();
+      const res = await fetch(`/api/vault/backups/${encodeURIComponent(item.id)}/download`, {
+        headers,
+      });
+      const data = (await res.json()) as {
+        anfBase64?: string;
+        fileName?: string;
+        error?: string;
+      };
+      if (!res.ok || !data.anfBase64) {
+        throw new Error(data.error || 'Gagal mengunduh berkas .anf dari cloud.');
+      }
+      const bytes = decodeAnfBase64ToBytes(data.anfBase64);
+      downloadBlobFile(data.fileName || item.fileName, bytes, 'application/octet-stream');
+      setCloudNotice(
+        isId
+          ? `Berkas terenkripsi "${data.fileName || item.fileName}" berhasil diunduh ke perangkat.`
+          : `Encrypted file "${data.fileName || item.fileName}" downloaded to your device.`
+      );
+    } catch (err) {
+      setCloudError(err instanceof Error ? err.message : 'Download failed');
+    } finally {
+      setCloudBusyId(null);
+    }
+  };
+
+  const handleDecryptCloudBackupToDesk = async (item: CloudAnfBackupItem) => {
+    setCloudBusyId(item.id);
+    setCloudError(null);
+    setCloudNotice(null);
+    try {
+      const key =
+        cloudDecryptPass.trim() ||
+        (vault.status === 'unlocked' && vault.vaultPassphrase ? vault.vaultPassphrase : '');
+      if (key.length < 4) {
+        throw new Error(
+          isId
+            ? 'Masukkan passphrase dekripsi di kolom di atas (atau buka Brankas 12-kata) sebelum memulihkan.'
+            : 'Enter your decryption passphrase above (or unlock 12-word vault) before restoring.'
+        );
+      }
+      const headers = await resolveVaultAuthHeaders();
+      const res = await fetch(`/api/vault/backups/${encodeURIComponent(item.id)}/download`, {
+        headers,
+      });
+      const data = (await res.json()) as { anfBase64?: string; error?: string };
+      if (!res.ok || !data.anfBase64) {
+        throw new Error(data.error || 'Gagal mengambil payload terenkripsi.');
+      }
+      const bytes = decodeAnfBase64ToBytes(data.anfBase64);
+      const buffer = bytes.buffer.slice(
+        bytes.byteOffset,
+        bytes.byteOffset + bytes.byteLength
+      ) as ArrayBuffer;
+      const decrypted = await decryptUniversalVault(buffer, key);
+      if (decrypted.restoredDeskDoc) {
+        await onRestoreDeskDocument(decrypted.restoredDeskDoc);
+      } else {
+        downloadBlobFile(decrypted.fileName, decrypted.bytes, decrypted.mimeType);
+      }
+      setCloudDecryptPass('');
+    } catch (err) {
+      setCloudError(err instanceof Error ? err.message : 'Decryption failed');
+    } finally {
+      setCloudBusyId(null);
+    }
+  };
+
+  const handleDeleteCloudBackup = async (item: CloudAnfBackupItem) => {
+    setCloudBusyId(item.id);
+    setCloudError(null);
+    setCloudNotice(null);
+    try {
+      const headers = await resolveVaultAuthHeaders();
+      const res = await fetch(`/api/vault/backups/${encodeURIComponent(item.id)}`, {
+        method: 'DELETE',
+        headers,
+      });
+      if (!res.ok) {
+        throw new Error(isId ? 'Gagal menghapus cadangan cloud.' : 'Failed to delete cloud backup.');
+      }
+      setCloudBackups((prev) => prev.filter((b) => b.id !== item.id));
+      setCloudTotalBytes((prev) => Math.max(0, prev - item.sizeBytes));
+      setCloudNotice(
+        isId
+          ? `Cadangan cloud "${item.fileName}" dihapus dari server.`
+          : `Cloud backup "${item.fileName}" deleted from server.`
+      );
+    } catch (err) {
+      setCloudError(err instanceof Error ? err.message : 'Delete failed');
+    } finally {
+      setCloudBusyId(null);
+    }
+  };
 
   // --- Encrypt State ---
   const [encKeySource, setEncKeySource] = useState<'mnemonic' | 'custom'>(
@@ -1051,7 +1207,7 @@ export function AnfVaultView({
       )}
 
       {/* Primary Segmented Navigation */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5 p-1 rounded-xl bg-slate-100 dark:bg-[#13161C] border border-slate-200 dark:border-[#232732]">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-1.5 p-1 rounded-xl bg-slate-100 dark:bg-[#13161C] border border-slate-200 dark:border-[#232732]">
         {(
           [
             {
@@ -1061,12 +1217,17 @@ export function AnfVaultView({
             },
             {
               id: 'decrypt' as const,
-              label: isId ? '2. Dekripsi (.anf · .cvp · .enc)' : '2. Decrypt (.anf · .cvp · .enc)',
+              label: isId ? '2. Dekripsi (.anf · .cvp)' : '2. Decrypt (.anf · .cvp)',
               icon: Unlock,
             },
             {
+              id: 'cloud' as const,
+              label: isId ? '3. Cadangan Cloud .anf' : '3. Cloud .anf Backups',
+              icon: Cloud,
+            },
+            {
               id: 'keys' as const,
-              label: isId ? '3. Kunci 12-Kata & PIN Lokal' : '3. 12-Word Key & Local PIN',
+              label: isId ? '4. Kunci 12-Kata & PIN' : '4. 12-Word Key & PIN',
               icon: KeyRound,
             },
           ] as const
@@ -1074,8 +1235,9 @@ export function AnfVaultView({
           <button
             key={id}
             type="button"
+            data-testid={`vault-tab-${id}`}
             onClick={() => setActiveTab(id)}
-            className={`py-2.5 px-4 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer ${
+            className={`py-2.5 px-3 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer ${
               activeTab === id
                 ? 'bg-white dark:bg-[#1C202B] text-slate-900 dark:text-white border border-slate-200/80 dark:border-[#2B3242]'
                 : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
@@ -2407,6 +2569,159 @@ export function AnfVaultView({
                 )}
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* =================================================================== */}
+      {/* TAB 3: ZERO-KNOWLEDGE CLOUD .anf BACKUPS (DESK-GENERATED ONLY)      */}
+      {/* =================================================================== */}
+      {activeTab === 'cloud' && (
+        <div data-testid="vault-cloud-backups-panel" className="space-y-4">
+          <div className="rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] p-5 space-y-3">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="space-y-1 max-w-3xl">
+                <h2 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                  <Cloud className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+                  <span>
+                    {isId
+                      ? 'Cadangan Cloud .anf Terenkripsi (Zero-Knowledge · Khusus 17 Aplikasi VZ Desk)'
+                      : 'Encrypted Cloud .anf Backups (Zero-Knowledge · VZ Desk 17 Apps Only)'}
+                  </span>
+                </h2>
+                <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                  {isId
+                    ? 'Seluruh berkas .anf dienkripsi AES-256-GCM di perangkat Anda sebelum dikirim. Kunci/passphrase hanya ada di sisi klien sehingga tidak dapat dibaca oleh server maupun developer. Untuk mencegah penyalahgunaan penyimpanan, server hanya menerima .anf yang dibuat langsung dari 17 aplikasi VZ Desk (bukan unggahan berkas eksternal manual). Kami tetap menekankan agar Anda mengunduh salinan lokal .anf.'
+                    : 'All .anf files are encrypted client-side with AES-256-GCM before upload. Neither the server nor developers can read them. To prevent storage abuse, only .anf containers generated from VZ Desk’s 17 native apps are accepted (manual external uploads are blocked). Local .anf downloads remain strongly recommended.'}
+                </p>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <div className="px-3 py-1.5 rounded-lg bg-slate-50 dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] font-mono text-[11px] text-slate-700 dark:text-slate-300 tabular-nums">
+                  {cloudBackups.length}/{ANF_CLOUD_BACKUP_MAX_ITEMS}{' '}
+                  {isId ? 'berkas' : 'files'} · {formatBytes(cloudTotalBytes)} /{' '}
+                  {formatBytes(ANF_CLOUD_BACKUP_MAX_TOTAL_BYTES)}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void fetchCloudBackups()}
+                  disabled={cloudLoading}
+                  className="p-2 rounded-lg border border-slate-200 dark:border-[#232732] text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-[#1C202B] cursor-pointer"
+                  title={isId ? 'Muat ulang daftar cadangan' : 'Refresh backups'}
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${cloudLoading ? 'animate-spin' : ''}`} />
+                </button>
+              </div>
+            </div>
+
+            <div className="pt-2 border-t border-slate-100 dark:border-[#1E232D] flex flex-col sm:flex-row sm:items-center gap-2.5">
+              <label
+                htmlFor="cloud-decrypt-pass"
+                className="text-xs font-medium text-slate-700 dark:text-slate-300 shrink-0"
+              >
+                {isId ? 'Passphrase dekripsi (opsional jika 12-kata terbuka):' : 'Decryption passphrase:'}
+              </label>
+              <input
+                id="cloud-decrypt-pass"
+                type="password"
+                value={cloudDecryptPass}
+                onChange={(e) => setCloudDecryptPass(e.target.value)}
+                placeholder={
+                  vault.status === 'unlocked'
+                    ? isId
+                      ? 'Kosongkan untuk memakai kunci 12-kata aktif...'
+                      : 'Leave empty to use unlocked 12-word key...'
+                    : isId
+                    ? 'Masukkan passphrase saat membuat .anf...'
+                    : 'Enter the passphrase used when encrypting...'
+                }
+                className="flex-1 px-3 py-1.5 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] text-xs text-slate-900 dark:text-white"
+              />
+            </div>
+
+            {cloudError && (
+              <div className="p-3 rounded-lg bg-rose-50 dark:bg-rose-500/15 border border-rose-200 dark:border-rose-500/30 text-xs text-rose-700 dark:text-rose-300">
+                {cloudError}
+              </div>
+            )}
+            {cloudNotice && (
+              <div className="p-3 rounded-lg bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-200 dark:border-emerald-500/30 text-xs text-emerald-700 dark:text-emerald-300">
+                {cloudNotice}
+              </div>
+            )}
+
+            {cloudLoading && cloudBackups.length === 0 ? (
+              <div className="py-8 text-center text-xs text-slate-500 dark:text-slate-400">
+                {isId ? 'Memuat cadangan cloud terenkripsi...' : 'Loading encrypted cloud backups...'}
+              </div>
+            ) : cloudBackups.length === 0 ? (
+              <div className="py-8 text-center rounded-xl border border-dashed border-slate-200 dark:border-[#232732] space-y-1.5">
+                <p className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                  {isId
+                    ? 'Belum ada cadangan .anf di cloud.'
+                    : 'No cloud .anf backups stored yet.'}
+                </p>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  {isId
+                    ? 'Buka dokumen Diary atau salah satu dari 17 aplikasi VZ Desk, lalu klik tombol .anf untuk mengunduh lokal atau menyimpan cadangan cloud terenkripsi.'
+                    : 'Open a Diary or any of the 17 VZ Desk apps and click the .anf button to download locally or save an encrypted cloud backup.'}
+                </p>
+              </div>
+            ) : (
+              <div className="divide-y divide-slate-100 dark:divide-[#1E232D] border border-slate-200 dark:border-[#232732] rounded-xl overflow-hidden">
+                {cloudBackups.map((item) => (
+                  <div
+                    key={item.id}
+                    className="p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white dark:bg-[#13161C]"
+                  >
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-xs font-semibold text-slate-900 dark:text-white truncate">
+                          {item.vzDocTitle}
+                        </span>
+                        <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 uppercase">
+                          {item.vzDocType}
+                        </span>
+                        <span className="font-mono text-[10px] text-slate-500 dark:text-slate-400">
+                          {item.mode} · {formatBytes(item.sizeBytes)}
+                        </span>
+                      </div>
+                      <div className="font-mono text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                        {item.fileName} · {new Date(item.createdAt).toLocaleString()}
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        disabled={cloudBusyId === item.id}
+                        onClick={() => void handleDownloadCloudBackup(item)}
+                        className="px-2.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-medium inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <CloudDownload className="w-3.5 h-3.5" />
+                        <span>{isId ? 'Unduh .anf' : 'Download .anf'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={cloudBusyId === item.id}
+                        onClick={() => void handleDecryptCloudBackupToDesk(item)}
+                        className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] hover:bg-slate-50 dark:hover:bg-[#1C202B] disabled:opacity-50 text-slate-700 dark:text-slate-200 text-xs font-medium inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <Unlock className="w-3.5 h-3.5" />
+                        <span>{isId ? 'Dekripsi ke Desk' : 'Decrypt to Desk'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={cloudBusyId === item.id}
+                        onClick={() => void handleDeleteCloudBackup(item)}
+                        className="p-1.5 rounded-lg border border-rose-200 dark:border-rose-500/30 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/10 cursor-pointer"
+                        title={isId ? 'Hapus dari cloud' : 'Delete from cloud'}
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         </div>
       )}

@@ -22,6 +22,7 @@ interface EcosystemSyncViewProps {
   lang: Language;
   initialTab: EcosystemTab;
   bearerToken: string | null;
+  getAuth0AccessToken?: () => Promise<string | null>;
   onImportFileToDocs: (file: EcosystemFileRecord) => void;
 }
 
@@ -35,6 +36,7 @@ export function EcosystemSyncView({
   lang,
   initialTab,
   bearerToken,
+  getAuth0AccessToken,
   onImportFileToDocs,
 }: EcosystemSyncViewProps) {
   const [tab, setTab] = useState<EcosystemTab>(initialTab);
@@ -59,12 +61,30 @@ export function EcosystemSyncView({
     setTab(initialTab);
   }, [initialTab]);
 
+  const resolveAuthHeaders = useCallback(
+    async (extra: Record<string, string> = {}): Promise<Record<string, string>> => {
+      let token = bearerToken;
+      if (!token && getAuth0AccessToken) {
+        try {
+          token = await getAuth0AccessToken();
+        } catch {
+          token = null;
+        }
+      }
+      const headers: Record<string, string> = { ...extra };
+      if (token) {
+        headers.Authorization = `Bearer ${token}`;
+      }
+      return headers;
+    },
+    [bearerToken, getAuth0AccessToken]
+  );
+
   const fetchTab = useCallback(
     async (activeTab: EcosystemTab) => {
       setLoading(true);
       try {
-        const headers: Record<string, string> = {};
-        if (bearerToken) headers.Authorization = `Bearer ${bearerToken}`;
+        const headers = await resolveAuthHeaders();
         const res = await fetch(`/api/ecosystem/${activeTab}`, { headers });
         if (!res.ok) return;
         const json = await res.json();
@@ -75,7 +95,7 @@ export function EcosystemSyncView({
         setLoading(false);
       }
     },
-    [bearerToken]
+    [resolveAuthHeaders]
   );
 
   useEffect(() => {
@@ -87,9 +107,10 @@ export function EcosystemSyncView({
     setFeedback(null);
     setShortenBusy(true);
     try {
+      const headers = await resolveAuthHeaders({ 'Content-Type': 'application/json' });
       const res = await fetch('/api/ecosystem/links/shorten', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({ targetUrl, customSlug, title: 'Created from VZ Desk' }),
       });
       const data = (await res.json()) as { shortlink?: EcosystemShortlink; error?: string };
@@ -98,7 +119,7 @@ export function EcosystemSyncView({
         return;
       }
       setCustomSlug('');
-      setFeedback(`Shortlink aktif: ${data.shortlink.shortUrl}`);
+      setFeedback(`Shortlink aktif (khusus akun Anda): ${data.shortlink.shortUrl}`);
       await fetchTab('links');
     } finally {
       setShortenBusy(false);
@@ -110,12 +131,13 @@ export function EcosystemSyncView({
     setFeedback(null);
     setSendingMail(true);
     try {
+      const headers = await resolveAuthHeaders({ 'Content-Type': 'application/json' });
       const res = await fetch('/api/ecosystem/mail/send', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({ to: mailTo, subject: mailSubject, text: mailBody }),
       });
-      const data = (await res.json()) as { queued?: boolean; error?: string };
+      const data = (await res.json()) as { queued?: boolean; via?: string; error?: string };
       if (!res.ok) {
         setFeedback(data.error || 'Gagal mengirim pesan.');
         return;
@@ -125,8 +147,8 @@ export function EcosystemSyncView({
       setMailBody('');
       setFeedback(
         lang === 'id'
-          ? 'Pesan masuk antrean relay VZ Mail (mail.vz.gay).'
-          : 'Message queued via VZ Mail relay (mail.vz.gay).'
+          ? `Pesan berhasil dikirim melalui relay VZ Mail${data.via === 'brevo-relay' ? ' (SMTP Relay)' : ' (mail.vz.gay)'}.`
+          : `Message sent via VZ Mail relay${data.via === 'brevo-relay' ? ' (SMTP Relay)' : ' (mail.vz.gay)'}.`
       );
       await fetchTab('mail');
     } finally {

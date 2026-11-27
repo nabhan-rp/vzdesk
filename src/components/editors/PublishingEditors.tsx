@@ -11,7 +11,9 @@ import {
   Plus,
   Printer,
   Search,
+  Shield,
   Trash2,
+  Upload,
 } from 'lucide-react';
 import type { BuiltInTemplate } from '../../data/templatesGallery';
 import type {
@@ -34,9 +36,11 @@ import {
   diaryToOdtXml,
   diaryToOneNoteHtml,
   diaryToOneNoteMht,
+  downloadDotDiary,
   downloadOdt,
   downloadRtf,
 } from '../../utils/exportFormats';
+import { parseDotDiaryText } from '../../utils/officeConverter';
 import {
   compressUploadedImageFile,
   MAX_MEDIA_COMPRESSED_BYTES,
@@ -52,6 +56,7 @@ interface DiaryEditorProps {
   doc: DeskDocument;
   lang: Language;
   onChangeDiary: (data: DiaryData) => void;
+  onOpenAnfExport?: () => void;
 }
 
 const MOOD_LABELS: Record<DiaryEntry['mood'], { id: string; en: string }> = {
@@ -61,7 +66,7 @@ const MOOD_LABELS: Record<DiaryEntry['mood'], { id: string; en: string }> = {
   reflective: { id: 'Reflektif', en: 'Reflective' },
 };
 
-export function DiaryEditor({ doc, lang, onChangeDiary }: DiaryEditorProps) {
+export function DiaryEditor({ doc, lang, onChangeDiary, onOpenAnfExport }: DiaryEditorProps) {
   const data: DiaryData = doc.diaryData ?? {
     notebookName: doc.title,
     entries: [],
@@ -78,6 +83,7 @@ export function DiaryEditor({ doc, lang, onChangeDiary }: DiaryEditorProps) {
   const [mediaTarget, setMediaTarget] = useState<NextGenImageTarget>('webp');
   const [mediaStatus, setMediaStatus] = useState<string | null>(null);
   const mediaInputRef = useRef<HTMLInputElement | null>(null);
+  const diaryImportRef = useRef<HTMLInputElement | null>(null);
 
   const filteredEntries = data.entries.filter((entry) => {
     if (!searchQuery.trim()) return true;
@@ -193,6 +199,33 @@ export function DiaryEditor({ doc, lang, onChangeDiary }: DiaryEditorProps) {
     );
   };
 
+  const handleExportDotDiary = () => {
+    downloadDotDiary(doc.title, data);
+    setMediaStatus(
+      lang === 'id'
+        ? 'Berhasil mengekspor berkas format global .diary.'
+        : 'Exported portable global .diary file.'
+    );
+  };
+
+  const handleImportDotDiary = async (file: File) => {
+    const text = await file.text();
+    const parsed = parseDotDiaryText(text, doc.title);
+    if (parsed.entries.length > 0) {
+      const mergedEntries = [...parsed.entries, ...data.entries];
+      onChangeDiary({
+        notebookName: data.notebookName || parsed.notebookName,
+        entries: mergedEntries,
+      });
+      setSelectedId(parsed.entries[0].id);
+      setMediaStatus(
+        lang === 'id'
+          ? `Berhasil mengimpor ${parsed.entries.length} entri dari ${file.name} (.diary).`
+          : `Imported ${parsed.entries.length} entries from ${file.name} (.diary).`
+      );
+    }
+  };
+
   return (
     <div className="flex flex-col min-h-[calc(100dvh-3.5rem)] lg:h-[calc(100dvh-3.5rem)] max-w-full overflow-x-hidden">
       <div className="px-3 sm:px-6 py-2 bg-white dark:bg-[#13161C] border-b border-slate-200 dark:border-[#232732] mobile-toolbar-scroll flex md:flex-wrap items-center justify-between gap-2 no-print">
@@ -275,6 +308,61 @@ export function DiaryEditor({ doc, lang, onChangeDiary }: DiaryEditorProps) {
           <span className="font-mono text-xs text-slate-500 dark:text-slate-400 tabular-nums mr-1 whitespace-nowrap">
             {data.entries.length} {lang === 'id' ? 'entri' : 'entries'}
           </span>
+
+          {/* Direct .anf Encrypted Vault Button (Auto-prompts passphrase setup if not yet configured) */}
+          {onOpenAnfExport && (
+            <button
+              type="button"
+              onClick={onOpenAnfExport}
+              data-testid="diary-anf-btn"
+              title={
+                lang === 'id'
+                  ? 'Enkripsi jurnal ini langsung ke format .anf (Unduh lokal atau Cadangan Cloud Zero-Knowledge)'
+                  : 'Encrypt this journal directly to .anf (Local download or Zero-Knowledge Cloud Backup)'
+              }
+              className="px-2.5 py-1.5 rounded-lg bg-slate-900 dark:bg-indigo-600 hover:bg-slate-800 dark:hover:bg-indigo-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+            >
+              <Shield className="w-3.5 h-3.5" />
+              <span>.anf</span>
+            </button>
+          )}
+
+          {/* Global .diary format Export & Import */}
+          <button
+            type="button"
+            onClick={handleExportDotDiary}
+            data-testid="diary-export-dotdiary-btn"
+            title={
+              lang === 'id'
+                ? 'Ekspor ke format jurnal global terbuka (.diary)'
+                : 'Export to portable global journal format (.diary)'
+            }
+            className="px-2.5 py-1.5 rounded-lg border border-indigo-200 dark:border-indigo-500/30 bg-indigo-50/70 dark:bg-indigo-500/10 text-xs font-semibold text-indigo-800 dark:text-indigo-200 hover:bg-indigo-100 dark:hover:bg-indigo-500/20 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>.diary</span>
+          </button>
+
+          <input
+            ref={diaryImportRef}
+            type="file"
+            accept=".diary,.json,.md,.txt"
+            className="hidden"
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              if (file) void handleImportDotDiary(file);
+              e.target.value = '';
+            }}
+          />
+          <button
+            type="button"
+            onClick={() => diaryImportRef.current?.click()}
+            title={lang === 'id' ? 'Impor berkas jurnal .diary' : 'Import .diary file'}
+            className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+          >
+            <Upload className="w-3.5 h-3.5" />
+            <span>{lang === 'id' ? 'Impor .diary' : 'Import .diary'}</span>
+          </button>
 
           <button
             type="button"

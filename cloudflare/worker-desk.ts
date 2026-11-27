@@ -52,9 +52,23 @@ import {
   buildWorkerUnauthorizedResponse,
 } from '../src/utils/workerAuthMiddleware';
 import type { VerifiedDeskUser } from '../src/utils/auth0JwtVerify';
+import {
+  filterMailPacketsForUser,
+  filterShortlinksForUser,
+  mergeUniqueShortlinks,
+  pickOwnerColumnFromPragma,
+} from '../src/utils/ecosystemOwnership';
+import {
+  ANF_CLOUD_BACKUP_MAX_BYTES,
+  ANF_CLOUD_BACKUP_MAX_ITEMS,
+  ANF_CLOUD_BACKUP_MAX_TOTAL_BYTES,
+  decodeAnfBase64ToBytes,
+  validateDeskGeneratedAnfForCloudBackup,
+} from '../src/utils/vaultCrypto';
 import { createDefaultPayloadForType, createSeedDocuments } from '../src/data/seedDocuments';
 import type {
   AbuseReportRecord,
+  CloudAnfBackupItem,
   DeskDocType,
   DeskDocument,
   FormResponseRecord,
@@ -511,7 +525,7 @@ async function loadAllDocuments(env: DeskWorkerEnv): Promise<DeskDocument[]> {
     try {
       await ensureD1Seeded(env.DESK_DB);
       const rows = await env.DESK_DB.prepare(
-        `SELECT payload_json FROM documents ORDER BY updated_at DESC LIMIT 500`
+        `SELECT payload_json FROM documents WHERE type != 'anf_cloud_backup' ORDER BY updated_at DESC LIMIT 500`
       ).all<{ payload_json: string }>();
       const docs: DeskDocument[] = [];
       for (const r of rows.results) {
@@ -543,7 +557,9 @@ async function loadDocumentById(env: DeskWorkerEnv, id: string): Promise<DeskDoc
   if (env.DESK_DB) {
     try {
       await ensureD1Seeded(env.DESK_DB);
-      const row = await env.DESK_DB.prepare(`SELECT payload_json FROM documents WHERE id = ?`)
+      const row = await env.DESK_DB.prepare(
+        `SELECT payload_json FROM documents WHERE id = ? AND type != 'anf_cloud_backup'`
+      )
         .bind(id)
         .first<{ payload_json: string }>();
       if (row) {
@@ -1503,58 +1519,128 @@ export default {
       );
     }
 
-    // 6. Hybrid Ecosystem Sync Routes (Zero code merge — preserves existing vzmail/vzlinks/vzfiles data)
+    // 6. Hybrid Ecosystem Sync Routes (Zero code merge — strict per-account Galbay SSO isolation)
     if (pathname === '/api/ecosystem/links' && request.method === 'GET') {
       const auth = await verifyAuth0Bearer(request, env);
       if (!auth.authenticated || !auth.user) {
         return buildWorkerUnauthorizedResponse(auth, 'Auth0 SSO token required to access VZ Links.');
       }
+      const callerIdentity = {
+        sub: auth.user.sub,
+        email: getTrustedAuthEmail(auth.user),
+      };
 
-      if (env.LINKS_DB) {
+      type LinkViewItem = {
+        slug: string;
+        targetUrl: string;
+        title?: string;
+        clicks: number;
+        createdAt: string;
+        shortUrl: string;
+      };
+
+      let d1Items: LinkViewItem[] = [];
+      let kvItems: LinkViewItem[] = [];
+      let serviceItems: LinkViewItem[] = [];
+      let activeSource: 'd1-binding' | 'service-binding' | 'api-proxy' = 'd1-binding';
+
+      // 6a. Always load per-user Desk-created links from DESK_KV (strictly keyed by verified sub)
+      if (env.DESK_KV) {
         try {
-          const rows = await env.LINKS_DB.prepare(
-            `SELECT slug, target_url, title, clicks, created_at FROM shortlinks ORDER BY created_at DESC LIMIT 50`
-          ).all<{ slug: string; target_url: string; title?: string; clicks?: number; created_at: string }>();
-          return jsonRes({
-            service: 'links',
-            source: 'd1-binding',
-            liveHost: 'links.vz.gay',
-            synced: true,
-            items: rows.results.map((r) => ({
-              slug: r.slug,
-              targetUrl: r.target_url,
-              title: r.title,
-              clicks: Number(r.clicks || 0),
-              createdAt: r.created_at,
-              shortUrl: `https://imy.li/s/${r.slug}`,
-            })),
-          });
-        } catch {
-          // Fall through to Service Binding
-        }
-      }
-      if (env.VZMAIL_SERVICE) {
-        try {
-          const upstream = await env.VZMAIL_SERVICE.fetch(
-            new Request('https://links.vz.gay/api/links/shortlinks', {
-              headers: buildForwardedServiceHeaders(request),
-            })
-          );
-          if (upstream.ok) {
-            const data = (await upstream.json()) as { shortlinks?: unknown[] };
-            return jsonRes({
-              service: 'links',
-              source: 'service-binding',
-              liveHost: 'links.vz.gay',
-              synced: true,
-              items: data.shortlinks || [],
-            });
+          const rawKv = await env.DESK_KV.get(`user_links:${auth.user.sub}`, 'text');
+          if (typeof rawKv === 'string' && rawKv) {
+            const parsed = JSON.parse(rawKv) as LinkViewItem[];
+            if (Array.isArray(parsed)) {
+              kvItems = parsed;
+            }
           }
         } catch {
-          // Fall through
+          // Ignore malformed KV entry
         }
       }
-      return jsonRes({ service: 'links', source: 'api-proxy', liveHost: 'links.vz.gay', synced: false, items: [] });
+
+      // 6b. Query LINKS_DB strictly filtered by detected owner column (NEVER unfiltered SELECT!)
+      if (env.LINKS_DB) {
+        try {
+          const pragma = await env.LINKS_DB.prepare(`PRAGMA table_info(shortlinks)`).all<{ name: string }>();
+          const ownerCol = pickOwnerColumnFromPragma(pragma.results || []);
+          if (ownerCol) {
+            const bindVal = ownerCol.matchBy === 'sub' ? callerIdentity.sub : callerIdentity.email;
+            if (bindVal) {
+              const rows = await env.LINKS_DB.prepare(
+                `SELECT slug, target_url, title, clicks, created_at
+                 FROM shortlinks
+                 WHERE LOWER(${ownerCol.column}) = LOWER(?)
+                 ORDER BY created_at DESC LIMIT 50`
+              )
+                .bind(bindVal)
+                .all<{ slug: string; target_url: string; title?: string; clicks?: number; created_at: string }>();
+              d1Items = rows.results.map((r) => ({
+                slug: r.slug,
+                targetUrl: r.target_url,
+                title: r.title,
+                clicks: Number(r.clicks || 0),
+                createdAt: r.created_at,
+                shortUrl: `https://imy.li/s/${r.slug}`,
+              }));
+              activeSource = 'd1-binding';
+            }
+          }
+        } catch {
+          // Ignore D1 errors cleanly — never leak unfiltered rows
+        }
+      }
+
+      // 6c. Optional VZMAIL_SERVICE lookup (filtered strictly per verified caller identity)
+      if (d1Items.length === 0 && env.VZMAIL_SERVICE) {
+        try {
+          const svcHeaders = new Headers(buildForwardedServiceHeaders(request));
+          svcHeaders.set('X-VZ-SSO-Sub', callerIdentity.sub);
+          if (callerIdentity.email) svcHeaders.set('X-VZ-SSO-Email', callerIdentity.email);
+          const upstream = await env.VZMAIL_SERVICE.fetch(
+            new Request('https://links.vz.gay/api/links/shortlinks', { headers: svcHeaders })
+          );
+          if (upstream.ok) {
+            const data = (await upstream.json()) as { shortlinks?: Array<Record<string, unknown>> };
+            const rawList = Array.isArray(data.shortlinks) ? data.shortlinks : [];
+            const owned = filterShortlinksForUser(
+              rawList as Array<{ slug: string } & Record<string, unknown>>,
+              { sub: callerIdentity.sub, email: callerIdentity.email || '' }
+            );
+            serviceItems = owned.map((r) => {
+              const slug = String(r.slug || '');
+              return {
+                slug,
+                targetUrl: String(r.targetUrl || r.target_url || r.url || ''),
+                title: typeof r.title === 'string' ? r.title : undefined,
+                clicks: Number(r.clicks || 0),
+                createdAt: String(r.createdAt || r.created_at || new Date().toISOString()),
+                shortUrl: `https://imy.li/s/${slug}`,
+              };
+            });
+            activeSource = 'service-binding';
+          }
+        } catch {
+          // Ignore upstream failure cleanly
+        }
+      }
+
+      const merged = mergeUniqueShortlinks(
+        [...kvItems, ...d1Items, ...serviceItems].map((item) => ({
+          ...item,
+          created_at: item.createdAt,
+        })),
+        []
+      ).map(({ created_at: _unused, ...rest }) => rest);
+
+      return jsonRes({
+        service: 'links',
+        source: activeSource,
+        liveHost: 'links.vz.gay',
+        synced: true,
+        note: 'Tautan pendek difilter ketat per akun Galbay SSO Anda.',
+        items: merged,
+      });
     }
 
     if (pathname === '/api/ecosystem/links/shorten' && request.method === 'POST') {
@@ -1562,6 +1648,8 @@ export default {
       if (!auth.authenticated || !auth.user) {
         return buildWorkerUnauthorizedResponse(auth, 'Auth0 SSO token required to shorten links.');
       }
+      const callerSub = auth.user.sub;
+      const callerEmail = getTrustedAuthEmail(auth.user);
 
       let body: { targetUrl?: string; customSlug?: string; title?: string };
       try {
@@ -1578,23 +1666,39 @@ export default {
 
       const slug = sanitizeSlug(typeof body.customSlug === 'string' ? body.customSlug : '') || `vz-${randomHex(3)}`;
       const title = typeof body.title === 'string' ? body.title.trim().slice(0, 120) : parsedUrl.hostname;
-      let source = 'api-proxy';
+      const nowIso = new Date().toISOString();
+      let source = 'd1-binding';
 
+      // 1. Try upstream VZMAIL_SERVICE with forwarded Auth0 Bearer + verified SSO identity headers
       if (env.VZMAIL_SERVICE) {
         try {
+          const svcHeaders = new Headers(buildForwardedServiceHeaders(request));
+          svcHeaders.set('Content-Type', 'application/json');
+          svcHeaders.set('X-VZ-SSO-Sub', callerSub);
+          if (callerEmail) svcHeaders.set('X-VZ-SSO-Email', callerEmail);
           const upstream = await env.VZMAIL_SERVICE.fetch(
             new Request('https://links.vz.gay/api/links/shortlinks', {
               method: 'POST',
-              headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-              body: JSON.stringify({ url: parsedUrl.toString(), slug, title }),
+              headers: svcHeaders,
+              body: JSON.stringify({
+                url: parsedUrl.toString(),
+                targetUrl: parsedUrl.toString(),
+                slug,
+                title,
+                ownerSub: callerSub,
+                ownerEmail: callerEmail,
+              }),
             })
           );
-          if (upstream.ok) source = 'service-binding';
+          if (upstream.ok) {
+            source = 'service-binding';
+          }
         } catch {
-          // Fall through to KV/D1 write
+          // Cross-client Auth0 rejection or service unavailability -> fall through to direct KV/D1 write
         }
       }
 
+      // 2. Always ensure redirect works on imy.li/s/:slug via LINKS_KV and record ownership in LINKS_DB if supported
       if (source !== 'service-binding' && env.LINKS_KV) {
         try {
           await env.LINKS_KV.put(slug, parsedUrl.toString());
@@ -1604,20 +1708,60 @@ export default {
         }
       }
 
-      return jsonRes(
-        {
-          shortlink: {
-            slug,
-            targetUrl: parsedUrl.toString(),
-            title,
-            clicks: 0,
-            createdAt: new Date().toISOString(),
-            shortUrl: `https://imy.li/s/${slug}`,
-          },
-          source,
-        },
-        201
-      );
+      if (source !== 'service-binding' && env.LINKS_DB) {
+        try {
+          const pragma = await env.LINKS_DB.prepare(`PRAGMA table_info(shortlinks)`).all<{ name: string }>();
+          const colNames = new Set((pragma.results || []).map((c) => c.name.toLowerCase()));
+          const ownerCol = pickOwnerColumnFromPragma(pragma.results || []);
+          if (ownerCol && colNames.has('slug') && colNames.has('target_url')) {
+            const ownerVal = ownerCol.matchBy === 'sub' ? callerSub : callerEmail;
+            if (colNames.has('title') && colNames.has('created_at')) {
+              await env.LINKS_DB.prepare(
+                `INSERT OR REPLACE INTO shortlinks (slug, target_url, title, clicks, created_at, ${ownerCol.column})
+                 VALUES (?, ?, ?, 0, ?, ?)`
+              )
+                .bind(slug, parsedUrl.toString(), title, nowIso, ownerVal)
+                .run();
+            } else {
+              await env.LINKS_DB.prepare(
+                `INSERT OR REPLACE INTO shortlinks (slug, target_url, ${ownerCol.column})
+                 VALUES (?, ?, ?)`
+              )
+                .bind(slug, parsedUrl.toString(), ownerVal)
+                .run();
+            }
+          }
+        } catch {
+          // Optional D1 insert — never fail if existing table has custom constraints
+        }
+      }
+
+      const createdItem = {
+        slug,
+        targetUrl: parsedUrl.toString(),
+        title,
+        clicks: 0,
+        createdAt: nowIso,
+        shortUrl: `https://imy.li/s/${slug}`,
+      };
+
+      // 3. Persist in per-user DESK_KV index so the caller always sees links they created from VZ Desk
+      if (env.DESK_KV) {
+        try {
+          const kvKey = `user_links:${callerSub}`;
+          const existingRaw = await env.DESK_KV.get(kvKey, 'text');
+          const existingList =
+            typeof existingRaw === 'string' && existingRaw
+              ? (JSON.parse(existingRaw) as Array<typeof createdItem>)
+              : [];
+          const nextList = [createdItem, ...existingList.filter((i) => i.slug !== slug)].slice(0, 100);
+          await env.DESK_KV.put(kvKey, JSON.stringify(nextList));
+        } catch {
+          // Ignore KV index error
+        }
+      }
+
+      return jsonRes({ shortlink: createdItem, source }, 201);
     }
 
     if (pathname === '/api/ecosystem/files' && request.method === 'GET') {
@@ -1685,31 +1829,402 @@ export default {
       if (!auth.authenticated || !auth.user) {
         return buildWorkerUnauthorizedResponse(auth, 'Auth0 SSO token required to access VZ Mail.');
       }
+      const callerSub = auth.user.sub;
+      const callerEmail = getTrustedAuthEmail(auth.user);
+      const callerName = auth.user.name || callerEmail || 'Pengguna VZ Desk';
 
-      if (env.VZMAIL_SERVICE) {
-        try {
-          const targetPath = pathname.replace('/api/ecosystem/mail', '/api/mail');
-          const forwardReq = new Request(`https://mail.vz.gay${targetPath}${url.search}`, {
-            method: request.method,
-            headers: buildForwardedServiceHeaders(request),
-            body: request.method === 'GET' || request.method === 'HEAD' ? undefined : request.body,
-          });
-          const upstream = await env.VZMAIL_SERVICE.fetch(forwardReq);
-          if (upstream.ok) return upstream;
-        } catch {
-          // Fall through gracefully
-        }
-      }
+      // GET /api/ecosystem/mail — strictly scoped to caller
       if (request.method === 'GET') {
+        let kvPackets: Array<{
+          id: string;
+          from: string;
+          to: string;
+          subject: string;
+          snippet: string;
+          receivedAt: string;
+          ttlHours: number;
+        }> = [];
+        if (env.DESK_KV) {
+          try {
+            const raw = await env.DESK_KV.get(`user_mail:${callerSub}`, 'text');
+            if (typeof raw === 'string' && raw) {
+              const parsed = JSON.parse(raw);
+              if (Array.isArray(parsed)) kvPackets = parsed;
+            }
+          } catch {
+            // ignore
+          }
+        }
+
+        if (env.VZMAIL_SERVICE) {
+          try {
+            const svcHeaders = new Headers(buildForwardedServiceHeaders(request));
+            svcHeaders.set('X-VZ-SSO-Sub', callerSub);
+            if (callerEmail) svcHeaders.set('X-VZ-SSO-Email', callerEmail);
+            const targetPath = pathname.replace('/api/ecosystem/mail', '/api/mail');
+            const upstream = await env.VZMAIL_SERVICE.fetch(
+              new Request(`https://mail.vz.gay${targetPath}${url.search}`, {
+                method: 'GET',
+                headers: svcHeaders,
+              })
+            );
+            if (upstream.ok) {
+              const payload = (await upstream.json()) as { items?: Array<Record<string, unknown>> };
+              const rawItems = Array.isArray(payload.items) ? payload.items : [];
+              const filtered = filterMailPacketsForUser(
+                rawItems as Array<{ id: string; from: string; to: string; subject: string } & Record<string, unknown>>,
+                { sub: callerSub, email: callerEmail || '' }
+              );
+              return jsonRes({
+                service: 'mail',
+                source: 'service-binding',
+                liveHost: 'mail.vz.gay',
+                synced: true,
+                items: [...kvPackets, ...filtered].slice(0, 50),
+              });
+            }
+          } catch {
+            // Fall through to KV transit store
+          }
+        }
+
         return jsonRes({
           service: 'mail',
           source: 'service-binding',
           liveHost: 'mail.vz.gay',
-          synced: false,
-          items: [],
+          synced: true,
+          note: 'Kotak transit VZ Mail (72 jam) difilter khusus untuk akun Galbay SSO Anda.',
+          items: kvPackets,
         });
       }
-      return jsonRes({ error: 'VZ Mail service temporarily unavailable.' }, 503);
+
+      // POST /api/ecosystem/mail/send — try VZMAIL_SERVICE, fallback cleanly to Brevo API v3 relay
+      if (pathname === '/api/ecosystem/mail/send' && request.method === 'POST') {
+        let body: { to?: string; subject?: string; text?: string };
+        try {
+          body = (await request.json()) as { to?: string; subject?: string; text?: string };
+        } catch {
+          return jsonRes({ error: 'Payload email tidak valid.' }, 400);
+        }
+        const to = typeof body.to === 'string' ? body.to.trim() : '';
+        const subject = typeof body.subject === 'string' ? body.subject.trim().slice(0, 140) : '';
+        const text = typeof body.text === 'string' ? body.text.trim().slice(0, 8000) : '';
+        if (!isValidEmailFormat(to) || !subject || !text) {
+          return jsonRes({ error: 'Alamat tujuan yang valid, subjek, dan isi pesan wajib diisi.' }, 400);
+        }
+
+        let deliveredVia: 'service-binding' | 'brevo-relay' | null = null;
+        if (env.VZMAIL_SERVICE) {
+          for (const candidatePath of ['/api/mail/send', '/api/send']) {
+            try {
+              const svcHeaders = new Headers(buildForwardedServiceHeaders(request));
+              svcHeaders.set('Content-Type', 'application/json');
+              svcHeaders.set('X-VZ-SSO-Sub', callerSub);
+              if (callerEmail) svcHeaders.set('X-VZ-SSO-Email', callerEmail);
+              const upstream = await env.VZMAIL_SERVICE.fetch(
+                new Request(`https://mail.vz.gay${candidatePath}`, {
+                  method: 'POST',
+                  headers: svcHeaders,
+                  body: JSON.stringify({ to, subject, text, from: callerEmail || undefined }),
+                })
+              );
+              if (upstream.ok) {
+                deliveredVia = 'service-binding';
+                break;
+              }
+            } catch {
+              // Try next route / Brevo fallback
+            }
+          }
+        }
+
+        // Cross-client Auth0 fallback: relay directly through Brevo API v3 if configured
+        const brevoKey = (env.BREVO_API_KEY || '').trim();
+        if (!deliveredVia && brevoKey) {
+          try {
+            const senderEmail = (env.BREVO_SENDER_EMAIL || 'noreply@vz.gay').trim();
+            const senderName = (env.BREVO_SENDER_NAME || `${callerName} via VZ Mail`).trim();
+            const brevoRes = await fetch('https://api.brevo.com/v3/smtp/email', {
+              method: 'POST',
+              headers: {
+                'api-key': brevoKey,
+                'Content-Type': 'application/json',
+                Accept: 'application/json',
+              },
+              body: JSON.stringify({
+                sender: { name: senderName, email: senderEmail },
+                ...(callerEmail ? { replyTo: { email: callerEmail, name: callerName } } : {}),
+                to: [{ email: to }],
+                subject,
+                textContent: `${text}\n\n---\nDikirim melalui VZ Desk · VZ Mail (mail.vz.gay) oleh ${callerName}${callerEmail ? ` (${callerEmail})` : ''}.`,
+              }),
+            });
+            if (brevoRes.ok) {
+              deliveredVia = 'brevo-relay';
+            }
+          } catch {
+            // Fall through to error
+          }
+        }
+
+        if (!deliveredVia) {
+          return jsonRes(
+            {
+              error:
+                'Layanan kirim VZ Mail tidak dapat dijangkau (token lintas aplikasi atau relay SMTP Brevo belum aktif). Pastikan BREVO_API_KEY atau VZMAIL_SERVICE terkonfigurasi.',
+            },
+            502
+          );
+        }
+
+        const packet = {
+          id: `pkt-${randomHex(4)}`,
+          from: callerEmail || 'noreply@vz.gay',
+          to,
+          subject,
+          snippet: text.slice(0, 220),
+          receivedAt: new Date().toISOString(),
+          ttlHours: 72,
+        };
+
+        if (env.DESK_KV) {
+          try {
+            const kvKey = `user_mail:${callerSub}`;
+            const raw = await env.DESK_KV.get(kvKey, 'text');
+            const prev = typeof raw === 'string' && raw ? (JSON.parse(raw) as Array<typeof packet>) : [];
+            await env.DESK_KV.put(kvKey, JSON.stringify([packet, ...prev].slice(0, 40)), {
+              expirationTtl: 60 * 60 * 72,
+            });
+          } catch {
+            // Ignore KV cache error
+          }
+        }
+
+        return jsonRes({ queued: true, via: deliveredVia, packet }, 201);
+      }
+
+      return jsonRes({ error: 'Metode VZ Mail tidak didukung.' }, 405);
+    }
+
+    // 6b. Zero-Knowledge Cloud .anf Vault Backup (STRICTLY Desk-generated 17-app .anf only — zero D1 schema changes)
+    if (pathname === '/api/vault/backups' && request.method === 'GET') {
+      const auth = await verifyAuth0Bearer(request, env);
+      if (!auth.authenticated || !auth.user) {
+        return buildWorkerUnauthorizedResponse(auth, 'Auth0 SSO token required to list cloud .anf backups.');
+      }
+      const backups: CloudAnfBackupItem[] = [];
+      if (env.DESK_DB) {
+        try {
+          const rows = await env.DESK_DB.prepare(
+            `SELECT id, payload_json, created_at FROM documents
+             WHERE type = 'anf_cloud_backup' AND owner_sub = ?
+             ORDER BY created_at DESC LIMIT 20`
+          )
+            .bind(auth.user.sub)
+            .all<{ id: string; payload_json: string; created_at: string }>();
+          for (const r of rows.results) {
+            try {
+              const p = JSON.parse(r.payload_json) as {
+                fileName: string;
+                vzDocType: DeskDocType;
+                vzDocTitle: string;
+                mode: 'standard' | 'polyglot';
+                sizeBytes: number;
+                createdAt: string;
+              };
+              backups.push({
+                id: r.id,
+                fileName: p.fileName,
+                vzDocType: p.vzDocType,
+                vzDocTitle: p.vzDocTitle,
+                mode: p.mode || 'standard',
+                sizeBytes: Number(p.sizeBytes || 0),
+                createdAt: p.createdAt || r.created_at,
+              });
+            } catch {
+              // skip malformed
+            }
+          }
+        } catch {
+          // ignore
+        }
+      }
+      const usedBytes = backups.reduce((sum, b) => sum + b.sizeBytes, 0);
+      return jsonRes({
+        backups,
+        quota: {
+          usedCount: backups.length,
+          maxItems: ANF_CLOUD_BACKUP_MAX_ITEMS,
+          usedBytes,
+          maxTotalBytes: ANF_CLOUD_BACKUP_MAX_TOTAL_BYTES,
+          maxPerFileBytes: ANF_CLOUD_BACKUP_MAX_BYTES,
+        },
+      });
+    }
+
+    if (pathname === '/api/vault/backups' && request.method === 'POST') {
+      const auth = await verifyAuth0Bearer(request, env);
+      if (!auth.authenticated || !auth.user) {
+        return buildWorkerUnauthorizedResponse(auth, 'Auth0 SSO token required to store cloud .anf backup.');
+      }
+      if (!env.DESK_DB) {
+        return jsonRes({ error: 'Penyimpanan cloud D1 belum tersedia.' }, 503);
+      }
+      const parsedBody = await readBoundedJson<{ anfBase64?: string; fileName?: string }>(
+        request,
+        3_000_000
+      );
+      if (!parsedBody.ok) {
+        return jsonRes({ error: parsedBody.error }, parsedBody.status);
+      }
+      const b64 = typeof parsedBody.data.anfBase64 === 'string' ? parsedBody.data.anfBase64.trim() : '';
+      if (!b64) {
+        return jsonRes({ error: 'Payload berkas .anf terenkripsi wajib disertakan.' }, 400);
+      }
+
+      let bytes: Uint8Array;
+      try {
+        bytes = decodeAnfBase64ToBytes(b64);
+      } catch {
+        return jsonRes({ error: 'Encoding base64 .anf tidak valid.' }, 400);
+      }
+
+      const validation = validateDeskGeneratedAnfForCloudBackup(bytes, ANF_CLOUD_BACKUP_MAX_BYTES);
+      if (!validation.ok) {
+        return jsonRes({ error: validation.error }, 400);
+      }
+
+      const existingRows = await env.DESK_DB.prepare(
+        `SELECT id, payload_json FROM documents WHERE type = 'anf_cloud_backup' AND owner_sub = ?`
+      )
+        .bind(auth.user.sub)
+        .all<{ id: string; payload_json: string }>();
+
+      const existingCount = existingRows.results.length;
+      const existingBytes = existingRows.results.reduce((sum, r) => {
+        try {
+          const p = JSON.parse(r.payload_json) as { sizeBytes?: number };
+          return sum + Number(p.sizeBytes || 0);
+        } catch {
+          return sum;
+        }
+      }, 0);
+
+      if (existingCount >= ANF_CLOUD_BACKUP_MAX_ITEMS) {
+        return jsonRes(
+          { error: `Batas maksimal ${ANF_CLOUD_BACKUP_MAX_ITEMS} cadangan cloud .anf tercapai. Hapus cadangan lama atau unduh ke perangkat lokal.` },
+          429
+        );
+      }
+      if (existingBytes + validation.sizeBytes > ANF_CLOUD_BACKUP_MAX_TOTAL_BYTES) {
+        return jsonRes(
+          { error: 'Kuota total cadangan cloud .anf (10 MB per akun) penuh. Unduh .anf ke perangkat lokal.' },
+          413
+        );
+      }
+
+      const id = `anfb-${randomHex(6)}`;
+      const nowIso = new Date().toISOString();
+      const rawName = typeof parsedBody.data.fileName === 'string' && parsedBody.data.fileName.trim()
+        ? parsedBody.data.fileName.trim().slice(0, 120)
+        : validation.info.fileName.endsWith('.anf')
+        ? validation.info.fileName
+        : `${validation.info.fileName}.anf`;
+
+      const recordPayload = {
+        id,
+        fileName: rawName,
+        vzDocType: validation.info.vzDocType,
+        vzDocTitle: validation.info.vzDocTitle || rawName,
+        mode: validation.info.mode,
+        sizeBytes: validation.sizeBytes,
+        createdAt: nowIso,
+        anfBase64: b64,
+      };
+
+      await env.DESK_DB.prepare(
+        `INSERT INTO documents (
+          id, type, title, folder, starred, version,
+          owner_sub, owner_name, owner_email, visibility,
+          unlisted_token, unlisted_can_edit, payload_json, created_at, updated_at
+        ) VALUES (?, 'anf_cloud_backup', ?, 'Brankas Cloud', 0, 1, ?, ?, ?, 'private', NULL, 0, ?, ?, ?)`
+      )
+        .bind(
+          id,
+          recordPayload.vzDocTitle,
+          auth.user.sub,
+          auth.user.name || 'Pengguna SSO',
+          getTrustedAuthEmail(auth.user),
+          JSON.stringify(recordPayload),
+          nowIso,
+          nowIso
+        )
+        .run();
+
+      const item: CloudAnfBackupItem = {
+        id,
+        fileName: recordPayload.fileName,
+        vzDocType: recordPayload.vzDocType,
+        vzDocTitle: recordPayload.vzDocTitle,
+        mode: recordPayload.mode,
+        sizeBytes: recordPayload.sizeBytes,
+        createdAt: nowIso,
+      };
+      return jsonRes({ backup: item }, 201);
+    }
+
+    const vaultBackupItemMatch = pathname.match(/^\/api\/vault\/backups\/([a-zA-Z0-9_-]{4,64})(\/download)?$/);
+    if (vaultBackupItemMatch) {
+      const auth = await verifyAuth0Bearer(request, env);
+      if (!auth.authenticated || !auth.user) {
+        return buildWorkerUnauthorizedResponse(auth, 'Auth0 SSO token required.');
+      }
+      if (!env.DESK_DB) {
+        return jsonRes({ error: 'Penyimpanan cloud D1 belum tersedia.' }, 503);
+      }
+      const backupId = vaultBackupItemMatch[1];
+      const isDownload = Boolean(vaultBackupItemMatch[2]);
+
+      if (isDownload && request.method === 'GET') {
+        const row = await env.DESK_DB.prepare(
+          `SELECT payload_json FROM documents
+           WHERE id = ? AND type = 'anf_cloud_backup' AND owner_sub = ?`
+        )
+          .bind(backupId, auth.user.sub)
+          .first<{ payload_json: string }>();
+        if (!row) return jsonRes({ error: 'Cadangan .anf tidak ditemukan.' }, 404);
+        const p = JSON.parse(row.payload_json) as {
+          id: string;
+          fileName: string;
+          vzDocType: DeskDocType;
+          vzDocTitle: string;
+          sizeBytes: number;
+          anfBase64: string;
+        };
+        return jsonRes({
+          id: p.id,
+          fileName: p.fileName,
+          vzDocType: p.vzDocType,
+          vzDocTitle: p.vzDocTitle,
+          sizeBytes: p.sizeBytes,
+          anfBase64: p.anfBase64,
+        });
+      }
+
+      if (!isDownload && request.method === 'DELETE') {
+        const existing = await env.DESK_DB.prepare(
+          `SELECT id FROM documents WHERE id = ? AND type = 'anf_cloud_backup' AND owner_sub = ?`
+        )
+          .bind(backupId, auth.user.sub)
+          .first<{ id: string }>();
+        if (!existing) return jsonRes({ error: 'Cadangan .anf tidak ditemukan.' }, 404);
+        await env.DESK_DB.prepare(
+          `DELETE FROM documents WHERE id = ? AND type = 'anf_cloud_backup' AND owner_sub = ?`
+        )
+          .bind(backupId, auth.user.sub)
+          .run();
+        return jsonRes({ deleted: true, id: backupId });
+      }
     }
 
     // 7. Legal Abuse, DMCA & UU PDP Report Intake + Brevo API v3 Dispatch + Owner DESK_KV Moderation Queue

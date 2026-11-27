@@ -888,6 +888,13 @@ test('all 17 apps template gallery coverage, Smart .md lock, VZ Cite & Mendeley 
 
   // 3. Smart .md Lock when complex features (Cover Page, Page Numbers, Citations, Mail Merge, Media) are active
   const baseSettings = createDefaultDocRichSettings();
+  const pagelessSettings = {
+    ...baseSettings,
+    pageLayout: {
+      ...baseSettings.pageLayout,
+      pageNumberPosition: 'none' as const,
+    },
+  };
   const simpleDoc: DeskDocument = {
     id: 'doc-simple',
     title: 'Catatan Sederhana',
@@ -900,7 +907,7 @@ test('all 17 apps template gallery coverage, Smart .md lock, VZ Cite & Mendeley 
     createdAt: '2026-11-26T00:00:00.000Z',
     updatedAt: 'Baru saja',
     docContent: '# Halo Dunia\n\nParagraf biasa.',
-    docSettings: baseSettings,
+    docSettings: pagelessSettings,
     sharing: {
       visibility: 'private',
       allowedEmails: [],

@@ -10,6 +10,7 @@ import type {
 import {
   APP_SUBDOMAIN_MAP,
   buildUgcSeoMeta,
+  CITE_SUBDOMAIN_HOST,
   DESK_HUB_HOST,
   UGC_CANONICAL_HOST,
 } from './hybridRouter';
@@ -195,6 +196,44 @@ export function buildSubdomainSeoMeta(
         '@context': 'https://schema.org',
         '@type': 'WebPage',
         name: 'Kotak Masuk Moderasi Abuse',
+      },
+    };
+  }
+
+  // 3c. Dedicated VZ Cite Reference Manager (cite.vz.gay or /cite)
+  if (hostContext.mode === 'cite' || activeView === 'cite') {
+    const title =
+      lang === 'id'
+        ? 'VZ Cite — Manajer Referensi & Sitasi Akademik (Mendeley, DOI, BibTeX) · cite.vz.gay'
+        : 'VZ Cite — Academic Reference & Citation Manager (Mendeley, DOI, BibTeX) · cite.vz.gay';
+    const description =
+      lang === 'id'
+        ? 'Kelola referensi ilmiah, impor DOI Crossref & Mendeley API, format APA/IEEE/Harvard/Chicago otomatis, dan sisipkan langsung ke VZ Docs serta portal jurnal OJS journal.vz.gay.'
+        : 'Manage academic references, import Crossref DOI & Mendeley API libraries, format APA/IEEE/Harvard/Chicago automatically, and insert directly into VZ Docs & journal.vz.gay.';
+    const canonicalUrl = `https://${CITE_SUBDOMAIN_HOST}/`;
+    return {
+      title,
+      description,
+      canonicalUrl,
+      siteName: `VZ Cite · ${CITE_SUBDOMAIN_HOST}`,
+      ogType: 'website',
+      robots: 'index, follow',
+      keywords:
+        'cite.vz.gay, manajer referensi, mendeley alternatif gratis, bibtex, ris, crossref doi, apa ieee harvard, journal.vz.gay, vz desk',
+      jsonLd: {
+        '@context': 'https://schema.org',
+        '@type': 'WebApplication',
+        name: 'VZ Cite — Manajer Referensi Akademik',
+        description,
+        url: canonicalUrl,
+        applicationCategory: 'EducationalApplication',
+        operatingSystem: 'All',
+        isAccessibleForFree: true,
+        publisher: {
+          '@type': 'Organization',
+          name: 'PT Galeri Langkah Bahagia Yuwana (galbay)',
+          url: 'https://vz.gay',
+        },
       },
     };
   }

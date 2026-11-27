@@ -1361,3 +1361,37 @@ export function downloadOdgFromSvg(
     'application/vnd.oasis.opendocument.graphics;charset=utf-8'
   );
 }
+
+/**
+ * Portable open `.diary` global journal format (UTF-8 JSON specification v1.0).
+ * Preserves notebook title, entries, ISO dates, mood metadata, tags, and full body text
+ * for cross-device / cross-app portability.
+ */
+export function diaryToDotDiary(title: string, diary: DiaryData): string {
+  const payload = {
+    format: 'global-diary-v1',
+    spec: 'https://diary.vz.gay/spec/v1',
+    generator: 'VZ Diary (diary.vz.gay)',
+    exportedAt: new Date().toISOString(),
+    title: title || diary.notebookName || 'VZ Diary',
+    notebookName: diary.notebookName || title || 'VZ Diary',
+    entries: (diary.entries || []).map((entry) => ({
+      id: entry.id,
+      date: entry.date,
+      title: entry.title,
+      mood: entry.mood,
+      tags: Array.isArray(entry.tags) ? entry.tags : [],
+      body: entry.body || '',
+    })),
+  };
+  return JSON.stringify(payload, null, 2);
+}
+
+export function downloadDotDiary(title: string, diary: DiaryData): void {
+  downloadTextFile(
+    slugifyFilename(title || diary.notebookName || 'diary', 'diary'),
+    diaryToDotDiary(title, diary),
+    'application/x-diary+json;charset=utf-8'
+  );
+}
+

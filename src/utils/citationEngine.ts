@@ -20,10 +20,13 @@ export const DEFAULT_DOC_PAGE_LAYOUT: DocPageLayoutConfig = {
   orientation: 'portrait',
   margins: 'normal',
   columns: 1,
-  pageNumberPosition: 'none',
+  pageNumberPosition: 'bottom-right',
   pageNumberFormat: 'page_x_of_y',
   headerText: '',
   footerText: '',
+  lineSpacing: '1.5',
+  fontFamily: 'sans',
+  watermarkText: '',
 };
 
 export const DEFAULT_DOC_COVER_PAGE: DocCoverPageConfig = {

@@ -22,7 +22,13 @@
     max-width: 100%;
     overflow-x: clip;
     overscroll-behavior-x: none;
+    overscroll-behavior-y: none;
     -webkit-tap-highlight-color: transparent;
+  }
+
+  .editor-scroll-guard {
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
   }
 
   html {

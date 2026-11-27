@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
-import { ArrowUpRight, Download, KeyRound, Lock, ShieldCheck, Unlock, Upload, X } from 'lucide-react';
+import { ArrowUpRight, CloudUpload, Download, KeyRound, Lock, ShieldCheck, Unlock, Upload, X } from 'lucide-react';
 import { DESK_COPY } from '../data/i18n';
 import type { useAnfVault } from '../hooks/useAnfVault';
 import type { DeskDocument, Language } from '../types/desk';
 import { downloadBlobFile } from '../utils/download';
 import {
+  ANF_CLOUD_BACKUP_MAX_BYTES,
   decryptUniversalVault,
+  encodeAnfBytesToBase64,
   encryptBytesToAnf,
   inspectEncryptedBytes,
   serializeDeskDocumentForAnf,
@@ -23,6 +25,8 @@ interface VaultModalProps {
   lang: Language;
   activeDoc: DeskDocument | null;
   vault: VaultHandle;
+  bearerToken?: string | null;
+  getAuth0AccessToken?: () => Promise<string | null>;
   onClose: () => void;
   onRestoreDeskDocument: (restored: RestoredDeskDocument) => Promise<void>;
   onOpenFullVault: () => void;
@@ -34,6 +38,8 @@ export function VaultModal({
   lang,
   activeDoc,
   vault,
+  bearerToken,
+  getAuth0AccessToken,
   onClose,
   onRestoreDeskDocument,
   onOpenFullVault,
@@ -163,12 +169,85 @@ export function VaultModal({
       downloadBlobFile(result.outputFileName, result.bytes, 'application/octet-stream');
       setStatus(
         isId
-          ? `Berkas ${result.outputFileName} (${mode === 'polyglot' ? 'Polyglot' : 'Standar'}) berhasil diunduh.`
-          : `Encrypted ${result.outputFileName} (${mode}) downloaded.`
+          ? `Berkas ${result.outputFileName} (${mode === 'polyglot' ? 'Polyglot' : 'Standar'}) berhasil diunduh ke perangkat Anda.`
+          : `Encrypted ${result.outputFileName} (${mode}) downloaded to your device.`
       );
       setPassphrase('');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Encryption failed');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleEncryptToCloudBackup = async () => {
+    if (!activeDoc) return;
+    setError(null);
+    setStatus(null);
+
+    if (!(await verifySensitivePinIfNeeded())) return;
+
+    let key: string;
+    try {
+      key = resolveKey();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Key required');
+      return;
+    }
+
+    setBusy(true);
+    try {
+      const serialized = serializeDeskDocumentForAnf(activeDoc);
+      const result = await encryptBytesToAnf(serialized.bytes, key, {
+        fileName: serialized.fileName,
+        mimeType: serialized.mimeType,
+        mode,
+        vzDocType: serialized.vzDocType,
+        vzDocTitle: serialized.vzDocTitle,
+      });
+
+      if (result.bytes.byteLength > ANF_CLOUD_BACKUP_MAX_BYTES) {
+        throw new Error(
+          isId
+            ? 'Ukuran berkas .anf melebihi batas cadangan cloud (maks 2 MB). Silakan unduh .anf secara lokal ke perangkat Anda.'
+            : 'Encrypted .anf file exceeds cloud backup limit (max 2 MB). Please download locally instead.'
+        );
+      }
+
+      const token =
+        bearerToken || (getAuth0AccessToken ? await getAuth0AccessToken() : null);
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (token) headers.Authorization = `Bearer ${token}`;
+
+      const res = await fetch('/api/vault/backups', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          fileName: result.outputFileName,
+          vzDocType: activeDoc.type,
+          vzDocTitle: activeDoc.title,
+          mode,
+          anfBase64: encodeAnfBytesToBase64(result.bytes),
+        }),
+      });
+      const data = (await res.json()) as { error?: string; backup?: { fileName: string } };
+      if (!res.ok) {
+        throw new Error(
+          data.error ||
+            (isId
+              ? 'Gagal menyimpan cadangan .anf terenkripsi ke cloud.'
+              : 'Failed to save encrypted .anf backup to cloud.')
+        );
+      }
+
+      setStatus(
+        isId
+          ? `Cadangan terenkripsi "${result.outputFileName}" tersimpan di Cloud (Zero-Knowledge). Server maupun developer tidak dapat membacanya — tetap simpan salinan lokal .anf dan passphrase Anda.`
+          : `Zero-knowledge encrypted backup "${result.outputFileName}" saved to Cloud. Neither the server nor developers can read it — we still recommend keeping a local .anf copy.`
+      );
+      setPassphrase('');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Cloud backup failed');
     } finally {
       setBusy(false);
     }
@@ -464,14 +543,42 @@ export function VaultModal({
                 </div>
               )}
 
-              <button
-                type="submit"
-                disabled={busy}
-                className="w-full py-2.5 px-4 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-sm font-medium inline-flex items-center justify-center gap-2 cursor-pointer"
-              >
-                <Lock className="w-4 h-4" />
-                <span>{t.encryptDownload}</span>
-              </button>
+              <div className="space-y-2">
+                <button
+                  type="submit"
+                  disabled={busy}
+                  data-testid="vault-download-anf-btn"
+                  className="w-full py-2.5 px-4 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-sm font-medium inline-flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <Download className="w-4 h-4" />
+                  <span>
+                    {isId
+                      ? 'Unduh .anf ke Perangkat (Direkomendasikan)'
+                      : 'Download .anf to Device (Recommended)'}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={busy}
+                  data-testid="vault-cloud-backup-anf-btn"
+                  onClick={() => void handleEncryptToCloudBackup()}
+                  className="w-full py-2 px-4 rounded-lg border border-slate-300 dark:border-[#343B4C] hover:bg-slate-50 dark:hover:bg-[#1C202B] disabled:opacity-50 text-slate-700 dark:text-slate-200 text-xs font-medium inline-flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <CloudUpload className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
+                  <span>
+                    {isId
+                      ? 'Simpan Cadangan Terenkripsi ke Cloud (Zero-Knowledge)'
+                      : 'Save Encrypted Backup to Cloud (Zero-Knowledge)'}
+                  </span>
+                </button>
+
+                <p className="text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
+                  {isId
+                    ? 'Terenkripsi AES-256-GCM di perangkat Anda — kunci/passphrase tidak pernah dikirim ke server sehingga tidak dapat dibaca oleh server maupun developer. Cadangan cloud hanya untuk dokumen 17 aplikasi VZ Desk (maks 2 MB/berkas, 10 berkas). Kami tetap menganjurkan mengunduh berkas .anf secara lokal.'
+                    : 'Encrypted client-side with AES-256-GCM — your key/passphrase never leaves your device, so neither the server nor developers can read it. Cloud backups are strictly for VZ Desk 17-app files (max 2 MB/file, 10 files). Downloading .anf locally is strongly recommended.'}
+                </p>
+              </div>
             </form>
           ) : (
             <form onSubmit={handleDecrypt} className="space-y-3.5">

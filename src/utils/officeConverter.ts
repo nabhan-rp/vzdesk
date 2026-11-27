@@ -18,6 +18,8 @@ import JSZip from 'jszip';
 import type {
   DeskDocType,
   DeskDocument,
+  DiaryData,
+  DiaryEntry,
   DrawShape,
   SheetData,
 } from '../types/desk';
@@ -31,7 +33,7 @@ import { parseVcfContacts } from './quantEngine';
 import { formatCellRef } from './sheetEngine';
 
 export const OFFICE_AUTO_CONVERT_ACCEPT =
-  '.docx,.doc,.odt,.fodt,.rtf,.html,.htm,.md,.txt,.xlsx,.xls,.ods,.fods,.csv,.tsv,.pptx,.odp,.fodp,.odg,.fodg,.svg,.bib,.ris,.vcf';
+  '.docx,.doc,.odt,.fodt,.rtf,.html,.htm,.md,.txt,.xlsx,.xls,.ods,.fods,.csv,.tsv,.pptx,.odp,.fodp,.odg,.fodg,.svg,.bib,.ris,.vcf,.diary';
 
 export interface ConvertedOfficeDocument {
   ok: boolean;
@@ -78,10 +80,93 @@ function stripXmlTags(xmlFragment: string): string {
 
 function cleanFileTitle(fileName: string): string {
   const withoutExt = String(fileName || 'Dokumen Konversi')
-    .replace(/\.(docx?|odt|fodt|rtf|xlsx?|ods|fods|csv|tsv|pptx?|odp|fodp|odg|fodg|svg|bib|ris|vcf|html?|md|txt)$/i, '')
+    .replace(/\.(docx?|odt|fodt|rtf|xlsx?|ods|fods|csv|tsv|pptx?|odp|fodp|odg|fodg|svg|bib|ris|vcf|diary|html?|md|txt)$/i, '')
     .replace(/[_-]+/g, ' ')
     .trim();
   return withoutExt || 'Dokumen Konversi';
+}
+
+const VALID_DIARY_MOODS = new Set<DiaryEntry['mood']>(['focused', 'calm', 'energized', 'reflective']);
+
+/**
+ * Parses a portable `.diary` file (JSON global-diary-v1 or dated plain-text/Markdown diary)
+ * into a native VZ Diary `DiaryData` model.
+ */
+export function parseDotDiaryText(rawText: string, fallbackTitle = 'VZ Diary'): DiaryData {
+  const trimmed = String(rawText || '').trim();
+  if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+    try {
+      const parsed = JSON.parse(trimmed) as Record<string, unknown> | unknown[];
+      const rawEntries = Array.isArray(parsed)
+        ? parsed
+        : Array.isArray((parsed as Record<string, unknown>).entries)
+        ? ((parsed as Record<string, unknown>).entries as unknown[])
+        : [];
+      const notebookName =
+        !Array.isArray(parsed) && typeof (parsed as Record<string, unknown>).notebookName === 'string'
+          ? String((parsed as Record<string, unknown>).notebookName).trim() || fallbackTitle
+          : !Array.isArray(parsed) && typeof (parsed as Record<string, unknown>).title === 'string'
+          ? String((parsed as Record<string, unknown>).title).trim() || fallbackTitle
+          : fallbackTitle;
+
+      const entries: DiaryEntry[] = rawEntries
+        .map((item, idx) => {
+          const obj = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>;
+          const rawMood = String(obj.mood || 'reflective').toLowerCase() as DiaryEntry['mood'];
+          const mood: DiaryEntry['mood'] = VALID_DIARY_MOODS.has(rawMood) ? rawMood : 'reflective';
+          const date =
+            typeof obj.date === 'string' && /^\d{4}-\d{2}-\d{2}/.test(obj.date.trim())
+              ? obj.date.trim().slice(0, 10)
+              : new Date().toISOString().slice(0, 10);
+          const tags = Array.isArray(obj.tags)
+            ? obj.tags.map((t) => String(t).trim()).filter(Boolean).slice(0, 12)
+            : [];
+          return {
+            id: typeof obj.id === 'string' && obj.id.trim() ? obj.id.trim() : `de-imp-${idx + 1}`,
+            date,
+            title:
+              typeof obj.title === 'string' && obj.title.trim()
+                ? obj.title.trim()
+                : `Entri ${idx + 1}`,
+            mood,
+            tags,
+            body: typeof obj.body === 'string' ? obj.body : String(obj.content || obj.text || ''),
+          };
+        })
+        .filter((e) => e.title || e.body);
+
+      if (entries.length > 0) {
+        return { notebookName, entries };
+      }
+    } catch {
+      // Fall through to structured plain-text diary parser
+    }
+  }
+
+  // Fallback: dated Markdown/text journal blocks separated by "## YYYY-MM-DD" or "---"
+  const sections = trimmed.split(/\n---+\n|\n(?=##\s+\d{4}-\d{2}-\d{2})/).map((s) => s.trim()).filter(Boolean);
+  const entries: DiaryEntry[] = (sections.length > 0 ? sections : [trimmed || 'Catatan harian']).map(
+    (block, idx) => {
+      const lines = block.split(/\r?\n/);
+      const firstLine = lines[0]?.replace(/^#+\s*/, '').trim() || `Entri ${idx + 1}`;
+      const dateMatch = firstLine.match(/(\d{4}-\d{2}-\d{2})/);
+      const date = dateMatch ? dateMatch[1] : new Date().toISOString().slice(0, 10);
+      const cleanHeading = firstLine.replace(/\d{4}-\d{2}-\d{2}\s*[-—:·|]?\s*/, '').trim() || `Entri ${idx + 1}`;
+      const body = lines.slice(1).join('\n').trim() || firstLine;
+      return {
+        id: `de-txt-${idx + 1}`,
+        date,
+        title: cleanHeading,
+        mood: 'reflective',
+        tags: ['impor-diary'],
+        body,
+      };
+    }
+  );
+  return {
+    notebookName: fallbackTitle,
+    entries,
+  };
 }
 
 // ============================================================================
@@ -725,6 +810,20 @@ async function convertOfficeOrLibreFileToVzDeskInternal(
           showGrid: true,
           shapes,
         },
+      },
+    };
+  }
+
+  if (lower.endsWith('.diary')) {
+    const diaryData = parseDotDiaryText(rawText, title);
+    return {
+      targetType: 'diary',
+      title: diaryData.notebookName || title,
+      sourceFormatLabel: 'Global Diary Format (.diary)',
+      conversionNoteId: `Dikonversi otomatis (${diaryData.entries.length} entri jurnal) ke VZ Diary.`,
+      conversionNoteEn: `Automatically converted (${diaryData.entries.length} journal entries) into VZ Diary.`,
+      payload: {
+        diaryData,
       },
     };
   }

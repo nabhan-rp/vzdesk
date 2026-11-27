@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import {
   ArrowLeft,
+  BookMarked,
   ChevronDown,
   ChevronRight,
   ExternalLink,
@@ -45,6 +46,7 @@ interface SidebarProps {
   onSelectView: (view: WorkspaceView) => void;
   onOpenEcosystem: (tab: EcosystemTab) => void;
   onQuickCreate: (type: DeskDocType) => void;
+  onOpenNewFilePicker?: () => void;
   onExitSubdomainMode: () => void;
   onSwitchHost?: (hostname: string) => void;
   onOpenAuthPanel: () => void;
@@ -72,6 +74,7 @@ export function Sidebar({
   onSelectView,
   onOpenEcosystem,
   onQuickCreate,
+  onOpenNewFilePicker,
   onExitSubdomainMode,
   onSwitchHost,
   onOpenAuthPanel,
@@ -154,6 +157,7 @@ export function Sidebar({
             className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] font-mono text-xs text-slate-800 dark:text-slate-200"
           >
             <option value="desk.vz.gay">desk.vz.gay (Hub)</option>
+            <option value="cite.vz.gay">cite.vz.gay — VZ Cite (Referensi & Mendeley)</option>
             {VZ_DESK_SUITE_APPS.map((app) => (
               <option key={app.id} value={app.domain}>
                 {app.domain} — {app.name[lang]}
@@ -185,12 +189,19 @@ export function Sidebar({
         </div>
       )}
 
-      {/* Primary Quick Create Action */}
+      {/* Primary Create Action — opens 17-App File Type Picker Modal (or creates dedicated app on dedicated subdomain) */}
       <div className="p-3 border-b border-slate-200 dark:border-[#232732]">
         <button
           type="button"
+          data-testid="sidebar-new-file-btn"
           onClick={() => {
-            onQuickCreate(isDedicatedApp ? hostContext.appType! : 'docs');
+            if (isDedicatedApp && hostContext.appType) {
+              onQuickCreate(hostContext.appType);
+            } else if (onOpenNewFilePicker) {
+              onOpenNewFilePicker();
+            } else {
+              onQuickCreate('docs');
+            }
             onCloseMobile();
           }}
           className="w-full py-2 px-3.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium inline-flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
@@ -385,6 +396,25 @@ export function Sidebar({
               </span>
               <span className="font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
                 17
+              </span>
+            </button>
+
+            <button
+              type="button"
+              data-testid="sidebar-cite-btn"
+              onClick={() => handleViewClick('cite')}
+              className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                activeView === 'cite'
+                  ? 'bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300'
+                  : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1C202B]'
+              }`}
+            >
+              <span className="inline-flex items-center gap-2 truncate">
+                <BookMarked className="w-3.5 h-3.5 shrink-0 text-indigo-600 dark:text-indigo-400" />
+                <span className="truncate">VZ Cite</span>
+              </span>
+              <span className="font-mono text-[10px] text-indigo-600 dark:text-indigo-400">
+                cite.vz.gay
               </span>
             </button>
 

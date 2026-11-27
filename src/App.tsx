@@ -6,16 +6,19 @@ import { Auth0Gate } from './components/Auth0Gate';
 import { Auth0Modal } from './components/Auth0Modal';
 import { BrandFooter } from './components/BrandFooter';
 import { ChangelogView } from './components/ChangelogView';
+import { CiteWorkspaceView } from './components/CiteWorkspaceView';
 import { DocumentActivityPanel } from './components/DocumentActivityPanel';
 import { EcosystemSyncView } from './components/EcosystemSyncView';
 import { InAppBrowserBanner } from './components/InAppBrowserBanner';
 import { LegalCenterView } from './components/LegalCenterView';
 import { MobileBottomNav } from './components/MobileBottomNav';
+import { NewDocumentModal } from './components/NewDocumentModal';
 import { PublicViewerPage } from './components/PublicViewerPage';
 import { SharePublishModal } from './components/SharePublishModal';
 import { ShortcutsModal } from './components/ShortcutsModal';
 import { Sidebar } from './components/Sidebar';
 import { SuiteHubView } from './components/SuiteHubView';
+import { TemplatesModal } from './components/TemplatesModal';
 import { TopBar } from './components/TopBar';
 import { UgcDirectoryView } from './components/UgcDirectoryView';
 import { VaultModal } from './components/VaultModal';
@@ -51,6 +54,8 @@ import { useRealtimeRoom } from './hooks/useRealtimeRoom';
 import { useTheme } from './hooks/useTheme';
 import type {
   ChatData,
+  CitationItem,
+  CitationStyleId,
   ContactEntry,
   ContactsData,
   CraftData,
@@ -79,8 +84,21 @@ import type {
   WorkspaceView,
 } from './types/desk';
 import {
+  isDraftNewerThanDoc,
+  mergeServerSaveAck,
+  serializeDraftKey,
+  shouldApplyRemoteSync,
+  type LocalDraftPayload,
+} from './utils/autosaveGuard';
+import {
+  buildFormattedBibliographyMarkdown,
+  createDefaultDocRichSettings,
+  formatInTextCitation,
+} from './utils/citationEngine';
+import {
   ALL_DESK_DOC_TYPES,
   buildLegalOrChangelogPath,
+  CITE_SUBDOMAIN_HOST,
   DESK_HUB_HOST,
   isAdminDeployPath,
   parseLegalOrChangelogPath,
@@ -88,6 +106,10 @@ import {
   UGC_ALIAS_HOST,
   UGC_CANONICAL_HOST,
 } from './utils/hybridRouter';
+import {
+  convertOfficeOrLibreFileToVzDesk,
+  OFFICE_AUTO_CONVERT_ACCEPT,
+} from './utils/officeConverter';
 import { applyClientSeoMeta, buildSubdomainSeoMeta } from './utils/seoManager';
 import { formatCellRef } from './utils/sheetEngine';
 import { formatComboInline } from './utils/shortcuts';
@@ -125,7 +147,9 @@ export default function App() {
   const [loading, setLoading] = useState(true);
   const [activeView, setActiveView] = useState<WorkspaceView>(() => {
     const special = parseLegalOrChangelogPath(window.location.pathname);
-    return special ? special.view : 'home';
+    if (special) return special.view;
+    const initialHost = readCurrentHostContext();
+    return initialHost.mode === 'cite' ? 'cite' : 'home';
   });
   const [legalTab, setLegalTab] = useState<LegalTab>(() => {
     const special = parseLegalOrChangelogPath(window.location.pathname);
@@ -146,6 +170,8 @@ export default function App() {
   const [shortcutsRecording, setShortcutsRecording] = useState(false);
   const [savingSnapshot, setSavingSnapshot] = useState(false);
   const [snapshotSavedFlash, setSnapshotSavedFlash] = useState(false);
+  const [newDocModalOpen, setNewDocModalOpen] = useState(false);
+  const [globalTemplatesOpen, setGlobalTemplatesOpen] = useState(false);
   const [vaultState, setVaultState] = useState<{ open: boolean; tab: 'encrypt' | 'decrypt' }>({
     open: false,
     tab: 'encrypt',
@@ -153,10 +179,21 @@ export default function App() {
   const [shareDocId, setShareDocId] = useState<string | null>(null);
   const [authModalOpen, setAuthModalOpen] = useState(false);
 
-  const persistTimerRef = useRef<number | null>(null);
-  const pendingPatchRef = useRef<Partial<DeskDocument> | null>(null);
+  // Cursor-safe serialized per-document autosave refs
+  const editSeqRef = useRef<Record<string, number>>({});
+  const lastLocalEditAtRef = useRef<Record<string, number>>({});
+  const pendingPatchesRef = useRef<Map<string, Partial<DeskDocument>>>(new Map());
+  const inFlightSaveRef = useRef<Set<string>>(new Set());
+  const saveTimersRef = useRef<Map<string, number>>(new Map());
+  const activeDocIdRef = useRef<string | null>(null);
+  const clientIdRef = useRef<string>('');
   const snapshotFlashTimerRef = useRef<number | null>(null);
   const homeSearchInputRef = useRef<HTMLInputElement | null>(null);
+  const officeImportInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    activeDocIdRef.current = activeDocId;
+  }, [activeDocId]);
 
   const activeDoc = useMemo(
     () => documents.find((d) => d.id === activeDocId) ?? null,
@@ -247,13 +284,19 @@ export default function App() {
         }
         return;
       }
-      if (next.mode === 'app' && next.appType) {
+      if (next.mode === 'cite') {
+        setActiveView('cite');
+      } else if (next.mode === 'app' && next.appType) {
         setHomeFilter(next.appType);
         setActiveView('home');
       } else if (next.mode === 'hub') {
         setHomeFilter('all');
         setActiveView((prev) =>
-          prev === 'legal' || prev === 'changelog' || prev === 'vault' || prev === 'moderation'
+          prev === 'legal' ||
+          prev === 'changelog' ||
+          prev === 'vault' ||
+          prev === 'moderation' ||
+          prev === 'cite'
             ? 'home'
             : prev
         );
@@ -263,7 +306,7 @@ export default function App() {
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
 
-  // Switch between desk.vz.gay, 17 <app>.vz.gay subdomains, view.vz.gay, and pub.vz.gay
+  // Switch between desk.vz.gay, cite.vz.gay, 17 <app>.vz.gay subdomains, view.vz.gay, and pub.vz.gay
   const navigateToHost = useCallback((targetHost: string) => {
     const clean = targetHost.trim().toLowerCase();
     const isLocalOrPreview =
@@ -288,7 +331,10 @@ export default function App() {
     window.history.pushState({}, '', `${url.pathname}${url.search}`);
     const next = resolveHostContext(window.location.hostname, url.pathname, url.search);
     setHostContext(next);
-    if (next.mode === 'app' && next.appType) {
+    if (next.mode === 'cite') {
+      setActiveView('cite');
+      setActiveDocId(null);
+    } else if (next.mode === 'app' && next.appType) {
       setHomeFilter(next.appType);
       setActiveView('home');
       setActiveDocId(null);
@@ -403,7 +449,149 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }, []);
 
-  // Load workspace documents from server only after Auth0 SSO authentication
+  const navigateToCite = useCallback(() => {
+    const url = new URL(window.location.href);
+    url.pathname = buildLegalOrChangelogPath('cite');
+    url.searchParams.delete('ugc');
+    window.history.pushState({}, '', `${url.pathname}${url.search}`);
+    setHostContext(resolveHostContext(window.location.hostname, url.pathname, url.search));
+    setActiveView('cite');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }, []);
+
+  const persistDraftToLocalStorage = useCallback((docId: string, patch: Partial<DeskDocument>) => {
+    try {
+      const key = serializeDraftKey(docId);
+      const existingRaw = window.localStorage.getItem(key);
+      const existing = existingRaw ? (JSON.parse(existingRaw) as LocalDraftPayload) : null;
+      const merged: LocalDraftPayload = {
+        docId,
+        savedAt: new Date().toISOString(),
+        patch: { ...(existing?.patch || {}), ...patch },
+      };
+      window.localStorage.setItem(key, JSON.stringify(merged));
+    } catch {
+      // Ignore storage quota or private-mode errors
+    }
+  }, []);
+
+  const clearDraftFromLocalStorage = useCallback((docId: string) => {
+    try {
+      window.localStorage.removeItem(serializeDraftKey(docId));
+    } catch {
+      // Ignore
+    }
+  }, []);
+
+  // Serialized, cursor-safe per-document save flusher (prevents race conditions & caret jumps)
+  const flushDocumentSave = useCallback(
+    async (docId: string, options?: { keepalive?: boolean; retryAttempt?: number }) => {
+      const existingTimer = saveTimersRef.current.get(docId);
+      if (existingTimer !== undefined) {
+        window.clearTimeout(existingTimer);
+        saveTimersRef.current.delete(docId);
+      }
+
+      const queued = pendingPatchesRef.current.get(docId);
+      if (!queued || Object.keys(queued).length === 0) {
+        if (pendingPatchesRef.current.size === 0 && inFlightSaveRef.current.size === 0) {
+          setSaveState('saved');
+        }
+        return;
+      }
+
+      if (inFlightSaveRef.current.has(docId) && !options?.keepalive) {
+        // An active PUT is already running for this doc; its finally block will flush queued edits.
+        return;
+      }
+
+      pendingPatchesRef.current.delete(docId);
+      inFlightSaveRef.current.add(docId);
+      setSaveState('saving');
+      const sentSeq = editSeqRef.current[docId] || 0;
+
+      try {
+        const token = bearerToken || (await getAuth0AccessToken());
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        if (token) headers.Authorization = `Bearer ${token}`;
+
+        const res = await fetch(`/api/documents/${docId}`, {
+          method: 'PUT',
+          headers,
+          keepalive: Boolean(options?.keepalive),
+          body: JSON.stringify({
+            ...queued,
+            clientId: clientIdRef.current,
+            actor: user
+              ? {
+                  name: user.name,
+                  email: user.email,
+                  color: user.color,
+                }
+              : undefined,
+          }),
+        });
+
+        if (res.ok) {
+          const data = (await res.json()) as { document: DeskDocument };
+          const latestSeq = editSeqRef.current[docId] || sentSeq;
+          setDocuments((prev) =>
+            prev.map((d) =>
+              d.id === data.document.id
+                ? mergeServerSaveAck(d, data.document, sentSeq, latestSeq)
+                : d
+            )
+          );
+          if (latestSeq === sentSeq && !pendingPatchesRef.current.has(docId)) {
+            clearDraftFromLocalStorage(docId);
+          }
+        } else if (res.status >= 500 && (options?.retryAttempt || 0) < 1) {
+          // Re-queue failed patch behind any newer edits and retry once automatically
+          const newer = pendingPatchesRef.current.get(docId) || {};
+          pendingPatchesRef.current.set(docId, { ...queued, ...newer });
+          const retryTimer = window.setTimeout(() => {
+            void flushDocumentSave(docId, { retryAttempt: (options?.retryAttempt || 0) + 1 });
+          }, 1200);
+          saveTimersRef.current.set(docId, retryTimer);
+        } else {
+          showActionToast(
+            lang === 'id'
+              ? 'Perubahan gagal disimpan ke server (draf aman di peramban). Periksa hak akses atau koneksi Anda.'
+              : 'Failed to save changes to server (draft kept locally). Please check permissions or connection.'
+          );
+        }
+      } catch {
+        if ((options?.retryAttempt || 0) < 1 && !options?.keepalive) {
+          const newer = pendingPatchesRef.current.get(docId) || {};
+          pendingPatchesRef.current.set(docId, { ...queued, ...newer });
+          const retryTimer = window.setTimeout(() => {
+            void flushDocumentSave(docId, { retryAttempt: (options?.retryAttempt || 0) + 1 });
+          }, 1200);
+          saveTimersRef.current.set(docId, retryTimer);
+        } else if (!options?.keepalive) {
+          showActionToast(
+            lang === 'id'
+              ? 'Koneksi terputus saat menyimpan. Draf lokal tetap aman dan akan dicoba simpan kembali.'
+              : 'Connection lost while saving. Your local draft is preserved.'
+          );
+        }
+      } finally {
+        inFlightSaveRef.current.delete(docId);
+        // If user kept typing while PUT was in flight, flush the next queued patch immediately
+        if (pendingPatchesRef.current.has(docId) && !saveTimersRef.current.has(docId)) {
+          const nextTimer = window.setTimeout(() => {
+            void flushDocumentSave(docId);
+          }, 300);
+          saveTimersRef.current.set(docId, nextTimer);
+        } else if (pendingPatchesRef.current.size === 0 && inFlightSaveRef.current.size === 0) {
+          setSaveState('saved');
+        }
+      }
+    },
+    [bearerToken, clearDraftFromLocalStorage, getAuth0AccessToken, lang, showActionToast, user]
+  );
+
+  // Load workspace documents from server only after Auth0 SSO authentication (+ recover newer local crash drafts)
   const fetchDocuments = useCallback(async () => {
     if (!auth0Authenticated) {
       setDocuments([]);
@@ -421,26 +609,106 @@ export default function App() {
         documents: DeskDocument[];
         activeCollaborators?: Record<string, number>;
       };
-      setDocuments(data.documents || []);
+
+      const recoveredIds: string[] = [];
+      const hydrated = (data.documents || []).map((doc) => {
+        try {
+          const rawDraft = window.localStorage.getItem(serializeDraftKey(doc.id));
+          if (!rawDraft) return doc;
+          const parsed = JSON.parse(rawDraft) as LocalDraftPayload;
+          if (isDraftNewerThanDoc(parsed, doc)) {
+            pendingPatchesRef.current.set(doc.id, {
+              ...(pendingPatchesRef.current.get(doc.id) || {}),
+              ...parsed.patch,
+            });
+            recoveredIds.push(doc.id);
+            return { ...doc, ...parsed.patch, updatedAt: parsed.savedAt };
+          }
+          clearDraftFromLocalStorage(doc.id);
+        } catch {
+          // Ignore malformed draft
+        }
+        return doc;
+      });
+
+      setDocuments(hydrated);
       if (data.activeCollaborators) {
         setActiveCollaborators(data.activeCollaborators);
+      }
+      for (const recId of recoveredIds) {
+        void flushDocumentSave(recId);
       }
     } catch {
       // Keep current state
     } finally {
       setLoading(false);
     }
-  }, [auth0Authenticated, bearerToken, getAuth0AccessToken]);
+  }, [auth0Authenticated, bearerToken, clearDraftFromLocalStorage, flushDocumentSave, getAuth0AccessToken]);
 
   useEffect(() => {
     void fetchDocuments();
   }, [fetchDocuments]);
 
-  // Handle incoming remote sync from WebSocket room (monotonic version guard prevents stale overwrites)
+  // Accidental refresh protection (beforeunload) & background flush on tab hide / pagehide
+  useEffect(() => {
+    const hasUnsaved = () =>
+      pendingPatchesRef.current.size > 0 || inFlightSaveRef.current.size > 0;
+
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (hasUnsaved()) {
+        for (const docId of Array.from(pendingPatchesRef.current.keys())) {
+          void flushDocumentSave(docId, { keepalive: true });
+        }
+        e.preventDefault();
+        e.returnValue = '';
+      }
+    };
+
+    const handleVisibilityOrHide = () => {
+      if (document.visibilityState === 'hidden') {
+        for (const docId of Array.from(pendingPatchesRef.current.keys())) {
+          void flushDocumentSave(docId, { keepalive: true });
+        }
+      }
+    };
+
+    const handlePageHide = () => {
+      for (const docId of Array.from(pendingPatchesRef.current.keys())) {
+        void flushDocumentSave(docId, { keepalive: true });
+      }
+    };
+
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    document.addEventListener('visibilitychange', handleVisibilityOrHide);
+    window.addEventListener('pagehide', handlePageHide);
+    return () => {
+      window.removeEventListener('beforeunload', handleBeforeUnload);
+      document.removeEventListener('visibilitychange', handleVisibilityOrHide);
+      window.removeEventListener('pagehide', handlePageHide);
+    };
+  }, [flushDocumentSave]);
+
+  // Handle incoming remote sync from WebSocket room (cursor-safe guard prevents mid-typing overwrites)
   const handleRemoteSync = useCallback((remoteDoc: DeskDocument) => {
     setDocuments((prev) => {
       const existing = prev.find((d) => d.id === remoteDoc.id);
       if (!existing) return [remoteDoc, ...prev];
+
+      const isActive = activeDocIdRef.current === remoteDoc.id;
+      const msSinceEdit =
+        Date.now() - (lastLocalEditAtRef.current[remoteDoc.id] || 0);
+      const allowed = shouldApplyRemoteSync({
+        isActiveDocument: isActive,
+        hasPendingLocalEdits: pendingPatchesRef.current.has(remoteDoc.id),
+        isSaveInFlight: inFlightSaveRef.current.has(remoteDoc.id),
+        msSinceLastLocalEdit: msSinceEdit,
+        incomingVersion: remoteDoc.version || 0,
+        localVersion: existing.version || 0,
+      });
+      if (!allowed) {
+        return prev;
+      }
+
       if (typeof existing.version === 'number' && typeof remoteDoc.version === 'number') {
         if (remoteDoc.version < existing.version) {
           return prev;
@@ -474,7 +742,9 @@ export default function App() {
   const handleAck = useCallback(
     (version: number, updatedAt: string, activityLog?: DocumentActivityEntry[]) => {
       if (!activeDocId) return;
-      setSaveState('saved');
+      if (pendingPatchesRef.current.size === 0 && inFlightSaveRef.current.size === 0) {
+        setSaveState('saved');
+      }
       setDocuments((prev) =>
         prev.map((d) =>
           d.id === activeDocId
@@ -503,94 +773,69 @@ export default function App() {
       onAck: handleAck,
     });
 
-  // Optimistic local edit + authoritative REST persistence (server pushes synced version to room peers)
+  useEffect(() => {
+    clientIdRef.current = clientId;
+  }, [clientId]);
+
+  // Optimistic local edit + cursor-safe serialized autosave (650ms debounce + localStorage crash draft)
   const patchActiveDocument = useCallback(
     (patch: Partial<DeskDocument>) => {
       if (!activeDocId) return;
+      const docId = activeDocId;
       setSaveState('saving');
       const nowIso = new Date().toISOString();
 
-      pendingPatchRef.current = { ...(pendingPatchRef.current || {}), ...patch };
+      editSeqRef.current[docId] = (editSeqRef.current[docId] || 0) + 1;
+      lastLocalEditAtRef.current[docId] = Date.now();
+
+      const mergedPending = {
+        ...(pendingPatchesRef.current.get(docId) || {}),
+        ...patch,
+      };
+      pendingPatchesRef.current.set(docId, mergedPending);
+      persistDraftToLocalStorage(docId, patch);
 
       setDocuments((prev) =>
-        prev.map((d) => (d.id === activeDocId ? { ...d, ...patch, updatedAt: nowIso } : d))
+        prev.map((d) => (d.id === docId ? { ...d, ...patch, updatedAt: nowIso } : d))
       );
 
-      if (persistTimerRef.current !== null) {
-        window.clearTimeout(persistTimerRef.current);
+      const existingTimer = saveTimersRef.current.get(docId);
+      if (existingTimer !== undefined) {
+        window.clearTimeout(existingTimer);
       }
 
-      persistTimerRef.current = window.setTimeout(async () => {
-        const mergedPatch = pendingPatchRef.current || patch;
-        pendingPatchRef.current = null;
-        persistTimerRef.current = null;
-
-        try {
-          const token = bearerToken || (await getAuth0AccessToken());
-          const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-          if (token) headers.Authorization = `Bearer ${token}`;
-          const res = await fetch(`/api/documents/${activeDocId}`, {
-            method: 'PUT',
-            headers,
-            body: JSON.stringify({
-              ...mergedPatch,
-              clientId,
-              actor: user
-                ? {
-                    name: user.name,
-                    email: user.email,
-                    color: user.color,
-                  }
-                : undefined,
-            }),
-          });
-          if (res.ok) {
-            const data = (await res.json()) as { document: DeskDocument };
-            setDocuments((prev) =>
-              prev.map((d) => (d.id === data.document.id ? data.document : d))
-            );
-          } else {
-            showActionToast(
-              lang === 'id'
-                ? 'Perubahan gagal disimpan ke server. Periksa hak akses atau koneksi Anda.'
-                : 'Failed to save changes to server. Please check permissions or connection.'
-            );
-          }
-        } catch {
-          showActionToast(
-            lang === 'id'
-              ? 'Koneksi terputus saat menyimpan perubahan.'
-              : 'Connection lost while saving changes.'
-          );
-        } finally {
-          setSaveState('saved');
-        }
-      }, 220);
+      const timerId = window.setTimeout(() => {
+        saveTimersRef.current.delete(docId);
+        void flushDocumentSave(docId);
+      }, 650);
+      saveTimersRef.current.set(docId, timerId);
     },
-    [activeDocId, bearerToken, clientId, getAuth0AccessToken, lang, showActionToast, user]
+    [activeDocId, flushDocumentSave, persistDraftToLocalStorage]
   );
 
   const handleSaveSnapshot = useCallback(
     async (note?: string) => {
       if (!activeDocId || savingSnapshot) return;
+      const docId = activeDocId;
       setSavingSnapshot(true);
       setSaveState('saving');
 
-      let flushedPatch: Partial<DeskDocument> | undefined;
-      if (persistTimerRef.current !== null) {
-        window.clearTimeout(persistTimerRef.current);
-        persistTimerRef.current = null;
+      const existingTimer = saveTimersRef.current.get(docId);
+      if (existingTimer !== undefined) {
+        window.clearTimeout(existingTimer);
+        saveTimersRef.current.delete(docId);
       }
-      if (pendingPatchRef.current) {
-        flushedPatch = pendingPatchRef.current;
-        pendingPatchRef.current = null;
+      const flushedPatch = pendingPatchesRef.current.get(docId);
+      if (flushedPatch) {
+        pendingPatchesRef.current.delete(docId);
       }
+      const sentSeq = editSeqRef.current[docId] || 0;
 
       try {
         const token = bearerToken || (await getAuth0AccessToken());
         const headers: Record<string, string> = { 'Content-Type': 'application/json' };
         if (token) headers.Authorization = `Bearer ${token}`;
-        const res = await fetch(`/api/documents/${activeDocId}/snapshot`, {
+        const res = await fetch(`/api/documents/${docId}/snapshot`, {
           method: 'POST',
           headers,
           body: JSON.stringify({
@@ -607,9 +852,17 @@ export default function App() {
         });
         if (res.ok) {
           const data = (await res.json()) as { document: DeskDocument };
+          const latestSeq = editSeqRef.current[docId] || sentSeq;
           setDocuments((prev) =>
-            prev.map((d) => (d.id === data.document.id ? data.document : d))
+            prev.map((d) =>
+              d.id === data.document.id
+                ? mergeServerSaveAck(d, data.document, sentSeq, latestSeq)
+                : d
+            )
           );
+          if (latestSeq === sentSeq) {
+            clearDraftFromLocalStorage(docId);
+          }
           setSnapshotSavedFlash(true);
           if (snapshotFlashTimerRef.current !== null) {
             window.clearTimeout(snapshotFlashTimerRef.current);
@@ -620,10 +873,12 @@ export default function App() {
         }
       } finally {
         setSavingSnapshot(false);
-        setSaveState('saved');
+        if (pendingPatchesRef.current.size === 0 && inFlightSaveRef.current.size === 0) {
+          setSaveState('saved');
+        }
       }
     },
-    [activeDocId, bearerToken, getAuth0AccessToken, savingSnapshot, user]
+    [activeDocId, bearerToken, clearDraftFromLocalStorage, getAuth0AccessToken, savingSnapshot, user]
   );
 
   const handleCreateDocument = useCallback(
@@ -669,9 +924,103 @@ export default function App() {
   );
 
   const handleOpenDocument = (doc: DeskDocument) => {
+    if (activeDocId && activeDocId !== doc.id && pendingPatchesRef.current.has(activeDocId)) {
+      void flushDocumentSave(activeDocId);
+    }
     setActiveDocId(doc.id);
     setActiveView('editor');
   };
+
+  const handleInsertCitationIntoDoc = useCallback(
+    async (docId: string, citation: CitationItem, style: CitationStyleId) => {
+      const target = documents.find((d) => d.id === docId);
+      if (!target) return;
+      const baseSettings = target.docSettings
+        ? {
+            ...createDefaultDocRichSettings(),
+            ...target.docSettings,
+          }
+        : createDefaultDocRichSettings();
+      const existingItems = baseSettings.citations.items || [];
+      const alreadyExists = existingItems.some(
+        (c) => c.bibtexKey === citation.bibtexKey || (citation.doi && c.doi === citation.doi)
+      );
+      const nextItems = alreadyExists ? existingItems : [...existingItems, citation];
+      const idx = nextItems.findIndex((c) => c.bibtexKey === citation.bibtexKey) + 1;
+      const inText = formatInTextCitation(citation, style, Math.max(1, idx));
+      const nextContent = `${(target.docContent || '').trimEnd()} ${inText}\n`;
+      const nextSettings = {
+        ...baseSettings,
+        citations: {
+          ...baseSettings.citations,
+          style,
+          items: nextItems,
+        },
+      };
+
+      setDocuments((prev) =>
+        prev.map((d) =>
+          d.id === docId
+            ? { ...d, docContent: nextContent, docSettings: nextSettings, updatedAt: new Date().toISOString() }
+            : d
+        )
+      );
+      pendingPatchesRef.current.set(docId, {
+        ...(pendingPatchesRef.current.get(docId) || {}),
+        docContent: nextContent,
+        docSettings: nextSettings,
+      });
+      await flushDocumentSave(docId);
+    },
+    [documents, flushDocumentSave]
+  );
+
+  const handleCreateAcademicDocWithBibliography = useCallback(
+    async (citations: CitationItem[], style: CitationStyleId) => {
+      const bib = buildFormattedBibliographyMarkdown(citations, style, lang);
+      const body =
+        lang === 'id'
+          ? `# Naskah Ilmiah — VZ Cite & VZ Docs\n\n## Abstrak\nTuliskan ringkasan penelitian Anda di sini.\n\n## 1. Pendahuluan\nLatar belakang riset dengan dukungan referensi terintegrasi dari \`cite.vz.gay\`.\n\n<!-- pagebreak -->\n\n## 2. Metodologi & Pembahasan\nUraikan metode penelitian dan temuan utama.\n\n${bib}\n`
+          : `# Academic Manuscript — VZ Cite & VZ Docs\n\n## Abstract\nWrite your research summary here.\n\n## 1. Introduction\nResearch background backed by integrated references from \`cite.vz.gay\`.\n\n<!-- pagebreak -->\n\n## 2. Methodology & Discussion\nDetail your methodology and key findings.\n\n${bib}\n`;
+      const settings = createDefaultDocRichSettings();
+      settings.citations = {
+        style,
+        autoAppendBibliography: true,
+        items: citations,
+      };
+      clearSpecialPathIfNeeded();
+      await handleCreateDocument(
+        'docs',
+        lang === 'id' ? 'Naskah Ilmiah (VZ Cite)' : 'Academic Paper (VZ Cite)',
+        {
+          folder: 'Akademik · cite.vz.gay',
+          docContent: body,
+          docSettings: settings,
+        }
+      );
+    },
+    [clearSpecialPathIfNeeded, handleCreateDocument, lang]
+  );
+
+  const handleGlobalOfficeImport = useCallback(
+    async (file: File | null) => {
+      if (!file) return;
+      try {
+        const converted = await convertOfficeOrLibreFileToVzDesk(file);
+        clearSpecialPathIfNeeded();
+        await handleCreateDocument(converted.targetType, converted.title, converted.payload);
+      } catch (err) {
+        showActionToast(
+          err instanceof Error
+            ? err.message
+            : lang === 'id'
+            ? 'Gagal mengonversi berkas Office/LibreOffice/.diary.'
+            : 'Failed to convert Office/LibreOffice/.diary file.'
+        );
+      }
+    },
+    [clearSpecialPathIfNeeded, handleCreateDocument, lang, showActionToast]
+  );
 
   const handleToggleStar = async (doc: DeskDocument) => {
     const prevStarred = doc.starred;
@@ -948,7 +1297,11 @@ export default function App() {
     disabled: isPublicViewerActive || shortcutsRecording,
     isEditorActive: activeView === 'editor' && Boolean(activeDoc),
     onEscape: () => {
-      if (shortcutsModalOpen) {
+      if (newDocModalOpen) {
+        setNewDocModalOpen(false);
+      } else if (globalTemplatesOpen) {
+        setGlobalTemplatesOpen(false);
+      } else if (shortcutsModalOpen) {
         setShortcutsModalOpen(false);
       } else if (shareDocId) {
         setShareDocId(null);
@@ -1102,6 +1455,10 @@ export default function App() {
             navigateToVault();
             return;
           }
+          if (view === 'cite') {
+            navigateToCite();
+            return;
+          }
           if (view === 'moderation') {
             navigateToModeration();
             return;
@@ -1118,6 +1475,7 @@ export default function App() {
           clearSpecialPathIfNeeded();
           void handleCreateDocument(type);
         }}
+        onOpenNewFilePicker={() => setNewDocModalOpen(true)}
         onExitSubdomainMode={() => navigateToHost(DESK_HUB_HOST)}
         onSwitchHost={navigateToHost}
         onOpenAuthPanel={() => setAuthModalOpen(true)}
@@ -1197,7 +1555,33 @@ export default function App() {
               lang={lang}
               initialTab={activeEcosystemTab}
               bearerToken={bearerToken}
+              getAuth0AccessToken={getAuth0AccessToken}
               onImportFileToDocs={(file) => void handleImportVzFileToDocs(file)}
+            />
+          )}
+
+          {activeView === 'cite' && (
+            <CiteWorkspaceView
+              lang={lang}
+              documents={documents}
+              onInsertCitationIntoDoc={(docId, citation, style) =>
+                void handleInsertCitationIntoDoc(docId, citation, style)
+              }
+              onCreateAcademicDocWithBibliography={(citations, style) =>
+                void handleCreateAcademicDocWithBibliography(citations, style)
+              }
+              onOpenDoc={(docId) => {
+                const found = documents.find((d) => d.id === docId);
+                if (found) handleOpenDocument(found);
+              }}
+              onBackToDesk={() => {
+                if (hostContext.mode === 'cite') {
+                  navigateToHost(DESK_HUB_HOST);
+                } else {
+                  clearSpecialPathIfNeeded();
+                  setActiveView('home');
+                }
+              }}
             />
           )}
 
@@ -1217,6 +1601,7 @@ export default function App() {
                 void handleCreateDocument(type, `${appTitle} — Draft`)
               }
               onSwitchSubdomain={(domain) => navigateToHost(domain)}
+              onOpenCite={() => navigateToHost(CITE_SUBDOMAIN_HOST)}
             />
           )}
 
@@ -1263,6 +1648,8 @@ export default function App() {
               lang={lang}
               documents={documents}
               vault={anfVault}
+              bearerToken={bearerToken}
+              getAuth0AccessToken={getAuth0AccessToken}
               onRestoreDeskDocument={handleRestoreDecryptedDocument}
               onBackWorkspace={() => {
                 clearSpecialPathIfNeeded();
@@ -1339,6 +1726,7 @@ export default function App() {
                   doc={activeDoc}
                   lang={lang}
                   onChangeDiary={(diaryData: DiaryData) => patchActiveDocument({ diaryData })}
+                  onOpenAnfExport={() => setVaultState({ open: true, tab: 'encrypt' })}
                 />
               )}
 
@@ -1522,12 +1910,49 @@ export default function App() {
         onPreviewUgc={navigateToUgcPreview}
       />
 
+      <input
+        ref={officeImportInputRef}
+        type="file"
+        accept={OFFICE_AUTO_CONVERT_ACCEPT}
+        className="hidden"
+        onChange={(e) => {
+          const file = e.target.files?.[0] || null;
+          e.target.value = '';
+          void handleGlobalOfficeImport(file);
+        }}
+      />
+
+      <NewDocumentModal
+        open={newDocModalOpen}
+        lang={lang}
+        onClose={() => setNewDocModalOpen(false)}
+        onCreateDocType={(type) => {
+          clearSpecialPathIfNeeded();
+          void handleCreateDocument(type);
+        }}
+        onOpenTemplates={() => setGlobalTemplatesOpen(true)}
+        onOpenOfficeConverter={() => officeImportInputRef.current?.click()}
+      />
+
+      <TemplatesModal
+        isOpen={globalTemplatesOpen}
+        lang={lang}
+        onClose={() => setGlobalTemplatesOpen(false)}
+        onSelectTemplate={(tpl) => {
+          clearSpecialPathIfNeeded();
+          void handleCreateDocument(tpl.docType, tpl.name[lang], tpl.payload);
+          setGlobalTemplatesOpen(false);
+        }}
+      />
+
       <VaultModal
         isOpen={vaultState.open}
         initialTab={vaultState.tab}
         lang={lang}
         activeDoc={activeDoc}
         vault={anfVault}
+        bearerToken={bearerToken}
+        getAuth0AccessToken={getAuth0AccessToken}
         onClose={() => setVaultState((prev) => ({ ...prev, open: false }))}
         onRestoreDeskDocument={handleRestoreDecryptedDocument}
         onOpenFullVault={() => {

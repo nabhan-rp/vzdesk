@@ -43,9 +43,21 @@ import {
   resolveExpressAuth,
   type AuthenticatedExpressRequest,
 } from './src/utils/expressAuthMiddleware';
+import {
+  filterMailPacketsForUser,
+  filterShortlinksForUser,
+} from './src/utils/ecosystemOwnership';
+import {
+  ANF_CLOUD_BACKUP_MAX_BYTES,
+  ANF_CLOUD_BACKUP_MAX_ITEMS,
+  ANF_CLOUD_BACKUP_MAX_TOTAL_BYTES,
+  decodeAnfBase64ToBytes,
+  validateDeskGeneratedAnfForCloudBackup,
+} from './src/utils/vaultCrypto';
 import type {
   AbuseReportRecord,
   Auth0PublicConfig,
+  CloudAnfBackupItem,
   CollaboratorPresence,
   DeskDocType,
   DeskDocument,
@@ -78,6 +90,7 @@ const DATA_DIR = path.resolve(process.cwd(), '.vz-desk-data');
 const DATA_FILE = path.join(DATA_DIR, 'workspace.store');
 const LINKS_CACHE_FILE = path.join(DATA_DIR, 'ecosystem-links.store');
 const ABUSE_REPORTS_FILE = path.join(DATA_DIR, 'abuse-reports.store');
+const VAULT_BACKUPS_FILE = path.join(DATA_DIR, 'vault-backups.store');
 
 function ensureSharePolicy(doc: DeskDocument, seedById?: Map<string, DeskDocument>): DeskDocument {
   if (doc.sharing && typeof doc.sharing.visibility === 'string') {
@@ -151,49 +164,53 @@ function persistDocumentsToStore(docs: Map<string, DeskDocument>): void {
   }
 }
 
-const DEFAULT_ECOSYSTEM_LINKS: EcosystemShortlink[] = [
-  {
-    slug: 'vzdesk',
-    targetUrl: 'https://desk.vz.gay',
-    title: 'VZ Desk Hub — 17 Aplikasi Kolaboratif',
-    clicks: 318,
-    createdAt: '2026-11-20T08:00:00.000Z',
-    shortUrl: 'https://imy.li/s/vzdesk',
-  },
-  {
-    slug: 'panduan-vzdesk',
-    targetUrl: 'https://view.vz.gay/panduan-memulai-vz-desk',
-    title: 'Panduan Memulai Ruang Kerja VZ Desk',
-    clicks: 146,
-    createdAt: '2026-11-24T10:30:00.000Z',
-    shortUrl: 'https://imy.li/s/panduan-vzdesk',
-  },
-  {
-    slug: 'vzfiles-portal',
-    targetUrl: 'https://files.vz.gay',
-    title: 'VZ Files — Portal Berbagi Berkas',
-    clicks: 209,
-    createdAt: '2026-11-18T14:15:00.000Z',
-    shortUrl: 'https://imy.li/s/vzfiles-portal',
-  },
-];
+interface OwnedShortlinkRecord extends EcosystemShortlink {
+  ownerSub?: string;
+  ownerEmail?: string;
+}
 
-function loadLocalShortlinks(): EcosystemShortlink[] {
+interface StoredCloudAnfBackup extends CloudAnfBackupItem {
+  ownerSub: string;
+  anfBase64: string;
+}
+
+function loadLocalShortlinks(): OwnedShortlinkRecord[] {
   try {
     if (fs.existsSync(LINKS_CACHE_FILE)) {
-      const parsed = JSON.parse(fs.readFileSync(LINKS_CACHE_FILE, 'utf8')) as EcosystemShortlink[];
-      if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+      const parsed = JSON.parse(fs.readFileSync(LINKS_CACHE_FILE, 'utf8')) as OwnedShortlinkRecord[];
+      if (Array.isArray(parsed)) return parsed;
     }
   } catch {
     // ignore
   }
-  return [...DEFAULT_ECOSYSTEM_LINKS];
+  return [];
 }
 
-function saveLocalShortlinks(links: EcosystemShortlink[]): void {
+function saveLocalShortlinks(links: OwnedShortlinkRecord[]): void {
   try {
     if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
     fs.writeFileSync(LINKS_CACHE_FILE, JSON.stringify(links, null, 2), 'utf8');
+  } catch {
+    // ignore
+  }
+}
+
+function loadVaultBackups(): StoredCloudAnfBackup[] {
+  try {
+    if (fs.existsSync(VAULT_BACKUPS_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(VAULT_BACKUPS_FILE, 'utf8')) as StoredCloudAnfBackup[];
+      if (Array.isArray(parsed)) return parsed;
+    }
+  } catch {
+    // ignore
+  }
+  return [];
+}
+
+function saveVaultBackups(items: StoredCloudAnfBackup[]): void {
+  try {
+    if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
+    fs.writeFileSync(VAULT_BACKUPS_FILE, JSON.stringify(items, null, 2), 'utf8');
   } catch {
     // ignore
   }
@@ -221,7 +238,8 @@ function saveAbuseReports(reports: AbuseReportRecord[]): void {
 }
 
 const documentsStore = loadDocumentsFromStore();
-let localShortlinksStore = loadLocalShortlinks();
+let localShortlinksStore: OwnedShortlinkRecord[] = loadLocalShortlinks();
+let localVaultBackupsStore: StoredCloudAnfBackup[] = loadVaultBackups();
 const abuseReportsStore = loadAbuseReports();
 const abuseRateWindow = new Map<string, number[]>();
 const formRateWindow = new Map<string, number[]>();
@@ -1397,8 +1415,14 @@ async function startServer() {
       res.status(401).json({ error: 'Auth0 SSO token required to access VZ Links.' });
       return;
     }
+    const callerIdentity = { sub: caller.sub, email: caller.email || '' };
+    let remoteItems: EcosystemShortlink[] = [];
     try {
-      const headers: Record<string, string> = { Accept: 'application/json' };
+      const headers: Record<string, string> = {
+        Accept: 'application/json',
+        'X-VZ-SSO-Sub': caller.sub,
+      };
+      if (caller.email) headers['X-VZ-SSO-Email'] = caller.email;
       if (caller.rawBearer) {
         headers.Authorization = `Bearer ${caller.rawBearer}`;
       }
@@ -1409,7 +1433,12 @@ async function startServer() {
       if (upstream.ok) {
         const payload = (await upstream.json()) as { shortlinks?: Array<Record<string, unknown>> };
         if (Array.isArray(payload.shortlinks) && payload.shortlinks.length > 0) {
-          const items: EcosystemShortlink[] = payload.shortlinks.slice(0, 50).map((s) => {
+          // Strict per-account ownership filter so cross-account links are NEVER leaked
+          const ownedRemote = filterShortlinksForUser(
+            payload.shortlinks as Array<{ slug: string } & Record<string, unknown>>,
+            callerIdentity
+          );
+          remoteItems = ownedRemote.slice(0, 50).map((s) => {
             const slug = String(s.slug || '');
             return {
               slug,
@@ -1420,30 +1449,33 @@ async function startServer() {
               shortUrl: `https://imy.li/s/${slug}`,
             };
           });
-          const out: EcosystemSyncResponse<EcosystemShortlink> = {
-            service: 'links',
-            source: 'api-proxy',
-            liveHost: 'links.vz.gay',
-            synced: true,
-            items,
-          };
-          res.json(out);
-          return;
         }
       }
     } catch {
-      // Fall through cleanly to local synced cache in dev/preview
+      // Fall through cleanly to caller-owned local synced cache in dev/preview
     }
 
-    const fallback: EcosystemSyncResponse<EcosystemShortlink> = {
+    const ownedLocal: EcosystemShortlink[] = filterShortlinksForUser(
+      localShortlinksStore,
+      callerIdentity
+    ).map(({ ownerSub: _s, ownerEmail: _e, ...rest }) => rest);
+
+    const seen = new Set<string>();
+    const combined: EcosystemShortlink[] = [];
+    for (const item of [...ownedLocal, ...remoteItems]) {
+      if (seen.has(item.slug)) continue;
+      seen.add(item.slug);
+      combined.push(item);
+    }
+
+    res.json({
       service: 'links',
-      source: 'local-preview',
+      source: remoteItems.length > 0 ? 'api-proxy' : 'local-preview',
       liveHost: 'links.vz.gay',
       synced: true,
-      note: 'Tersinkron dengan layanan tautan pendek VZ Links (links.vz.gay).',
-      items: localShortlinksStore,
-    };
-    res.json(fallback);
+      note: 'Tautan pendek difilter ketat per akun Galbay SSO Anda.',
+      items: combined,
+    } satisfies EcosystemSyncResponse<EcosystemShortlink>);
   });
 
   app.post('/api/ecosystem/links/shorten', requireDeskAuth({ isProduction: IS_PROD, unauthorizedMessage: 'Auth0 SSO token required to shorten links.' }), async (req, res) => {
@@ -1465,13 +1497,27 @@ async function startServer() {
       `vz-${crypto.randomBytes(3).toString('hex')}`;
     const title = typeof body.title === 'string' ? body.title.trim().slice(0, 120) : undefined;
 
-    // Attempt live upstream creation on links.vz.gay (public POST /api/links/shortlinks)
     let syncedRemote = false;
     try {
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        'X-VZ-SSO-Sub': caller.sub,
+      };
+      if (caller.email) headers['X-VZ-SSO-Email'] = caller.email;
+      if (caller.rawBearer) headers.Authorization = `Bearer ${caller.rawBearer}`;
+
       const upstream = await fetch(`${ECOSYSTEM_HOSTS.links}/api/links/shortlinks`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-        body: JSON.stringify({ url: parsedUrl.toString(), slug, title }),
+        headers,
+        body: JSON.stringify({
+          url: parsedUrl.toString(),
+          targetUrl: parsedUrl.toString(),
+          slug,
+          title,
+          ownerSub: caller.sub,
+          ownerEmail: caller.email,
+        }),
         signal: AbortSignal.timeout(4000),
       });
       if (upstream.ok) {
@@ -1481,20 +1527,23 @@ async function startServer() {
       // Save locally in dev/sandbox preview
     }
 
-    const created: EcosystemShortlink = {
+    const createdRecord: OwnedShortlinkRecord = {
       slug,
       targetUrl: parsedUrl.toString(),
       title: title || parsedUrl.hostname,
       clicks: 0,
       createdAt: new Date().toISOString(),
       shortUrl: `https://imy.li/s/${slug}`,
+      ownerSub: caller.sub,
+      ownerEmail: caller.email || '',
     };
 
-    localShortlinksStore = [created, ...localShortlinksStore.filter((l) => l.slug !== slug)];
+    localShortlinksStore = [createdRecord, ...localShortlinksStore.filter((l) => l.slug !== slug)];
     saveLocalShortlinks(localShortlinksStore);
 
+    const { ownerSub: _s, ownerEmail: _e, ...publicShortlink } = createdRecord;
     res.status(201).json({
-      shortlink: created,
+      shortlink: publicShortlink,
       source: syncedRemote ? 'api-proxy' : 'local-preview',
     });
   });
@@ -1557,13 +1606,17 @@ async function startServer() {
       res.status(401).json({ error: 'Auth0 SSO token required to access VZ Mail.' });
       return;
     }
+    const ownedPackets = filterMailPacketsForUser(
+      localMailStore as Array<EcosystemMailPacket & { ownerSub?: string; ownerEmail?: string }>,
+      { sub: caller.sub, email: caller.email || '' }
+    );
     res.json({
       service: 'mail',
       source: 'local-preview',
       liveHost: 'mail.vz.gay',
       synced: true,
-      note: 'Terhubung dengan layanan VZ Mail (mail.vz.gay) menggunakan sesi Galbay SSO Anda.',
-      items: localMailStore,
+      note: 'Terhubung dengan layanan VZ Mail (mail.vz.gay) — difilter khusus per akun Galbay SSO Anda.',
+      items: ownedPackets,
     } satisfies EcosystemSyncResponse<EcosystemMailPacket>);
   });
 
@@ -1582,7 +1635,7 @@ async function startServer() {
       return;
     }
 
-    const packet: EcosystemMailPacket = {
+    const packet: EcosystemMailPacket & { ownerSub?: string; ownerEmail?: string } = {
       id: `pkt-${crypto.randomUUID().slice(0, 6)}`,
       from: caller.email || 'tim@imy.li',
       to,
@@ -1590,9 +1643,143 @@ async function startServer() {
       snippet: text.slice(0, 220),
       receivedAt: new Date().toISOString(),
       ttlHours: 72,
+      ownerSub: caller.sub,
+      ownerEmail: caller.email || '',
     };
     localMailStore.unshift(packet);
     res.status(201).json({ queued: true, packet });
+  });
+
+  // ============================================================================
+  // ZERO-KNOWLEDGE CLOUD .ANF VAULT BACKUP (Desk-generated 17-app .anf ONLY)
+  // ============================================================================
+  app.get('/api/vault/backups', authGuard, async (req, res) => {
+    const caller = await resolveCallerFromRequest(req);
+    if (caller.provider !== 'auth0' || !caller.sub) {
+      res.status(401).json({ error: 'Auth0 SSO sign-in required.' });
+      return;
+    }
+    const owned = localVaultBackupsStore
+      .filter((b) => b.ownerSub === caller.sub)
+      .map(({ ownerSub: _s, anfBase64: _b, ...item }) => item);
+    const usedBytes = owned.reduce((sum, b) => sum + b.sizeBytes, 0);
+    res.json({
+      backups: owned,
+      quota: {
+        usedCount: owned.length,
+        maxItems: ANF_CLOUD_BACKUP_MAX_ITEMS,
+        usedBytes,
+        maxTotalBytes: ANF_CLOUD_BACKUP_MAX_TOTAL_BYTES,
+        maxPerFileBytes: ANF_CLOUD_BACKUP_MAX_BYTES,
+      },
+    });
+  });
+
+  app.post('/api/vault/backups', authGuard, async (req, res) => {
+    const caller = await resolveCallerFromRequest(req);
+    if (caller.provider !== 'auth0' || !caller.sub) {
+      res.status(401).json({ error: 'Auth0 SSO sign-in required.' });
+      return;
+    }
+    const body = (req.body || {}) as { anfBase64?: string; fileName?: string };
+    const b64 = typeof body.anfBase64 === 'string' ? body.anfBase64.trim() : '';
+    if (!b64) {
+      res.status(400).json({ error: 'Payload berkas .anf terenkripsi wajib disertakan.' });
+      return;
+    }
+    let bytes: Uint8Array;
+    try {
+      bytes = decodeAnfBase64ToBytes(b64);
+    } catch {
+      res.status(400).json({ error: 'Encoding base64 .anf tidak valid.' });
+      return;
+    }
+    const validation = validateDeskGeneratedAnfForCloudBackup(bytes, ANF_CLOUD_BACKUP_MAX_BYTES);
+    if (!validation.ok) {
+      res.status(400).json({ error: validation.error });
+      return;
+    }
+
+    const owned = localVaultBackupsStore.filter((b) => b.ownerSub === caller.sub);
+    const usedBytes = owned.reduce((sum, b) => sum + b.sizeBytes, 0);
+    if (owned.length >= ANF_CLOUD_BACKUP_MAX_ITEMS) {
+      res.status(429).json({
+        error: `Batas maksimal ${ANF_CLOUD_BACKUP_MAX_ITEMS} cadangan cloud .anf tercapai. Unduh .anf ke perangkat lokal atau hapus cadangan lama.`,
+      });
+      return;
+    }
+    if (usedBytes + validation.sizeBytes > ANF_CLOUD_BACKUP_MAX_TOTAL_BYTES) {
+      res.status(413).json({
+        error: 'Kuota total cadangan cloud .anf (10 MB per akun) penuh. Unduh .anf ke perangkat lokal.',
+      });
+      return;
+    }
+
+    const id = `anfb-${crypto.randomBytes(6).toString('hex')}`;
+    const rawName =
+      typeof body.fileName === 'string' && body.fileName.trim()
+        ? body.fileName.trim().slice(0, 120)
+        : validation.info.fileName.endsWith('.anf')
+        ? validation.info.fileName
+        : `${validation.info.fileName}.anf`;
+
+    const stored: StoredCloudAnfBackup = {
+      id,
+      ownerSub: caller.sub,
+      fileName: rawName,
+      vzDocType: validation.info.vzDocType,
+      vzDocTitle: validation.info.vzDocTitle || rawName,
+      mode: validation.info.mode,
+      sizeBytes: validation.sizeBytes,
+      createdAt: new Date().toISOString(),
+      anfBase64: b64,
+    };
+    localVaultBackupsStore = [stored, ...localVaultBackupsStore];
+    saveVaultBackups(localVaultBackupsStore);
+
+    const { ownerSub: _s, anfBase64: _b, ...publicItem } = stored;
+    res.status(201).json({ backup: publicItem });
+  });
+
+  app.get('/api/vault/backups/:id/download', authGuard, async (req, res) => {
+    const caller = await resolveCallerFromRequest(req);
+    if (caller.provider !== 'auth0' || !caller.sub) {
+      res.status(401).json({ error: 'Auth0 SSO sign-in required.' });
+      return;
+    }
+    const found = localVaultBackupsStore.find(
+      (b) => b.id === req.params.id && b.ownerSub === caller.sub
+    );
+    if (!found) {
+      res.status(404).json({ error: 'Cadangan .anf tidak ditemukan.' });
+      return;
+    }
+    res.json({
+      id: found.id,
+      fileName: found.fileName,
+      vzDocType: found.vzDocType,
+      vzDocTitle: found.vzDocTitle,
+      sizeBytes: found.sizeBytes,
+      anfBase64: found.anfBase64,
+    });
+  });
+
+  app.delete('/api/vault/backups/:id', authGuard, async (req, res) => {
+    const caller = await resolveCallerFromRequest(req);
+    if (caller.provider !== 'auth0' || !caller.sub) {
+      res.status(401).json({ error: 'Auth0 SSO sign-in required.' });
+      return;
+    }
+    const before = localVaultBackupsStore.length;
+    localVaultBackupsStore = localVaultBackupsStore.filter(
+      (b) => !(b.id === req.params.id && b.ownerSub === caller.sub)
+    );
+    if (localVaultBackupsStore.length === before) {
+      res.status(404).json({ error: 'Cadangan .anf tidak ditemukan.' });
+      return;
+    }
+    saveVaultBackups(localVaultBackupsStore);
+    res.json({ deleted: true, id: req.params.id });
   });
 
   // Official Abuse, DMCA & UU PDP Report Intake (strict validation + rate limit + Brevo API v3 + bounded storage)

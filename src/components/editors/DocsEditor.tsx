@@ -9,22 +9,27 @@ import {
   FileCode2,
   FileSpreadsheet,
   FileText,
+  Hash,
   Heading1,
   Heading2,
   Image as ImageIcon,
   Italic,
   LayoutTemplate,
   List,
+  ListTree,
   Lock,
   Mail,
   PenLine,
   Plus,
   Printer,
   Quote,
+  Replace,
+  Search,
   SlidersHorizontal,
   Sparkles,
   Table,
   Trash2,
+  X,
 } from 'lucide-react';
 import { DESK_COPY } from '../../data/i18n';
 import type {
@@ -116,6 +121,13 @@ export function DocsEditor({
   const [templatesModalOpen, setTemplatesModalOpen] = useState(false);
   const [citationModalOpen, setCitationModalOpen] = useState(false);
 
+  // LibreOffice / Word / Google Docs productivity tools
+  const [showOutline, setShowOutline] = useState(false);
+  const [showFindReplace, setShowFindReplace] = useState(false);
+  const [findQuery, setFindQuery] = useState('');
+  const [replaceQuery, setReplaceQuery] = useState('');
+  const [replaceFeedback, setReplaceFeedback] = useState<string | null>(null);
+
   // Media compression state
   const [targetImageFormat, setTargetImageFormat] = useState<NextGenImageFormat>('avif');
   const [mediaCompressionBadge, setMediaCompressionBadge] = useState<string | null>(null);
@@ -123,6 +135,49 @@ export function DocsEditor({
   const [compressingMedia, setCompressingMedia] = useState(false);
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+
+  const headingsOutline = useMemo(() => {
+    const lines = content.split(/\r?\n/);
+    const items: Array<{ level: number; text: string; lineIndex: number }> = [];
+    lines.forEach((line, idx) => {
+      const m = line.match(/^(#{1,3})\s+(.+)$/);
+      if (m) {
+        items.push({ level: m[1].length, text: m[2].trim(), lineIndex: idx });
+      }
+    });
+    return items;
+  }, [content]);
+
+  const jumpToHeadingLine = (lineIndex: number) => {
+    const el = textareaRef.current;
+    if (!el) return;
+    const lines = content.split(/\r?\n/);
+    let pos = 0;
+    for (let i = 0; i < lineIndex && i < lines.length; i++) {
+      pos += lines[i].length + 1;
+    }
+    el.focus();
+    el.setSelectionRange(pos, pos);
+    const approxLineHeight = 22;
+    el.scrollTop = Math.max(0, lineIndex * approxLineHeight - 80);
+  };
+
+  const handleReplaceAll = () => {
+    if (!findQuery) return;
+    const escaped = findQuery.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const regex = new RegExp(escaped, 'g');
+    const matches = content.match(regex);
+    if (!matches || matches.length === 0) {
+      setReplaceFeedback(lang === 'id' ? 'Tidak ditemukan kecocokan.' : 'No matches found.');
+      return;
+    }
+    onChangeContent(content.replace(regex, replaceQuery));
+    setReplaceFeedback(
+      lang === 'id'
+        ? `${matches.length} teks berhasil diganti.`
+        : `Replaced ${matches.length} occurrence(s).`
+    );
+  };
 
   const updateSettings = (patch: Partial<DocRichSettings>) => {
     const next: DocRichSettings = {
@@ -410,6 +465,44 @@ export function DocsEditor({
             >
               <Table className="w-4 h-4" />
             </button>
+            <button
+              type="button"
+              onClick={() =>
+                insertSnippet(
+                  '[^1]\n\n[^1]: ',
+                  '',
+                  lang === 'id' ? 'Catatan kaki referensi' : 'Footnote reference note'
+                )
+              }
+              title={lang === 'id' ? 'Sisipkan Catatan Kaki (Footnote)' : 'Insert Footnote'}
+              className="px-1.5 py-1 rounded-md text-[11px] font-mono font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer"
+            >
+              fn¹
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowOutline((v) => !v)}
+              title={lang === 'id' ? 'Garis Besar Dokumen / Daftar Isi (Outline)' : 'Document Outline (TOC)'}
+              className={`p-1.5 rounded-md cursor-pointer ${
+                showOutline
+                  ? 'bg-blue-100 dark:bg-blue-500/20 text-blue-700 dark:text-blue-300'
+                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1C202B]'
+              }`}
+            >
+              <ListTree className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowFindReplace((v) => !v)}
+              title={lang === 'id' ? 'Cari & Ganti Teks (Find & Replace)' : 'Find & Replace'}
+              className={`p-1.5 rounded-md cursor-pointer ${
+                showFindReplace
+                  ? 'bg-blue-100 dark:bg-blue-500/20 text-blue-700 dark:text-blue-300'
+                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1C202B]'
+              }`}
+            >
+              <Replace className="w-4 h-4" />
+            </button>
           </div>
         </div>
 
@@ -417,7 +510,7 @@ export function DocsEditor({
         <div className="flex items-center gap-1.5 shrink-0">
           <div className="hidden xl:flex items-center gap-3 text-xs font-mono text-slate-500 dark:text-slate-400 tabular-nums mr-1">
             <span>
-              {words} {t.words}
+              {words} {t.words} · ~{Math.max(1, Math.ceil(words / 200))}m
             </span>
             <span>·</span>
             <span>
@@ -515,17 +608,44 @@ export function DocsEditor({
           <button
             type="button"
             onClick={() =>
+              updatePageLayout({
+                pageNumberPosition:
+                  pageLayout.pageNumberPosition === 'none' ? 'bottom-right' : 'none',
+              })
+            }
+            data-testid="toggle-page-numbers-btn"
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-medium cursor-pointer whitespace-nowrap ${
+              pageLayout.pageNumberPosition !== 'none'
+                ? 'border-emerald-500/70 bg-emerald-50/80 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                : 'border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-slate-700 dark:text-slate-200 hover:border-blue-500'
+            }`}
+          >
+            <Hash className="w-3.5 h-3.5" />
+            <span>
+              {pageLayout.pageNumberPosition !== 'none'
+                ? lang === 'id'
+                  ? 'Nomor Halaman: Aktif'
+                  : 'Page Numbers: On'
+                : lang === 'id'
+                ? 'Tanpa Halaman (Pageless)'
+                : 'No Page Numbers'}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() =>
               setRibbonPanel((prev) => (prev === 'page_layout' ? 'none' : 'page_layout'))
             }
             className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-medium cursor-pointer whitespace-nowrap ${
-              ribbonPanel === 'page_layout' || pageLayout.pageNumberPosition !== 'none'
+              ribbonPanel === 'page_layout'
                 ? 'border-blue-500 bg-blue-50/80 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300'
                 : 'border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-slate-700 dark:text-slate-200 hover:border-blue-500'
             }`}
           >
             <SlidersHorizontal className="w-3.5 h-3.5" />
             <span>
-              {lang === 'id' ? 'Tata Letak & Nomor Halaman' : 'Page Layout & Page Numbers'}
+              {lang === 'id' ? 'Tata Letak & Tipografi' : 'Page Layout & Typography'}
             </span>
           </button>
 
@@ -674,6 +794,54 @@ export function DocsEditor({
                     <option value={2}>2 Kolom (Jurnal)</option>
                   </select>
                 </div>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                  {lang === 'id' ? 'Font & Spasi Baris (Word/Writer)' : 'Font & Line Spacing'}
+                </label>
+                <div className="flex gap-1.5">
+                  <select
+                    value={pageLayout.fontFamily || 'sans'}
+                    onChange={(e) =>
+                      updatePageLayout({
+                        fontFamily: e.target.value as 'sans' | 'serif' | 'mono',
+                      })
+                    }
+                    className="flex-1 px-2 py-1.5 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732]"
+                  >
+                    <option value="sans">Sans-Serif (Modern)</option>
+                    <option value="serif">Serif (Skripsi / Jurnal)</option>
+                    <option value="mono">Monospace (Teknis)</option>
+                  </select>
+                  <select
+                    value={pageLayout.lineSpacing || '1.5'}
+                    onChange={(e) =>
+                      updatePageLayout({
+                        lineSpacing: e.target.value as '1.0' | '1.15' | '1.5' | '2.0',
+                      })
+                    }
+                    className="px-2 py-1.5 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732]"
+                  >
+                    <option value="1.0">Spasi 1.0</option>
+                    <option value="1.15">Spasi 1.15</option>
+                    <option value="1.5">Spasi 1.5</option>
+                    <option value="2.0">Spasi 2.0 (Ganda)</option>
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                  {lang === 'id' ? 'Watermark Halaman (Opsional)' : 'Page Watermark (Optional)'}
+                </label>
+                <input
+                  type="text"
+                  value={pageLayout.watermarkText || ''}
+                  onChange={(e) => updatePageLayout({ watermarkText: e.target.value })}
+                  placeholder={lang === 'id' ? 'Contoh: DRAF / RAHASIA' : 'e.g. DRAFT / CONFIDENTIAL'}
+                  className="w-full px-2.5 py-1.5 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732]"
+                />
               </div>
 
               <div>
@@ -987,15 +1155,98 @@ export function DocsEditor({
         </div>
       )}
 
+      {/* Optional Find & Replace Bar (Google Docs / LibreOffice Writer style) */}
+      {showFindReplace && (
+        <div className="px-3 sm:px-6 py-2 bg-slate-50 dark:bg-[#161A23] border-b border-slate-200 dark:border-[#232732] flex flex-wrap items-center gap-2 text-xs no-print">
+          <div className="relative flex-1 min-w-[160px] max-w-xs">
+            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={findQuery}
+              onChange={(e) => setFindQuery(e.target.value)}
+              placeholder={lang === 'id' ? 'Cari kata...' : 'Find text...'}
+              className="w-full pl-8 pr-2.5 py-1 rounded-lg bg-white dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732]"
+            />
+          </div>
+          <input
+            type="text"
+            value={replaceQuery}
+            onChange={(e) => setReplaceQuery(e.target.value)}
+            placeholder={lang === 'id' ? 'Ganti dengan...' : 'Replace with...'}
+            className="flex-1 min-w-[160px] max-w-xs px-2.5 py-1 rounded-lg bg-white dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732]"
+          />
+          <button
+            type="button"
+            onClick={handleReplaceAll}
+            disabled={!findQuery}
+            className="px-3 py-1 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-40 text-white font-semibold cursor-pointer"
+          >
+            {lang === 'id' ? 'Ganti Semua' : 'Replace All'}
+          </button>
+          {replaceFeedback && (
+            <span className="font-mono text-[11px] text-emerald-700 dark:text-emerald-300">
+              {replaceFeedback}
+            </span>
+          )}
+          <button
+            type="button"
+            onClick={() => setShowFindReplace(false)}
+            className="ml-auto p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
       {/* Editor Body */}
       <div className="flex-1 min-h-0 flex">
+        {/* Optional Document Outline (Daftar Isi) Sidebar */}
+        {showOutline && (
+          <aside className="hidden md:flex w-56 shrink-0 flex-col border-r border-slate-200 dark:border-[#232732] bg-[#FAFAFA] dark:bg-[#0F1218] p-3 overflow-y-auto editor-scroll-guard no-print">
+            <div className="flex items-center justify-between mb-2">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                {lang === 'id' ? 'Garis Besar (Outline)' : 'Document Outline'}
+              </span>
+              <button
+                type="button"
+                onClick={() => setShowOutline(false)}
+                className="text-slate-400 hover:text-slate-600"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+            {headingsOutline.length === 0 ? (
+              <p className="text-xs text-slate-400">
+                {lang === 'id'
+                  ? 'Gunakan # atau ## untuk menampilkan struktur bab otomatis.'
+                  : 'Add # or ## headings to build an automatic outline.'}
+              </p>
+            ) : (
+              <div className="space-y-1">
+                {headingsOutline.map((h, i) => (
+                  <button
+                    key={`${h.lineIndex}-${i}`}
+                    type="button"
+                    onClick={() => jumpToHeadingLine(h.lineIndex)}
+                    style={{ paddingLeft: `${(h.level - 1) * 10 + 8}px` }}
+                    className="w-full text-left py-1 pr-2 rounded text-xs text-slate-700 dark:text-slate-300 hover:bg-blue-50 dark:hover:bg-blue-950/30 hover:text-blue-600 truncate cursor-pointer"
+                  >
+                    {h.text}
+                  </button>
+                ))}
+              </div>
+            )}
+          </aside>
+        )}
+
         {(mode === 'write' || mode === 'split') && (
           <div
-            className={`flex-1 min-w-0 flex flex-col bg-white dark:bg-[#0B0D11] ${
+            className={`flex-1 min-w-0 flex flex-col bg-white dark:bg-[#0B0D11] editor-scroll-guard ${
               mode === 'split' ? 'border-r border-slate-200 dark:border-[#232732]' : ''
             } no-print`}
           >
             <textarea
+              key={doc.id}
               ref={textareaRef}
               value={content}
               onChange={(e) => onChangeContent(e.target.value)}
@@ -1006,13 +1257,13 @@ export function DocsEditor({
               }
               spellCheck={false}
               aria-label={doc.title}
-              className="flex-1 w-full p-5 sm:p-8 bg-transparent text-slate-900 dark:text-slate-100 font-mono text-sm leading-relaxed resize-none focus:outline-none"
+              className="flex-1 w-full p-5 sm:p-8 bg-transparent text-slate-900 dark:text-slate-100 font-mono text-sm leading-relaxed resize-none focus:outline-none editor-scroll-guard"
             />
           </div>
         )}
 
         {(mode === 'preview' || mode === 'split') && (
-          <div className="flex-1 min-w-0 overflow-y-auto bg-[#F1F5F9] dark:bg-[#0E1117] p-4 sm:p-8 print-full-bleed">
+          <div className="flex-1 min-w-0 overflow-y-auto editor-scroll-guard bg-[#F1F5F9] dark:bg-[#0E1117] p-4 sm:p-8 print-full-bleed">
             <div className="space-y-6">
               {/* Optional Formal Cover Page Sheet */}
               {coverPage.enabled && (
@@ -1041,46 +1292,88 @@ export function DocsEditor({
                 </div>
               )}
 
-              {/* Visual Paginated Document Sheets */}
+              {/* Visual Paginated Document Sheets with Visible Page Numbers */}
               {pages.map((pageMd, idx) => {
                 const pageHtml = markdownToSafeHtml(pageMd);
                 const pageNumLabel = formatPageNumberLabel(idx + 1, pages.length);
+                const fontClass =
+                  pageLayout.fontFamily === 'serif'
+                    ? 'font-serif'
+                    : pageLayout.fontFamily === 'mono'
+                    ? 'font-mono'
+                    : 'font-sans';
+                const leadingClass =
+                  pageLayout.lineSpacing === '2.0'
+                    ? 'leading-loose'
+                    : pageLayout.lineSpacing === '1.5'
+                    ? 'leading-relaxed'
+                    : pageLayout.lineSpacing === '1.0'
+                    ? 'leading-tight'
+                    : 'leading-normal';
 
                 return (
                   <article
                     key={idx}
-                    className={`${paperMaxWidthClass} mx-auto rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] ${marginPaddingClass} flex flex-col justify-between gap-6`}
+                    data-page-number={idx + 1}
+                    className={`relative overflow-hidden ${paperMaxWidthClass} mx-auto min-h-[680px] rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] ${marginPaddingClass} flex flex-col justify-between gap-6 shadow-xs`}
                   >
+                    {/* Optional Subtle Watermark */}
+                    {pageLayout.watermarkText?.trim() && (
+                      <div
+                        aria-hidden="true"
+                        className="pointer-events-none select-none absolute inset-0 flex items-center justify-center opacity-[0.06] dark:opacity-[0.08]"
+                      >
+                        <span className="-rotate-45 text-5xl sm:text-7xl font-black uppercase tracking-widest text-slate-900 dark:text-white">
+                          {pageLayout.watermarkText.trim()}
+                        </span>
+                      </div>
+                    )}
+
                     {/* Running Page Header */}
                     {(pageLayout.headerText.trim() ||
                       pageLayout.pageNumberPosition === 'top-right') && (
-                      <header className="pb-2.5 border-b border-slate-200 dark:border-[#232732] flex items-center justify-between gap-2 text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                      <header className="relative z-10 pb-2.5 border-b border-slate-200 dark:border-[#232732] flex items-center justify-between gap-2 text-[11px] font-mono text-slate-500 dark:text-slate-400">
                         <span className="truncate">{pageLayout.headerText}</span>
                         {pageLayout.pageNumberPosition === 'top-right' && (
-                          <span className="tabular-nums shrink-0">{pageNumLabel}</span>
+                          <span
+                            data-testid={`page-number-badge-${idx + 1}`}
+                            className="tabular-nums shrink-0 font-semibold text-slate-700 dark:text-slate-200"
+                          >
+                            {pageNumLabel}
+                          </span>
                         )}
                       </header>
                     )}
 
                     {/* Page Content */}
                     <div
-                      className={`vz-doc-preview flex-1 ${
+                      className={`relative z-10 vz-doc-preview flex-1 ${fontClass} ${leadingClass} ${
                         pageLayout.columns === 2 ? 'sm:columns-2 sm:gap-8' : ''
                       }`}
                       dangerouslySetInnerHTML={{ __html: pageHtml }}
                     />
 
-                    {/* Running Page Footer & Page Numbers */}
+                    {/* Running Page Footer & Visible Page Numbers */}
                     {(pageLayout.footerText.trim() ||
                       pageLayout.pageNumberPosition === 'bottom-right' ||
                       pageLayout.pageNumberPosition === 'bottom-center') && (
-                      <footer className="pt-2.5 border-t border-slate-200 dark:border-[#232732] flex items-center justify-between gap-2 text-[11px] font-mono text-slate-500 dark:text-slate-400">
-                        <span className="truncate">{pageLayout.footerText}</span>
+                      <footer className="relative z-10 pt-2.5 border-t border-slate-200 dark:border-[#232732] flex items-center justify-between gap-2 text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                        <span className="truncate">{pageLayout.footerText || doc.title}</span>
                         {pageLayout.pageNumberPosition === 'bottom-center' && (
-                          <span className="tabular-nums mx-auto">{pageNumLabel}</span>
+                          <span
+                            data-testid={`page-number-badge-${idx + 1}`}
+                            className="tabular-nums mx-auto font-semibold text-slate-700 dark:text-slate-200"
+                          >
+                            {pageNumLabel}
+                          </span>
                         )}
                         {pageLayout.pageNumberPosition === 'bottom-right' && (
-                          <span className="tabular-nums shrink-0">{pageNumLabel}</span>
+                          <span
+                            data-testid={`page-number-badge-${idx + 1}`}
+                            className="tabular-nums shrink-0 font-semibold text-slate-700 dark:text-slate-200"
+                          >
+                            {pageNumLabel}
+                          </span>
                         )}
                       </footer>
                     )}

@@ -8,6 +8,7 @@ interface SuiteHubViewProps {
   lang: Language;
   onLaunchIntegrated: (type: DeskDocType, appTitle: string) => void;
   onSwitchSubdomain: (domain: string) => void;
+  onOpenCite?: () => void;
 }
 
 const GROUP_ORDER: VzDeskGroupId[] = [
@@ -21,6 +22,7 @@ export function SuiteHubView({
   lang,
   onLaunchIntegrated,
   onSwitchSubdomain,
+  onOpenCite,
 }: SuiteHubViewProps) {
   const t = DESK_COPY[lang].suite;
 
@@ -155,20 +157,31 @@ export function SuiteHubView({
                   : 'Insert in-text citations and auto-bibliographies (APA 7th, IEEE, Harvard, Chicago), import Mendeley Cloud API / .ris / BibTeX (.bib) libraries, and lookup DOIs live via Crossref.'}
               </p>
             </div>
-            <div className="mt-4 pt-3 border-t border-slate-100 dark:border-[#1E232D] flex items-center justify-between text-xs">
+            <div className="mt-4 pt-3 border-t border-slate-100 dark:border-[#1E232D] flex flex-wrap items-center justify-between gap-2 text-xs">
               <button
                 type="button"
-                onClick={() => onLaunchIntegrated('docs', 'Karya Ilmiah & Sitasi VZ Cite')}
+                onClick={() =>
+                  onOpenCite
+                    ? onOpenCite()
+                    : onSwitchSubdomain('cite.vz.gay')
+                }
                 className="inline-flex items-center gap-1 font-medium text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
               >
                 <span>
                   {lang === 'id'
-                    ? 'Buka VZ Docs dengan Manajer Sitasi'
-                    : 'Open VZ Docs with Citation Manager'}
+                    ? 'Buka Manajer Referensi VZ Cite'
+                    : 'Open VZ Cite Reference Manager'}
                 </span>
                 <ChevronRight className="w-3.5 h-3.5" />
               </button>
-              <span className="font-mono text-[11px] text-slate-400">Mendeley · Crossref · BibTeX</span>
+              <button
+                type="button"
+                onClick={() => onSwitchSubdomain('cite.vz.gay')}
+                className="inline-flex items-center gap-1 font-mono text-[11px] text-slate-600 dark:text-slate-300 hover:text-indigo-600 dark:hover:text-indigo-400 cursor-pointer"
+              >
+                <span>cite.vz.gay</span>
+                <ArrowUpRight className="w-3.5 h-3.5" />
+              </button>
             </div>
           </div>
 

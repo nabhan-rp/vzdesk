@@ -47,6 +47,7 @@ export type WorkspaceView =
   | 'ecosystem'
   | 'ugc_directory'
   | 'vault'
+  | 'cite'
   | 'legal'
   | 'changelog'
   | 'moderation';
@@ -116,6 +117,8 @@ export interface SheetData {
   rows: number;
   cells: Record<string, string>;
   columnWidths?: Record<string, number>;
+  freezeHeader?: boolean;
+  numberFormat?: 'auto' | 'idr' | 'usd' | 'percent';
 }
 
 export type SlideTheme = 'editorial' | 'slate' | 'blueprint';
@@ -123,6 +126,8 @@ export type SlideTheme = 'editorial' | 'slate' | 'blueprint';
 export interface PresentationData {
   markdown: string;
   theme: SlideTheme;
+  transition?: 'none' | 'fade' | 'slide' | 'zoom';
+  speakerNotes?: Record<number, string>;
 }
 
 export type FlowNodeKind = 'start' | 'process' | 'decision' | 'storage' | 'edge';
@@ -521,6 +526,9 @@ export interface DocPageLayoutConfig {
   pageNumberFormat: DocPageNumberFormat;
   headerText: string;
   footerText: string;
+  lineSpacing?: '1.0' | '1.15' | '1.5' | '2.0';
+  fontFamily?: 'sans' | 'serif' | 'mono';
+  watermarkText?: string;
 }
 
 export type DocCoverStyle = 'academic' | 'executive' | 'minimal';
@@ -663,7 +671,7 @@ export interface VzDeskSuiteApp {
   formatNote: { id: string; en: string };
 }
 
-export type HostRouteMode = 'hub' | 'app' | 'ugc' | 'unlisted';
+export type HostRouteMode = 'hub' | 'app' | 'ugc' | 'unlisted' | 'cite';
 
 export interface HostContext {
   mode: HostRouteMode;
@@ -674,6 +682,16 @@ export interface HostContext {
   isAliasHost: boolean;
   canonicalHost: string;
   simulatedHost?: string;
+}
+
+export interface CloudAnfBackupItem {
+  id: string;
+  fileName: string;
+  vzDocType: DeskDocType;
+  vzDocTitle: string;
+  mode: 'standard' | 'polyglot';
+  sizeBytes: number;
+  createdAt: string;
 }
 
 export type EcosystemDataSource = 'service-binding' | 'd1-binding' | 'api-proxy' | 'local-preview';

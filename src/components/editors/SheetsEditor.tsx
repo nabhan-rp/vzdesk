@@ -1,8 +1,11 @@
 import { useMemo, useRef, useState } from 'react';
 import {
+  ArrowDownZA,
+  ArrowUpAZ,
   Download,
   FileSpreadsheet,
   LayoutTemplate,
+  Lock,
   Plus,
   Printer,
   Upload,
@@ -103,6 +106,71 @@ export function SheetsEditor({
     onChangeSheet({ ...sheet, columns: Math.min(26, sheet.columns + 1) });
   };
 
+  const activeColIndex = useMemo(() => {
+    const letters = selectedRef.replace(/[0-9]/g, '').toUpperCase();
+    if (!letters) return 0;
+    return Math.max(0, Math.min(sheet.columns - 1, letters.charCodeAt(0) - 65));
+  }, [selectedRef, sheet.columns]);
+
+  const sortActiveColumn = (direction: 'asc' | 'desc') => {
+    const startRow = 1; // Preserve row 1 header
+    const rowData: Array<Record<number, string>> = [];
+    for (let r = startRow; r < sheet.rows; r++) {
+      const rowObj: Record<number, string> = {};
+      let hasAny = false;
+      for (let c = 0; c < sheet.columns; c++) {
+        const val = sheet.cells[formatCellRef(c, r)] ?? '';
+        if (val !== '') hasAny = true;
+        rowObj[c] = val;
+      }
+      if (hasAny) rowData.push(rowObj);
+    }
+    rowData.sort((a, b) => {
+      const av = a[activeColIndex] ?? '';
+      const bv = b[activeColIndex] ?? '';
+      const an = Number(av);
+      const bn = Number(bv);
+      if (av !== '' && bv !== '' && Number.isFinite(an) && Number.isFinite(bn)) {
+        return direction === 'asc' ? an - bn : bn - an;
+      }
+      return direction === 'asc' ? av.localeCompare(bv) : bv.localeCompare(av);
+    });
+    const nextCells: Record<string, string> = {};
+    for (let c = 0; c < sheet.columns; c++) {
+      const headerRef = formatCellRef(c, 0);
+      if (sheet.cells[headerRef] !== undefined) nextCells[headerRef] = sheet.cells[headerRef];
+    }
+    rowData.forEach((rowObj, idx) => {
+      const targetRow = startRow + idx;
+      for (let c = 0; c < sheet.columns; c++) {
+        if (rowObj[c]) nextCells[formatCellRef(c, targetRow)] = rowObj[c];
+      }
+    });
+    onChangeSheet({ ...sheet, cells: nextCells });
+  };
+
+  const formatEvaluatedCellDisplay = (ev: (typeof evaluated)[string] | undefined): string => {
+    if (!ev) return '';
+    if (ev.error || ev.numeric === null || !Number.isFinite(ev.numeric)) return ev.display;
+    const fmt = sheet.numberFormat || 'auto';
+    if (fmt === 'idr') {
+      return `Rp ${Math.round(ev.numeric).toLocaleString('id-ID')}`;
+    }
+    if (fmt === 'usd') {
+      return `$${ev.numeric.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+    }
+    if (fmt === 'percent') {
+      return `${(ev.numeric * 100).toFixed(1)}%`;
+    }
+    return ev.display;
+  };
+
+  const insertQuickFormula = (fnName: 'SUM' | 'AVERAGE' | 'MIN' | 'MAX' | 'COUNT') => {
+    const colLetter = colIndexToLetter(activeColIndex);
+    const lastDataRow = Math.max(2, sheet.rows - 1);
+    updateCell(selectedRef, `=${fnName}(${colLetter}2:${colLetter}${lastDataRow})`);
+  };
+
   const handleOpenAndConvertSpreadsheetFile = async (file: File) => {
     setConvertNotice(null);
     const res = await convertOfficeOrLibreFileToVzDesk(file);
@@ -194,9 +262,53 @@ export function SheetsEditor({
             <span>{lang === 'id' ? 'Galeri Template' : 'Templates Gallery'}</span>
           </button>
 
-          <span className="hidden xl:inline text-xs text-slate-500 dark:text-slate-400 pl-1">
-            {t.formulaHint}
-          </span>
+          <button
+            type="button"
+            onClick={() => onChangeSheet({ ...sheet, freezeHeader: !sheet.freezeHeader })}
+            title={lang === 'id' ? 'Bekukan Baris Header (Baris 1)' : 'Freeze Header Row (Row 1)'}
+            className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs font-medium cursor-pointer whitespace-nowrap ${
+              sheet.freezeHeader
+                ? 'border-blue-500 bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300'
+                : 'border-slate-200 dark:border-[#232732] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B]'
+            }`}
+          >
+            <Lock className="w-3 h-3" />
+            <span>{lang === 'id' ? 'Bekukan Baris 1' : 'Freeze Row 1'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => sortActiveColumn('asc')}
+            title={lang === 'id' ? `Urutkan Kolom ${colIndexToLetter(activeColIndex)} A → Z` : `Sort Column ${colIndexToLetter(activeColIndex)} A → Z`}
+            className="p-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer"
+          >
+            <ArrowUpAZ className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => sortActiveColumn('desc')}
+            title={lang === 'id' ? `Urutkan Kolom ${colIndexToLetter(activeColIndex)} Z → A` : `Sort Column ${colIndexToLetter(activeColIndex)} Z → A`}
+            className="p-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer"
+          >
+            <ArrowDownZA className="w-3.5 h-3.5" />
+          </button>
+
+          <select
+            aria-label="Format angka sel"
+            value={sheet.numberFormat || 'auto'}
+            onChange={(e) =>
+              onChangeSheet({
+                ...sheet,
+                numberFormat: e.target.value as 'auto' | 'idr' | 'usd' | 'percent',
+              })
+            }
+            className="px-2 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#0B0D11] text-xs font-mono text-slate-700 dark:text-slate-200"
+          >
+            <option value="auto">Format: Auto</option>
+            <option value="idr">Rp (IDR)</option>
+            <option value="usd">$ (USD)</option>
+            <option value="percent">% (Persen)</option>
+          </select>
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
@@ -286,11 +398,23 @@ export function SheetsEditor({
           placeholder={t.formulaPlaceholder}
           className="flex-1 min-w-0 px-3 py-1 rounded-md bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] font-mono text-xs sm:text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600/40"
         />
+        <div className="hidden md:flex items-center gap-1 shrink-0">
+          {(['SUM', 'AVERAGE', 'MIN', 'MAX', 'COUNT'] as const).map((fn) => (
+            <button
+              key={fn}
+              type="button"
+              onClick={() => insertQuickFormula(fn)}
+              className="px-2 py-1 rounded border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-[10px] font-mono font-semibold text-slate-600 dark:text-slate-300 hover:border-blue-500 hover:text-blue-600 cursor-pointer"
+            >
+              ={fn}
+            </button>
+          ))}
+        </div>
         {activeEval?.isFormula && (
           <div className="hidden sm:flex items-center gap-1.5 text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400 shrink-0">
             <span>=</span>
             <span className={activeEval.error ? 'text-rose-600 font-semibold' : 'text-emerald-600 dark:text-emerald-400 font-semibold'}>
-              {activeEval.display}
+              {formatEvaluatedCellDisplay(activeEval)}
             </span>
           </div>
         )}
@@ -316,8 +440,15 @@ export function SheetsEditor({
           </thead>
           <tbody>
             {Array.from({ length: sheet.rows }).map((_, rIdx) => (
-              <tr key={rIdx} className="h-9">
-                <td className="border-b border-r border-slate-200 dark:border-[#232732] bg-slate-50/70 dark:bg-[#161A23] text-center font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400 select-none">
+              <tr
+                key={rIdx}
+                className={`h-9 ${
+                  rIdx === 0 && sheet.freezeHeader
+                    ? 'sticky top-[30px] z-10 shadow-xs'
+                    : ''
+                }`}
+              >
+                <td className="border-b border-r border-slate-200 dark:border-[#232732] bg-slate-50/90 dark:bg-[#161A23] text-center font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400 select-none">
                   {rIdx + 1}
                 </td>
                 {Array.from({ length: sheet.columns }).map((__, cIdx) => {
@@ -337,7 +468,7 @@ export function SheetsEditor({
                         isSelected
                           ? 'ring-2 ring-inset ring-blue-600 bg-blue-50/30 dark:bg-blue-500/10 z-1'
                           : isHeaderRow
-                          ? 'bg-slate-50/60 dark:bg-[#161A23]'
+                          ? 'bg-slate-50 dark:bg-[#161A23]'
                           : 'hover:bg-slate-50/60 dark:hover:bg-[#181C25]'
                       }`}
                     >
@@ -373,7 +504,7 @@ export function SheetsEditor({
                               : 'text-slate-700 dark:text-slate-200'
                           }`}
                         >
-                          {ev ? ev.display : ''}
+                          {formatEvaluatedCellDisplay(ev)}
                         </div>
                       )}
                     </td>

@@ -1694,6 +1694,674 @@ Membangun ruang kerja produktivitas **17 aplikasi** yang ringan, aman, dan kompa
       },
     },
   },
+  // =========================================================================
+  // EXPANDED TEMPLATES ACROSS ALL 17 VZ DESK APPS (>=3 templates per app)
+  // =========================================================================
+  {
+    id: 'tpl-pres-lecture-course',
+    docType: 'presentations',
+    category: { id: 'Pendidikan & Kuliah', en: 'Education & Lecture' },
+    name: {
+      id: 'Dek Materi Kuliah & Seminar Akademik (16:9)',
+      en: 'University Lecture & Academic Seminar Deck (16:9)',
+    },
+    description: {
+      id: 'Slide perkuliahan lengkap dengan tujuan pembelajaran, studi kasus, dan catatan pembicara (Speaker Notes).',
+      en: 'Structured lecture slides with learning objectives, case study, and presenter speaker notes.',
+    },
+    badge: 'ODP / PDF / HTML',
+    payload: {
+      presentationData: {
+        theme: 'editorial',
+        transition: 'fade',
+        speakerNotes: {
+          0: 'Sapa peserta dan jelaskan capaian pembelajaran pertemuan hari ini.',
+          1: 'Tekankan perbedaan pendekatan konvensional vs berbasis sistem terdistribusi.',
+          2: 'Buka sesi tanya jawab 10 menit dan bagikan tautan referensi cite.vz.gay.',
+        },
+        markdown: `# Sistem Informasi Terdistribusi\nPertemuan 04 · Fakultas Ilmu Komputer\n\n---\n\n## Capaian Pembelajaran\n- Memahami arsitektur edge computing & replikasi data\n- Mengevaluasi trade-off konsistensi vs latensi\n- Menerapkan standar format terbuka OASIS OpenDocument\n\n---\n\n## Studi Kasus & Diskusi\n1. Bagaimana menjaga integritas kolaborasi real-time?\n2. Mengapa enkripsi sisi klien penting untuk privasi data?\n\n> Referensi lengkap tersedia di **cite.vz.gay**`,
+      },
+    },
+  },
+  {
+    id: 'tpl-forms-event-rsvp',
+    docType: 'forms',
+    category: { id: 'Acara & Registrasi', en: 'Events & Registration' },
+    name: {
+      id: 'Formulir Registrasi Seminar / Workshop & Sertifikat',
+      en: 'Seminar / Workshop Registration & Certificate Form',
+    },
+    description: {
+      id: 'Kumpulkan pendaftaran peserta seminar, pilihan sesi, dan nama lengkap untuk e-sertifikat otomatis.',
+      en: 'Collect event registrations, track selections, and full names for automated certificates.',
+    },
+    badge: 'Formulir Publik',
+    payload: {
+      formData: {
+        description: 'Silakan isi data pendaftaran seminar nasional. Nama lengkap akan tercetak pada e-sertifikat.',
+        submitLabel: 'Daftar Sekarang',
+        fields: [
+          { id: 'f-name', label: 'Nama Lengkap & Gelar', type: 'text', required: true, placeholder: 'Dr. Raka Pratama' },
+          { id: 'f-email', label: 'Email Aktif', type: 'email', required: true, placeholder: 'nama@kampus.ac.id' },
+          { id: 'f-track', label: 'Pilihan Sesi Workshop', type: 'select', required: true, options: ['Penulisan Ilmiah & Sitasi', 'Analisis Ekonometrika', 'Desain Publikasi Digital'] },
+          { id: 'f-q', label: 'Pertanyaan untuk Pembicara', type: 'textarea', required: false, placeholder: 'Opsional...' },
+        ],
+        responses: [],
+      },
+    },
+  },
+  {
+    id: 'tpl-diary-research-logbook',
+    docType: 'diary',
+    category: { id: 'Logbook Riset & Harian', en: 'Research & Daily Logbook' },
+    name: {
+      id: 'Logbook Harian Skripsi, Lab & Catatan Pribadi (.diary / .anf)',
+      en: 'Thesis & Lab Research Logbook (.diary / .anf)',
+    },
+    description: {
+      id: 'Buku catatan harian riset yang bisa diekspor ke format global .diary maupun brankas terenkripsi .anf.',
+      en: 'Daily research logbook ready for portable .diary export or AES-256-GCM .anf encryption.',
+    },
+    badge: '.diary / .anf / PDF',
+    payload: {
+      diaryData: {
+        notebookName: 'Logbook Riset & Catatan Pribadi 2026',
+        entries: [
+          {
+            id: 'de-log-1',
+            date: '2026-11-26',
+            title: 'Uji Coba Dataset & Validasi Hipotesis Awal',
+            mood: 'focused',
+            tags: ['skripsi', 'eksperimen', 'bab-4'],
+            body: 'Hari ini berhasil membersihkan 420 baris data responden dan menjalankan uji regresi awal di VZ Ekonometrics. Nilai R-squared mencapai 0.84 dengan p-value < 0.01.',
+          },
+          {
+            id: 'de-log-2',
+            date: '2026-11-27',
+            title: 'Catatan Bimbingan Dosen & Revisi Sitasi',
+            mood: 'reflective',
+            tags: ['bimbingan', 'referensi'],
+            body: 'Perlu menambahkan 5 referensi jurnal internasional terbaru melalui cite.vz.gay serta merapikan penomoran halaman pada lampiran.',
+          },
+        ],
+      },
+    },
+  },
+  {
+    id: 'tpl-press-campus-brochure',
+    docType: 'press',
+    category: { id: 'Brosur & Pamflet', en: 'Brochure & Flyer' },
+    name: {
+      id: 'Brosur Lipat 3 Kolom — Profil Program & Layanan',
+      en: 'Tri-Fold 3-Column Program & Services Brochure',
+    },
+    description: {
+      id: 'Tata letak brosur cetak 3 kolom siap ekspor PDF A4 atau ODT untuk promosi kampus, UMKM, dan komunitas.',
+      en: 'Print-ready 3-column brochure layout for A4 PDF or ODT publishing.',
+    },
+    badge: 'PDF A4 / ODT',
+    payload: {
+      pressData: {
+        format: 'brochure',
+        columns: 3,
+        masthead: 'BROSUR RESMI PROGRAM UNGGULAN 2026',
+        issueLabel: 'Edisi Cetak A4 · 3 Kolom',
+        leadTitle: 'Produktivitas Terbuka untuk Mahasiswa, Peneliti & Tim Kreatif',
+        leadSummary: 'Satu ekosistem terintegrasi dengan 17 aplikasi produktivitas, manajer referensi cite.vz.gay, dan brankas enkripsi .anf.',
+        sections: [
+          { id: 'pr-b1', kicker: 'KOLOM 01', heading: 'Dokumen & Publikasi', body: 'Tulis skripsi, proposal, buletin, hingga presentasi interaktif dengan dukungan penuh OpenDocument dan MS Office.' },
+          { id: 'pr-b2', kicker: 'KOLOM 02', heading: 'Riset & Analisis Data', body: 'Jalankan kalkulasi ilmiah di VZ Math, regresi OLS di VZ Ekonometrics, dan kelola daftar pustaka di cite.vz.gay.' },
+          { id: 'pr-b3', kicker: 'KOLOM 03', heading: 'Privasi & Enkripsi', body: 'Lindungi jurnal pribadi dan dokumen rahasia dengan enkripsi sisi klien AES-256-GCM berformat .anf.' },
+        ],
+      },
+    },
+  },
+  {
+    id: 'tpl-flow-incident-response',
+    docType: 'flowcharts',
+    category: { id: 'SOP & Operasional', en: 'SOP & Operations' },
+    name: {
+      id: 'Diagram Alur SOP Penanganan Insiden & Eskalasi IT',
+      en: 'IT Incident Response & Escalation Flowchart SOP',
+    },
+    description: {
+      id: 'Alur keputusan triase insiden dari deteksi alert, isolasi, mitigasi, hingga post-mortem.',
+      en: 'Decision workflow for incident triage, containment, remediation, and post-mortem review.',
+    },
+    badge: 'SVG / ODG / PNG',
+    payload: {
+      flowchartData: {
+        nodes: [
+          { id: 'fn-1', label: 'Deteksi Alert', sublabel: 'Monitoring 24/7', kind: 'start', x: 60, y: 120 },
+          { id: 'fn-2', label: 'Kritis (P1)?', sublabel: 'Evaluasi Dampak', kind: 'decision', x: 260, y: 120 },
+          { id: 'fn-3', label: 'Isolasi & Hotfix', sublabel: 'Tim On-Call', kind: 'process', x: 480, y: 60 },
+          { id: 'fn-4', label: 'Tiket Normal', sublabel: 'Sprint Backlog', kind: 'process', x: 480, y: 200 },
+          { id: 'fn-5', label: 'Laporan Post-Mortem', sublabel: 'Arsip VZ Docs', kind: 'storage', x: 700, y: 120 },
+        ],
+        edges: [
+          { id: 'fe-1', from: 'fn-1', to: 'fn-2', label: 'Triase' },
+          { id: 'fe-2', from: 'fn-2', to: 'fn-3', label: 'Ya (P1)' },
+          { id: 'fe-3', from: 'fn-2', to: 'fn-4', label: 'Tidak' },
+          { id: 'fe-4', from: 'fn-3', to: 'fn-5', label: 'Selesai' },
+          { id: 'fe-5', from: 'fn-4', to: 'fn-5', label: 'Tutup' },
+        ],
+      },
+    },
+  },
+  {
+    id: 'tpl-draw-wireframe-ui',
+    docType: 'draw',
+    category: { id: 'UI Wireframe & Sketsa', en: 'UI Wireframe & Sketch' },
+    name: {
+      id: 'Wireframe Aplikasi Mobile & Web (Vektor SVG/ODG)',
+      en: 'Mobile & Web App UI Wireframe (SVG/ODG Vector)',
+    },
+    description: {
+      id: 'Kerangka wireframe antarmuka aplikasi siap sunting untuk presentasi produk dan dokumentasi teknis.',
+      en: 'Editable UI wireframe vector canvas for product specs and design reviews.',
+    },
+    badge: 'SVG / ODG / PNG',
+    payload: {
+      drawData: {
+        width: 960,
+        height: 540,
+        background: '#F8FAFC',
+        showGrid: true,
+        shapes: [
+          { id: 'dw-1', kind: 'rect', x: 80, y: 50, w: 260, h: 440, stroke: '#1E293B', fill: '#FFFFFF', strokeWidth: 2, text: 'Mobile Frame (390px)' },
+          { id: 'dw-2', kind: 'rect', x: 100, y: 80, w: 220, h: 48, stroke: '#2563EB', fill: '#EFF6FF', strokeWidth: 2, text: 'Top Navigation Bar' },
+          { id: 'dw-3', kind: 'rect', x: 400, y: 50, w: 480, h: 440, stroke: '#1E293B', fill: '#FFFFFF', strokeWidth: 2, text: 'Desktop Dashboard Canvas' },
+          { id: 'dw-4', kind: 'rect', x: 424, y: 90, w: 120, h: 370, stroke: '#64748B', fill: '#F1F5F9', strokeWidth: 1.5, text: 'Sidebar' },
+          { id: 'dw-5', kind: 'rect', x: 564, y: 90, w: 292, h: 170, stroke: '#16A34A', fill: '#F0FDF4', strokeWidth: 1.5, text: 'KPI Overview Card' },
+        ],
+      },
+    },
+  },
+  {
+    id: 'tpl-design-event-certificate',
+    docType: 'design',
+    category: { id: 'Sertifikat & Penghargaan', en: 'Certificates & Awards' },
+    name: {
+      id: 'Desain Sertifikat Penghargaan & Kelulusan Workshop',
+      en: 'Workshop Completion & Appreciation Certificate',
+    },
+    description: {
+      id: 'Kanvas desain sertifikat resolusi tinggi dengan tipografi elegan siap ekspor PNG, WebP, atau SVG.',
+      en: 'High-resolution award certificate design ready for PNG, WebP, or SVG export.',
+    },
+    badge: 'PNG / WebP / SVG',
+    payload: {
+      designData: {
+        preset: 'a4',
+        width: 1200,
+        height: 850,
+        background: '#FFFDF7',
+        layers: [
+          { id: 'dl-border', kind: 'rect', name: 'Bingkai Emas', x: 36, y: 36, w: 1128, h: 778, fill: '#FFFDF7', stroke: '#B45309', strokeWidth: 3, opacity: 1, radius: 18 },
+          { id: 'dl-kicker', kind: 'text', name: 'Header', x: 420, y: 120, w: 360, h: 40, text: 'SERTIFIKAT PENGHARGAAN', fontSize: 22, textColor: '#B45309', fill: 'transparent', fontWeight: 'bold', textAlign: 'center', opacity: 1 },
+          { id: 'dl-name', kind: 'text', name: 'Nama Penerima', x: 260, y: 320, w: 680, h: 72, text: 'Dr. Raka Pratama, M.Kom.', fontSize: 48, textColor: '#0F172A', fill: 'transparent', fontWeight: 'bold', textAlign: 'center', opacity: 1 },
+          { id: 'dl-desc', kind: 'text', name: 'Keterangan', x: 220, y: 440, w: 760, h: 60, text: 'Atas partisipasi aktif sebagai Pemateri dalam Workshop Publikasi Ilmiah & VZ Desk 2026', fontSize: 20, textColor: '#475569', fill: 'transparent', textAlign: 'center', opacity: 1 },
+        ],
+      },
+    },
+  },
+  {
+    id: 'tpl-motion-social-reel',
+    docType: 'motion',
+    category: { id: 'Konten Media Sosial', en: 'Social Media Motion' },
+    name: {
+      id: 'Animasi Promo Peluncuran Produk (Keyframe 60fps)',
+      en: 'Product Launch Promo Motion Clip (60fps Keyframe)',
+    },
+    description: {
+      id: 'Timeline animasi multi-objek untuk bumper promo dan unggahan video pendek format MP4/GIF/WebM.',
+      en: 'Multi-object keyframe timeline for promo bumpers and short social video exports.',
+    },
+    badge: 'MP4 / GIF / SVG',
+    payload: {
+      motionData: {
+        durationSec: 4,
+        fps: 30,
+        background: '#0F172A',
+        showMotionPath: true,
+        tracks: [
+          {
+            id: 'mt-p1',
+            name: 'Badge Peluncuran',
+            shape: 'rect',
+            color: '#3B82F6',
+            size: 110,
+            easing: 'easeOut',
+            startX: 120,
+            startY: 225,
+            endX: 640,
+            endY: 225,
+            startScale: 0.6,
+            endScale: 1.15,
+            startRotate: -12,
+            endRotate: 8,
+            startOpacity: 0.2,
+            endOpacity: 1,
+          },
+          {
+            id: 'mt-p2',
+            name: 'Aksen Lingkaran',
+            shape: 'circle',
+            color: '#10B981',
+            size: 64,
+            easing: 'easeInOut',
+            startX: 680,
+            startY: 120,
+            endX: 160,
+            endY: 320,
+            startScale: 0.8,
+            endScale: 1.3,
+            startRotate: 0,
+            endRotate: 360,
+            startOpacity: 0.4,
+            endOpacity: 0.95,
+          },
+        ],
+      },
+    },
+  },
+  {
+    id: 'tpl-math-calculus-physics',
+    docType: 'math',
+    category: { id: 'Kalkulus & Fisika', en: 'Calculus & Physics' },
+    name: {
+      id: 'Lembar Kerja Gelombang Harmonik & Osilasi Teredam',
+      en: 'Harmonic Wave & Damped Oscillation Lab Sheet',
+    },
+    description: {
+      id: 'Plot fungsi trigonometri teredam untuk praktikum fisika dasar dan kalkulus teknik.',
+      en: 'Damped trigonometric function plot for physics and engineering calculus labs.',
+    },
+    badge: 'MathML / ODF / SVG',
+    payload: {
+      mathData: {
+        plotExpression: 'exp(-0.15*x) * cos(2*x)',
+        xMin: 0,
+        xMax: 16,
+        blocks: [
+          { id: 'mb-h1', label: 'Osilasi Teredam', expression: 'exp(-0.15*2) * cos(2*2)', note: 'Evaluasi amplitudo pada t = 2s' },
+          { id: 'mb-h2', label: 'Fungsi Sinc', expression: 'sin(1.5) / 1.5', note: 'Respons impuls filter sinyal' },
+          { id: 'mb-h3', label: 'Polinomial Kubik', expression: '3^3 - 3*3', note: 'Nilai titik uji x = 3' },
+        ],
+      },
+    },
+  },
+  {
+    id: 'tpl-math-compound-finance',
+    docType: 'math',
+    category: { id: 'Matematika Keuangan', en: 'Financial Mathematics' },
+    name: {
+      id: 'Kurva Pertumbuhan Bunga Majemuk & Pertumbuhan Logistik',
+      en: 'Compound Interest & Logistic Growth Curve',
+    },
+    description: {
+      id: 'Simulasi kurva pertumbuhan eksponensial dan kapasitas pasar untuk kuliah manajemen & aktuaria.',
+      en: 'Exponential and logistic growth simulation for finance and actuarial studies.',
+    },
+    badge: 'MathML / ODF',
+    payload: {
+      mathData: {
+        plotExpression: '100 / (1 + 9 * exp(-0.4 * x))',
+        xMin: 0,
+        xMax: 20,
+        blocks: [
+          { id: 'mb-f1', label: 'Adopsi Logistik t=5', expression: '100 / (1 + 9 * exp(-0.4 * 5))', note: 'Kapasitas pasar K = 100, laju r = 0.4' },
+          { id: 'mb-f2', label: 'Bunga Majemuk 8%/thn (10 thn)', expression: '10000000 * (1.08)^10', note: 'Nilai masa depan investasi Rp 10 juta' },
+        ],
+      },
+    },
+  },
+  {
+    id: 'tpl-ekono-gdp-inflation',
+    docType: 'ekonometrics',
+    category: { id: 'Makroekonomi', en: 'Macroeconomics' },
+    name: {
+      id: 'Analisis Regresi OLS: Investasi Pendidikan vs Indeks Produktivitas',
+      en: 'OLS Regression: Education Investment vs Productivity Index',
+    },
+    description: {
+      id: 'Dataset makroekonomi 8 observasi lengkap untuk latihan skripsi ekonomi, R², koefisien slope, dan scatter plot.',
+      en: '8-observation macro dataset ready for OLS slope, intercept, R², and scatter plot.',
+    },
+    badge: 'ODS / CSV / SVG',
+    payload: {
+      ekonometricsData: {
+        xLabel: 'Anggaran Riset & Pendidikan (% PDB)',
+        yLabel: 'Indeks Produktivitas Regional',
+        notes: 'Estimasi OLS lintas provinsi untuk menguji elastisitas investasi modal manusia terhadap produktivitas.',
+        rows: [
+          { id: 'ek-g1', label: 'Prov A', x: 1.8, y: 54 },
+          { id: 'ek-g2', label: 'Prov B', x: 2.1, y: 59 },
+          { id: 'ek-g3', label: 'Prov C', x: 2.5, y: 63 },
+          { id: 'ek-g4', label: 'Prov D', x: 2.9, y: 68 },
+          { id: 'ek-g5', label: 'Prov E', x: 3.3, y: 74 },
+          { id: 'ek-g6', label: 'Prov F', x: 3.8, y: 79 },
+          { id: 'ek-g7', label: 'Prov G', x: 4.2, y: 86 },
+          { id: 'ek-g8', label: 'Prov H', x: 4.7, y: 91 },
+        ],
+      },
+    },
+  },
+  {
+    id: 'tpl-ekono-marketing-roas',
+    docType: 'ekonometrics',
+    category: { id: 'Bisnis & Pemasaran', en: 'Business & Marketing' },
+    name: {
+      id: 'Model Ekonometrika Belanja Iklan Digital vs Pendapatan Bulanan',
+      en: 'Digital Ad Spend vs Monthly Revenue Econometric Model',
+    },
+    description: {
+      id: 'Ukur dampak marginal setiap Rp 1 juta belanja pemasaran terhadap omzet penjualan bulanan.',
+      en: 'Measure marginal revenue lift per unit of digital marketing spend using OLS regression.',
+    },
+    badge: 'ODS / CSV',
+    payload: {
+      ekonometricsData: {
+        xLabel: 'Belanja Iklan (Juta IDR)',
+        yLabel: 'Pendapatan Bulanan (Juta IDR)',
+        notes: 'Analisis efisiensi pemasaran Q1-Q3 untuk proyeksi anggaran kampanye kuartal berikutnya.',
+        rows: [
+          { id: 'ek-m1', label: 'Jan', x: 12, y: 68 },
+          { id: 'ek-m2', label: 'Feb', x: 15, y: 79 },
+          { id: 'ek-m3', label: 'Mar', x: 18, y: 92 },
+          { id: 'ek-m4', label: 'Apr', x: 22, y: 108 },
+          { id: 'ek-m5', label: 'Mei', x: 25, y: 121 },
+          { id: 'ek-m6', label: 'Jun', x: 30, y: 145 },
+          { id: 'ek-m7', label: 'Jul', x: 34, y: 158 },
+        ],
+      },
+    },
+  },
+  {
+    id: 'tpl-metrics-saas-kpi',
+    docType: 'metrics',
+    category: { id: 'Produk & SaaS', en: 'Product & SaaS' },
+    name: {
+      id: 'Dasbor KPI Produk Mingguan: Pengguna Aktif, Retensi & Konversi',
+      en: 'Weekly Product KPI Dashboard: Active Users, Retention & Conversion',
+    },
+    description: {
+      id: 'Pantau metrik pertumbuhan aplikasi, tingkat retensi mingguan, dan performa halaman utama.',
+      en: 'Track active user growth, weekly retention, and key feature adoption metrics.',
+    },
+    badge: 'ODS / CSV / PDF',
+    payload: {
+      metricsData: {
+        siteDomain: 'desk.vz.gay',
+        period: '30d',
+        series: [
+          { date: '2026-11-01', views: 3420, visitors: 2110, ugcReads: 890 },
+          { date: '2026-11-08', views: 4180, visitors: 2640, ugcReads: 1120 },
+          { date: '2026-11-15', views: 4950, visitors: 3080, ugcReads: 1410 },
+          { date: '2026-11-22', views: 5870, visitors: 3690, ugcReads: 1790 },
+        ],
+        topPages: [
+          { slug: 'panduan-vz-desk', title: 'Panduan Kolaborasi 17 Aplikasi VZ Desk', docType: 'docs', views: 4120, avgDurationSec: 264 },
+          { slug: 'template-skripsi-apa', title: 'Template Skripsi & Sitasi cite.vz.gay', docType: 'docs', views: 3290, avgDurationSec: 318 },
+        ],
+        referrers: [
+          { source: 'vz.gay', count: 4820 },
+          { source: 'cite.vz.gay', count: 2140 },
+          { source: 'view.vz.gay', count: 1860 },
+        ],
+      },
+    },
+  },
+  {
+    id: 'tpl-metrics-ojs-journal',
+    docType: 'metrics',
+    category: { id: 'Jurnal & Publikasi', en: 'Journal & Publishing' },
+    name: {
+      id: 'Laporan Statistik Pembaca & Unduhan Artikel OJS (journal.vz.gay)',
+      en: 'OJS Academic Journal Readership & Downloads Report',
+    },
+    description: {
+      id: 'Rekap jumlah pembaca artikel ilmiah, unduhan PDF, dan rujukan sitasi per terbitan jurnal.',
+      en: 'Track paper views, PDF downloads, and citation referrals per journal issue.',
+    },
+    badge: 'ODS / CSV',
+    payload: {
+      metricsData: {
+        siteDomain: 'journal.vz.gay',
+        period: '90d',
+        series: [
+          { date: '2026-08-15', views: 1920, visitors: 1280, ugcReads: 940 },
+          { date: '2026-09-15', views: 2290, visitors: 1510, ugcReads: 1190 },
+          { date: '2026-10-15', views: 2680, visitors: 1790, ugcReads: 1420 },
+          { date: '2026-11-15', views: 2950, visitors: 2040, ugcReads: 1680 },
+        ],
+        topPages: [
+          { slug: 'ojs-edge-publishing-2026', title: 'Open-Access Academic Publishing on Edge Networks', docType: 'docs', views: 2940, avgDurationSec: 342 },
+          { slug: 'opendocument-higher-ed', title: 'Interoperability of OASIS OpenDocument 1.3', docType: 'docs', views: 2180, avgDurationSec: 285 },
+        ],
+        referrers: [
+          { source: 'cite.vz.gay', count: 3120 },
+          { source: 'crossref.org', count: 1840 },
+          { source: 'scholar.google.com', count: 1490 },
+        ],
+      },
+    },
+  },
+  {
+    id: 'tpl-chat-sprint-standup',
+    docType: 'chat',
+    category: { id: 'Tim Engineering & Produk', en: 'Engineering & Product' },
+    name: {
+      id: 'Kanal Daily Standup & Koordinasi Rilis Mingguan',
+      en: 'Daily Standup & Weekly Release Coordination Channel',
+    },
+    description: {
+      id: 'Ruang diskusi sinkron untuk pembaruan harian tim, blocker teknis, dan checklist rilis.',
+      en: 'Team discussion room for daily updates, technical blockers, and release checklists.',
+    },
+    badge: 'Real-Time Chat',
+    payload: {
+      chatData: {
+        channels: [
+          {
+            id: 'ch-standup-rilis',
+            name: '#daily-standup-rilis',
+            topic: 'Pembaruan harian tim, pelacakan bug prioritas, dan kesiapan rilis produksi.',
+            messages: [
+              { id: 'cm-s1', senderName: 'Dr. Raka Pratama', senderEmail: 'raka@imy.li', text: 'Pagi tim! Fokus hari ini: verifikasi keamanan VZ Links per akun & peluncuran subdomain cite.vz.gay.', sentAt: '2026-11-27T08:30:00.000Z' },
+              { id: 'cm-s2', senderName: 'Ir. Nadia Kusuma', senderEmail: 'nadia@imy.li', text: 'Siap! Template seluruh 17 aplikasi dan ekspor .diary / .anf juga sudah masuk pengujian akhir.', sentAt: '2026-11-27T08:34:00.000Z' },
+            ],
+          },
+        ],
+      },
+    },
+  },
+  {
+    id: 'tpl-chat-thesis-advising',
+    docType: 'chat',
+    category: { id: 'Akademik & Bimbingan', en: 'Academic Advising' },
+    name: {
+      id: 'Ruang Diskusi Bimbingan Skripsi & Kelompok Riset',
+      en: 'Thesis Advising & Research Group Discussion Room',
+    },
+    description: {
+      id: 'Kanal komunikasi terstruktur antara dosen pembimbing dan mahasiswa untuk review bab dan sitasi.',
+      en: 'Structured advising room for thesis milestones, draft reviews, and citation feedback.',
+    },
+    badge: 'Real-Time Chat',
+    payload: {
+      chatData: {
+        channels: [
+          {
+            id: 'ch-bimbingan-skripsi',
+            name: '#bimbingan-skripsi-2026',
+            topic: 'Diskusi kemajuan Bab 1–5, olah data statistik, dan persiapan publikasi jurnal.',
+            messages: [
+              { id: 'cm-t1', senderName: 'Arif Wijaya', senderEmail: 'arif@imy.li', text: 'Selamat siang Pak, draf Bab 3 dan daftar pustaka APA dari cite.vz.gay sudah saya bagikan lewat VZ Docs.', sentAt: '2026-11-27T10:15:00.000Z' },
+              { id: 'cm-t2', senderName: 'Dr. Raka Pratama', senderEmail: 'raka@imy.li', text: 'Terima kasih Arif, saya akan review bagian metodologi dan regresi OLS sore ini.', sentAt: '2026-11-27T10:22:00.000Z' },
+            ],
+          },
+        ],
+      },
+    },
+  },
+  {
+    id: 'tpl-groups-company-departments',
+    docType: 'groups',
+    category: { id: 'Organisasi & Divisi', en: 'Organization & Teams' },
+    name: {
+      id: 'Struktur Grup Divisi Perusahaan (Operasional, Keuangan, Legal)',
+      en: 'Company Departments Access Groups (Ops, Finance, Legal)',
+    },
+    description: {
+      id: 'Kelola izin berbagi dokumen lintas divisi secara terpusat berdasarkan alamat email Galbay SSO.',
+      en: 'Centralized department ACL groups synced directly with VZ Desk document sharing.',
+    },
+    badge: 'SSO ACL / ODS',
+    payload: {
+      groupsData: {
+        groups: [
+          {
+            id: 'grp-ops',
+            name: 'Tim Operasional & Produk',
+            handle: 'tim-operasional-produk',
+            description: 'Akses edit penuh untuk SOP operasional, jadwal rilis, dan dasbor metrik.',
+            defaultRole: 'editor',
+            members: [
+              { email: 'raka@imy.li', name: 'Dr. Raka Pratama', role: 'editor' },
+              { email: 'nadia@imy.li', name: 'Ir. Nadia Kusuma', role: 'editor' },
+            ],
+          },
+          {
+            id: 'grp-finance',
+            name: 'Keuangan & Audit Internal',
+            handle: 'keuangan-audit',
+            description: 'Akses terbatas untuk spreadsheet RAB, laporan laba rugi, dan faktur.',
+            defaultRole: 'viewer',
+            members: [
+              { email: 'budi@imy.li', name: 'Budi Santoso', role: 'viewer' },
+            ],
+          },
+        ],
+      },
+    },
+  },
+  {
+    id: 'tpl-groups-event-committee',
+    docType: 'groups',
+    category: { id: 'Kepanitiaan & Komunitas', en: 'Committees & Community' },
+    name: {
+      id: 'Grup Kepanitiaan Konferensi & Acara Kampus',
+      en: 'Conference & Campus Event Committee Groups',
+    },
+    description: {
+      id: 'Pisahkan hak akses divisi acara, publikasi, dan registrasi peserta formulir dengan rapi.',
+      en: 'Organize permissions across event program, publicity, and registration teams.',
+    },
+    badge: 'SSO ACL',
+    payload: {
+      groupsData: {
+        groups: [
+          {
+            id: 'grp-acara',
+            name: 'Divisi Acara & Pembicara',
+            handle: 'divisi-acara',
+            description: 'Mengelola rundown presentasi, formulir pendaftaran, dan sertifikat.',
+            defaultRole: 'editor',
+            members: [
+              { email: 'citra@imy.li', name: 'Citra Halim', role: 'editor' },
+            ],
+          },
+          {
+            id: 'grp-publikasi',
+            name: 'Divisi Publikasi & Dokumentasi',
+            handle: 'divisi-publikasi',
+            description: 'Mengelola desain poster VZ Design, buletin VZ Press, dan tautan imy.li.',
+            defaultRole: 'commenter',
+            members: [
+              { email: 'arif@imy.li', name: 'Arif Wijaya', role: 'commenter' },
+            ],
+          },
+        ],
+      },
+    },
+  },
+  {
+    id: 'tpl-contacts-business-crm',
+    docType: 'contacts',
+    category: { id: 'Bisnis & Klien', en: 'Business & Clients' },
+    name: {
+      id: 'Buku Kontak Klien, Vendor & Mitra Bisnis (.vcf / CSV)',
+      en: 'Client, Vendor & Business Partner Address Book (.vcf / CSV)',
+    },
+    description: {
+      id: 'Kelola kontak mitra bisnis dan ekspor ke vCard (.vcf) untuk ponsel Android/iOS maupun surat massal.',
+      en: 'Manage client & vendor contacts with 1-click vCard (.vcf) and Mailings export.',
+    },
+    badge: 'VCF / CSV / ODS',
+    payload: {
+      contactsData: {
+        contacts: [
+          {
+            id: 'ct-biz-1',
+            name: 'Siti Rahmawati',
+            ssoEmail: 'siti@mitranusantara.id',
+            imyMail: 'siti@imy.li',
+            org: 'PT Mitra Nusantara Digital',
+            role: 'Account Director',
+            groupTag: 'Klien Prioritas',
+          },
+          {
+            id: 'ct-biz-2',
+            name: 'Hendra Wijaya',
+            ssoEmail: 'hendra@percetakanprima.id',
+            imyMail: 'hendra@imy.li',
+            org: 'Percetakan Prima Offset',
+            role: 'Manajer Produksi',
+            groupTag: 'Vendor Cetak',
+          },
+        ],
+      },
+    },
+  },
+  {
+    id: 'tpl-contacts-emergency-team',
+    docType: 'contacts',
+    category: { id: 'Tim & Tanggap Darurat', en: 'Team & On-Call' },
+    name: {
+      id: 'Direktori Kontak Tim On-Call & Eskalasi Operasional',
+      en: 'On-Call Engineering & Operations Escalation Directory',
+    },
+    description: {
+      id: 'Daftar kontak cepat penanggung jawab layanan, keamanan, dan moderasi abuse.',
+      en: 'Quick-reference directory for service owners, security responders, and operations.',
+    },
+    badge: 'VCF / ODS',
+    payload: {
+      contactsData: {
+        contacts: [
+          {
+            id: 'ct-ops-1',
+            name: 'Tim Moderasi & Abuse',
+            ssoEmail: 'abuse@imy.li',
+            imyMail: 'abuse@imy.li',
+            org: 'PT Galeri Langkah Bahagia Yuwana',
+            role: 'Trust & Safety',
+            groupTag: 'On-Call Security',
+          },
+          {
+            id: 'ct-ops-2',
+            name: 'Petugas Perlindungan Data (DPO)',
+            ssoEmail: 'privacy@vz.gay',
+            imyMail: 'privacy@vz.gay',
+            org: 'VZ Desk Compliance',
+            role: 'UU PDP Officer',
+            groupTag: 'Legal & Privacy',
+          },
+        ],
+      },
+    },
+  },
 ];
 
 export function getTemplatesForDocType(docType?: DeskDocType): BuiltInTemplate[] {
