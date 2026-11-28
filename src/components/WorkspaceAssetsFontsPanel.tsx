@@ -305,8 +305,8 @@ export const WorkspaceAssetsFontsPanel: React.FC<WorkspaceAssetsFontsPanelProps>
   return (
     <div className="space-y-4" data-testid="workspace-assets-fonts-panel">
       {/* Top Sub-nav & Search Bar */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5">
-        <div className="flex items-center gap-1.5 p-1 rounded-lg bg-slate-100 dark:bg-slate-800">
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5">
+        <div className="flex flex-wrap items-center gap-1.5 p-1 rounded-lg bg-slate-100 dark:bg-slate-800 max-w-full">
           <button
             type="button"
             onClick={() => {
@@ -415,24 +415,27 @@ export const WorkspaceAssetsFontsPanel: React.FC<WorkspaceAssetsFontsPanelProps>
       {/* SUBTAB 1: IMAGE ASSETS GALLERY */}
       {subTab === 'assets' && (
         <div className="space-y-4">
-          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-900/50 p-4">
-            <div className="space-y-1">
-              <div className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                <Fingerprint className="w-4 h-4 text-blue-600" />
-                <span>
+          <div
+            data-testid="assets-upload-banner"
+            className="flex flex-col gap-3 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-900/50 p-4 overflow-hidden"
+          >
+            <div className="min-w-0 space-y-1">
+              <div className="text-xs font-bold text-slate-900 dark:text-white flex items-start gap-2 leading-snug">
+                <Fingerprint className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
+                <span className="break-words">
                   {lang === 'id'
                     ? 'Pustaka Aset Serverless (/assets/$NAMAFILE) — Kompresi Next-Gen Otomatis & Deduplikasi SHA-256'
                     : 'Serverless Assets Library (/assets/$FILENAME) — Automatic Next-Gen Compression & SHA-256 Deduplication'}
                 </span>
               </div>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
                 {lang === 'id'
                   ? 'Setiap unggahan PNG/JPEG otomatis dikompresi ke WebP/AVIF/JXL dan ekstensi diubah ke format hasil kompresi. Hash SHA-256 identik otomatis memakai aset yang sudah ada.'
                   : 'Uploaded PNG/JPEG images are automatically compressed into WebP/AVIF/JXL with updated extension. Identical SHA-256 hashes reuse existing assets.'}
               </p>
             </div>
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
-              <div className="inline-flex items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-2 pt-3 border-t border-slate-200/70 dark:border-slate-800/80">
+              <div className="inline-flex items-center gap-1.5 max-w-full">
                 <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 whitespace-nowrap">
                   {lang === 'id' ? 'Codec:' : 'Codec:'}
                 </span>
@@ -440,7 +443,7 @@ export const WorkspaceAssetsFontsPanel: React.FC<WorkspaceAssetsFontsPanelProps>
                   value={targetCodec}
                   onChange={(e) => handleCodecChange(e.target.value as NextGenImageFormat)}
                   data-testid="assets-target-codec-select"
-                  className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-800 dark:text-slate-200 focus:border-blue-500 focus:outline-none"
+                  className="max-w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-800 dark:text-slate-200 focus:border-blue-500 focus:outline-none"
                 >
                   <option value="webp">
                     {lang === 'id' ? 'WebP (.webp) — Hemat & Kompatibel' : 'WebP (.webp) — Fast & Compatible'}
@@ -680,23 +683,26 @@ export const WorkspaceAssetsFontsPanel: React.FC<WorkspaceAssetsFontsPanelProps>
       {/* SUBTAB 2: CUSTOM FONTS COLLECTION & VIEWER */}
       {subTab === 'fonts' && (
         <div className="space-y-4">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-900/50 p-4">
-            <div className="space-y-1">
-              <div className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                <Type className="w-4 h-4 text-indigo-600" />
-                <span>
+          <div
+            data-testid="fonts-upload-banner"
+            className="flex flex-col gap-3 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-900/50 p-4 overflow-hidden"
+          >
+            <div className="min-w-0 space-y-1">
+              <div className="text-xs font-bold text-slate-900 dark:text-white flex items-start gap-2 leading-snug">
+                <Type className="w-4 h-4 text-indigo-600 shrink-0 mt-0.5" />
+                <span className="break-words">
                   {lang === 'id'
                     ? 'Penjelajah & Pengelola Font Kustom (/fonts/$NAMAFONT)'
                     : 'Custom Font Browser & Manager (/fonts/$FONTNAME)'}
                 </span>
               </div>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
                 {lang === 'id'
                   ? 'Unggah .woff2, .ttf, atau .otf (maks 1,5 MB). Font otomatis muncul di pemilih font seluruh editor (Docs, Sheets, Presentations, Forms, Press, Design) dan penghapusan masuk ke Recycle Bin terlebih dahulu.'
                   : 'Upload .woff2, .ttf, or .otf (max 1.5 MB). Fonts automatically appear in the font selector of all editors and deletions go to Recycle Bin first.'}
               </p>
             </div>
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <div className="flex flex-wrap items-center gap-2 pt-3 border-t border-slate-200/70 dark:border-slate-800/80">
               {localOnlyFontsCount > 0 && (
                 <button
                   type="button"

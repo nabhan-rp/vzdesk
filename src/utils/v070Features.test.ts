@@ -963,5 +963,168 @@ describe('VZ Desk v0.7.0 Pure Logic Suite (Color, Sheets, Math, Ekonometrics, Pa
     assert.ok(workerSrc.includes("pathname.startsWith('/api/assets/file/')"));
     assert.ok(workerSrc.includes("pathname.startsWith('/api/fonts/file/')"));
   });
+
+  it('generates safe expandable layout previews and summaries for every built-in template across all 17 apps', async () => {
+    const { BUILT_IN_TEMPLATES } = await import('../data/templatesGallery');
+    const { ALL_DESK_DOC_TYPES } = await import('../types/desk');
+    const { buildTemplatePreviewSummary } = await import('./templatePreviewEngine');
+
+    const coveredTypes = new Set<string>();
+    for (const tpl of BUILT_IN_TEMPLATES) {
+      coveredTypes.add(tpl.docType);
+      const summaryId = buildTemplatePreviewSummary(tpl, 'id');
+      const summaryEn = buildTemplatePreviewSummary(tpl, 'en');
+
+      assert.equal(summaryId.docType, tpl.docType);
+      assert.ok(summaryId.metrics.length >= 2, `Template ${tpl.id} must expose at least 2 metrics`);
+      assert.ok(summaryId.outlineTitle.length > 0, `Template ${tpl.id} must have an outline title`);
+      assert.ok(summaryId.items.length >= 1, `Template ${tpl.id} must expose at least 1 outline item`);
+      assert.ok(summaryEn.outlineTitle.length > 0);
+
+      if (tpl.docType === 'sheets') {
+        assert.equal(summaryId.visual.kind, 'sheet');
+        assert.ok(summaryId.visual.headers.length >= 3);
+      } else if (tpl.docType === 'presentations') {
+        assert.equal(summaryId.visual.kind, 'slides');
+        assert.ok(summaryId.visual.slides.length >= 1);
+      } else if (tpl.docType === 'flowcharts') {
+        assert.equal(summaryId.visual.kind, 'diagram');
+        assert.ok(summaryId.visual.nodes.length >= 1);
+      } else if (tpl.docType === 'forms') {
+        assert.equal(summaryId.visual.kind, 'form');
+        assert.ok(summaryId.visual.fields.length >= 1);
+      }
+    }
+
+    for (const appType of ALL_DESK_DOC_TYPES) {
+      assert.ok(coveredTypes.has(appType), `Expected at least one built-in template for ${appType}`);
+    }
+  });
+
+  it('migrates Cloudflare Worker R2 metadata to dedicated workspace_r2_objects D1 table (never violating documents.type CHECK)', async () => {
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+
+    const schemaSql = fs.readFileSync(
+      path.resolve(process.cwd(), 'cloudflare/schema.sql'),
+      'utf8'
+    );
+    const workerSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'cloudflare/worker-desk.ts'),
+      'utf8'
+    );
+
+    assert.ok(
+      schemaSql.includes('CREATE TABLE IF NOT EXISTS workspace_r2_objects'),
+      'schema.sql must declare dedicated workspace_r2_objects table'
+    );
+    assert.ok(
+      workerSrc.includes('async function ensureWorkspaceR2Table'),
+      'worker-desk.ts must auto-initialize workspace_r2_objects table at runtime'
+    );
+    assert.ok(
+      !workerSrc.includes("type = 'workspace_asset'") &&
+        !workerSrc.includes("type = 'workspace_font'") &&
+        !workerSrc.includes("'workspace_asset'") &&
+        !workerSrc.includes("'workspace_font'"),
+      'worker-desk.ts must no longer write workspace_asset/workspace_font into documents table'
+    );
+  });
+
+  it('surfaces real HTTP error status/details on R2 sync failures, redacts bearer tokens, and retries once on 401 with forceRefresh', async () => {
+    const {
+      formatR2SyncErrorMessage,
+      sanitizeServerErrorSnippet,
+      setWorkspaceAssetAuthTokenProvider,
+      setWorkspaceAssetUserScope,
+      addWorkspaceAssetFromBuffer,
+      syncLocalAssetsToR2,
+    } = await import('./workspaceAssets');
+
+    // 1. Bearer redaction & error formatting
+    const redacted = sanitizeServerErrorSnippet('Auth failed for Bearer eyJhbGciOi.secret.token here');
+    assert.ok(!redacted.includes('eyJhbGciOi'));
+    assert.ok(redacted.includes('Bearer [redacted]'));
+
+    const err503 = formatR2SyncErrorMessage(503, 'Bucket R2 DESK_R2 belum aktif', {
+      id: 'aset gambar',
+      en: 'image assets',
+    });
+    assert.ok(err503.id.includes('HTTP 503'));
+    assert.ok(err503.id.includes('Bucket R2 DESK_R2 belum aktif'));
+    assert.ok(!err503.id.includes('Pastikan Anda masuk dengan akun SSO'));
+
+    const err401 = formatR2SyncErrorMessage(401, 'Token expired', {
+      id: 'aset gambar',
+      en: 'image assets',
+    });
+    assert.ok(err401.id.includes('HTTP 401'));
+    assert.ok(err401.id.includes('SSO'));
+
+    // 2. End-to-end 401 -> forceRefresh retry -> 201 success
+    setWorkspaceAssetUserScope('test-r2-retry-scope');
+    const webpBytes = new Uint8Array([
+      0x52, 0x49, 0x46, 0x46, 0x24, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50, 0x56, 0x50, 0x38,
+      0x20,
+    ]);
+    await addWorkspaceAssetFromBuffer({
+      fileName: 'retry-test.webp',
+      mimeType: 'image/webp',
+      bytes: webpBytes,
+      dataUrl: 'data:image/webp;base64,UklGRiQAAABXRUJQVlA4IA==',
+    });
+
+    const refreshFlags: boolean[] = [];
+    setWorkspaceAssetAuthTokenProvider(async (forceRefresh?: boolean) => {
+      refreshFlags.push(Boolean(forceRefresh));
+      return forceRefresh ? 'fresh-token-2' : 'stale-token-1';
+    });
+
+    const originalFetch = globalThis.fetch;
+    let fetchCalls = 0;
+    globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      fetchCalls += 1;
+      const authHeader = (init?.headers as Record<string, string> | undefined)?.Authorization;
+      if (authHeader === 'Bearer stale-token-1') {
+        return new Response(JSON.stringify({ error: 'Token expired' }), {
+          status: 401,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(
+        JSON.stringify({
+          status: 'uploaded_new',
+          item: {
+            id: 'ast_retry_123456',
+            fileName: 'retry-test.webp',
+            virtualPath: '/assets/retry-test.webp',
+            mimeType: 'image/webp',
+            format: 'webp',
+            sizeBytes: 16,
+            sha256: 'abc1234567890',
+            dataUrl: '',
+            r2Key: 'users/test/assets/ast_retry_123456.webp',
+            remoteUrl: '/api/assets/file/ast_retry_123456',
+            storageBackend: 'r2',
+            uploadedAt: new Date().toISOString(),
+          },
+        }),
+        { status: 201, headers: { 'Content-Type': 'application/json' } }
+      );
+    }) as typeof fetch;
+
+    try {
+      const report = await syncLocalAssetsToR2();
+      assert.equal(fetchCalls, 2, 'Expected 1 initial call + 1 retry after forceRefresh');
+      assert.deepEqual(refreshFlags, [false, true]);
+      assert.equal(report.syncedCount, 1);
+      assert.equal(report.failedCount, 0);
+    } finally {
+      globalThis.fetch = originalFetch;
+      setWorkspaceAssetAuthTokenProvider(null);
+      setWorkspaceAssetUserScope('default');
+    }
+  });
 });
+
 

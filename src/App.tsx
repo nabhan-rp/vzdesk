@@ -338,7 +338,10 @@ export default function App() {
 
   // Register Auth0 Bearer token provider for Cloudflare R2 asset & font API routes, and hydrate from server
   useEffect(() => {
-    const tokenProvider = async () => bearerToken || (await getAuth0AccessToken()) || null;
+    const tokenProvider = async (forceRefresh?: boolean) =>
+      forceRefresh
+        ? (await getAuth0AccessToken()) || bearerToken || null
+        : bearerToken || (await getAuth0AccessToken()) || null;
     setWorkspaceAssetAuthTokenProvider(tokenProvider);
     setCustomFontAuthTokenProvider(tokenProvider);
     if (auth0Authenticated && user) {

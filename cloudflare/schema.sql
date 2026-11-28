@@ -106,3 +106,19 @@ CREATE TABLE IF NOT EXISTS form_responses (
 
 CREATE INDEX IF NOT EXISTS idx_form_responses_doc
   ON form_responses (document_id, submitted_at DESC);
+
+-- Dedicated Cloudflare R2 metadata index for workspace image assets (/assets) & custom fonts (/fonts)
+-- Kept separate from `documents` so the 17-app `documents.type` CHECK constraint is never violated.
+CREATE TABLE IF NOT EXISTS workspace_r2_objects (
+  id TEXT PRIMARY KEY,
+  kind TEXT NOT NULL CHECK (kind IN ('asset', 'font')),
+  owner_sub TEXT NOT NULL,
+  r2_key TEXT NOT NULL,
+  payload_json TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_r2_objects_owner_kind
+  ON workspace_r2_objects (owner_sub, kind, updated_at DESC);
+

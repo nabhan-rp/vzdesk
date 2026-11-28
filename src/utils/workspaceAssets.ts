@@ -25,27 +25,80 @@ export const MAX_WORKSPACE_ASSET_BYTES = 10 * 1024 * 1024; // 10 MB raw input (c
 export const MAX_WORKSPACE_ASSETS_PER_USER = 48;
 
 let currentWorkspaceUserScope = 'default';
-let assetAuthTokenProvider: (() => Promise<string | null>) | null = null;
+let assetAuthTokenProvider: ((forceRefresh?: boolean) => Promise<string | null>) | null = null;
 const MAX_LOCAL_PREVIEW_DATA_URL_CHARS = 140_000;
 
 export function setWorkspaceAssetAuthTokenProvider(
-  provider: (() => Promise<string | null>) | null
+  provider: ((forceRefresh?: boolean) => Promise<string | null>) | null
 ): void {
   assetAuthTokenProvider = provider;
 }
 
-async function buildAssetAuthHeaders(json = false): Promise<Record<string, string>> {
+async function buildAssetAuthHeaders(
+  json = false,
+  forceRefresh = false
+): Promise<Record<string, string>> {
   const headers: Record<string, string> = {};
   if (json) headers['Content-Type'] = 'application/json';
   if (assetAuthTokenProvider) {
     try {
-      const token = await assetAuthTokenProvider();
+      const token = await assetAuthTokenProvider(forceRefresh);
       if (token) headers.Authorization = `Bearer ${token}`;
     } catch {
       // Proceed without token (will fall back to localStorage if server rejects)
     }
   }
   return headers;
+}
+
+export function sanitizeServerErrorSnippet(raw?: string | null): string {
+  const text = String(raw || '')
+    .replace(/Bearer\s+[A-Za-z0-9\-._~+/]+=*/gi, 'Bearer [redacted]')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return text.slice(0, 180);
+}
+
+export function formatR2SyncErrorMessage(
+  status: number | undefined,
+  serverError: string | undefined,
+  resourceLabel: { id: string; en: string }
+): { id: string; en: string } {
+  const detail = sanitizeServerErrorSnippet(serverError);
+  if (status === 401) {
+    return {
+      id: `Sesi SSO perlu diperbarui (HTTP 401)${detail ? ` — ${detail}` : ''}. Silakan keluar lalu masuk kembali melalui Akun Galbay SSO untuk menyinkronkan ${resourceLabel.id} ke Cloudflare R2.`,
+      en: `SSO session needs refresh (HTTP 401)${detail ? ` — ${detail}` : ''}. Please sign out and sign back in via Galbay SSO to sync ${resourceLabel.en} to Cloudflare R2.`,
+    };
+  }
+  if (status === 404) {
+    return {
+      id: `Endpoint API Cloudflare R2 tidak ditemukan (HTTP 404). Pastikan Cloudflare Worker terbaru sudah di-deploy pada domain aktif.`,
+      en: `Cloudflare R2 API endpoint not found (HTTP 404). Ensure the latest Cloudflare Worker is deployed on the active domain.`,
+    };
+  }
+  if (status === 413) {
+    return {
+      id: `Ukuran ${resourceLabel.id} melebihi batas unggahan server (HTTP 413)${detail ? ` — ${detail}` : ''}. Kompres aset terlebih dahulu sebelum sinkronisasi.`,
+      en: `${resourceLabel.en} payload exceeds server upload limit (HTTP 413)${detail ? ` — ${detail}` : ''}. Compress the asset before syncing.`,
+    };
+  }
+  if (status === 503) {
+    return {
+      id: `Layanan bucket Cloudflare R2 belum aktif atau tidak tersedia (HTTP 503)${detail ? ` — ${detail}` : ''}.`,
+      en: `Cloudflare R2 bucket service is not enabled or unavailable (HTTP 503)${detail ? ` — ${detail}` : ''}.`,
+    };
+  }
+  if (typeof status === 'number' && status >= 400) {
+    return {
+      id: `Gagal menyinkronkan ${resourceLabel.id} ke Cloudflare R2 (HTTP ${status})${detail ? ` — ${detail}` : ''}.`,
+      en: `Failed to sync ${resourceLabel.en} to Cloudflare R2 (HTTP ${status})${detail ? ` — ${detail}` : ''}.`,
+    };
+  }
+  return {
+    id: `Gagal menyinkronkan ${resourceLabel.id} ke Cloudflare R2${detail ? ` — ${detail}` : ' (gangguan jaringan atau server tidak merespons)'}.`,
+    en: `Failed to sync ${resourceLabel.en} to Cloudflare R2${detail ? ` — ${detail}` : ' (network error or server did not respond)'}.`,
+  };
 }
 
 export function getWorkspaceAssetUrl(asset: Pick<WorkspaceAssetItem, 'remoteUrl' | 'dataUrl'>): string {
@@ -623,6 +676,27 @@ function mergeServerAssetIntoCache(
   return mergedItem;
 }
 
+type R2AssetUploadOutcome =
+  | { ok: true; result: AssetUploadResult }
+  | { ok: false; status: number; error: string };
+
+async function extractHttpErrorText(res: Response): Promise<string> {
+  try {
+    const contentType = res.headers.get('content-type') || '';
+    if (contentType.includes('application/json')) {
+      const body = (await res.json()) as { error?: string; message?: string; hint?: string };
+      return sanitizeServerErrorSnippet(body.error || body.message || body.hint || res.statusText);
+    }
+    const text = await res.text();
+    if (text && !text.trim().startsWith('<')) {
+      return sanitizeServerErrorSnippet(text);
+    }
+  } catch {
+    // ignore body parsing failure
+  }
+  return sanitizeServerErrorSnippet(res.statusText || '');
+}
+
 async function uploadCompressedAssetToR2(params: {
   fileName: string;
   mimeType: string;
@@ -634,32 +708,55 @@ async function uploadCompressedAssetToR2(params: {
   originalFormat?: string;
   compressedSavingsPercent?: number;
   codecLabel?: string;
-}): Promise<AssetUploadResult | null> {
-  if (typeof window === 'undefined' || typeof fetch === 'undefined') return null;
+}): Promise<R2AssetUploadOutcome> {
+  if (typeof window === 'undefined' || typeof fetch === 'undefined') {
+    return { ok: false, status: 0, error: 'Fetch API tidak tersedia di lingkungan ini.' };
+  }
+  const requestBody = JSON.stringify({
+    fileName: params.fileName,
+    mimeType: params.mimeType,
+    base64: params.dataUrl,
+    width: params.width,
+    height: params.height,
+    originalSha256: params.originalSha256,
+    originalSizeBytes: params.originalSizeBytes,
+    originalFormat: params.originalFormat,
+    compressedSavingsPercent: params.compressedSavingsPercent,
+    codecLabel: params.codecLabel,
+  });
+
   try {
-    const headers = await buildAssetAuthHeaders(true);
-    const res = await fetch('/api/assets', {
+    let headers = await buildAssetAuthHeaders(true, false);
+    let res = await fetch('/api/assets', {
       method: 'POST',
       headers,
-      body: JSON.stringify({
-        fileName: params.fileName,
-        mimeType: params.mimeType,
-        base64: params.dataUrl,
-        width: params.width,
-        height: params.height,
-        originalSha256: params.originalSha256,
-        originalSizeBytes: params.originalSizeBytes,
-        originalFormat: params.originalFormat,
-        compressedSavingsPercent: params.compressedSavingsPercent,
-        codecLabel: params.codecLabel,
-      }),
+      body: requestBody,
     });
-    if (!res.ok) return null;
+
+    // If token was stale (401), force-refresh the Auth0 access token and retry once
+    if (res.status === 401 && assetAuthTokenProvider) {
+      headers = await buildAssetAuthHeaders(true, true);
+      if (headers.Authorization) {
+        res = await fetch('/api/assets', {
+          method: 'POST',
+          headers,
+          body: requestBody,
+        });
+      }
+    }
+
+    if (!res.ok) {
+      const serverErr = await extractHttpErrorText(res);
+      return { ok: false, status: res.status, error: serverErr };
+    }
+
     const payload = (await res.json()) as {
       item?: WorkspaceAssetItem;
       status?: AssetUploadResult['status'];
     };
-    if (!payload.item) return null;
+    if (!payload.item) {
+      return { ok: false, status: res.status, error: 'Respons server tidak menyertakan metadata aset.' };
+    }
     const item = mergeServerAssetIntoCache(payload.item, params.dataUrl);
     const status = payload.status || 'uploaded_new';
     const hasSavings =
@@ -680,34 +777,47 @@ async function uploadCompressedAssetToR2(params: {
 
     if (status === 'reused_identical_hash') {
       return {
-        item,
-        status,
-        message: {
-          id: `Hash SHA-256 identik (${item.sha256.slice(0, 10)}…) sudah tersimpan di Cloudflare R2 (${item.virtualPath}). Memakai ulang objek R2 tanpa duplikasi.`,
-          en: `Identical SHA-256 hash (${item.sha256.slice(0, 10)}…) already stored in Cloudflare R2 (${item.virtualPath}). Reusing R2 object.`,
+        ok: true,
+        result: {
+          item,
+          status,
+          message: {
+            id: `Hash SHA-256 identik (${item.sha256.slice(0, 10)}…) sudah tersimpan di Cloudflare R2 (${item.virtualPath}). Memakai ulang objek R2 tanpa duplikasi.`,
+            en: `Identical SHA-256 hash (${item.sha256.slice(0, 10)}…) already stored in Cloudflare R2 (${item.virtualPath}). Reusing R2 object.`,
+          },
         },
       };
     }
     if (status === 'restored_from_trash') {
       return {
-        item,
-        status,
-        message: {
-          id: `Aset identik di Recycle Bin Cloudflare R2 dipulihkan ke ${item.virtualPath}.`,
-          en: `Identical asset in Cloudflare R2 Recycle Bin restored to ${item.virtualPath}.`,
+        ok: true,
+        result: {
+          item,
+          status,
+          message: {
+            id: `Aset identik di Recycle Bin Cloudflare R2 dipulihkan ke ${item.virtualPath}.`,
+            en: `Identical asset in Cloudflare R2 Recycle Bin restored to ${item.virtualPath}.`,
+          },
         },
       };
     }
     return {
-      item,
-      status,
-      message: {
-        id: `Aset berhasil dikompresi & disimpan ke Cloudflare R2 (${item.virtualPath})${savingsInfoId} · SHA-256: ${item.sha256.slice(0, 10)}….`,
-        en: `Asset compressed & uploaded to Cloudflare R2 (${item.virtualPath})${savingsInfoEn} · SHA-256: ${item.sha256.slice(0, 10)}….`,
+      ok: true,
+      result: {
+        item,
+        status,
+        message: {
+          id: `Aset berhasil dikompresi & disimpan ke Cloudflare R2 (${item.virtualPath})${savingsInfoId} · SHA-256: ${item.sha256.slice(0, 10)}….`,
+          en: `Asset compressed & uploaded to Cloudflare R2 (${item.virtualPath})${savingsInfoEn} · SHA-256: ${item.sha256.slice(0, 10)}….`,
+        },
       },
     };
-  } catch {
-    return null;
+  } catch (err) {
+    return {
+      ok: false,
+      status: 0,
+      error: sanitizeServerErrorSnippet(err instanceof Error ? err.message : 'Network error'),
+    };
   }
 }
 
@@ -776,6 +886,8 @@ export async function syncLocalAssetsToR2(): Promise<{
   syncedCount: number;
   failedCount: number;
   totalBytesSynced: number;
+  lastErrorStatus?: number;
+  lastErrorDetail?: string;
   message: { id: string; en: string };
 }> {
   const localOnly = loadWorkspaceAssets().filter(
@@ -796,9 +908,11 @@ export async function syncLocalAssetsToR2(): Promise<{
   let syncedCount = 0;
   let failedCount = 0;
   let totalBytesSynced = 0;
+  let lastErrorStatus: number | undefined;
+  let lastErrorDetail: string | undefined;
 
   for (const item of localOnly) {
-    const uploaded = await uploadCompressedAssetToR2({
+    const outcome = await uploadCompressedAssetToR2({
       fileName: item.fileName,
       mimeType: item.mimeType,
       dataUrl: item.dataUrl,
@@ -810,11 +924,13 @@ export async function syncLocalAssetsToR2(): Promise<{
       compressedSavingsPercent: item.compressedSavingsPercent,
       codecLabel: item.codecLabel,
     });
-    if (uploaded) {
+    if (outcome.ok) {
       syncedCount += 1;
-      totalBytesSynced += uploaded.item.sizeBytes || item.sizeBytes;
+      totalBytesSynced += outcome.result.item.sizeBytes || item.sizeBytes;
     } else {
       failedCount += 1;
+      lastErrorStatus = outcome.status;
+      lastErrorDetail = outcome.error;
     }
   }
 
@@ -822,20 +938,34 @@ export async function syncLocalAssetsToR2(): Promise<{
     syncedCount,
     failedCount,
     totalBytesSynced,
+    lastErrorStatus,
+    lastErrorDetail,
     message:
       syncedCount > 0
         ? {
             id: `${syncedCount} aset gambar lokal berhasil disinkronkan ke bucket Cloudflare R2 (${formatStorageBytes(
               totalBytesSynced
-            )})${failedCount > 0 ? ` · ${failedCount} gagal.` : '.'}`,
+            )})${
+              failedCount > 0
+                ? ` · ${failedCount} gagal${
+                    lastErrorStatus ? ` (HTTP ${lastErrorStatus})` : ''
+                  }${lastErrorDetail ? `: ${lastErrorDetail}` : ''}.`
+                : '.'
+            }`,
             en: `${syncedCount} local image asset(s) synced to Cloudflare R2 (${formatStorageBytes(
               totalBytesSynced
-            )})${failedCount > 0 ? ` · ${failedCount} failed.` : '.'}`,
+            )})${
+              failedCount > 0
+                ? ` · ${failedCount} failed${
+                    lastErrorStatus ? ` (HTTP ${lastErrorStatus})` : ''
+                  }${lastErrorDetail ? `: ${lastErrorDetail}` : ''}.`
+                : '.'
+            }`,
           }
-        : {
-            id: 'Gagal menyinkronkan aset ke Cloudflare R2. Pastikan Anda masuk dengan akun SSO dan koneksi aktif.',
-            en: 'Failed to sync assets to Cloudflare R2. Ensure you are signed in with SSO and online.',
-          },
+        : formatR2SyncErrorMessage(lastErrorStatus, lastErrorDetail, {
+            id: 'aset gambar',
+            en: 'image assets',
+          }),
   };
 }
 
@@ -898,7 +1028,7 @@ export async function addWorkspaceAssetFile(
       const renamed = replaceAssetExtensionForMime(file.name, compressed.actualMime);
 
       // Upload directly to Cloudflare R2 (/api/assets) first; fall back to localStorage cache if offline
-      const r2Result = await uploadCompressedAssetToR2({
+      const r2Outcome = await uploadCompressedAssetToR2({
         fileName: renamed.fileName,
         mimeType: renamed.mimeType,
         dataUrl: compressed.dataUrl,
@@ -910,8 +1040,8 @@ export async function addWorkspaceAssetFile(
         compressedSavingsPercent: compressed.savedPercent,
         codecLabel: compressed.actualFormatLabel,
       });
-      if (r2Result) {
-        return r2Result;
+      if (r2Outcome.ok) {
+        return r2Outcome.result;
       }
 
       return await addWorkspaceAssetFromBuffer({
@@ -939,7 +1069,7 @@ export async function addWorkspaceAssetFile(
     reader.readAsDataURL(file);
   });
 
-  const r2RawResult = await uploadCompressedAssetToR2({
+  const r2RawOutcome = await uploadCompressedAssetToR2({
     fileName: file.name,
     mimeType: rawCheck.mimeType,
     dataUrl,
@@ -947,8 +1077,8 @@ export async function addWorkspaceAssetFile(
     originalSizeBytes: rawBytes.byteLength,
     originalFormat: rawCheck.format.toUpperCase(),
   });
-  if (r2RawResult) {
-    return r2RawResult;
+  if (r2RawOutcome.ok) {
+    return r2RawOutcome.result;
   }
 
   return addWorkspaceAssetFromBuffer({
@@ -1066,7 +1196,7 @@ export async function compressExistingWorkspaceAssets(
           height,
         };
 
-        const r2Uploaded = await uploadCompressedAssetToR2({
+        const r2Outcome = await uploadCompressedAssetToR2({
           fileName: pathRes.finalFileName,
           mimeType: renamed.mimeType,
           dataUrl: encoded.dataUrl,
@@ -1078,9 +1208,9 @@ export async function compressExistingWorkspaceAssets(
           compressedSavingsPercent: savedPercent,
           codecLabel,
         });
-        if (r2Uploaded) {
+        if (r2Outcome.ok) {
           // If the old uncompressed item was on R2 under a different ID, purge the old heavy object
-          if (item.storageBackend === 'r2' && item.id !== r2Uploaded.item.id) {
+          if (item.storageBackend === 'r2' && item.id !== r2Outcome.result.item.id) {
             void buildAssetAuthHeaders(false).then((headers) =>
               fetch(`/api/assets/${encodeURIComponent(item.id)}?permanent=true`, {
                 method: 'DELETE',
@@ -1088,7 +1218,7 @@ export async function compressExistingWorkspaceAssets(
               }).catch(() => undefined)
             );
           }
-          nextItem = r2Uploaded.item;
+          nextItem = r2Outcome.result.item;
         }
 
         updatedAll.push(nextItem);

@@ -7,8 +7,10 @@
 import type { UserCustomFont } from '../types/desk';
 import {
   computeSha256Hex,
+  formatR2SyncErrorMessage,
   normalizeWorkspaceUserScope,
   sanitizeAssetFileName,
+  sanitizeServerErrorSnippet,
 } from './workspaceAssets';
 
 const STORAGE_KEY = 'vz_desk_shared_custom_fonts_v1';
@@ -16,20 +18,23 @@ export const MAX_CUSTOM_FONT_BYTES = 1.5 * 1024 * 1024; // 1.5 MB max font file
 export const MAX_CUSTOM_FONTS_PER_USER = 16;
 
 let currentCustomFontUserScope = 'default';
-let customFontAuthTokenProvider: (() => Promise<string | null>) | null = null;
+let customFontAuthTokenProvider: ((forceRefresh?: boolean) => Promise<string | null>) | null = null;
 
 export function setCustomFontAuthTokenProvider(
-  provider: (() => Promise<string | null>) | null
+  provider: ((forceRefresh?: boolean) => Promise<string | null>) | null
 ): void {
   customFontAuthTokenProvider = provider;
 }
 
-async function buildFontAuthHeaders(json = false): Promise<Record<string, string>> {
+async function buildFontAuthHeaders(
+  json = false,
+  forceRefresh = false
+): Promise<Record<string, string>> {
   const headers: Record<string, string> = {};
   if (json) headers['Content-Type'] = 'application/json';
   if (customFontAuthTokenProvider) {
     try {
-      const token = await customFontAuthTokenProvider();
+      const token = await customFontAuthTokenProvider(forceRefresh);
       if (token) headers.Authorization = `Bearer ${token}`;
     } catch {
       // ignore token errors; fallback to local cache
@@ -344,60 +349,112 @@ function mergeServerFontIntoCache(serverFont: UserCustomFont): UserCustomFont {
   return merged;
 }
 
+type R2FontUploadOutcome =
+  | { ok: true; result: CustomFontUploadResult }
+  | { ok: false; status: number; error: string };
+
+async function extractFontHttpError(res: Response): Promise<string> {
+  try {
+    const contentType = res.headers.get('content-type') || '';
+    if (contentType.includes('application/json')) {
+      const body = (await res.json()) as { error?: string; message?: string; hint?: string };
+      return sanitizeServerErrorSnippet(body.error || body.message || body.hint || res.statusText);
+    }
+    const text = await res.text();
+    if (text && !text.trim().startsWith('<')) {
+      return sanitizeServerErrorSnippet(text);
+    }
+  } catch {
+    // ignore
+  }
+  return sanitizeServerErrorSnippet(res.statusText || '');
+}
+
 async function uploadCustomFontToR2(params: {
   fileName: string;
   dataUrl: string;
-}): Promise<CustomFontUploadResult | null> {
-  if (typeof window === 'undefined' || typeof fetch === 'undefined') return null;
+}): Promise<R2FontUploadOutcome> {
+  if (typeof window === 'undefined' || typeof fetch === 'undefined') {
+    return { ok: false, status: 0, error: 'Fetch API tidak tersedia di lingkungan ini.' };
+  }
+  const requestBody = JSON.stringify({
+    fileName: params.fileName,
+    base64: params.dataUrl,
+  });
   try {
-    const headers = await buildFontAuthHeaders(true);
-    const res = await fetch('/api/fonts', {
+    let headers = await buildFontAuthHeaders(true, false);
+    let res = await fetch('/api/fonts', {
       method: 'POST',
       headers,
-      body: JSON.stringify({
-        fileName: params.fileName,
-        base64: params.dataUrl,
-      }),
+      body: requestBody,
     });
-    if (!res.ok) return null;
+    if (res.status === 401 && customFontAuthTokenProvider) {
+      headers = await buildFontAuthHeaders(true, true);
+      if (headers.Authorization) {
+        res = await fetch('/api/fonts', {
+          method: 'POST',
+          headers,
+          body: requestBody,
+        });
+      }
+    }
+    if (!res.ok) {
+      const serverErr = await extractFontHttpError(res);
+      return { ok: false, status: res.status, error: serverErr };
+    }
     const payload = (await res.json()) as {
       font?: UserCustomFont;
       status?: CustomFontUploadResult['status'];
     };
-    if (!payload.font) return null;
+    if (!payload.font) {
+      return { ok: false, status: res.status, error: 'Respons server tidak menyertakan metadata font.' };
+    }
     const font = mergeServerFontIntoCache(payload.font);
     await registerCustomFontFace(font);
     const status = payload.status || 'uploaded_new';
     if (status === 'reused_identical_hash') {
       return {
-        font,
-        status,
-        message: {
-          id: `Font dengan hash SHA-256 identik (${(font.sha256 || '').slice(0, 10)}…) sudah tersimpan di Cloudflare R2 sebagai "${font.familyName}".`,
-          en: `Font with identical SHA-256 hash is already stored in Cloudflare R2 as "${font.familyName}".`,
+        ok: true,
+        result: {
+          font,
+          status,
+          message: {
+            id: `Font dengan hash SHA-256 identik (${(font.sha256 || '').slice(0, 10)}…) sudah tersimpan di Cloudflare R2 sebagai "${font.familyName}".`,
+            en: `Font with identical SHA-256 hash is already stored in Cloudflare R2 as "${font.familyName}".`,
+          },
         },
       };
     }
     if (status === 'restored_from_trash') {
       return {
-        font,
-        status,
-        message: {
-          id: `Font "${font.familyName}" di Recycle Bin Cloudflare R2 telah dipulihkan.`,
-          en: `Font "${font.familyName}" in Cloudflare R2 Recycle Bin has been restored.`,
+        ok: true,
+        result: {
+          font,
+          status,
+          message: {
+            id: `Font "${font.familyName}" di Recycle Bin Cloudflare R2 telah dipulihkan.`,
+            en: `Font "${font.familyName}" in Cloudflare R2 Recycle Bin has been restored.`,
+          },
         },
       };
     }
     return {
-      font,
-      status,
-      message: {
-        id: `Font "${font.familyName}" berhasil disimpan ke Cloudflare R2 (${font.virtualPath || `/fonts/${font.fileName}`}) dan tersedia di seluruh 17 aplikasi VZ Desk.`,
-        en: `Font "${font.familyName}" uploaded to Cloudflare R2 (${font.virtualPath || `/fonts/${font.fileName}`}) and available across all 17 VZ Desk apps.`,
+      ok: true,
+      result: {
+        font,
+        status,
+        message: {
+          id: `Font "${font.familyName}" berhasil disimpan ke Cloudflare R2 (${font.virtualPath || `/fonts/${font.fileName}`}) dan tersedia di seluruh 17 aplikasi VZ Desk.`,
+          en: `Font "${font.familyName}" uploaded to Cloudflare R2 (${font.virtualPath || `/fonts/${font.fileName}`}) and available across all 17 VZ Desk apps.`,
+        },
       },
     };
-  } catch {
-    return null;
+  } catch (err) {
+    return {
+      ok: false,
+      status: 0,
+      error: sanitizeServerErrorSnippet(err instanceof Error ? err.message : 'Network error'),
+    };
   }
 }
 
@@ -445,6 +502,8 @@ export async function syncCustomFontsFromServer(): Promise<{ synced: boolean; co
 export async function syncLocalFontsToR2(): Promise<{
   syncedCount: number;
   failedCount: number;
+  lastErrorStatus?: number;
+  lastErrorDetail?: string;
   message: { id: string; en: string };
 }> {
   const localOnly = loadUserCustomFonts().filter(
@@ -462,34 +521,49 @@ export async function syncLocalFontsToR2(): Promise<{
   }
   let syncedCount = 0;
   let failedCount = 0;
+  let lastErrorStatus: number | undefined;
+  let lastErrorDetail: string | undefined;
+
   for (const font of localOnly) {
-    const uploaded = await uploadCustomFontToR2({
+    const outcome = await uploadCustomFontToR2({
       fileName: font.fileName,
       dataUrl: font.dataUrl,
     });
-    if (uploaded) {
+    if (outcome.ok) {
       syncedCount += 1;
     } else {
       failedCount += 1;
+      lastErrorStatus = outcome.status;
+      lastErrorDetail = outcome.error;
     }
   }
   return {
     syncedCount,
     failedCount,
+    lastErrorStatus,
+    lastErrorDetail,
     message:
       syncedCount > 0
         ? {
             id: `${syncedCount} font kustom lokal berhasil disinkronkan ke Cloudflare R2${
-              failedCount > 0 ? ` · ${failedCount} gagal.` : '.'
+              failedCount > 0
+                ? ` · ${failedCount} gagal${
+                    lastErrorStatus ? ` (HTTP ${lastErrorStatus})` : ''
+                  }${lastErrorDetail ? `: ${lastErrorDetail}` : ''}.`
+                : '.'
             }`,
             en: `${syncedCount} local custom font(s) synced to Cloudflare R2${
-              failedCount > 0 ? ` · ${failedCount} failed.` : '.'
+              failedCount > 0
+                ? ` · ${failedCount} failed${
+                    lastErrorStatus ? ` (HTTP ${lastErrorStatus})` : ''
+                  }${lastErrorDetail ? `: ${lastErrorDetail}` : ''}.`
+                : '.'
             }`,
           }
-        : {
-            id: 'Gagal menyinkronkan font ke Cloudflare R2. Pastikan Anda masuk dengan akun SSO.',
-            en: 'Failed to sync fonts to Cloudflare R2. Ensure you are signed in with SSO.',
-          },
+        : formatR2SyncErrorMessage(lastErrorStatus, lastErrorDetail, {
+            id: 'font kustom',
+            en: 'custom fonts',
+          }),
   };
 }
 
@@ -512,9 +586,9 @@ export async function addUserCustomFontFileWithReport(file: File): Promise<Custo
   });
 
   // Upload to Cloudflare R2 first; fall back to localStorage cache if offline
-  const r2Res = await uploadCustomFontToR2({ fileName: file.name, dataUrl });
-  if (r2Res) {
-    return r2Res;
+  const r2Outcome = await uploadCustomFontToR2({ fileName: file.name, dataUrl });
+  if (r2Outcome.ok) {
+    return r2Outcome.result;
   }
 
   return addUserCustomFontFromBuffer({

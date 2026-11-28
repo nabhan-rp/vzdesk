@@ -275,6 +275,34 @@ function assetExtForFormat(format: string): string {
   return format;
 }
 
+let workspaceR2TableEnsured = false;
+
+async function ensureWorkspaceR2Table(env: DeskWorkerEnv): Promise<boolean> {
+  if (!env.DESK_DB) return false;
+  if (workspaceR2TableEnsured) return true;
+  try {
+    await env.DESK_DB.prepare(
+      `CREATE TABLE IF NOT EXISTS workspace_r2_objects (
+        id TEXT PRIMARY KEY,
+        kind TEXT NOT NULL CHECK (kind IN ('asset', 'font')),
+        owner_sub TEXT NOT NULL,
+        r2_key TEXT NOT NULL,
+        payload_json TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      )`
+    ).run();
+    await env.DESK_DB.prepare(
+      `CREATE INDEX IF NOT EXISTS idx_r2_objects_owner_kind
+        ON workspace_r2_objects (owner_sub, kind, updated_at DESC)`
+    ).run();
+    workspaceR2TableEnsured = true;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 const EDGE_RATE_LIMIT_MEM = new Map<string, number[]>();
 
 const HTML_CSP_HEADER = [
@@ -742,7 +770,7 @@ async function loadAllDocuments(env: DeskWorkerEnv): Promise<DeskDocument[]> {
     try {
       await ensureD1Seeded(env.DESK_DB);
       const rows = await env.DESK_DB.prepare(
-        `SELECT payload_json FROM documents WHERE type NOT IN ('anf_cloud_backup', 'shared_bucket', 'workspace_asset', 'workspace_font') ORDER BY updated_at DESC LIMIT 500`
+        `SELECT payload_json FROM documents WHERE type NOT IN ('anf_cloud_backup', 'shared_bucket') ORDER BY updated_at DESC LIMIT 500`
       ).all<{ payload_json: string }>();
       for (const r of rows.results) {
         try {
@@ -788,7 +816,7 @@ async function loadDocumentById(env: DeskWorkerEnv, id: string): Promise<DeskDoc
     try {
       await ensureD1Seeded(env.DESK_DB);
       const row = await env.DESK_DB.prepare(
-        `SELECT payload_json FROM documents WHERE id = ? AND type NOT IN ('anf_cloud_backup', 'shared_bucket', 'workspace_asset', 'workspace_font')`
+        `SELECT payload_json FROM documents WHERE id = ? AND type NOT IN ('anf_cloud_backup', 'shared_bucket')`
       )
         .bind(id)
         .first<{ payload_json: string }>();
@@ -2905,17 +2933,18 @@ export default {
     }
 
     // 6c. Cloudflare R2 Workspace Assets (/api/assets) & Custom Fonts (/api/fonts)
-    // Writes real binary payloads to env.DESK_R2 (`vz-desk-assets`) and indexes lightweight metadata in D1/KV.
+    // Writes real binary payloads to env.DESK_R2 (`vz-desk-assets`) and indexes lightweight metadata
+    // in dedicated `workspace_r2_objects` D1 table (auto-created) + `DESK_KV` fallback.
     if (pathname.startsWith('/api/assets/file/') && request.method === 'GET') {
       const assetId = pathname.slice('/api/assets/file/'.length).trim();
       if (!ASSET_OBJECT_ID_PATTERN.test(assetId)) {
         return jsonRes({ error: 'ID aset tidak valid.' }, 400);
       }
       let meta: WorkspaceAssetItem | null = null;
-      if (env.DESK_DB) {
+      if (env.DESK_DB && (await ensureWorkspaceR2Table(env))) {
         try {
           const row = await env.DESK_DB.prepare(
-            `SELECT payload_json FROM documents WHERE id = ? AND type = 'workspace_asset'`
+            `SELECT payload_json FROM workspace_r2_objects WHERE id = ? AND kind = 'asset'`
           )
             .bind(assetId)
             .first<{ payload_json: string }>();
@@ -2961,10 +2990,10 @@ export default {
         return buildWorkerUnauthorizedResponse(auth, 'Auth0 SSO token required to list workspace assets.');
       }
       const allAssets: WorkspaceAssetItem[] = [];
-      if (env.DESK_DB) {
+      if (env.DESK_DB && (await ensureWorkspaceR2Table(env))) {
         try {
           const rows = await env.DESK_DB.prepare(
-            `SELECT payload_json FROM documents WHERE type = 'workspace_asset' AND owner_sub = ? ORDER BY updated_at DESC LIMIT 120`
+            `SELECT payload_json FROM workspace_r2_objects WHERE kind = 'asset' AND owner_sub = ? ORDER BY updated_at DESC LIMIT 120`
           )
             .bind(auth.user.sub)
             .all<{ payload_json: string }>();
@@ -3047,12 +3076,14 @@ export default {
         typeof payload.originalSha256 === 'string' && /^[a-f0-9]{64}$/i.test(payload.originalSha256)
           ? payload.originalSha256.toLowerCase()
           : sha256;
+      const ownerHash = (await sha256Hex(auth.user.sub)).slice(0, 16);
+      const d1Ready = env.DESK_DB ? await ensureWorkspaceR2Table(env) : false;
 
       const existingAll: WorkspaceAssetItem[] = [];
-      if (env.DESK_DB) {
+      if (env.DESK_DB && d1Ready) {
         try {
           const rows = await env.DESK_DB.prepare(
-            `SELECT payload_json FROM documents WHERE type = 'workspace_asset' AND owner_sub = ? LIMIT 120`
+            `SELECT payload_json FROM workspace_r2_objects WHERE kind = 'asset' AND owner_sub = ? LIMIT 120`
           )
             .bind(auth.user.sub)
             .all<{ payload_json: string }>();
@@ -3064,9 +3095,27 @@ export default {
             }
           }
         } catch {
+          // fallback to KV below
+        }
+      }
+      if (existingAll.length === 0 && env.DESK_KV) {
+        try {
+          const listed = await env.DESK_KV.list({ prefix: `r2asset_idx:${ownerHash}:`, limit: 120 });
+          const vals = await Promise.all(listed.keys.map((k) => env.DESK_KV!.get(k.name, 'text')));
+          for (const v of vals) {
+            if (typeof v === 'string' && v) {
+              try {
+                existingAll.push(JSON.parse(v) as WorkspaceAssetItem);
+              } catch {
+                // skip
+              }
+            }
+          }
+        } catch {
           // ignore
         }
       }
+
       const activeExisting = existingAll.filter((a) => !a.trashedAt);
       const identicalActive = activeExisting.find(
         (a) =>
@@ -3092,17 +3141,24 @@ export default {
       if (identicalTrashed) {
         const restored: WorkspaceAssetItem = { ...identicalTrashed, trashedAt: undefined };
         const nowIso = new Date().toISOString();
-        if (env.DESK_DB) {
-          await env.DESK_DB.prepare(
-            `UPDATE documents SET payload_json = ?, updated_at = ? WHERE id = ? AND type = 'workspace_asset' AND owner_sub = ?`
-          )
-            .bind(JSON.stringify(restored), nowIso, restored.id, auth.user.sub)
-            .run();
+        if (env.DESK_DB && d1Ready) {
+          try {
+            await env.DESK_DB.prepare(
+              `UPDATE workspace_r2_objects SET payload_json = ?, updated_at = ? WHERE id = ? AND kind = 'asset' AND owner_sub = ?`
+            )
+              .bind(JSON.stringify(restored), nowIso, restored.id, auth.user.sub)
+              .run();
+          } catch {
+            // KV dual-write preserves state
+          }
         }
         if (env.DESK_KV) {
-          const ownerHash = (await sha256Hex(auth.user.sub)).slice(0, 16);
-          await env.DESK_KV.put(`r2asset:${restored.id}`, JSON.stringify(restored));
-          await env.DESK_KV.put(`r2asset_idx:${ownerHash}:${restored.id}`, JSON.stringify(restored));
+          try {
+            await env.DESK_KV.put(`r2asset:${restored.id}`, JSON.stringify(restored));
+            await env.DESK_KV.put(`r2asset_idx:${ownerHash}:${restored.id}`, JSON.stringify(restored));
+          } catch {
+            // ignore KV error
+          }
         }
         return jsonRes({
           status: 'restored_from_trash',
@@ -3120,24 +3176,27 @@ export default {
 
       const cleanFileName = sanitizeAssetFileName(rawFileName);
       const pathResolution = resolveUniqueAssetVirtualPath(cleanFileName, sha256, activeExisting);
-      const ownerHash = (await sha256Hex(auth.user.sub)).slice(0, 16);
       const assetId = `ast_${sha256.slice(0, 12)}_${randomHex(8)}`;
       const ext = assetExtForFormat(check.format);
       const r2Key = `users/${ownerHash}/assets/${assetId}.${ext}`;
       const remoteUrl = `/api/assets/file/${assetId}`;
 
-      await env.DESK_R2.put(r2Key, bytes, {
-        httpMetadata: {
-          contentType: check.mimeType,
-          cacheControl: 'public, max-age=31536000, immutable',
-        },
-        customMetadata: {
-          ownerSub: auth.user.sub,
-          sha256,
-          virtualPath: pathResolution.virtualPath,
-          fileName: pathResolution.finalFileName,
-        },
-      });
+      try {
+        await env.DESK_R2.put(r2Key, bytes, {
+          httpMetadata: {
+            contentType: check.mimeType,
+            cacheControl: 'public, max-age=31536000, immutable',
+          },
+          customMetadata: {
+            ownerSub: auth.user.sub,
+            sha256,
+            virtualPath: pathResolution.virtualPath,
+            fileName: pathResolution.finalFileName,
+          },
+        });
+      } catch {
+        return jsonRes({ error: 'Gagal menulis objek gambar ke bucket Cloudflare R2 (DESK_R2).' }, 502);
+      }
 
       const nowIso = new Date().toISOString();
       const origBytes =
@@ -3173,30 +3232,37 @@ export default {
         uploadedAt: nowIso,
       };
 
-      if (env.DESK_DB) {
-        await env.DESK_DB.prepare(
-          `INSERT INTO documents (
-            id, type, title, folder, starred, version,
-            owner_sub, owner_name, owner_email, visibility,
-            unlisted_token, unlisted_can_edit, payload_json, created_at, updated_at
-          ) VALUES (?, 'workspace_asset', ?, '/assets', 0, 1, ?, ?, ?, 'private', NULL, 0, ?, ?, ?)
-          ON CONFLICT(id) DO UPDATE SET payload_json = excluded.payload_json, updated_at = excluded.updated_at`
-        )
-          .bind(
-            entry.id,
-            entry.fileName,
-            auth.user.sub,
-            auth.user.name || auth.user.email || 'Pengguna SSO',
-            auth.user.email || '',
-            JSON.stringify(entry),
-            nowIso,
-            nowIso
+      let metadataPersisted = false;
+      if (env.DESK_DB && d1Ready) {
+        try {
+          await env.DESK_DB.prepare(
+            `INSERT INTO workspace_r2_objects (
+              id, kind, owner_sub, r2_key, payload_json, created_at, updated_at
+            ) VALUES (?, 'asset', ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET payload_json = excluded.payload_json, updated_at = excluded.updated_at`
           )
-          .run();
+            .bind(entry.id, auth.user.sub, r2Key, JSON.stringify(entry), nowIso, nowIso)
+            .run();
+          metadataPersisted = true;
+        } catch {
+          // Fall back to DESK_KV below
+        }
       }
       if (env.DESK_KV) {
-        await env.DESK_KV.put(`r2asset:${entry.id}`, JSON.stringify(entry));
-        await env.DESK_KV.put(`r2asset_idx:${ownerHash}:${entry.id}`, JSON.stringify(entry));
+        try {
+          await env.DESK_KV.put(`r2asset:${entry.id}`, JSON.stringify(entry));
+          await env.DESK_KV.put(`r2asset_idx:${ownerHash}:${entry.id}`, JSON.stringify(entry));
+          metadataPersisted = true;
+        } catch {
+          // ignore KV error if D1 succeeded
+        }
+      }
+
+      if (!metadataPersisted) {
+        return jsonRes(
+          { error: 'Objek tersimpan di R2 namun indeks metadata D1/KV tidak tersedia pada Worker.' },
+          503
+        );
       }
 
       return jsonRes(
@@ -3223,23 +3289,28 @@ export default {
       }
 
       const ownerHash = (await sha256Hex(auth.user.sub)).slice(0, 16);
+      const d1Ready = env.DESK_DB ? await ensureWorkspaceR2Table(env) : false;
       let meta: WorkspaceAssetItem | null = null;
-      if (env.DESK_DB) {
-        const row = await env.DESK_DB.prepare(
-          `SELECT payload_json FROM documents WHERE id = ? AND type = 'workspace_asset' AND owner_sub = ?`
-        )
-          .bind(assetId, auth.user.sub)
-          .first<{ payload_json: string }>();
-        if (row?.payload_json) meta = JSON.parse(row.payload_json) as WorkspaceAssetItem;
+      if (env.DESK_DB && d1Ready) {
+        try {
+          const row = await env.DESK_DB.prepare(
+            `SELECT payload_json FROM workspace_r2_objects WHERE id = ? AND kind = 'asset' AND owner_sub = ?`
+          )
+            .bind(assetId, auth.user.sub)
+            .first<{ payload_json: string }>();
+          if (row?.payload_json) meta = JSON.parse(row.payload_json) as WorkspaceAssetItem;
+        } catch {
+          // fallback to KV
+        }
       }
       if (!meta && env.DESK_KV) {
-        const rawKv = await env.DESK_KV.get(`r2asset_idx:${ownerHash}:${assetId}`);
-        if (typeof rawKv === 'string' && rawKv) {
-          try {
+        try {
+          const rawKv = await env.DESK_KV.get(`r2asset_idx:${ownerHash}:${assetId}`);
+          if (typeof rawKv === 'string' && rawKv) {
             meta = JSON.parse(rawKv) as WorkspaceAssetItem;
-          } catch {
-            // ignore malformed KV entry
           }
+        } catch {
+          // ignore malformed KV entry
         }
       }
       if (!meta) {
@@ -3249,16 +3320,24 @@ export default {
       if (isRestore) {
         const restored: WorkspaceAssetItem = { ...meta, trashedAt: undefined };
         const nowIso = new Date().toISOString();
-        if (env.DESK_DB) {
-          await env.DESK_DB.prepare(
-            `UPDATE documents SET payload_json = ?, updated_at = ? WHERE id = ? AND type = 'workspace_asset' AND owner_sub = ?`
-          )
-            .bind(JSON.stringify(restored), nowIso, assetId, auth.user.sub)
-            .run();
+        if (env.DESK_DB && d1Ready) {
+          try {
+            await env.DESK_DB.prepare(
+              `UPDATE workspace_r2_objects SET payload_json = ?, updated_at = ? WHERE id = ? AND kind = 'asset' AND owner_sub = ?`
+            )
+              .bind(JSON.stringify(restored), nowIso, assetId, auth.user.sub)
+              .run();
+          } catch {
+            // KV fallback
+          }
         }
         if (env.DESK_KV) {
-          await env.DESK_KV.put(`r2asset:${assetId}`, JSON.stringify(restored));
-          await env.DESK_KV.put(`r2asset_idx:${ownerHash}:${assetId}`, JSON.stringify(restored));
+          try {
+            await env.DESK_KV.put(`r2asset:${assetId}`, JSON.stringify(restored));
+            await env.DESK_KV.put(`r2asset_idx:${ownerHash}:${assetId}`, JSON.stringify(restored));
+          } catch {
+            // ignore
+          }
         }
         return jsonRes({ restored: true, item: restored });
       }
@@ -3273,31 +3352,47 @@ export default {
               // ignore R2 deletion failure
             }
           }
-          if (env.DESK_DB) {
-            await env.DESK_DB.prepare(
-              `DELETE FROM documents WHERE id = ? AND type = 'workspace_asset' AND owner_sub = ?`
-            )
-              .bind(assetId, auth.user.sub)
-              .run();
+          if (env.DESK_DB && d1Ready) {
+            try {
+              await env.DESK_DB.prepare(
+                `DELETE FROM workspace_r2_objects WHERE id = ? AND kind = 'asset' AND owner_sub = ?`
+              )
+                .bind(assetId, auth.user.sub)
+                .run();
+            } catch {
+              // ignore
+            }
           }
           if (env.DESK_KV) {
-            await env.DESK_KV.delete(`r2asset:${assetId}`);
-            await env.DESK_KV.delete(`r2asset_idx:${ownerHash}:${assetId}`);
+            try {
+              await env.DESK_KV.delete(`r2asset:${assetId}`);
+              await env.DESK_KV.delete(`r2asset_idx:${ownerHash}:${assetId}`);
+            } catch {
+              // ignore
+            }
           }
           return jsonRes({ deleted: true, permanent: true, id: assetId });
         }
 
         const trashed: WorkspaceAssetItem = { ...meta, trashedAt: new Date().toISOString() };
-        if (env.DESK_DB) {
-          await env.DESK_DB.prepare(
-            `UPDATE documents SET payload_json = ?, updated_at = ? WHERE id = ? AND type = 'workspace_asset' AND owner_sub = ?`
-          )
-            .bind(JSON.stringify(trashed), trashed.trashedAt, assetId, auth.user.sub)
-            .run();
+        if (env.DESK_DB && d1Ready) {
+          try {
+            await env.DESK_DB.prepare(
+              `UPDATE workspace_r2_objects SET payload_json = ?, updated_at = ? WHERE id = ? AND kind = 'asset' AND owner_sub = ?`
+            )
+              .bind(JSON.stringify(trashed), trashed.trashedAt, assetId, auth.user.sub)
+              .run();
+          } catch {
+            // KV fallback
+          }
         }
         if (env.DESK_KV) {
-          await env.DESK_KV.put(`r2asset:${assetId}`, JSON.stringify(trashed));
-          await env.DESK_KV.put(`r2asset_idx:${ownerHash}:${assetId}`, JSON.stringify(trashed));
+          try {
+            await env.DESK_KV.put(`r2asset:${assetId}`, JSON.stringify(trashed));
+            await env.DESK_KV.put(`r2asset_idx:${ownerHash}:${assetId}`, JSON.stringify(trashed));
+          } catch {
+            // ignore
+          }
         }
         return jsonRes({ trashed: true, item: trashed });
       }
@@ -3310,10 +3405,10 @@ export default {
         return jsonRes({ error: 'ID font tidak valid.' }, 400);
       }
       let meta: UserCustomFont | null = null;
-      if (env.DESK_DB) {
+      if (env.DESK_DB && (await ensureWorkspaceR2Table(env))) {
         try {
           const row = await env.DESK_DB.prepare(
-            `SELECT payload_json FROM documents WHERE id = ? AND type = 'workspace_font'`
+            `SELECT payload_json FROM workspace_r2_objects WHERE id = ? AND kind = 'font'`
           )
             .bind(fontId)
             .first<{ payload_json: string }>();
@@ -3357,10 +3452,10 @@ export default {
         return buildWorkerUnauthorizedResponse(auth, 'Auth0 SSO token required to list custom fonts.');
       }
       const allFonts: UserCustomFont[] = [];
-      if (env.DESK_DB) {
+      if (env.DESK_DB && (await ensureWorkspaceR2Table(env))) {
         try {
           const rows = await env.DESK_DB.prepare(
-            `SELECT payload_json FROM documents WHERE type = 'workspace_font' AND owner_sub = ? ORDER BY updated_at DESC LIMIT 64`
+            `SELECT payload_json FROM workspace_r2_objects WHERE kind = 'font' AND owner_sub = ? ORDER BY updated_at DESC LIMIT 64`
           )
             .bind(auth.user.sub)
             .all<{ payload_json: string }>();
@@ -3430,11 +3525,13 @@ export default {
       }
 
       const sha256 = await sha256HexBytes(bytes);
+      const ownerHash = (await sha256Hex(auth.user.sub)).slice(0, 16);
+      const d1Ready = env.DESK_DB ? await ensureWorkspaceR2Table(env) : false;
       const existingAll: UserCustomFont[] = [];
-      if (env.DESK_DB) {
+      if (env.DESK_DB && d1Ready) {
         try {
           const rows = await env.DESK_DB.prepare(
-            `SELECT payload_json FROM documents WHERE type = 'workspace_font' AND owner_sub = ? LIMIT 64`
+            `SELECT payload_json FROM workspace_r2_objects WHERE kind = 'font' AND owner_sub = ? LIMIT 64`
           )
             .bind(auth.user.sub)
             .all<{ payload_json: string }>();
@@ -3446,9 +3543,27 @@ export default {
             }
           }
         } catch {
+          // fallback to KV below
+        }
+      }
+      if (existingAll.length === 0 && env.DESK_KV) {
+        try {
+          const listed = await env.DESK_KV.list({ prefix: `r2font_idx:${ownerHash}:`, limit: 64 });
+          const vals = await Promise.all(listed.keys.map((k) => env.DESK_KV!.get(k.name, 'text')));
+          for (const v of vals) {
+            if (typeof v === 'string' && v) {
+              try {
+                existingAll.push(JSON.parse(v) as UserCustomFont);
+              } catch {
+                // skip
+              }
+            }
+          }
+        } catch {
           // ignore
         }
       }
+
       const activeExisting = existingAll.filter((f) => !f.trashedAt);
       const identicalActive = activeExisting.find((f) => f.sha256 && f.sha256 === sha256);
       if (identicalActive) {
@@ -3463,12 +3578,24 @@ export default {
       if (identicalTrashed) {
         const restored: UserCustomFont = { ...identicalTrashed, trashedAt: undefined };
         const nowIso = new Date().toISOString();
-        if (env.DESK_DB) {
-          await env.DESK_DB.prepare(
-            `UPDATE documents SET payload_json = ?, updated_at = ? WHERE id = ? AND type = 'workspace_font' AND owner_sub = ?`
-          )
-            .bind(JSON.stringify(restored), nowIso, restored.id, auth.user.sub)
-            .run();
+        if (env.DESK_DB && d1Ready) {
+          try {
+            await env.DESK_DB.prepare(
+              `UPDATE workspace_r2_objects SET payload_json = ?, updated_at = ? WHERE id = ? AND kind = 'font' AND owner_sub = ?`
+            )
+              .bind(JSON.stringify(restored), nowIso, restored.id, auth.user.sub)
+              .run();
+          } catch {
+            // KV fallback
+          }
+        }
+        if (env.DESK_KV) {
+          try {
+            await env.DESK_KV.put(`r2font:${restored.id}`, JSON.stringify(restored));
+            await env.DESK_KV.put(`r2font_idx:${ownerHash}:${restored.id}`, JSON.stringify(restored));
+          } catch {
+            // ignore
+          }
         }
         return jsonRes({ status: 'restored_from_trash', font: restored, r2Stored: true });
       }
@@ -3507,23 +3634,26 @@ export default {
         familyName = `${familyName} (${shortHash.slice(0, 4)})`;
       }
 
-      const ownerHash = (await sha256Hex(auth.user.sub)).slice(0, 16);
       const fontId = `fnt_${sha256.slice(0, 12)}_${randomHex(8)}`;
       const r2Key = `users/${ownerHash}/fonts/${fontId}.${check.format}`;
       const remoteUrl = `/api/fonts/file/${fontId}`;
 
-      await env.DESK_R2.put(r2Key, bytes, {
-        httpMetadata: {
-          contentType: fontMimeTypeForFormat(check.format),
-          cacheControl: 'public, max-age=31536000, immutable',
-        },
-        customMetadata: {
-          ownerSub: auth.user.sub,
-          sha256,
-          familyName,
-          virtualPath,
-        },
-      });
+      try {
+        await env.DESK_R2.put(r2Key, bytes, {
+          httpMetadata: {
+            contentType: fontMimeTypeForFormat(check.format),
+            cacheControl: 'public, max-age=31536000, immutable',
+          },
+          customMetadata: {
+            ownerSub: auth.user.sub,
+            sha256,
+            familyName,
+            virtualPath,
+          },
+        });
+      } catch {
+        return jsonRes({ error: 'Gagal menulis objek font ke bucket Cloudflare R2 (DESK_R2).' }, 502);
+      }
 
       const nowIso = new Date().toISOString();
       const entry: UserCustomFont = {
@@ -3541,30 +3671,37 @@ export default {
         uploadedAt: nowIso,
       };
 
-      if (env.DESK_DB) {
-        await env.DESK_DB.prepare(
-          `INSERT INTO documents (
-            id, type, title, folder, starred, version,
-            owner_sub, owner_name, owner_email, visibility,
-            unlisted_token, unlisted_can_edit, payload_json, created_at, updated_at
-          ) VALUES (?, 'workspace_font', ?, '/fonts', 0, 1, ?, ?, ?, 'private', NULL, 0, ?, ?, ?)
-          ON CONFLICT(id) DO UPDATE SET payload_json = excluded.payload_json, updated_at = excluded.updated_at`
-        )
-          .bind(
-            entry.id,
-            entry.familyName,
-            auth.user.sub,
-            auth.user.name || auth.user.email || 'Pengguna SSO',
-            auth.user.email || '',
-            JSON.stringify(entry),
-            nowIso,
-            nowIso
+      let metadataPersisted = false;
+      if (env.DESK_DB && d1Ready) {
+        try {
+          await env.DESK_DB.prepare(
+            `INSERT INTO workspace_r2_objects (
+              id, kind, owner_sub, r2_key, payload_json, created_at, updated_at
+            ) VALUES (?, 'font', ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET payload_json = excluded.payload_json, updated_at = excluded.updated_at`
           )
-          .run();
+            .bind(entry.id, auth.user.sub, r2Key, JSON.stringify(entry), nowIso, nowIso)
+            .run();
+          metadataPersisted = true;
+        } catch {
+          // Fall back to DESK_KV below
+        }
       }
       if (env.DESK_KV) {
-        await env.DESK_KV.put(`r2font:${entry.id}`, JSON.stringify(entry));
-        await env.DESK_KV.put(`r2font_idx:${ownerHash}:${entry.id}`, JSON.stringify(entry));
+        try {
+          await env.DESK_KV.put(`r2font:${entry.id}`, JSON.stringify(entry));
+          await env.DESK_KV.put(`r2font_idx:${ownerHash}:${entry.id}`, JSON.stringify(entry));
+          metadataPersisted = true;
+        } catch {
+          // ignore if D1 succeeded
+        }
+      }
+
+      if (!metadataPersisted) {
+        return jsonRes(
+          { error: 'Font tersimpan di R2 namun indeks metadata D1/KV tidak tersedia pada Worker.' },
+          503
+        );
       }
 
       return jsonRes(
@@ -3591,23 +3728,28 @@ export default {
       }
 
       const ownerHash = (await sha256Hex(auth.user.sub)).slice(0, 16);
+      const d1Ready = env.DESK_DB ? await ensureWorkspaceR2Table(env) : false;
       let meta: UserCustomFont | null = null;
-      if (env.DESK_DB) {
-        const row = await env.DESK_DB.prepare(
-          `SELECT payload_json FROM documents WHERE id = ? AND type = 'workspace_font' AND owner_sub = ?`
-        )
-          .bind(fontId, auth.user.sub)
-          .first<{ payload_json: string }>();
-        if (row?.payload_json) meta = JSON.parse(row.payload_json) as UserCustomFont;
+      if (env.DESK_DB && d1Ready) {
+        try {
+          const row = await env.DESK_DB.prepare(
+            `SELECT payload_json FROM workspace_r2_objects WHERE id = ? AND kind = 'font' AND owner_sub = ?`
+          )
+            .bind(fontId, auth.user.sub)
+            .first<{ payload_json: string }>();
+          if (row?.payload_json) meta = JSON.parse(row.payload_json) as UserCustomFont;
+        } catch {
+          // fallback to KV
+        }
       }
       if (!meta && env.DESK_KV) {
-        const rawKv = await env.DESK_KV.get(`r2font_idx:${ownerHash}:${fontId}`);
-        if (typeof rawKv === 'string' && rawKv) {
-          try {
+        try {
+          const rawKv = await env.DESK_KV.get(`r2font_idx:${ownerHash}:${fontId}`);
+          if (typeof rawKv === 'string' && rawKv) {
             meta = JSON.parse(rawKv) as UserCustomFont;
-          } catch {
-            // ignore malformed KV entry
           }
+        } catch {
+          // ignore malformed KV entry
         }
       }
       if (!meta) {
@@ -3617,16 +3759,24 @@ export default {
       if (isRestore) {
         const restored: UserCustomFont = { ...meta, trashedAt: undefined };
         const nowIso = new Date().toISOString();
-        if (env.DESK_DB) {
-          await env.DESK_DB.prepare(
-            `UPDATE documents SET payload_json = ?, updated_at = ? WHERE id = ? AND type = 'workspace_font' AND owner_sub = ?`
-          )
-            .bind(JSON.stringify(restored), nowIso, fontId, auth.user.sub)
-            .run();
+        if (env.DESK_DB && d1Ready) {
+          try {
+            await env.DESK_DB.prepare(
+              `UPDATE workspace_r2_objects SET payload_json = ?, updated_at = ? WHERE id = ? AND kind = 'font' AND owner_sub = ?`
+            )
+              .bind(JSON.stringify(restored), nowIso, fontId, auth.user.sub)
+              .run();
+          } catch {
+            // KV fallback
+          }
         }
         if (env.DESK_KV) {
-          await env.DESK_KV.put(`r2font:${fontId}`, JSON.stringify(restored));
-          await env.DESK_KV.put(`r2font_idx:${ownerHash}:${fontId}`, JSON.stringify(restored));
+          try {
+            await env.DESK_KV.put(`r2font:${fontId}`, JSON.stringify(restored));
+            await env.DESK_KV.put(`r2font_idx:${ownerHash}:${fontId}`, JSON.stringify(restored));
+          } catch {
+            // ignore
+          }
         }
         return jsonRes({ restored: true, font: restored });
       }
@@ -3641,31 +3791,47 @@ export default {
               // ignore
             }
           }
-          if (env.DESK_DB) {
-            await env.DESK_DB.prepare(
-              `DELETE FROM documents WHERE id = ? AND type = 'workspace_font' AND owner_sub = ?`
-            )
-              .bind(fontId, auth.user.sub)
-              .run();
+          if (env.DESK_DB && d1Ready) {
+            try {
+              await env.DESK_DB.prepare(
+                `DELETE FROM workspace_r2_objects WHERE id = ? AND kind = 'font' AND owner_sub = ?`
+              )
+                .bind(fontId, auth.user.sub)
+                .run();
+            } catch {
+              // ignore
+            }
           }
           if (env.DESK_KV) {
-            await env.DESK_KV.delete(`r2font:${fontId}`);
-            await env.DESK_KV.delete(`r2font_idx:${ownerHash}:${fontId}`);
+            try {
+              await env.DESK_KV.delete(`r2font:${fontId}`);
+              await env.DESK_KV.delete(`r2font_idx:${ownerHash}:${fontId}`);
+            } catch {
+              // ignore
+            }
           }
           return jsonRes({ deleted: true, permanent: true, id: fontId });
         }
 
         const trashed: UserCustomFont = { ...meta, trashedAt: new Date().toISOString() };
-        if (env.DESK_DB) {
-          await env.DESK_DB.prepare(
-            `UPDATE documents SET payload_json = ?, updated_at = ? WHERE id = ? AND type = 'workspace_font' AND owner_sub = ?`
-          )
-            .bind(JSON.stringify(trashed), trashed.trashedAt, fontId, auth.user.sub)
-            .run();
+        if (env.DESK_DB && d1Ready) {
+          try {
+            await env.DESK_DB.prepare(
+              `UPDATE workspace_r2_objects SET payload_json = ?, updated_at = ? WHERE id = ? AND kind = 'font' AND owner_sub = ?`
+            )
+              .bind(JSON.stringify(trashed), trashed.trashedAt, fontId, auth.user.sub)
+              .run();
+          } catch {
+            // KV fallback
+          }
         }
         if (env.DESK_KV) {
-          await env.DESK_KV.put(`r2font:${fontId}`, JSON.stringify(trashed));
-          await env.DESK_KV.put(`r2font_idx:${ownerHash}:${fontId}`, JSON.stringify(trashed));
+          try {
+            await env.DESK_KV.put(`r2font:${fontId}`, JSON.stringify(trashed));
+            await env.DESK_KV.put(`r2font_idx:${ownerHash}:${fontId}`, JSON.stringify(trashed));
+          } catch {
+            // ignore
+          }
         }
         return jsonRes({ trashed: true, font: trashed });
       }
