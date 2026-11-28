@@ -5,11 +5,27 @@
  * and dynamically registers active fonts into document.fonts via FontFace API.
  */
 import type { UserCustomFont } from '../types/desk';
-import { computeSha256Hex, sanitizeAssetFileName } from './workspaceAssets';
+import {
+  computeSha256Hex,
+  normalizeWorkspaceUserScope,
+  sanitizeAssetFileName,
+} from './workspaceAssets';
 
 const STORAGE_KEY = 'vz_desk_shared_custom_fonts_v1';
 export const MAX_CUSTOM_FONT_BYTES = 1.5 * 1024 * 1024; // 1.5 MB max font file
 export const MAX_CUSTOM_FONTS_PER_USER = 16;
+
+let currentCustomFontUserScope = 'default';
+
+export function setCustomFontUserScope(userScope?: string | null): string {
+  currentCustomFontUserScope = normalizeWorkspaceUserScope(userScope);
+  return currentCustomFontUserScope;
+}
+
+export function getCustomFontStorageKey(userScope = currentCustomFontUserScope): string {
+  const scope = normalizeWorkspaceUserScope(userScope);
+  return scope === 'default' ? STORAGE_KEY : `${STORAGE_KEY}:${scope}`;
+}
 
 export interface CustomFontUploadResult {
   font: UserCustomFont;
@@ -30,7 +46,7 @@ export const BUILTIN_DESK_FONTS: { id: string; label: string; cssFamily: string 
 export function loadAllUserCustomFontsRaw(): UserCustomFont[] {
   if (typeof window === 'undefined') return [];
   try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
+    const raw = window.localStorage.getItem(getCustomFontStorageKey());
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? parsed : [];
@@ -53,7 +69,7 @@ export function saveAllUserCustomFontsRaw(fonts: UserCustomFont[]): void {
   if (typeof window === 'undefined') return;
   try {
     window.localStorage.setItem(
-      STORAGE_KEY,
+      getCustomFontStorageKey(),
       JSON.stringify(fonts.slice(0, MAX_CUSTOM_FONTS_PER_USER * 2))
     );
     window.dispatchEvent(new CustomEvent('vz:custom-fonts-updated'));

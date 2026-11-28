@@ -52,6 +52,7 @@ export const LEGAL_CONTACTS = {
 
 export const ECOSYSTEM_LINKS = [
   { label: 'vz.gay', href: 'https://vz.gay', descId: 'Portal Utama', descEn: 'Main Portal' },
+  { label: 'data.vz.gay', href: 'https://data.vz.gay', descId: 'VZ Data (Drive)', descEn: 'VZ Data (Drive)' },
   { label: 'mail.vz.gay', href: 'https://mail.vz.gay', descId: 'VZ Mail', descEn: 'VZ Mail' },
   { label: 'links.vz.gay', href: 'https://links.vz.gay', descId: 'VZ Links', descEn: 'VZ Links' },
   { label: 'files.vz.gay', href: 'https://files.vz.gay', descId: 'VZ Files', descEn: 'VZ Files' },

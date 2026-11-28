@@ -53,7 +53,8 @@ export type WorkspaceView =
   | 'moderation'
   | 'trash'
   | 'shared_with_me'
-  | 'shared_buckets';
+  | 'shared_buckets'
+  | 'data';
 
 export type LegalTab = 'terms' | 'privacy' | 'storage' | 'abuse';
 
@@ -93,7 +94,7 @@ export type BugReportCategory =
 
 export interface BugReportPayload {
   category: BugReportCategory;
-  appType?: DeskDocType | 'hub' | 'cite' | 'vault';
+  appType?: DeskDocType | 'hub' | 'cite' | 'vault' | 'data';
   appId?: string;
   severity?: string;
   pageUrl?: string;
@@ -714,7 +715,7 @@ export type ShortcutActionId =
 // ============================================================================
 // Rich Office, Page Layout, Cover, Citation (Mendeley / cite.vz.gay) & Mailings
 // ============================================================================
-export type DocPaperSize = 'a4' | 'letter' | 'legal' | 'f4' | 'a5' | 'custom';
+export type DocPaperSize = 'a3' | 'a4' | 'a5' | 'b5' | 'letter' | 'legal' | 'f4' | 'custom';
 export type DocPageOrientation = 'portrait' | 'landscape';
 export type DocMarginPreset = 'normal' | 'narrow' | 'wide';
 export type DocPageNumberPosition =
@@ -917,7 +918,7 @@ export interface VzDeskSuiteApp {
   formatNote: { id: string; en: string };
 }
 
-export type HostRouteMode = 'hub' | 'app' | 'ugc' | 'unlisted' | 'cite';
+export type HostRouteMode = 'hub' | 'app' | 'ugc' | 'unlisted' | 'cite' | 'data';
 
 export interface HostContext {
   mode: HostRouteMode;

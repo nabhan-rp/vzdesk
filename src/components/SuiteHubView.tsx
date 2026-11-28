@@ -47,13 +47,37 @@ export function SuiteHubView({
 
           return (
             <section key={groupId} className="space-y-4">
-              <div className="border-b border-slate-200 dark:border-[#232732] pb-2.5">
-                <h2 className="font-display text-lg font-semibold text-slate-900 dark:text-white">
-                  {groupMeta.title}
-                </h2>
-                <p className="mt-0.5 text-xs sm:text-sm text-slate-500 dark:text-slate-400">
-                  {groupMeta.subtitle}
-                </p>
+              <div className="border-b border-slate-200 dark:border-[#232732] pb-2.5 flex flex-wrap items-start justify-between gap-2">
+                <div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h2 className="font-display text-lg font-semibold text-slate-900 dark:text-white">
+                      {groupMeta.title}
+                    </h2>
+                    {groupId === 'communication' && (
+                      <span
+                        data-testid="suite-hub-comm-encryption-badge"
+                        className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-200 dark:border-emerald-500/30 font-mono text-[11px] font-semibold text-emerald-700 dark:text-emerald-300"
+                      >
+                        <span>🔒</span>
+                        <span>
+                          {lang === 'id'
+                            ? 'Terenkripsi Tambahan (AES-256-GCM)'
+                            : 'Additional Encryption (AES-256-GCM)'}
+                        </span>
+                      </span>
+                    )}
+                  </div>
+                  <p className="mt-0.5 text-xs sm:text-sm text-slate-500 dark:text-slate-400">
+                    {groupMeta.subtitle}
+                  </p>
+                  {groupId === 'communication' && (
+                    <p className="mt-1.5 text-xs text-emerald-700 dark:text-emerald-300 font-medium">
+                      {lang === 'id'
+                        ? 'Perlindungan Privasi Tim: Data VZ Chat, VZ Groups, dan VZ Contacts dienkripsi otomatis menggunakan AES-256-GCM (PBKDF2-SHA256) saat disimpan di server & Cloudflare D1, serta mendukung ekspor brankas .anf.'
+                        : 'Team Privacy Protection: VZ Chat, VZ Groups, and VZ Contacts payloads are automatically encrypted with AES-256-GCM (PBKDF2-SHA256) at rest on server & Cloudflare D1, and support .anf vault export.'}
+                    </p>
+                  )}
+                </div>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">

@@ -213,9 +213,54 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
                     className="w-full px-2.5 py-2 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-xs text-slate-900 dark:text-slate-100"
                   >
                     <option value="a4">A4 (210 × 297 mm)</option>
+                    <option value="f4">F4 / Folio (215 × 330 mm)</option>
                     <option value="letter">Letter (216 × 279 mm)</option>
                     <option value="legal">Legal (216 × 356 mm)</option>
+                    <option value="a3">A3 (297 × 420 mm)</option>
+                    <option value="a5">A5 (148 × 210 mm)</option>
+                    <option value="b5">B5 (176 × 250 mm)</option>
+                    <option value="custom">Custom (mm)</option>
                   </select>
+                  {options.paperSize === 'custom' && (
+                    <div className="grid grid-cols-2 gap-1.5 pt-1">
+                      <div>
+                        <span className="block text-[10px] text-slate-500 dark:text-slate-400 mb-0.5">
+                          {lang === 'id' ? 'Lebar (mm)' : 'Width (mm)'}
+                        </span>
+                        <input
+                          type="number"
+                          min={100}
+                          max={420}
+                          value={options.customWidthMm ?? 210}
+                          onChange={(e) =>
+                            setOptions((prev) => ({
+                              ...prev,
+                              customWidthMm: Math.max(100, Math.min(420, Number(e.target.value) || 210)),
+                            }))
+                          }
+                          className="w-full px-2 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-xs text-slate-900 dark:text-slate-100"
+                        />
+                      </div>
+                      <div>
+                        <span className="block text-[10px] text-slate-500 dark:text-slate-400 mb-0.5">
+                          {lang === 'id' ? 'Tinggi (mm)' : 'Height (mm)'}
+                        </span>
+                        <input
+                          type="number"
+                          min={120}
+                          max={594}
+                          value={options.customHeightMm ?? 297}
+                          onChange={(e) =>
+                            setOptions((prev) => ({
+                              ...prev,
+                              customHeightMm: Math.max(120, Math.min(594, Number(e.target.value) || 297)),
+                            }))
+                          }
+                          className="w-full px-2 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-xs text-slate-900 dark:text-slate-100"
+                        />
+                      </div>
+                    </div>
+                  )}
                 </div>
 
                 <div className="space-y-1.5">

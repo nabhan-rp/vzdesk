@@ -17,7 +17,7 @@ import {
 import { richDocToWordHtml } from './exportFormats';
 import { markdownToSafeHtml, parseInlineTokens } from './markdownEngine';
 import { DEFAULT_USER_STORAGE_QUOTA_BYTES, formatStorageBytes } from './storageMeter';
-import { createDefaultPayloadForType } from '../data/seedDocuments';
+import { createDefaultPayloadForType, createSeedDocuments } from '../data/seedDocuments';
 import {
   computeOlsForecast,
   computeOlsRegression,
@@ -517,6 +517,190 @@ describe('VZ Desk v0.7.0 Pure Logic Suite (Color, Sheets, Math, Ekonometrics, Pa
     assert.equal(fixedMdCheck.isComplexLockMd, false);
     assert.equal(fixedMdCheck.locked, false);
   });
+
+  it('converts literal-guarded # lines on mode switch, supports all 8 paper sizes + custom mm, and isolates multi-account storage scopes', async () => {
+    const { markdownToSafeHtml, stripMarkdownLiteralGuards } = await import('./markdownEngine');
+    const {
+      PAPER_DIMENSIONS_MM,
+      resolvePaperDimensionsMm,
+      buildIsolatedPrintDocument,
+    } = await import('./pdfPrintEngine');
+    const {
+      setWorkspaceAssetUserScope,
+      getWorkspaceAssetStorageKey,
+    } = await import('./workspaceAssets');
+    const {
+      setCustomFontUserScope,
+      getCustomFontStorageKey,
+    } = await import('./customFonts');
+    const {
+      setDraftUserScope,
+      serializeDraftKey,
+    } = await import('./autosaveGuard');
+
+    // 1. Existing `# Kucing` typed in Non-MD mode (\u200B# Kucing) converts to <h1>Kucing</h1> when stripped on mode switch
+    const literalGuarded = '\u200B# Kucing\n\n\u200B## Anak Kucing';
+    assert.ok(markdownToSafeHtml(literalGuarded).includes('<p>'));
+    const unguarded = stripMarkdownLiteralGuards(literalGuarded);
+    assert.equal(unguarded, '# Kucing\n\n## Anak Kucing');
+    const renderedHtml = markdownToSafeHtml(unguarded);
+    assert.ok(renderedHtml.includes('<h1>Kucing</h1>'));
+    assert.ok(renderedHtml.includes('<h2>Anak Kucing</h2>'));
+
+    // 2. All 8 paper sizes (A3, A4, A5, B5, Letter, Legal, F4, Custom) + custom mm resolution
+    assert.deepEqual(PAPER_DIMENSIONS_MM.a3, { w: 297, h: 420 });
+    assert.deepEqual(PAPER_DIMENSIONS_MM.a4, { w: 210, h: 297 });
+    assert.deepEqual(PAPER_DIMENSIONS_MM.a5, { w: 148, h: 210 });
+    assert.deepEqual(PAPER_DIMENSIONS_MM.b5, { w: 176, h: 250 });
+    assert.deepEqual(PAPER_DIMENSIONS_MM.f4, { w: 215, h: 330 });
+    assert.deepEqual(
+      resolvePaperDimensionsMm({ paperSize: 'custom', customWidthMm: 200, customHeightMm: 310 }),
+      { w: 200, h: 310 }
+    );
+
+    const sampleDoc = createSeedDocuments().find((d) => d.type === 'docs')!;
+    const f4Print = buildIsolatedPrintDocument(sampleDoc, {
+      paperSize: 'f4',
+      orientation: 'portrait',
+    });
+    assert.ok(f4Print.html.includes('size: 215mm 330mm'));
+
+    const customPrint = buildIsolatedPrintDocument(sampleDoc, {
+      paperSize: 'custom',
+      customWidthMm: 190,
+      customHeightMm: 280,
+      orientation: 'landscape',
+    });
+    assert.ok(customPrint.html.includes('size: 280mm 190mm'));
+
+    // 3. Multi-account localStorage namespace isolation (Account A vs Account B)
+    setWorkspaceAssetUserScope('auth0|user-a');
+    setCustomFontUserScope('auth0|user-a');
+    setDraftUserScope('auth0|user-a');
+    const assetKeyA = getWorkspaceAssetStorageKey();
+    const fontKeyA = getCustomFontStorageKey();
+    const draftKeyA = serializeDraftKey('doc-123');
+
+    setWorkspaceAssetUserScope('auth0|user-b');
+    setCustomFontUserScope('auth0|user-b');
+    setDraftUserScope('auth0|user-b');
+    const assetKeyB = getWorkspaceAssetStorageKey();
+    const fontKeyB = getCustomFontStorageKey();
+    const draftKeyB = serializeDraftKey('doc-123');
+
+    assert.notEqual(assetKeyA, assetKeyB);
+    assert.notEqual(fontKeyA, fontKeyB);
+    assert.notEqual(draftKeyA, draftKeyB);
+
+    // Reset back to default scope for subsequent tests
+    setWorkspaceAssetUserScope('default');
+    setCustomFontUserScope('default');
+    setDraftUserScope('default');
+  });
+
+  it('routes data.vz.gay (and drive.vz.gay / /data) and filters, sorts, and aggregates Drive folders & buckets accurately', async () => {
+    const {
+      DATA_SUBDOMAIN_HOST,
+      resolveHostContext,
+      parseLegalOrChangelogPath,
+      buildLegalOrChangelogPath,
+      buildSitemapXml,
+    } = await import('./hybridRouter');
+    const { buildSubdomainSeoMeta } = await import('./seoManager');
+    const {
+      buildDriveFolderStats,
+      estimateDocumentSizeBytes,
+      filterAndSortDriveDocuments,
+      findBucketForDocument,
+      getDriveFileShareUrl,
+      normalizeDriveFolderName,
+    } = await import('./dataDriveEngine');
+
+    assert.equal(DATA_SUBDOMAIN_HOST, 'data.vz.gay');
+    const dataCtx = resolveHostContext('data.vz.gay', '/');
+    assert.equal(dataCtx.mode, 'data');
+    assert.equal(dataCtx.hostname, 'data.vz.gay');
+    assert.equal(dataCtx.isAliasHost, false);
+
+    const driveAliasCtx = resolveHostContext('drive.vz.gay', '/');
+    assert.equal(driveAliasCtx.mode, 'data');
+    assert.equal(driveAliasCtx.hostname, 'data.vz.gay');
+    assert.equal(driveAliasCtx.isAliasHost, true);
+
+    assert.deepEqual(parseLegalOrChangelogPath('/data'), { view: 'data' });
+    assert.deepEqual(parseLegalOrChangelogPath('/drive'), { view: 'data' });
+    assert.equal(buildLegalOrChangelogPath('data'), '/data');
+
+    const seo = buildSubdomainSeoMeta(dataCtx, { lang: 'id' });
+    assert.ok(seo.title.includes('data.vz.gay'));
+    assert.equal(seo.canonicalUrl, 'https://data.vz.gay/');
+
+    const seeds = createSeedDocuments();
+    const sitemap = buildSitemapXml(seeds);
+    assert.ok(sitemap.includes('https://data.vz.gay/'));
+
+    // Folder normalization & aggregation
+    assert.equal(normalizeDriveFolderName('  /Proyek//Q4/  '), 'Proyek/Q4');
+    const stats = buildDriveFolderStats(seeds, ['Arsip Kosong']);
+    assert.ok(stats.some((f) => f.name === 'Arsip Kosong' && f.count === 0));
+    assert.ok(stats.every((f) => f.totalBytes >= 0));
+
+    // Size estimate & share URL
+    const firstDoc = seeds[0];
+    assert.ok(estimateDocumentSizeBytes(firstDoc) > 20);
+    assert.ok(getDriveFileShareUrl(firstDoc).startsWith('https://'));
+
+    // Bucket filter & lookup
+    const bucketDoc: DeskDocument = {
+      ...firstDoc,
+      id: 'doc-bucket-test',
+      title: 'Zeta Proposal',
+      folder: 'Skripsi',
+      sharedBucketId: 'bkt-1',
+    };
+    const buckets = [
+      {
+        id: 'bkt-1',
+        name: 'Tim Riset',
+        description: 'Bucket riset',
+        color: '#0284c7',
+        ownerName: 'Owner',
+        ownerEmail: 'owner@vz.gay',
+        memberEmails: [],
+        memberGroupIds: [],
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      },
+    ];
+    assert.equal(findBucketForDocument(bucketDoc, buckets)?.name, 'Tim Riset');
+
+    const bucketFiltered = filterAndSortDriveDocuments([bucketDoc, ...seeds], {
+      section: 'shared_buckets',
+      activeFolder: null,
+      activeBucketId: 'bkt-1',
+      appTypeFilter: 'all',
+      visibilityFilter: 'all',
+      searchQuery: '',
+      sortKey: 'title',
+      sortDir: 'asc',
+    });
+    assert.equal(bucketFiltered.length, 1);
+    assert.equal(bucketFiltered[0].id, 'doc-bucket-test');
+
+    const sortedByTitleAsc = filterAndSortDriveDocuments(seeds, {
+      section: 'my_drive',
+      activeFolder: null,
+      activeBucketId: null,
+      appTypeFilter: 'all',
+      visibilityFilter: 'all',
+      searchQuery: '',
+      sortKey: 'title',
+      sortDir: 'asc',
+    });
+    assert.ok(sortedByTitleAsc.length >= 2);
+    assert.ok(sortedByTitleAsc[0].title.localeCompare(sortedByTitleAsc[1].title) <= 0);
+  });
 });
+
 
 

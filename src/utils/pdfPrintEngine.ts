@@ -31,6 +31,8 @@ import { colIndexToLetter, evaluateSheet, formatCellRef } from './sheetEngine';
 
 export interface PrintExportOptions {
   paperSize: DocPaperSize;
+  customWidthMm?: number;
+  customHeightMm?: number;
   orientation: DocPageOrientation;
   margin: DocMarginPreset;
   showPageNumbers: boolean;
@@ -122,14 +124,25 @@ export interface IsolatedPrintDocument {
   title: string;
 }
 
-const PAPER_DIMENSIONS_MM: Record<DocPaperSize, { w: number; h: number }> = {
+export const PAPER_DIMENSIONS_MM: Record<DocPaperSize, { w: number; h: number }> = {
+  a3: { w: 297, h: 420 },
   a4: { w: 210, h: 297 },
   a5: { w: 148, h: 210 },
+  b5: { w: 176, h: 250 },
   f4: { w: 215, h: 330 },
   letter: { w: 215.9, h: 279.4 },
   legal: { w: 215.9, h: 355.6 },
   custom: { w: 210, h: 297 },
 };
+
+export function resolvePaperDimensionsMm(options: Pick<PrintExportOptions, 'paperSize' | 'customWidthMm' | 'customHeightMm'>): { w: number; h: number } {
+  if (options.paperSize === 'custom') {
+    const w = Math.max(100, Math.min(420, Number(options.customWidthMm) || 210));
+    const h = Math.max(120, Math.min(594, Number(options.customHeightMm) || 297));
+    return { w, h };
+  }
+  return PAPER_DIMENSIONS_MM[options.paperSize] || PAPER_DIMENSIONS_MM.a4;
+}
 
 const MARGIN_MM: Record<DocMarginPreset, number> = {
   narrow: 12,
@@ -213,6 +226,8 @@ export function getDefaultPrintOptions(
 
   const base: PrintExportOptions = {
     paperSize: layout?.paperSize || 'a4',
+    customWidthMm: layout?.customWidthMm || 210,
+    customHeightMm: layout?.customHeightMm || 297,
     orientation: isPresentation || isSheet || isVisual
       ? 'landscape'
       : layout?.orientation || 'portrait',
@@ -910,7 +925,7 @@ export function buildDocumentPdfBytes(
     return buildPresentationsPdf(doc, options, lang);
   }
 
-  const dim = PAPER_DIMENSIONS_MM[options.paperSize] || PAPER_DIMENSIONS_MM.a4;
+  const dim = resolvePaperDimensionsMm(options);
   const pdf = new jsPDF({
     orientation: options.orientation,
     unit: 'mm',
@@ -1540,10 +1555,15 @@ export function buildIsolatedPrintDocument(
 ): IsolatedPrintDocument {
   const options = getDefaultPrintOptions(doc, rawOptions);
   const marginMm = MARGIN_MM[options.margin] ?? 18;
+  const dim = resolvePaperDimensionsMm(options);
+  const pageWmm = options.orientation === 'landscape' ? dim.h : dim.w;
+  const pageHmm = options.orientation === 'landscape' ? dim.w : dim.h;
   const pageSizeCss =
     doc.type === 'presentations'
       ? `297mm ${options.includeSpeakerNotes ? '195mm' : '167mm'}`
-      : `${options.paperSize.toUpperCase()} ${options.orientation}`;
+      : options.paperSize === 'a4' || options.paperSize === 'letter' || options.paperSize === 'legal'
+      ? `${options.paperSize.toUpperCase()} ${options.orientation}`
+      : `${pageWmm}mm ${pageHmm}mm`;
 
   const fontCss =
     doc.docSettings?.pageLayout?.fontFamily === 'serif'

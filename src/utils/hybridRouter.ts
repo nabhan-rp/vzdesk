@@ -13,6 +13,7 @@ export const DESK_HUB_HOST = 'desk.vz.gay';
 export const UGC_CANONICAL_HOST = 'view.vz.gay';
 export const UGC_ALIAS_HOST = 'pub.vz.gay';
 export const CITE_SUBDOMAIN_HOST = 'cite.vz.gay';
+export const DATA_SUBDOMAIN_HOST = 'data.vz.gay';
 
 export const APP_SUBDOMAIN_MAP: Record<DeskDocType, string> = {
   docs: 'docs.vz.gay',
@@ -190,6 +191,17 @@ export function resolveHostContext(
       hostname: CITE_SUBDOMAIN_HOST,
       isAliasHost: hostname === 'ref.vz.gay',
       canonicalHost: CITE_SUBDOMAIN_HOST,
+      simulatedHost: simulatedHostParam || undefined,
+    };
+  }
+
+  // 3c. Dedicated VZ Data Advanced File Manager subdomain: data.vz.gay (alias drive.vz.gay)
+  if (hostname === DATA_SUBDOMAIN_HOST || hostname === 'drive.vz.gay') {
+    return {
+      mode: 'data',
+      hostname: DATA_SUBDOMAIN_HOST,
+      isAliasHost: hostname === 'drive.vz.gay',
+      canonicalHost: DATA_SUBDOMAIN_HOST,
       simulatedHost: simulatedHostParam || undefined,
     };
   }
@@ -435,6 +447,7 @@ export function buildSitemapXml(docs: DeskDocument[]): string {
   );
   const urls = [
     `  <url>\n    <loc>https://${DESK_HUB_HOST}/</loc>\n    <changefreq>daily</changefreq>\n    <priority>1.0</priority>\n  </url>`,
+    `  <url>\n    <loc>https://${DATA_SUBDOMAIN_HOST}/</loc>\n    <changefreq>daily</changefreq>\n    <priority>0.95</priority>\n  </url>`,
     `  <url>\n    <loc>https://${CITE_SUBDOMAIN_HOST}/</loc>\n    <changefreq>weekly</changefreq>\n    <priority>0.95</priority>\n  </url>`,
     `  <url>\n    <loc>https://${UGC_CANONICAL_HOST}/</loc>\n    <changefreq>daily</changefreq>\n    <priority>0.95</priority>\n  </url>`,
     ...appSubdomainUrls,
@@ -453,6 +466,7 @@ export type SpecialRouteMatch =
   | { view: 'changelog' }
   | { view: 'vault' }
   | { view: 'cite' }
+  | { view: 'data' }
   | { view: 'moderation' }
   | null;
 
@@ -465,6 +479,9 @@ export function parseLegalOrChangelogPath(rawPathname: string): SpecialRouteMatc
   }
   if (clean === '/cite' || clean === '/references') {
     return { view: 'cite' };
+  }
+  if (clean === '/data' || clean === '/drive') {
+    return { view: 'data' };
   }
   if (clean === '/moderation' || clean === '/abuse-inbox') {
     return { view: 'moderation' };
@@ -495,11 +512,12 @@ export function parseLegalOrChangelogPath(rawPathname: string): SpecialRouteMatc
 }
 
 export function buildLegalOrChangelogPath(
-  view: 'legal' | 'changelog' | 'vault' | 'cite' | 'moderation',
+  view: 'legal' | 'changelog' | 'vault' | 'cite' | 'data' | 'moderation',
   legalTab: LegalTab = 'terms'
 ): string {
   if (view === 'vault') return '/vault';
   if (view === 'cite') return '/cite';
+  if (view === 'data') return '/data';
   if (view === 'moderation') return '/moderation';
   if (view === 'changelog') return '/changelog';
   return `/legal/${VALID_LEGAL_TABS.has(legalTab) ? legalTab : 'terms'}`;

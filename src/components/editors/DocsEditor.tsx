@@ -79,6 +79,7 @@ import {
   countCharacters,
   countWords,
   markdownToSafeHtml,
+  stripMarkdownLiteralGuards,
 } from '../../utils/markdownEngine';
 import {
   compressUploadedImageFile,
@@ -154,7 +155,10 @@ export function DocsEditor({
   const editorMode: DocEditorMode =
     docProfile === 'fixed_complex'
       ? 'clean'
-      : pageLayout.editorMode || (externalContent.trim().startsWith('#') ? 'markdown' : 'clean');
+      : pageLayout.editorMode ||
+        (docProfile === 'fixed_md' || externalContent.trim().startsWith('#')
+          ? 'markdown'
+          : 'clean');
   const autoMarkdownTagging: boolean =
     docProfile === 'fixed_complex'
       ? false
@@ -175,21 +179,46 @@ export function DocsEditor({
   const cleanEditableRef = useRef<HTMLDivElement | null>(null);
   const [cleanHydrateTick, setCleanHydrateTick] = useState(0);
   const isCleanLocalInputRef = useRef(false);
+  const lastCleanDomMarkdownRef = useRef<string | null>(null);
+  const lastHydratedContextRef = useRef<string>('');
 
-  // Hydrate Clean Paper rendered surface on doc switch, mode switch into clean, or programmatic edits (never on user typing)
+  // Hydrate Clean Paper rendered surface ONLY on doc switch, mode switch into clean, or explicit programmatic edits.
+  // Never overwrite innerHTML while the user is actively typing or when buffered autosave echoes back local edits (fixes 0.5s cursor jump).
   useEffect(() => {
     if (editorMode !== 'clean') return;
-    if (isCleanLocalInputRef.current) {
-      isCleanLocalInputRef.current = false;
-      return;
-    }
     const el = cleanEditableRef.current;
     if (!el) return;
-    const html = content.trim() ? markdownToSafeHtml(content) : '';
+
+    const contextKey = `${doc.id}:${editorMode}:${docProfile}:${autoMarkdownTagging}:${cleanHydrateTick}`;
+    const isContextSwitch = lastHydratedContextRef.current !== contextKey;
+
+    if (!isContextSwitch) {
+      if (isCleanLocalInputRef.current) {
+        isCleanLocalInputRef.current = false;
+        return;
+      }
+      if (typeof document !== 'undefined' && document.activeElement === el) {
+        return;
+      }
+      if (
+        lastCleanDomMarkdownRef.current !== null &&
+        content.trim() === lastCleanDomMarkdownRef.current.trim()
+      ) {
+        return;
+      }
+    }
+
+    lastHydratedContextRef.current = contextKey;
+    isCleanLocalInputRef.current = false;
+    const normalizedSource = autoMarkdownTagging
+      ? stripMarkdownLiteralGuards(content)
+      : content;
+    lastCleanDomMarkdownRef.current = normalizedSource;
+    const html = normalizedSource.trim() ? markdownToSafeHtml(normalizedSource) : '';
     if (el.innerHTML !== html) {
       el.innerHTML = html;
     }
-  }, [doc.id, editorMode, cleanHydrateTick, content]);
+  }, [doc.id, editorMode, docProfile, autoMarkdownTagging, cleanHydrateTick, content]);
 
   useEffect(() => {
     const syncFonts = () => setCustomFonts(loadUserCustomFonts());
@@ -279,11 +308,31 @@ export function DocsEditor({
     if (typeof nextAutoMd === 'boolean') {
       patch.autoMarkdownTagging = nextAutoMd;
     }
+    const effectiveAutoMd =
+      typeof nextAutoMd === 'boolean' ? nextAutoMd : autoMarkdownTagging;
+
+    // If switching into an Auto-MD or Raw Markdown mode, flush current Clean DOM and strip \u200B guards
+    // so existing lines like `# Kucing` typed earlier in Non-MD mode immediately convert into headings.
+    let baseContent = content;
+    if (editorMode === 'clean' && cleanEditableRef.current) {
+      const domMd = cleanDomElementToMarkdown(cleanEditableRef.current, {
+        preserveLiteralParagraphPrefixes: !effectiveAutoMd && nextMode === 'clean',
+      });
+      if (domMd.trim() || !content.trim()) {
+        baseContent = domMd;
+      }
+    }
+    if (effectiveAutoMd || nextMode === 'markdown') {
+      const unguarded = stripMarkdownLiteralGuards(baseContent);
+      if (unguarded !== content) {
+        lastCleanDomMarkdownRef.current = unguarded;
+        applyProgrammaticEdit(unguarded);
+      }
+    }
+
     updatePageLayout(patch);
     if (nextMode === 'markdown') {
-      if (mode === 'write' && typeof window !== 'undefined' && window.innerWidth >= 768) {
-        setMode('split');
-      }
+      setMode('split');
     } else {
       isCleanLocalInputRef.current = false;
       setCleanHydrateTick((n) => n + 1);
@@ -312,7 +361,10 @@ export function DocsEditor({
       setTimeout(() => setAutoTagNotice((prev) => (prev === badgeLabel ? null : prev)), 1800);
       if (cleanEditableRef.current) {
         isCleanLocalInputRef.current = true;
-        const md = cleanDomElementToMarkdown(cleanEditableRef.current);
+        const md = cleanDomElementToMarkdown(cleanEditableRef.current, {
+          preserveLiteralParagraphPrefixes: false,
+        });
+        lastCleanDomMarkdownRef.current = md;
         handleBufferedChange(md);
       }
     };
@@ -421,24 +473,57 @@ export function DocsEditor({
       }
     }
 
-    if (e.key === 'Enter' && trimmedLine === '---') {
-      e.preventDefault();
-      const hr = document.createElement('hr');
-      const nextP = document.createElement('p');
-      nextP.appendChild(document.createElement('br'));
-      const parentElem = textNode.parentElement;
-      const rootEditor = cleanEditableRef.current;
-      if (parentElem && parentElem !== rootEditor && ['P', 'DIV'].includes(parentElem.tagName)) {
-        parentElem.replaceWith(hr, nextP);
-      } else {
-        textNode.replaceWith(hr, nextP);
+    if (e.key === 'Enter') {
+      if (trimmedLine === '---') {
+        e.preventDefault();
+        const hr = document.createElement('hr');
+        const nextP = document.createElement('p');
+        nextP.appendChild(document.createElement('br'));
+        const parentElem = textNode.parentElement;
+        const rootEditor = cleanEditableRef.current;
+        if (parentElem && parentElem !== rootEditor && ['P', 'DIV'].includes(parentElem.tagName)) {
+          parentElem.replaceWith(hr, nextP);
+        } else {
+          textNode.replaceWith(hr, nextP);
+        }
+        const nextRange = document.createRange();
+        nextRange.selectNodeContents(nextP);
+        nextRange.collapse(true);
+        sel.removeAllRanges();
+        sel.addRange(nextRange);
+        syncDomToMarkdown('Auto-MD: --- → Garis Pemisah');
+        return;
       }
-      const nextRange = document.createRange();
-      nextRange.selectNodeContents(nextP);
-      nextRange.collapse(true);
-      sel.removeAllRanges();
-      sel.addRange(nextRange);
-      syncDomToMarkdown('Auto-MD: --- → Garis Pemisah');
+
+      // If user typed `# Judul` in a paragraph/div and presses Enter, convert that line to Heading and open a fresh paragraph below
+      const fullLineText = `${beforeCaret}${afterCaret}`.replace(/^\u200B+/, '').trim();
+      const headingLineMatch = fullLineText.match(/^(#{1,3})\s+(.+)$/);
+      if (headingLineMatch) {
+        e.preventDefault();
+        const level = headingLineMatch[1].length as 1 | 2 | 3;
+        const tagName = (`h${level}` as 'h1' | 'h2' | 'h3');
+        const headingEl = document.createElement(tagName);
+        headingEl.textContent = headingLineMatch[2];
+        const nextP = document.createElement('p');
+        nextP.appendChild(document.createElement('br'));
+        const parentElem = textNode.parentElement;
+        const rootEditor = cleanEditableRef.current;
+        if (
+          parentElem &&
+          parentElem !== rootEditor &&
+          ['P', 'DIV', 'SPAN'].includes(parentElem.tagName)
+        ) {
+          parentElem.replaceWith(headingEl, nextP);
+        } else {
+          textNode.replaceWith(headingEl, nextP);
+        }
+        const nextRange = document.createRange();
+        nextRange.selectNodeContents(nextP);
+        nextRange.collapse(true);
+        sel.removeAllRanges();
+        sel.addRange(nextRange);
+        syncDomToMarkdown(`Auto-MD: ${headingLineMatch[1]} → Heading ${level}`);
+      }
     }
   };
 
@@ -666,26 +751,49 @@ export function DocsEditor({
             value={docProfile}
             onChange={(e) => {
               const nextProfile = e.target.value as DocProfileMode;
+              let baseContent = content;
+              if (editorMode === 'clean' && cleanEditableRef.current) {
+                const domMd = cleanDomElementToMarkdown(cleanEditableRef.current, {
+                  preserveLiteralParagraphPrefixes: nextProfile === 'fixed_complex',
+                });
+                if (domMd.trim() || !content.trim()) {
+                  baseContent = domMd;
+                }
+              }
               if (nextProfile === 'fixed_complex') {
                 updatePageLayout({
                   docProfile: 'fixed_complex',
                   editorMode: 'clean',
                   autoMarkdownTagging: false,
                 });
+                setCleanHydrateTick((n) => n + 1);
               } else if (nextProfile === 'fixed_md') {
+                const unguarded = stripMarkdownLiteralGuards(baseContent);
+                if (unguarded !== content) {
+                  lastCleanDomMarkdownRef.current = unguarded;
+                  applyProgrammaticEdit(unguarded);
+                }
                 updateSettings({
                   pageLayout: {
                     ...pageLayout,
                     docProfile: 'fixed_md',
+                    editorMode: 'markdown',
                     autoMarkdownTagging: true,
                     pageNumberPosition: 'none',
                   },
                 });
+                setMode('split');
               } else {
+                const unguarded = stripMarkdownLiteralGuards(baseContent);
+                if (unguarded !== content) {
+                  lastCleanDomMarkdownRef.current = unguarded;
+                  applyProgrammaticEdit(unguarded);
+                }
                 updatePageLayout({
                   docProfile: 'flexi',
                   autoMarkdownTagging: true,
                 });
+                setCleanHydrateTick((n) => n + 1);
               }
             }}
             className="px-2 py-1 rounded-lg bg-slate-100 dark:bg-[#1C202B] border border-slate-200 dark:border-[#232732] text-[11px] font-semibold text-slate-800 dark:text-slate-200"
@@ -760,6 +868,22 @@ export function DocsEditor({
             <div className="inline-flex items-center p-0.5 rounded-lg bg-indigo-50 dark:bg-indigo-950/50 text-[11px] font-semibold">
               <button
                 type="button"
+                data-testid="docs-fixed-md-2view-btn"
+                onClick={() => {
+                  switchEditorMode('markdown', true);
+                  setMode('split');
+                }}
+                className={`px-2 py-1 rounded-md cursor-pointer transition-colors whitespace-nowrap ${
+                  editorMode === 'markdown'
+                    ? 'bg-indigo-600 text-white shadow-xs'
+                    : 'text-indigo-700 dark:text-indigo-300'
+                }`}
+              >
+                {lang === 'id' ? '2-View (Kode .md + Hasil)' : '2-View (Code .md + Preview)'}
+              </button>
+              <button
+                type="button"
+                data-testid="docs-fixed-md-clean-btn"
                 onClick={() => switchEditorMode('clean', true)}
                 className={`px-2 py-1 rounded-md cursor-pointer transition-colors whitespace-nowrap ${
                   editorMode === 'clean'
@@ -768,17 +892,6 @@ export function DocsEditor({
                 }`}
               >
                 {lang === 'id' ? 'Kertas Auto-.md' : 'Auto-.md Paper'}
-              </button>
-              <button
-                type="button"
-                onClick={() => switchEditorMode('markdown', true)}
-                className={`px-2 py-1 rounded-md cursor-pointer transition-colors whitespace-nowrap ${
-                  editorMode === 'markdown'
-                    ? 'bg-indigo-600 text-white shadow-xs'
-                    : 'text-indigo-700 dark:text-indigo-300'
-                }`}
-              >
-                {lang === 'id' ? 'Kode .md' : 'Raw .md'}
               </button>
             </div>
           )}
@@ -1111,9 +1224,13 @@ export function DocsEditor({
                     className="flex-1 px-2 py-1.5 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732]"
                   >
                     <option value="a4">A4 (210 × 297 mm)</option>
-                    <option value="letter">US Letter</option>
-                    <option value="legal">Legal</option>
-                    <option value="custom">{lang === 'id' ? 'Kustom (mm/cm)' : 'Custom (mm/cm)'}</option>
+                    <option value="f4">F4 / Folio (215 × 330 mm)</option>
+                    <option value="letter">Letter (216 × 279 mm)</option>
+                    <option value="legal">Legal (216 × 356 mm)</option>
+                    <option value="a3">A3 (297 × 420 mm)</option>
+                    <option value="a5">A5 (148 × 210 mm)</option>
+                    <option value="b5">B5 (176 × 250 mm)</option>
+                    <option value="custom">{lang === 'id' ? 'Custom (mm)' : 'Custom (mm)'}</option>
                   </select>
                   <select
                     value={pageLayout.orientation}
@@ -1698,6 +1815,7 @@ export function DocsEditor({
                     const md = cleanDomElementToMarkdown(e.currentTarget, {
                       preserveLiteralParagraphPrefixes: !autoMarkdownTagging,
                     });
+                    lastCleanDomMarkdownRef.current = md;
                     handleBufferedChange(md);
                   }}
                   style={{
@@ -1752,10 +1870,24 @@ export function DocsEditor({
           <>
             {(mode === 'write' || mode === 'split') && (
               <div
+                data-testid="docs-md-code-pane"
                 className={`flex-1 min-w-0 flex flex-col bg-white dark:bg-[#0B0D11] editor-scroll-guard ${
                   mode === 'split' ? 'border-r border-slate-200 dark:border-[#232732]' : ''
                 } no-print`}
               >
+                <div className="px-4 py-2 border-b border-slate-200 dark:border-[#232732] bg-slate-50 dark:bg-[#13161C] flex items-center justify-between gap-2 text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+                  <div className="flex items-center gap-1.5">
+                    <PenLine className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
+                    <span>
+                      {lang === 'id'
+                        ? 'Tampilan Kode .md (Sintaks Markdown)'
+                        : 'Markdown Code View (.md Syntax)'}
+                    </span>
+                  </div>
+                  <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300">
+                    # Heading · **Bold** · - List
+                  </span>
+                </div>
                 <textarea
                   key={`${doc.id}-md`}
                   ref={textareaRef}
@@ -1763,8 +1895,8 @@ export function DocsEditor({
                   onChange={(e) => handleBufferedChange(e.target.value)}
                   placeholder={
                     lang === 'id'
-                      ? 'Tulis dokumen Markdown, sisipkan sitasi ilmiah cite.vz.gay, rumus LaTeX $$...$$, atau variabel {{Nama}}...'
-                      : 'Write Markdown document, insert cite.vz.gay citations, LaTeX $$...$$, or {{Nama}} mail merge variables...'
+                      ? 'Tulis dokumen Markdown (# Heading 1, ## Subheading, - Daftar Poin, **Tebal**), sisipkan sitasi ilmiah cite.vz.gay, rumus LaTeX $$...$$, atau variabel {{Nama}}...'
+                      : 'Write Markdown document (# Heading 1, ## Subheading, - List, **Bold**), insert cite.vz.gay citations, LaTeX $$...$$, or {{Nama}} mail merge variables...'
                   }
                   spellCheck={false}
                   aria-label={doc.title}
@@ -1774,8 +1906,24 @@ export function DocsEditor({
             )}
 
             {(mode === 'preview' || mode === 'split') && (
-              <div className="flex-1 min-w-0 overflow-y-auto editor-scroll-guard bg-[#F1F5F9] dark:bg-[#0E1117] p-4 sm:p-8 print-full-bleed">
-                <div className="space-y-6">
+              <div
+                data-testid="docs-md-result-pane"
+                className="flex-1 min-w-0 flex flex-col overflow-y-auto editor-scroll-guard bg-[#F1F5F9] dark:bg-[#0E1117] print-full-bleed"
+              >
+                <div className="px-4 py-2 border-b border-slate-200 dark:border-[#232732] bg-slate-50/90 dark:bg-[#13161C] flex items-center justify-between gap-2 text-[11px] font-semibold text-slate-700 dark:text-slate-300 sticky top-0 z-20 no-print">
+                  <div className="flex items-center gap-1.5">
+                    <Eye className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                    <span>
+                      {lang === 'id'
+                        ? 'Tampilan Hasil (Pratinjau Kertas & Cetak)'
+                        : 'Result View (Live Paper & Print Preview)'}
+                    </span>
+                  </div>
+                  <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
+                    {lang === 'id' ? 'Sinkron dengan Cetak / PDF' : 'Synced with Print / PDF'}
+                  </span>
+                </div>
+                <div className="p-4 sm:p-8 space-y-6">
                   {coverPage.enabled && (
                     <div
                       style={customPaperStyle}

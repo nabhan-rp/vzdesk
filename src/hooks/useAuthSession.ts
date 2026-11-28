@@ -21,8 +21,8 @@ export function useAuthSession() {
 
   useEffect(() => {
     let active = true;
+    setAuth0Token(null);
     if (!auth0.isAuthenticated) {
-      setAuth0Token(null);
       return;
     }
     void auth0.getAccessToken().then((token) => {
@@ -31,7 +31,7 @@ export function useAuthSession() {
     return () => {
       active = false;
     };
-  }, [auth0.getAccessToken, auth0.isAuthenticated]);
+  }, [auth0.getAccessToken, auth0.isAuthenticated, auth0.user?.sub, auth0.user?.email]);
 
   const activeUser = useMemo<AuthUser | null>(() => {
     if (auth0.isAuthenticated && auth0.user) {
@@ -88,8 +88,18 @@ export function useAuthSession() {
     if (typeof window !== 'undefined') {
       try {
         window.sessionStorage.removeItem('vz_localhost_preview_user');
+        for (const key of Object.keys(window.localStorage)) {
+          if (key.startsWith('@@auth0spajs@@')) {
+            window.localStorage.removeItem(key);
+          }
+        }
+        for (const key of Object.keys(window.sessionStorage)) {
+          if (key.startsWith('@@auth0spajs@@')) {
+            window.sessionStorage.removeItem(key);
+          }
+        }
       } catch {
-        // Ignore sessionStorage error
+        // Ignore storage error
       }
     }
     if (auth0.isAuthenticated) {

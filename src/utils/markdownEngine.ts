@@ -437,6 +437,15 @@ export function markdownToSafeHtml(markdown: string): string {
 }
 
 /**
+ * Removes zero-width literal paragraph prefix guards (\u200B) that were inserted
+ * in Pure/Complex Paper mode so lines like `# Heading` become active Markdown tags
+ * when the user switches to Auto-.md or Raw .md mode.
+ */
+export function stripMarkdownLiteralGuards(markdown: string): string {
+  return String(markdown ?? '').replace(/\u200B/g, '');
+}
+
+/**
  * Converts a Clean Paper contentEditable DOM tree safely back into canonical VZ Docs Markdown.
  * Preserves headings, lists, blockquotes, tables, bold, italic, underline, strikethrough,
  * double-strikethrough, highlights, LaTeX math boxes, citations, and embedded images.
@@ -447,15 +456,17 @@ export function cleanDomElementToMarkdown(
 ): string {
   const preserveLiteral = Boolean(options?.preserveLiteralParagraphPrefixes);
   const guardLiteralParagraph = (txt: string): string => {
-    if (!preserveLiteral) return txt;
-    if (/^(#{1,3}\s|>|[-*+]\s|\d+\.\s|-{3,})/.test(txt)) {
-      return `\u200B${txt}`;
+    const cleaned = preserveLiteral ? txt : txt.replace(/\u200B/g, '');
+    if (!preserveLiteral) return cleaned;
+    if (/^(#{1,3}\s|>|[-*+]\s|\d+\.\s|-{3,})/.test(cleaned)) {
+      return `\u200B${cleaned}`;
     }
-    return txt;
+    return cleaned;
   };
   const serializeInline = (node: Node): string => {
     if (node.nodeType === 3) {
-      return (node.textContent || '').replace(/\u00A0/g, ' ');
+      const raw = (node.textContent || '').replace(/\u00A0/g, ' ');
+      return preserveLiteral ? raw : raw.replace(/\u200B/g, '');
     }
     if (node.nodeType !== 1) return '';
     const el = node as HTMLElement;

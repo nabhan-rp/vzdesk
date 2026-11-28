@@ -12,6 +12,7 @@ workers_dev = true
 # Hub (desk.vz.gay) + 17 Dedicated App Subdomains + UGC Publishing (view.vz.gay & pub.vz.gay alias)
 routes = [
   { pattern = "desk.vz.gay/*", zone_name = "vz.gay" },
+  { pattern = "data.vz.gay/*", zone_name = "vz.gay" },
   { pattern = "cite.vz.gay/*", zone_name = "vz.gay" },
   { pattern = "view.vz.gay/*", zone_name = "vz.gay" },
   { pattern = "pub.vz.gay/*", zone_name = "vz.gay" },

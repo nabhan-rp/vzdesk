@@ -13,6 +13,26 @@ const ASSETS_STORAGE_KEY = 'vz_desk_workspace_assets_v1';
 export const MAX_WORKSPACE_ASSET_BYTES = 5 * 1024 * 1024; // 5 MB per image asset
 export const MAX_WORKSPACE_ASSETS_PER_USER = 48;
 
+let currentWorkspaceUserScope = 'default';
+
+export function normalizeWorkspaceUserScope(raw?: string | null): string {
+  const cleaned = String(raw ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9@._|-]/g, '_');
+  return cleaned || 'default';
+}
+
+export function setWorkspaceAssetUserScope(userScope?: string | null): string {
+  currentWorkspaceUserScope = normalizeWorkspaceUserScope(userScope);
+  return currentWorkspaceUserScope;
+}
+
+export function getWorkspaceAssetStorageKey(userScope = currentWorkspaceUserScope): string {
+  const scope = normalizeWorkspaceUserScope(userScope);
+  return scope === 'default' ? ASSETS_STORAGE_KEY : `${ASSETS_STORAGE_KEY}:${scope}`;
+}
+
 export interface AssetUploadResult {
   item: WorkspaceAssetItem;
   status: 'uploaded_new' | 'reused_identical_hash' | 'renamed_different_hash' | 'restored_from_trash';
@@ -211,7 +231,7 @@ export function detectAndValidateImageBinary(
 export function loadAllWorkspaceAssetsRaw(): WorkspaceAssetItem[] {
   if (typeof window === 'undefined') return [];
   try {
-    const raw = window.localStorage.getItem(ASSETS_STORAGE_KEY);
+    const raw = window.localStorage.getItem(getWorkspaceAssetStorageKey());
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? parsed : [];
@@ -232,7 +252,7 @@ export function saveAllWorkspaceAssetsRaw(items: WorkspaceAssetItem[]): void {
   if (typeof window === 'undefined') return;
   try {
     window.localStorage.setItem(
-      ASSETS_STORAGE_KEY,
+      getWorkspaceAssetStorageKey(),
       JSON.stringify(items.slice(0, MAX_WORKSPACE_ASSETS_PER_USER))
     );
     window.dispatchEvent(new CustomEvent('vz:workspace-assets-updated'));

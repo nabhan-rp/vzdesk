@@ -247,14 +247,36 @@ export const NewDocumentModal: React.FC<NewDocumentModalProps> = ({
               ) : (
                 groupedApps.map(({ group, apps }) => (
                   <section key={group.id}>
-                    <div className="mb-2.5 flex items-center justify-between">
-                      <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                        {group.label[lang]}
-                      </h3>
+                    <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                          {group.label[lang]}
+                        </h3>
+                        {group.id === 'communication' && (
+                          <span
+                            data-testid="new-doc-comm-encryption-badge"
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-200 dark:border-emerald-500/30 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300"
+                          >
+                            <span>🔒</span>
+                            <span>
+                              {lang === 'id'
+                                ? 'Terenkripsi Tambahan (AES-256-GCM At-Rest)'
+                                : 'Additional Encryption (AES-256-GCM At-Rest)'}
+                            </span>
+                          </span>
+                        )}
+                      </div>
                       <span className="text-[11px] font-medium text-slate-400">
                         {apps.length} {lang === 'id' ? 'aplikasi' : 'apps'}
                       </span>
                     </div>
+                    {group.id === 'communication' && (
+                      <p className="mb-2.5 px-3 py-2 rounded-lg bg-emerald-50/70 dark:bg-emerald-950/25 border border-emerald-200/70 dark:border-emerald-800/40 text-[11px] text-emerald-800 dark:text-emerald-300">
+                        {lang === 'id'
+                          ? 'Seluruh kanal pesan VZ Chat, daftar anggota VZ Groups, dan buku alamat VZ Contacts dilindungi lapisan enkripsi tambahan AES-256-GCM saat disimpan di server/Cloudflare D1.'
+                          : 'All VZ Chat channels, VZ Groups member lists, and VZ Contacts address books are protected by an additional AES-256-GCM at-rest encryption layer in server/Cloudflare D1 storage.'}
+                      </p>
+                    )}
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
                       {apps.map((app) => {
                         if (app.docType === 'docs') {

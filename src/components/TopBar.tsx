@@ -37,6 +37,7 @@ import {
   ALL_DESK_DOC_TYPES,
   APP_SUBDOMAIN_MAP,
   CITE_SUBDOMAIN_HOST,
+  DATA_SUBDOMAIN_HOST,
   DESK_HUB_HOST,
   UGC_ALIAS_HOST,
   UGC_CANONICAL_HOST,
@@ -152,6 +153,8 @@ export function TopBar({
       ? t.nav.anfVault
       : activeView === 'cite'
       ? 'VZ Cite (cite.vz.gay)'
+      : activeView === 'data'
+      ? 'VZ Data (data.vz.gay)'
       : activeView === 'moderation'
       ? t.nav.abuseInbox
       : activeView === 'trash'
@@ -254,7 +257,10 @@ export function TopBar({
               className="px-2 py-1 rounded-md border border-slate-200 dark:border-[#232732] bg-[#FAFAFA] dark:bg-[#0B0D11] font-mono text-xs text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-600/40 cursor-pointer max-w-[180px]"
             >
               <option value={DESK_HUB_HOST}>{DESK_HUB_HOST} (Hub)</option>
-              <optgroup label="Referensi Akademik & Sitasi">
+              <optgroup label="Manajer Berkas & Referensi">
+                <option value={DATA_SUBDOMAIN_HOST}>
+                  {DATA_SUBDOMAIN_HOST} (VZ Data · Drive)
+                </option>
                 <option value={CITE_SUBDOMAIN_HOST}>
                   {CITE_SUBDOMAIN_HOST} (VZ Cite · Mendeley)
                 </option>

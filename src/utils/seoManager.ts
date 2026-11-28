@@ -11,6 +11,7 @@ import {
   APP_SUBDOMAIN_MAP,
   buildUgcSeoMeta,
   CITE_SUBDOMAIN_HOST,
+  DATA_SUBDOMAIN_HOST,
   DESK_HUB_HOST,
   UGC_CANONICAL_HOST,
 } from './hybridRouter';
@@ -31,6 +32,7 @@ export interface SubdomainSeoConfig {
 
 const APP_BRAND_COLORS: Record<string, string> = {
   hub: '#2563eb',
+  data: '#0284c7',
   cite: '#7c3aed',
   ugc: '#0f766e',
   docs: '#2563eb',
@@ -277,6 +279,45 @@ export function buildSubdomainSeoMeta(
         '@context': 'https://schema.org',
         '@type': 'WebPage',
         name: 'Kotak Masuk Moderasi & Bug',
+      },
+    };
+  }
+
+  // 3b. Dedicated VZ Data Advanced File Manager (data.vz.gay or /data)
+  if (hostContext.mode === 'data' || activeView === 'data') {
+    const title =
+      lang === 'id'
+        ? 'VZ Data — Manajer Berkas & Drive Ruang Kerja VZ Desk · data.vz.gay'
+        : 'VZ Data — Advanced Workspace Drive & File Manager for VZ Desk · data.vz.gay';
+    const description =
+      lang === 'id'
+        ? 'Kelola folder, ganti nama, pindah berkas antar folder & Ember Bersama, inspeksi detail riwayat & izin berbagi, serta kelola aset 17 aplikasi VZ Desk di data.vz.gay.'
+        : 'Organize folders, rename, move files across folders & Shared Buckets, inspect full metadata & sharing permissions, and manage all 17 VZ Desk workspace apps at data.vz.gay.';
+    const canonicalUrl = `https://${DATA_SUBDOMAIN_HOST}/`;
+    const assets = buildBrandAssetUrls('data', 'VZ Data', 'Drive Ruang Kerja VZ Desk · data.vz.gay');
+    return {
+      title,
+      description,
+      canonicalUrl,
+      siteName: `VZ Data · ${DATA_SUBDOMAIN_HOST}`,
+      ogType: 'website',
+      robots: 'index, follow',
+      keywords:
+        'data.vz.gay, vz data, drive ruang kerja, manajer berkas, ember bersama, shared bucket, folder dokumen, vz desk, vz.gay',
+      ...assets,
+      jsonLd: {
+        '@context': 'https://schema.org',
+        '@type': 'WebApplication',
+        name: 'VZ Data — Manajer Berkas Ruang Kerja',
+        description,
+        url: canonicalUrl,
+        applicationCategory: 'BusinessApplication',
+        operatingSystem: 'Web',
+        publisher: {
+          '@type': 'Organization',
+          name: 'PT Galeri Langkah Bahagia Yuwana (galbay)',
+          url: 'https://vz.gay',
+        },
       },
     };
   }

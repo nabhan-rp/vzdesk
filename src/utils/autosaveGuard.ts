@@ -77,8 +77,26 @@ export function shouldApplyRemoteSync(input: RemoteSyncGuardInput): boolean {
 
 export const DRAFT_STORAGE_PREFIX = 'vz_desk_draft_v1:';
 
-export function serializeDraftKey(docId: string): string {
-  return `${DRAFT_STORAGE_PREFIX}${docId}`;
+let currentDraftUserScope = 'default';
+
+export function setDraftUserScope(userScope?: string | null): string {
+  const cleaned = String(userScope ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9@._|-]/g, '_');
+  currentDraftUserScope = cleaned || 'default';
+  return currentDraftUserScope;
+}
+
+export function serializeDraftKey(docId: string, userScope = currentDraftUserScope): string {
+  const scope =
+    String(userScope ?? 'default')
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9@._|-]/g, '_') || 'default';
+  return scope === 'default'
+    ? `${DRAFT_STORAGE_PREFIX}${docId}`
+    : `${DRAFT_STORAGE_PREFIX}${scope}:${docId}`;
 }
 
 export interface LocalDraftPayload {

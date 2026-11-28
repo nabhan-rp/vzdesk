@@ -910,6 +910,21 @@ function canUserReadDoc(
   return access.allowed;
 }
 
+function isDocStrictlyOwnedByUser(
+  doc: DeskDocument,
+  user: VerifiedAuth0User | null
+): boolean {
+  if (!user) return false;
+  if (isStarterSeedDocument(doc)) return false;
+  const trustedEmail = getTrustedAuthEmail(user);
+  const callerEmail = normalizeSsoEmail(trustedEmail || '');
+  const ownerEmail = normalizeSsoEmail(doc.ownerEmail || '');
+  return (
+    (Boolean(user.sub) && Boolean(doc.ownerSub) && user.sub === doc.ownerSub) ||
+    (Boolean(callerEmail) && Boolean(ownerEmail) && callerEmail === ownerEmail)
+  );
+}
+
 function canUserManageDoc(
   doc: DeskDocument,
   user: VerifiedAuth0User | null,
@@ -918,13 +933,7 @@ function canUserManageDoc(
   if (!user) return false;
   const trustedEmail = getTrustedAuthEmail(user);
   if (isOwnerSsoEmail(trustedEmail, env.ADMIN_OWNER_EMAIL)) return true;
-  if (isStarterSeedDocument(doc)) return false;
-  const callerEmail = normalizeSsoEmail(trustedEmail || '');
-  const ownerEmail = normalizeSsoEmail(doc.ownerEmail || '');
-  return (
-    (Boolean(user.sub) && Boolean(doc.ownerSub) && user.sub === doc.ownerSub) ||
-    (Boolean(callerEmail) && Boolean(ownerEmail) && callerEmail === ownerEmail)
-  );
+  return isDocStrictlyOwnedByUser(doc, user);
 }
 
 function sanitizeDocumentForCaller(
@@ -1183,7 +1192,7 @@ export default {
         );
       }
       const allDocs = await loadAllDocuments(env);
-      const ownedTrashed = allDocs.filter((d) => Boolean(d.deletedAt) && canUserManageDoc(d, user, env));
+      const ownedTrashed = allDocs.filter((d) => Boolean(d.deletedAt) && isDocStrictlyOwnedByUser(d, user));
       let purgedCount = 0;
       for (const doc of ownedTrashed) {
         if (await deleteDocumentById(env, doc.id)) purgedCount++;
@@ -1198,12 +1207,13 @@ export default {
       if (!auth.authenticated || !user) return buildWorkerUnauthorizedResponse(auth);
       const [buckets, allDocs] = await Promise.all([loadAllSharedBuckets(env), loadAllDocuments(env)]);
       const trustedEmail = getTrustedAuthEmail(user);
-      const visible = buckets.filter(
-        (b) =>
-          isOwnerSsoEmail(trustedEmail, env.ADMIN_OWNER_EMAIL) ||
-          isUserInSharedBucket(b, { sub: user.sub, email: trustedEmail }, allDocs)
+      const visible = buckets.filter((b) =>
+        isUserInSharedBucket(b, { sub: user.sub, email: trustedEmail }, allDocs)
       );
-      return jsonRes({ buckets: visible });
+      return jsonRes({ buckets: visible }, 200, {
+        'Cache-Control': 'private, no-store, no-cache, must-revalidate',
+        Vary: 'Authorization, Origin',
+      });
     }
 
     if (pathname === '/api/buckets' && request.method === 'POST') {
@@ -1312,31 +1322,43 @@ export default {
 
       const [allDocs, buckets] = await Promise.all([loadAllDocuments(env), loadAllSharedBuckets(env)]);
       const trustedEmail = getTrustedAuthEmail(user);
+      const normalizedCallerEmail = normalizeSsoEmail(trustedEmail || '');
       let list = allDocs.filter((d) => {
         if (d.deletedAt && !includeTrash) return false;
-        if (d.deletedAt) return canUserManageDoc(d, user, env);
-        // Do not pollute user's private workspace list with unrelated users' published UGC
-        if (
-          d.sharing.visibility === 'published' &&
-          !isStarterSeedDocument(d) &&
-          !canUserManageDoc(d, user, env)
-        ) {
-          const access = evaluateDocumentAccess(d, {
-            sub: user.sub,
-            email: trustedEmail,
-            groupMemberEmails: collectOwnerScopedGroupMemberEmails(d, allDocs),
-          });
-          const explicitlyShared =
-            d.sharing.allowedEmails.some((g) => normalizeSsoEmail(g.email) === normalizeSsoEmail(trustedEmail || '')) ||
-            (d.sharedBucketId &&
-              isUserInSharedBucket(
-                buckets.find((b) => b.id === d.sharedBucketId),
-                { sub: user.sub, email: trustedEmail },
-                allDocs
-              ));
-          if (!explicitlyShared && access.role === 'viewer') return false;
+        // Recycle Bin items are strictly scoped to the account that owns them (never leak across multi-account logins)
+        if (d.deletedAt) return isDocStrictlyOwnedByUser(d, user);
+        if (isStarterSeedDocument(d)) return true;
+        if (isDocStrictlyOwnedByUser(d, user)) return true;
+
+        // Otherwise only show in workspace if explicitly shared with this user via email, VZ Groups, or Shared Bucket
+        const inAllowedEmails =
+          Boolean(normalizedCallerEmail) &&
+          d.sharing.allowedEmails.some(
+            (g) => normalizeSsoEmail(g.email) === normalizedCallerEmail
+          );
+        if (inAllowedEmails) return true;
+
+        if (d.sharedBucketId) {
+          const bucket = buckets.find((b) => b.id === d.sharedBucketId);
+          if (isUserInSharedBucket(bucket, { sub: user.sub, email: trustedEmail }, allDocs)) {
+            return true;
+          }
         }
-        return canUserReadDoc(d, user, allDocs, env, buckets);
+
+        if (d.sharing.allowedGroupIds.length > 0 && normalizedCallerEmail) {
+          const groupEmails = collectOwnerScopedGroupMemberEmails(d, allDocs);
+          if (
+            d.sharing.allowedGroupIds.some((gid) =>
+              (groupEmails[gid] || []).some(
+                (m) => normalizeSsoEmail(m) === normalizedCallerEmail
+              )
+            )
+          ) {
+            return true;
+          }
+        }
+
+        return false;
       });
       if (typeFilter && isValidDocType(typeFilter)) {
         list = list.filter((d) => d.type === typeFilter);
@@ -1617,19 +1639,55 @@ export default {
         }
 
         const parsedBody = await readBoundedJson<
-          Partial<DeskDocument> & { actor?: ActivityActor; clientId?: string }
+          Partial<DeskDocument> & {
+            actor?: ActivityActor;
+            clientId?: string;
+            sharedBucketId?: string | null;
+          }
         >(request, 3_000_000);
         if (!parsedBody.ok) {
           return jsonRes({ error: parsedBody.error }, parsedBody.status);
         }
         const body = parsedBody.data;
 
+        let nextSharedBucketId: string | undefined = existing.sharedBucketId;
+        let bucketChanged = false;
+        if ('sharedBucketId' in body) {
+          if (body.sharedBucketId === null || body.sharedBucketId === '') {
+            nextSharedBucketId = undefined;
+            bucketChanged = Boolean(existing.sharedBucketId);
+          } else if (typeof body.sharedBucketId === 'string' && ID_PATTERN.test(body.sharedBucketId)) {
+            const targetBucket = buckets.find((b) => b.id === body.sharedBucketId);
+            const trustedEmail = getTrustedAuthEmail(user);
+            if (
+              !targetBucket ||
+              (!isOwnerSsoEmail(trustedEmail, env.ADMIN_OWNER_EMAIL) &&
+                !isUserInSharedBucket(targetBucket, { sub: user.sub, email: trustedEmail }, allDocs))
+            ) {
+              return jsonRes(
+                { error: 'Forbidden — Anda tidak memiliki akses ke Ember Bersama tujuan.' },
+                403
+              );
+            }
+            nextSharedBucketId = targetBucket.id;
+            bucketChanged = existing.sharedBucketId !== targetBucket.id;
+          } else {
+            return jsonRes({ error: 'Invalid sharedBucketId.' }, 400);
+          }
+        }
+
         const actor: ActivityActor = {
           name: user.name || body.actor?.name,
           email: user.email || body.actor?.email,
           color: body.actor?.color,
         };
-        const updated = applyDocumentPayloadPatch(existing, body, actor);
+        const updatedBase = applyDocumentPayloadPatch(existing, body, actor);
+        const updated: DeskDocument = bucketChanged
+          ? {
+              ...updatedBase,
+              sharedBucketId: nextSharedBucketId,
+            }
+          : updatedBase;
         const saved = await saveDocument(env, updated);
         await syncDocumentToRoom(env, saved, typeof body.clientId === 'string' ? body.clientId : undefined);
         return jsonRes({ document: sanitizeDocumentForCaller(saved, user, allDocs, env, buckets) });

@@ -164,10 +164,35 @@ export function ChatEditor({
           <>
             <div className="px-5 py-3 border-b border-slate-200 dark:border-[#232732] flex flex-wrap items-center justify-between gap-2">
               <div>
-                <div className="font-display font-semibold text-sm text-slate-900 dark:text-white">
-                  {activeChannel.name}
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="font-display font-semibold text-sm text-slate-900 dark:text-white">
+                    {activeChannel.name}
+                  </div>
+                  <span
+                    data-testid="comm-editor-encryption-badge"
+                    title={
+                      lang === 'id'
+                        ? 'Enkripsi Tambahan At-Rest AES-256-GCM aktif untuk seluruh pesan VZ Chat'
+                        : 'Additional AES-256-GCM At-Rest Encryption active for all VZ Chat messages'
+                    }
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-200 dark:border-emerald-500/30 font-mono text-[10px] font-semibold text-emerald-700 dark:text-emerald-300"
+                  >
+                    <span>🔒</span>
+                    <span>
+                      {lang === 'id'
+                        ? 'Terenkripsi Tambahan AES-256-GCM'
+                        : 'AES-256-GCM Additional Encryption'}
+                    </span>
+                  </span>
                 </div>
-                <div className="text-xs text-slate-500">{activeChannel.topic}</div>
+                <div className="text-xs text-slate-500">
+                  {activeChannel.topic} ·{' '}
+                  <span className="text-emerald-700 dark:text-emerald-400">
+                    {lang === 'id'
+                      ? 'Payload pesan dienkripsi otomatis di penyimpanan server/D1'
+                      : 'Message payload automatically encrypted at rest in server/D1 storage'}
+                  </span>
+                </div>
               </div>
               <PrintExportButtons
                 doc={doc}
@@ -313,12 +338,30 @@ export function GroupsEditor({
     <div className="max-w-5xl mx-auto px-4 sm:px-6 py-6 space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
-          <p className="font-mono text-xs text-blue-600 dark:text-blue-400">
-            groups.vz.gay · {lang === 'id' ? 'Manajemen Grup Tim & Kolaborator' : 'Team & Collaborator Groups'}
-          </p>
+          <div className="flex flex-wrap items-center gap-2">
+            <p className="font-mono text-xs text-blue-600 dark:text-blue-400">
+              groups.vz.gay · {lang === 'id' ? 'Manajemen Grup Tim & Kolaborator' : 'Team & Collaborator Groups'}
+            </p>
+            <span
+              data-testid="comm-editor-encryption-badge"
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-200 dark:border-emerald-500/30 font-mono text-[10px] font-semibold text-emerald-700 dark:text-emerald-300"
+            >
+              <span>🔒</span>
+              <span>
+                {lang === 'id'
+                  ? 'Terenkripsi Tambahan AES-256-GCM'
+                  : 'AES-256-GCM Additional Encryption'}
+              </span>
+            </span>
+          </div>
           <h2 className="font-display text-lg font-bold text-slate-900 dark:text-white">
             {lang === 'id' ? 'Grup Tim & Kebijakan Berbagi' : 'Team Groups & Sharing Policies'}
           </h2>
+          <p className="text-xs text-emerald-700 dark:text-emerald-400 mt-0.5">
+            {lang === 'id'
+              ? 'Daftar anggota grup & kebijakan ACL SSO dienkripsi tambahan dengan AES-256-GCM saat disimpan di server/Cloudflare D1.'
+              : 'Group member lists & SSO ACL policies are protected with additional AES-256-GCM at-rest encryption in server/Cloudflare D1.'}
+          </p>
         </div>
 
         <div className="flex items-center gap-2 flex-wrap no-print">
@@ -577,12 +620,30 @@ export function ContactsEditor({
     <div className="max-w-6xl mx-auto px-4 sm:px-6 py-6 space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <p className="font-mono text-xs text-blue-600 dark:text-blue-400">
-            contacts.vz.gay · vCard 3.0 (.vcf) · Autocomplete Berbagi
-          </p>
+          <div className="flex flex-wrap items-center gap-2">
+            <p className="font-mono text-xs text-blue-600 dark:text-blue-400">
+              contacts.vz.gay · vCard 3.0 (.vcf) · Autocomplete Berbagi
+            </p>
+            <span
+              data-testid="comm-editor-encryption-badge"
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-200 dark:border-emerald-500/30 font-mono text-[10px] font-semibold text-emerald-700 dark:text-emerald-300"
+            >
+              <span>🔒</span>
+              <span>
+                {lang === 'id'
+                  ? 'Terenkripsi Tambahan AES-256-GCM'
+                  : 'AES-256-GCM Additional Encryption'}
+              </span>
+            </span>
+          </div>
           <h2 className="font-display text-lg font-bold text-slate-900 dark:text-white">
             {lang === 'id' ? 'Buku Alamat & Direktori Kontak' : 'Address Book & Contact Directory'}
           </h2>
+          <p className="text-xs text-emerald-700 dark:text-emerald-400 mt-0.5">
+            {lang === 'id'
+              ? 'Direktori kontak & email SSO tim dienkripsi tambahan dengan AES-256-GCM saat disimpan di server/Cloudflare D1.'
+              : 'Contact directories & team SSO emails are protected with additional AES-256-GCM at-rest encryption in server/Cloudflare D1.'}
+          </p>
         </div>
 
         <div className="flex items-center gap-2 flex-wrap no-print">

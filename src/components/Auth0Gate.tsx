@@ -21,6 +21,7 @@ interface Auth0GateProps {
 
 const CONNECTED_ECOSYSTEM_HOSTS = [
   'desk.vz.gay',
+  'data.vz.gay',
   'mail.vz.gay',
   'links.vz.gay',
   'files.vz.gay',

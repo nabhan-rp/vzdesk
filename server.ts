@@ -522,17 +522,23 @@ function canCallerReadDoc(doc: DeskDocument, caller: AuthCaller): boolean {
   return access.allowed;
 }
 
-function canCallerManageDoc(doc: DeskDocument, caller: AuthCaller): boolean {
+function isDocStrictlyOwnedByCaller(doc: DeskDocument, caller: AuthCaller): boolean {
   if (caller.provider !== 'auth0' || !caller.sub) return false;
-  const trustedEmail = getTrustedCallerEmail(caller);
-  if (isOwnerSsoEmail(trustedEmail, process.env.ADMIN_OWNER_EMAIL)) return true;
   if (isStarterSeedDocument(doc)) return false;
+  const trustedEmail = getTrustedCallerEmail(caller);
   const callerEmail = normalizeSsoEmail(trustedEmail || '');
   const ownerEmail = normalizeSsoEmail(doc.ownerEmail || '');
   return (
     (Boolean(caller.sub) && Boolean(doc.ownerSub) && caller.sub === doc.ownerSub) ||
     (Boolean(callerEmail) && Boolean(ownerEmail) && callerEmail === ownerEmail)
   );
+}
+
+function canCallerManageDoc(doc: DeskDocument, caller: AuthCaller): boolean {
+  if (caller.provider !== 'auth0' || !caller.sub) return false;
+  const trustedEmail = getTrustedCallerEmail(caller);
+  if (isOwnerSsoEmail(trustedEmail, process.env.ADMIN_OWNER_EMAIL)) return true;
+  return isDocStrictlyOwnedByCaller(doc, caller);
 }
 
 function sanitizeDocumentForCaller(doc: DeskDocument, caller: AuthCaller): DeskDocument {
@@ -977,7 +983,7 @@ async function startServer() {
     }
     let purgedCount = 0;
     for (const [id, doc] of Array.from(documentsStore.entries())) {
-      if (doc.deletedAt && canCallerManageDoc(doc, caller)) {
+      if (doc.deletedAt && isDocStrictlyOwnedByCaller(doc, caller)) {
         documentsStore.delete(id);
         purgedCount++;
       }
@@ -993,12 +999,12 @@ async function startServer() {
       res.status(401).json({ error: 'Auth0 SSO sign-in required.' });
       return;
     }
+    res.setHeader('Cache-Control', 'private, no-store, no-cache, must-revalidate');
+    res.setHeader('Vary', 'Authorization');
     const trustedEmail = getTrustedCallerEmail(caller);
     const allDocs = Array.from(documentsStore.values());
-    const visible = sharedBucketsStore.filter(
-      (b) =>
-        isOwnerSsoEmail(trustedEmail, process.env.ADMIN_OWNER_EMAIL) ||
-        isUserInSharedBucket(b, { sub: caller.sub, email: trustedEmail }, allDocs)
+    const visible = sharedBucketsStore.filter((b) =>
+      isUserInSharedBucket(b, { sub: caller.sub, email: trustedEmail }, allDocs)
     );
     res.json({ buckets: visible });
   });
@@ -1129,15 +1135,54 @@ async function startServer() {
     }
     if (purgedExpired) persistDocumentsToStore(documentsStore);
 
+    res.setHeader('Cache-Control', 'private, no-store, no-cache, must-revalidate');
+    res.setHeader('Vary', 'Authorization');
+
     const typeFilter = typeof req.query.type === 'string' ? req.query.type : '';
     const q = typeof req.query.q === 'string' ? req.query.q.trim().toLowerCase() : '';
     const starredOnly = req.query.starred === 'true';
     const includeTrash = req.query.includeTrash === 'true';
 
-    let list = Array.from(documentsStore.values()).filter((d) => {
+    const allDocs = Array.from(documentsStore.values());
+    const trustedEmail = getTrustedCallerEmail(caller);
+    const normalizedCallerEmail = normalizeSsoEmail(trustedEmail || '');
+
+    let list = allDocs.filter((d) => {
       if (d.deletedAt && !includeTrash) return false;
-      if (d.deletedAt) return canCallerManageDoc(d, caller);
-      return canCallerReadDoc(d, caller);
+      // Recycle Bin items are strictly scoped to the account that owns them (never leak across multi-account logins)
+      if (d.deletedAt) return isDocStrictlyOwnedByCaller(d, caller);
+      if (isStarterSeedDocument(d)) return true;
+      if (isDocStrictlyOwnedByCaller(d, caller)) return true;
+
+      // Otherwise only show in workspace if explicitly shared with this caller via email, VZ Groups, or Shared Bucket
+      const inAllowedEmails =
+        Boolean(normalizedCallerEmail) &&
+        d.sharing.allowedEmails.some(
+          (g) => normalizeSsoEmail(g.email) === normalizedCallerEmail
+        );
+      if (inAllowedEmails) return true;
+
+      if (d.sharedBucketId) {
+        const bucket = sharedBucketsStore.find((b) => b.id === d.sharedBucketId);
+        if (isUserInSharedBucket(bucket, { sub: caller.sub, email: trustedEmail }, allDocs)) {
+          return true;
+        }
+      }
+
+      if (d.sharing.allowedGroupIds.length > 0 && normalizedCallerEmail) {
+        const groupEmails = collectOwnerScopedGroupMemberEmails(d, allDocs);
+        if (
+          d.sharing.allowedGroupIds.some((gid) =>
+            (groupEmails[gid] || []).some(
+              (m) => normalizeSsoEmail(m) === normalizedCallerEmail
+            )
+          )
+        ) {
+          return true;
+        }
+      }
+
+      return false;
     });
     if (typeFilter && isValidDocType(typeFilter)) {
       list = list.filter((d) => d.type === typeFilter);
@@ -1309,14 +1354,53 @@ async function startServer() {
       res.status(403).json({ error: 'Forbidden — insufficient permission to edit this document.' });
       return;
     }
-    const body = (req.body || {}) as Partial<DeskDocument> & { actor?: ActivityActor; clientId?: string };
+    const body = (req.body || {}) as Partial<DeskDocument> & {
+      actor?: ActivityActor;
+      clientId?: string;
+      sharedBucketId?: string | null;
+    };
     const actor: ActivityActor = {
       name: caller.name || body.actor?.name,
       email: caller.email || body.actor?.email,
       color: body.actor?.color,
     };
 
-    const updated = applyDocumentPayloadPatch(existing, body, actor);
+    // Validate sharedBucketId reassignment (Move to Bucket / Remove from Bucket)
+    let nextSharedBucketId: string | undefined = existing.sharedBucketId;
+    let bucketChanged = false;
+    if ('sharedBucketId' in body) {
+      if (body.sharedBucketId === null || body.sharedBucketId === '') {
+        nextSharedBucketId = undefined;
+        bucketChanged = Boolean(existing.sharedBucketId);
+      } else if (typeof body.sharedBucketId === 'string' && ID_PATTERN.test(body.sharedBucketId)) {
+        const targetBucket = sharedBucketsStore.find((b) => b.id === body.sharedBucketId);
+        const trustedEmail = getTrustedCallerEmail(caller);
+        const allDocs = Array.from(documentsStore.values());
+        if (
+          !targetBucket ||
+          (!isOwnerSsoEmail(trustedEmail, process.env.ADMIN_OWNER_EMAIL) &&
+            !isUserInSharedBucket(targetBucket, { sub: caller.sub, email: trustedEmail }, allDocs))
+        ) {
+          res.status(403).json({
+            error: 'Forbidden — Anda tidak memiliki akses ke Ember Bersama tujuan.',
+          });
+          return;
+        }
+        nextSharedBucketId = targetBucket.id;
+        bucketChanged = existing.sharedBucketId !== targetBucket.id;
+      } else {
+        res.status(400).json({ error: 'Invalid sharedBucketId.' });
+        return;
+      }
+    }
+
+    const updatedBase = applyDocumentPayloadPatch(existing, body, actor);
+    const updated: DeskDocument = bucketChanged
+      ? {
+          ...updatedBase,
+          sharedBucketId: nextSharedBucketId,
+        }
+      : updatedBase;
     documentsStore.set(id, updated);
     persistDocumentsToStore(documentsStore);
 

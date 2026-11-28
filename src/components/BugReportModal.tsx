@@ -8,7 +8,7 @@ interface BugReportModalProps {
   lang: Language;
   defaultEmail?: string;
   defaultName?: string;
-  activeAppType?: DeskDocType | 'hub' | 'cite' | 'vault';
+  activeAppType?: DeskDocType | 'hub' | 'cite' | 'vault' | 'data';
 }
 
 export const BugReportModal: React.FC<BugReportModalProps> = ({
