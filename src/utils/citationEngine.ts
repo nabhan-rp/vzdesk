@@ -670,6 +670,18 @@ export function analyzeDocComplexityForMdLock(
   const reasonsId: string[] = [];
   const reasonsEn: string[] = [];
 
+  // Fixed Simplified (.md) profile is dedicated to Markdown workflows and must NEVER lock .md export
+  if (settings?.pageLayout?.docProfile === 'fixed_md') {
+    return {
+      isComplexLockMd: false,
+      locked: false,
+      reasonsId: [],
+      reasonsEn: [],
+      reasons: [],
+      recommendedFormats: ['.md', '.txt', 'PDF'],
+    };
+  }
+
   if (settings?.coverPage?.enabled) {
     reasonsId.push('Halaman Sampul (Cover Page)');
     reasonsEn.push('Cover Page');

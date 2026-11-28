@@ -189,7 +189,7 @@ export function TopBar({
   return (
     <header className="min-h-14 pt-safe px-safe w-full max-w-[100vw] overflow-x-hidden sticky top-0 z-30 bg-white/95 dark:bg-[#13161C]/95 backdrop-blur border-b border-slate-200 dark:border-[#232732] px-3 sm:px-5 flex items-center justify-between gap-2 sm:gap-3 no-print">
       {/* Zone 1: Menu/Collapse + Host Switcher + Document Title */}
-      <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1">
+      <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1 overflow-hidden pr-2">
         <button
           type="button"
           onClick={onOpenMobileMenu}
@@ -244,33 +244,35 @@ export function TopBar({
           </button>
         )}
 
-        {/* Hybrid Host Switcher (compact hidden below xl when inside editor so title has full room) */}
-        <div className={`${isEditor ? 'hidden xl:flex' : 'hidden sm:flex'} items-center shrink-0`}>
-          <select
-            aria-label="Switch active vz.gay subdomain"
-            value={hostContext.hostname}
-            onChange={(e) => onSwitchHost(e.target.value)}
-            className="px-2 py-1 rounded-md border border-slate-200 dark:border-[#232732] bg-[#FAFAFA] dark:bg-[#0B0D11] font-mono text-xs text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-600/40 cursor-pointer max-w-[180px]"
-          >
-            <option value={DESK_HUB_HOST}>{DESK_HUB_HOST} (Hub)</option>
-            <optgroup label="Referensi Akademik & Sitasi">
-              <option value={CITE_SUBDOMAIN_HOST}>
-                {CITE_SUBDOMAIN_HOST} (VZ Cite · Mendeley)
-              </option>
-            </optgroup>
-            <optgroup label="17 Subdomain Aplikasi">
-              {ALL_DESK_DOC_TYPES.map((dt) => (
-                <option key={dt} value={APP_SUBDOMAIN_MAP[dt]}>
-                  {APP_SUBDOMAIN_MAP[dt]}
+        {/* Hybrid Host Switcher (shown on Hub/Workspace views; hidden inside editor so document title never collides with Undo/Redo) */}
+        {!isEditor && (
+          <div className="hidden sm:flex items-center shrink-0">
+            <select
+              aria-label="Switch active vz.gay subdomain"
+              value={hostContext.hostname}
+              onChange={(e) => onSwitchHost(e.target.value)}
+              className="px-2 py-1 rounded-md border border-slate-200 dark:border-[#232732] bg-[#FAFAFA] dark:bg-[#0B0D11] font-mono text-xs text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-600/40 cursor-pointer max-w-[180px]"
+            >
+              <option value={DESK_HUB_HOST}>{DESK_HUB_HOST} (Hub)</option>
+              <optgroup label="Referensi Akademik & Sitasi">
+                <option value={CITE_SUBDOMAIN_HOST}>
+                  {CITE_SUBDOMAIN_HOST} (VZ Cite · Mendeley)
                 </option>
-              ))}
-            </optgroup>
-            <optgroup label="Publikasi UGC (SEO)">
-              <option value={UGC_CANONICAL_HOST}>{UGC_CANONICAL_HOST} (Kanonis)</option>
-              <option value={UGC_ALIAS_HOST}>{UGC_ALIAS_HOST} (Alias)</option>
-            </optgroup>
-          </select>
-        </div>
+              </optgroup>
+              <optgroup label="17 Subdomain Aplikasi">
+                {ALL_DESK_DOC_TYPES.map((dt) => (
+                  <option key={dt} value={APP_SUBDOMAIN_MAP[dt]}>
+                    {APP_SUBDOMAIN_MAP[dt]}
+                  </option>
+                ))}
+              </optgroup>
+              <optgroup label="Publikasi UGC (SEO)">
+                <option value={UGC_CANONICAL_HOST}>{UGC_CANONICAL_HOST} (Kanonis)</option>
+                <option value={UGC_ALIAS_HOST}>{UGC_ALIAS_HOST} (Alias)</option>
+              </optgroup>
+            </select>
+          </div>
+        )}
 
         {!isEditor && (
           <button
@@ -283,17 +285,20 @@ export function TopBar({
         )}
 
         {isEditor && activeDoc ? (
-          <>
-            <ChevronRight className="hidden xl:block w-4 h-4 text-slate-400 shrink-0" />
+          <div className="flex items-center gap-1.5 min-w-0 flex-1 overflow-hidden">
+            <span className="hidden 2xl:inline-flex items-center px-1.5 py-0.5 rounded bg-slate-100 dark:bg-[#1C202B] font-mono text-[10px] text-slate-500 dark:text-slate-400 shrink-0">
+              {APP_SUBDOMAIN_MAP[activeDoc.type]}
+            </span>
+            <ChevronRight className="hidden 2xl:block w-3.5 h-3.5 text-slate-400 shrink-0" />
             <input
               type="text"
               data-testid="topbar-doc-title-input"
               aria-label="Document title"
               value={activeDoc.title}
               onChange={(e) => onTitleChange(e.target.value)}
-              className="min-w-[140px] sm:min-w-[200px] w-full flex-1 max-w-xl bg-transparent hover:bg-slate-50 dark:hover:bg-[#1C202B] text-xs sm:text-sm font-semibold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600/40 rounded px-2 py-1 truncate"
+              className="min-w-0 w-full flex-1 max-w-md bg-transparent hover:bg-slate-50 dark:hover:bg-[#1C202B] text-xs sm:text-sm font-semibold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600/40 rounded px-2 py-1 truncate"
             />
-          </>
+          </div>
         ) : (
           <>
             <ChevronRight className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-slate-400 shrink-0" />

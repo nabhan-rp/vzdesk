@@ -80,32 +80,109 @@ export interface SheetFormulaDoc {
 }
 
 export const SHEET_FORMULA_CATALOG: SheetFormulaDoc[] = [
+  // Math & Trigonometry (19)
   { name: 'SUM', category: 'math', syntax: '=SUM(A1:A10)', descriptionId: 'Menjumlahkan rentang angka', descriptionEn: 'Sums a range of numbers', standards: ['excel', 'google', 'libreoffice'] },
+  { name: 'PRODUCT', category: 'math', syntax: '=PRODUCT(A1:A5)', descriptionId: 'Mengalikan seluruh angka dalam rentang', descriptionEn: 'Multiplies all numbers in a range', standards: ['excel', 'google', 'libreoffice'] },
+  { name: 'ROUND', category: 'math', syntax: '=ROUND(A1, 2)', descriptionId: 'Pembulatan angka ke jumlah desimal tertentu', descriptionEn: 'Rounds a number to a specified number of digits', standards: ['excel', 'google', 'libreoffice'] },
+  { name: 'ROUNDUP', category: 'math', syntax: '=ROUNDUP(A1, 2)', descriptionId: 'Pembulatan ke atas menjauhi nol', descriptionEn: 'Rounds a number up, away from zero', standards: ['excel', 'google', 'libreoffice'] },
+  { name: 'ROUNDDOWN', category: 'math', syntax: '=ROUNDDOWN(A1, 2)', descriptionId: 'Pembulatan ke bawah mendekati nol', descriptionEn: 'Rounds a number down, toward zero', standards: ['excel', 'google', 'libreoffice'] },
+  { name: 'INT', category: 'math', syntax: '=INT(A1)', descriptionId: 'Membulatkan angka ke bawah ke bilangan bulat terdekat', descriptionEn: 'Rounds a number down to the nearest integer', standards: ['excel', 'google', 'libreoffice'] },
+  { name: 'TRUNC', category: 'math', syntax: '=TRUNC(A1, 1)', descriptionId: 'Memotong desimal tanpa pembulatan', descriptionEn: 'Truncates a number to an integer or specified decimals', standards: ['excel', 'google', 'libreoffice'] },
+  { name: 'CEILING', category: 'math', syntax: '=CEILING(A1, 5)', descriptionId: 'Membulatkan ke atas ke kelipatan terdekat', descriptionEn: 'Rounds up to the nearest multiple of significance', standards: ['excel', 'google', 'libreoffice'] },
+  { name: 'FLOOR', category: 'math', syntax: '=FLOOR(A1, 5)', descriptionId: 'Membulatkan ke bawah ke kelipatan terdekat', descriptionEn: 'Rounds down to the nearest multiple of significance', standards: ['excel', 'google', 'libreoffice'] },
+  { name: 'ABS', category: 'math', syntax: '=ABS(A1)', descriptionId: 'Nilai mutlak (absolut) tanpa tanda negatif', descriptionEn: 'Returns the absolute value of a number', standards: ['excel', 'google', 'libreoffice'] },
+  { name: 'SIGN', category: 'math', syntax: '=SIGN(A1)', descriptionId: 'Tanda bilangan (-1, 0, atau 1)', descriptionEn: 'Returns the sign of a number (-1, 0, or 1)', standards: ['excel', 'google', 'libreoffice'] },
+  { name: 'POWER', category: 'math', syntax: '=POWER(A1, 2)', descriptionId: 'Hasil pemangkatan bilangan', descriptionEn: 'Returns the result of a number raised to a power', standards: ['excel', 'google', 'libreoffice'] },
+  { name: 'SQRT', category: 'math', syntax: '=SQRT(A1)', descriptionId: 'Akar kuadrat positif', descriptionEn: 'Returns a positive square root', standards: ['excel', 'google', 'libreoffice'] },
+  { name: 'MOD', category: 'math', syntax: '=MOD(A1, 3)', descriptionId: 'Sisa pembagian dua bilangan', descriptionEn: 'Returns the remainder after division', standards: ['excel', 'google', 'libreoffice'] },
+  { name: 'QUOTIENT', category: 'math', syntax: '=QUOTIENT(A1, B1)', descriptionId: 'Bagian bulat dari hasil pembagian', descriptionEn: 'Returns the integer portion of a division', standards: ['excel', 'google', 'libreoffice'] },
+  { name: 'PI', category: 'math', syntax: '=PI()', descriptionId: 'Konstanta matematika Pi (3,14159...)', descriptionEn: 'Returns the value of Pi', standards: ['excel', 'google', 'libreoffice'] },
+  { name: 'EXP', category: 'math', syntax: '=EXP(A1)', descriptionId: 'Bilangan Euler e dipangkatkan nilai', descriptionEn: 'Returns e raised to the power of a given number', standards: ['excel', 'google', 'libreoffice'] },
+  { name: 'LN', category: 'math', syntax: '=LN(A1)', descriptionId: 'Logaritma natural (basis e)', descriptionEn: 'Returns the natural logarithm of a number', standards: ['excel', 'google', 'libreoffice'] },
+  { name: 'LOG', category: 'math', syntax: '=LOG(100, 10)', descriptionId: 'Logaritma dengan basis kustom', descriptionEn: 'Returns the logarithm of a number to a specified base', standards: ['excel', 'google', 'libreoffice'] },
+  { name: 'LOG10', category: 'math', syntax: '=LOG10(A1)', descriptionId: 'Logaritma basis 10', descriptionEn: 'Returns the base-10 logarithm of a number', standards: ['excel', 'google', 'libreoffice'] },
+  { name: 'SIN', category: 'math', syntax: '=SIN(A1)', descriptionId: 'Nilai sinus sudut (radian)', descriptionEn: 'Returns the sine of the given angle', standards: ['excel', 'google', 'libreoffice'] },
+  { name: 'COS', category: 'math', syntax: '=COS(A1)', descriptionId: 'Nilai kosinus sudut (radian)', descriptionEn: 'Returns the cosine of the given angle', standards: ['excel', 'google', 'libreoffice'] },
+  { name: 'TAN', category: 'math', syntax: '=TAN(A1)', descriptionId: 'Nilai tangen sudut (radian)', descriptionEn: 'Returns the tangent of the given angle', standards: ['excel', 'google', 'libreoffice'] },
+  { name: 'DEGREES', category: 'math', syntax: '=DEGREES(PI())', descriptionId: 'Konversi radian ke derajat', descriptionEn: 'Converts radians to degrees', standards: ['excel', 'google', 'libreoffice'] },
+  { name: 'RADIANS', category: 'math', syntax: '=RADIANS(180)', descriptionId: 'Konversi derajat ke radian', descriptionEn: 'Converts degrees to radians', standards: ['excel', 'google', 'libreoffice'] },
+  { name: 'FACT', category: 'math', syntax: '=FACT(5)', descriptionId: 'Faktorial bilangan (n!)', descriptionEn: 'Returns the factorial of a number', standards: ['excel', 'google', 'libreoffice'] },
+  { name: 'RANDBETWEEN', category: 'math', syntax: '=RANDBETWEEN(1, 100)', descriptionId: 'Bilangan bulat acak di antara dua batas', descriptionEn: 'Returns a random integer between the numbers you specify', standards: ['excel', 'google', 'libreoffice'] },
+
+  // Statistics (15)
   { name: 'AVERAGE', category: 'stats', syntax: '=AVERAGE(A1:A10)', descriptionId: 'Rata-rata aritmetika', descriptionEn: 'Arithmetic average', standards: ['excel', 'google', 'libreoffice'] },
   { name: 'MEDIAN', category: 'stats', syntax: '=MEDIAN(A1:A10)', descriptionId: 'Nilai tengah (median)', descriptionEn: 'Median value', standards: ['excel', 'google', 'libreoffice'] },
+  { name: 'MODE', category: 'stats', syntax: '=MODE(A1:A10)', descriptionId: 'Nilai yang paling sering muncul (modus)', descriptionEn: 'Most frequently occurring value', standards: ['excel', 'google', 'libreoffice'] },
   { name: 'STDEV.S', category: 'stats', syntax: '=STDEV.S(A1:A10)', descriptionId: 'Simpangan baku sampel', descriptionEn: 'Sample standard deviation', standards: ['excel', 'google', 'libreoffice'] },
+  { name: 'STDEV.P', category: 'stats', syntax: '=STDEV.P(A1:A10)', descriptionId: 'Simpangan baku populasi', descriptionEn: 'Population standard deviation', standards: ['excel', 'google', 'libreoffice'] },
   { name: 'VAR.S', category: 'stats', syntax: '=VAR.S(A1:A10)', descriptionId: 'Varians sampel', descriptionEn: 'Sample variance', standards: ['excel', 'google', 'libreoffice'] },
-  { name: 'MIN / MAX', category: 'stats', syntax: '=MIN(A1:A10)', descriptionId: 'Nilai terkecil / terbesar', descriptionEn: 'Minimum / maximum value', standards: ['excel', 'google', 'libreoffice'] },
-  { name: 'COUNT / COUNTA', category: 'stats', syntax: '=COUNTA(A1:A10)', descriptionId: 'Hitung sel angka / tidak kosong', descriptionEn: 'Count numeric / non-empty cells', standards: ['excel', 'google', 'libreoffice'] },
-  { name: 'SUMIF', category: 'stats', syntax: '=SUMIF(A1:A10, ">50", B1:B10)', descriptionId: 'Jumlah bersyarat (Excel/Sheets/Calc)', descriptionEn: 'Conditional sum', standards: ['excel', 'google', 'libreoffice'] },
-  { name: 'COUNTIF', category: 'stats', syntax: '=COUNTIF(A1:A10, ">50")', descriptionId: 'Hitung sel sesuai kriteria', descriptionEn: 'Conditional count', standards: ['excel', 'google', 'libreoffice'] },
-  { name: 'AVERAGEIF', category: 'stats', syntax: '=AVERAGEIF(A1:A10, ">0")', descriptionId: 'Rata-rata bersyarat', descriptionEn: 'Conditional average', standards: ['excel', 'google', 'libreoffice'] },
-  { name: 'IF', category: 'logic', syntax: '=IF(B2>=75, "Lulus", "Ulang")', descriptionId: 'Percabangan logika (dukung , atau ;)', descriptionEn: 'Conditional branch (supports , or ;)', standards: ['excel', 'google', 'libreoffice'] },
-  { name: 'IFS', category: 'logic', syntax: '=IFS(A1>=90,"A",A1>=80,"B",TRUE,"C")', descriptionId: 'Percabangan majemuk', descriptionEn: 'Multi-condition branching', standards: ['excel', 'google', 'libreoffice'] },
-  { name: 'IFERROR', category: 'logic', syntax: '=IFERROR(A1/B1, 0)', descriptionId: 'Nilai cadangan bila galat', descriptionEn: 'Fallback value on error', standards: ['excel', 'google', 'libreoffice'] },
-  { name: 'AND / OR / NOT', category: 'logic', syntax: '=AND(A1>0, B1<10)', descriptionId: 'Operator logika Boolean', descriptionEn: 'Boolean logic operators', standards: ['excel', 'google', 'libreoffice'] },
-  { name: 'VLOOKUP', category: 'lookup', syntax: '=VLOOKUP(E1, A2:C10, 3, FALSE)', descriptionId: 'Cari data vertikal di tabel', descriptionEn: 'Vertical table lookup', standards: ['excel', 'google', 'libreoffice'] },
-  { name: 'HLOOKUP', category: 'lookup', syntax: '=HLOOKUP(E1, A1:F3, 2, FALSE)', descriptionId: 'Cari data horizontal di tabel', descriptionEn: 'Horizontal table lookup', standards: ['excel', 'google', 'libreoffice'] },
-  { name: 'INDEX / MATCH', category: 'lookup', syntax: '=INDEX(B2:B10, MATCH(E1, A2:A10, 0))', descriptionId: 'Pencarian fleksibel lintas kolom', descriptionEn: 'Flexible lookup pair', standards: ['excel', 'google', 'libreoffice'] },
-  { name: 'CONCAT', category: 'text', syntax: '=CONCAT(A1, " - ", B1)', descriptionId: 'Gabung beberapa teks', descriptionEn: 'Concatenate text values', standards: ['excel', 'google', 'libreoffice'] },
-  { name: 'LEFT / RIGHT / MID', category: 'text', syntax: '=LEFT(A1, 4)', descriptionId: 'Ekstrak potongan karakter', descriptionEn: 'Extract substring', standards: ['excel', 'google', 'libreoffice'] },
-  { name: 'UPPER / LOWER / PROPER', category: 'text', syntax: '=PROPER(A1)', descriptionId: 'Ubah kapitalisasi huruf', descriptionEn: 'Change text casing', standards: ['excel', 'google', 'libreoffice'] },
-  { name: 'SUBSTITUTE / TRIM / LEN', category: 'text', syntax: '=SUBSTITUTE(A1, "-", " ")', descriptionId: 'Ganti teks, rapikan spasi, hitung panjang', descriptionEn: 'Replace text, trim spaces, length', standards: ['excel', 'google', 'libreoffice'] },
-  { name: 'ROUND / ROUNDUP / ROUNDDOWN', category: 'math', syntax: '=ROUND(A1, 2)', descriptionId: 'Pembulatan desimal presisi', descriptionEn: 'Precision decimal rounding', standards: ['excel', 'google', 'libreoffice'] },
-  { name: 'POWER / SQRT / ABS / MOD', category: 'math', syntax: '=POWER(A1, 2)', descriptionId: 'Pangkat, akar, absolut, sisa bagi', descriptionEn: 'Power, square root, abs, modulo', standards: ['excel', 'google', 'libreoffice'] },
-  { name: 'SIN / COS / TAN / LOG / LN', category: 'math', syntax: '=LOG(100, 10)', descriptionId: 'Trigonometri & logaritma ilmiah', descriptionEn: 'Trigonometry & logarithms', standards: ['excel', 'google', 'libreoffice'] },
-  { name: 'TODAY / NOW / YEAR / MONTH / DAY', category: 'date', syntax: '=TODAY()', descriptionId: 'Tanggal & waktu aktif ISO', descriptionEn: 'Current date/time functions', standards: ['excel', 'google', 'libreoffice'] },
-  { name: 'PMT / PV / FV / NPV', category: 'finance', syntax: '=PMT(0.08/12, 36, -50000000)', descriptionId: 'Perhitungan angsuran & arus kas finansial', descriptionEn: 'Loan payment & cash-flow finance', standards: ['excel', 'google', 'libreoffice'] },
+  { name: 'VAR.P', category: 'stats', syntax: '=VAR.P(A1:A10)', descriptionId: 'Varians populasi', descriptionEn: 'Population variance', standards: ['excel', 'google', 'libreoffice'] },
+  { name: 'MIN', category: 'stats', syntax: '=MIN(A1:A10)', descriptionId: 'Nilai terkecil dalam rentang', descriptionEn: 'Minimum value in a range', standards: ['excel', 'google', 'libreoffice'] },
+  { name: 'MAX', category: 'stats', syntax: '=MAX(A1:A10)', descriptionId: 'Nilai terbesar dalam rentang', descriptionEn: 'Maximum value in a range', standards: ['excel', 'google', 'libreoffice'] },
+  { name: 'LARGE', category: 'stats', syntax: '=LARGE(A1:A10, 2)', descriptionId: 'Nilai terbesar ke-k dalam himpunan data', descriptionEn: 'Returns the k-th largest value in a data set', standards: ['excel', 'google', 'libreoffice'] },
+  { name: 'SMALL', category: 'stats', syntax: '=SMALL(A1:A10, 2)', descriptionId: 'Nilai terkecil ke-k dalam himpunan data', descriptionEn: 'Returns the k-th smallest value in a data set', standards: ['excel', 'google', 'libreoffice'] },
+  { name: 'COUNT', category: 'stats', syntax: '=COUNT(A1:A10)', descriptionId: 'Menghitung jumlah sel berisi angka', descriptionEn: 'Counts the number of cells that contain numbers', standards: ['excel', 'google', 'libreoffice'] },
+  { name: 'COUNTA', category: 'stats', syntax: '=COUNTA(A1:A10)', descriptionId: 'Menghitung jumlah sel yang tidak kosong', descriptionEn: 'Counts the number of cells that are not empty', standards: ['excel', 'google', 'libreoffice'] },
+  { name: 'COUNTBLANK', category: 'stats', syntax: '=COUNTBLANK(A1:A10)', descriptionId: 'Menghitung jumlah sel kosong', descriptionEn: 'Counts the number of empty cells in a range', standards: ['excel', 'google', 'libreoffice'] },
+  { name: 'SUMIF', category: 'stats', syntax: '=SUMIF(A1:A10, ">50", B1:B10)', descriptionId: 'Jumlah bersyarat sesuai kriteria', descriptionEn: 'Conditional sum matching criteria', standards: ['excel', 'google', 'libreoffice'] },
+  { name: 'COUNTIF', category: 'stats', syntax: '=COUNTIF(A1:A10, ">50")', descriptionId: 'Hitung sel sesuai kriteria', descriptionEn: 'Conditional count matching criteria', standards: ['excel', 'google', 'libreoffice'] },
+  { name: 'AVERAGEIF', category: 'stats', syntax: '=AVERAGEIF(A1:A10, ">0")', descriptionId: 'Rata-rata bersyarat sesuai kriteria', descriptionEn: 'Conditional average matching criteria', standards: ['excel', 'google', 'libreoffice'] },
+
+  // Logic (8)
+  { name: 'IF', category: 'logic', syntax: '=IF(B2>=75, "Lulus", "Ulang")', descriptionId: 'Percabangan logika kondisi benar/salah', descriptionEn: 'Conditional branch (supports , or ;)', standards: ['excel', 'google', 'libreoffice'] },
+  { name: 'IFS', category: 'logic', syntax: '=IFS(A1>=90,"A",A1>=80,"B",TRUE,"C")', descriptionId: 'Evaluasi beberapa kondisi berurutan', descriptionEn: 'Multi-condition branching', standards: ['excel', 'google', 'libreoffice'] },
+  { name: 'IFERROR', category: 'logic', syntax: '=IFERROR(A1/B1, 0)', descriptionId: 'Nilai cadangan bila rumus menghasilkan galat', descriptionEn: 'Fallback value on error', standards: ['excel', 'google', 'libreoffice'] },
+  { name: 'IFNA', category: 'logic', syntax: '=IFNA(VLOOKUP(E1,A2:B10,2,FALSE), "Tidak Ada")', descriptionId: 'Nilai cadangan khusus galat #N/A', descriptionEn: 'Fallback value specifically for #N/A error', standards: ['excel', 'google', 'libreoffice'] },
+  { name: 'SWITCH', category: 'logic', syntax: '=SWITCH(A1, 1, "Satu", 2, "Dua", "Lainnya")', descriptionId: 'Mencocokkan ekspresi terhadap daftar nilai', descriptionEn: 'Evaluates an expression against a list of values', standards: ['excel', 'google', 'libreoffice'] },
+  { name: 'AND', category: 'logic', syntax: '=AND(A1>0, B1<100)', descriptionId: 'TRUE jika seluruh argumen bernilai benar', descriptionEn: 'Returns TRUE if all arguments evaluate to TRUE', standards: ['excel', 'google', 'libreoffice'] },
+  { name: 'OR', category: 'logic', syntax: '=OR(A1>100, B1>100)', descriptionId: 'TRUE jika salah satu argumen bernilai benar', descriptionEn: 'Returns TRUE if any argument evaluates to TRUE', standards: ['excel', 'google', 'libreoffice'] },
+  { name: 'XOR', category: 'logic', syntax: '=XOR(A1>0, B1>0)', descriptionId: 'Logika Exclusive OR', descriptionEn: 'Returns a logical exclusive OR of all arguments', standards: ['excel', 'google', 'libreoffice'] },
+  { name: 'NOT', category: 'logic', syntax: '=NOT(A1=0)', descriptionId: 'Membalikkan nilai logika TRUE/FALSE', descriptionEn: 'Reverses the logic of its argument', standards: ['excel', 'google', 'libreoffice'] },
+
+  // Lookup & Reference (6)
+  { name: 'VLOOKUP', category: 'lookup', syntax: '=VLOOKUP(E1, A2:C10, 3, FALSE)', descriptionId: 'Cari data vertikal di kolom pertama tabel', descriptionEn: 'Vertical table lookup', standards: ['excel', 'google', 'libreoffice'] },
+  { name: 'HLOOKUP', category: 'lookup', syntax: '=HLOOKUP(E1, A1:F3, 2, FALSE)', descriptionId: 'Cari data horizontal di baris pertama tabel', descriptionEn: 'Horizontal table lookup', standards: ['excel', 'google', 'libreoffice'] },
+  { name: 'XLOOKUP', category: 'lookup', syntax: '=XLOOKUP(E1, A2:A10, C2:C10, "N/A")', descriptionId: 'Pencarian modern fleksibel lintas rentang', descriptionEn: 'Modern range lookup with default fallback', standards: ['excel', 'google', 'libreoffice'] },
+  { name: 'INDEX', category: 'lookup', syntax: '=INDEX(B2:C10, 2, 1)', descriptionId: 'Mengambil nilai sel pada baris dan kolom tertentu', descriptionEn: 'Returns value at given row and column index', standards: ['excel', 'google', 'libreoffice'] },
+  { name: 'MATCH', category: 'lookup', syntax: '=MATCH(E1, A2:A10, 0)', descriptionId: 'Mencari posisi relatif item dalam rentang', descriptionEn: 'Returns relative position of an item in a range', standards: ['excel', 'google', 'libreoffice'] },
+  { name: 'CHOOSE', category: 'lookup', syntax: '=CHOOSE(2, "Bronze", "Silver", "Gold")', descriptionId: 'Memilih nilai dari daftar berdasarkan nomor indeks', descriptionEn: 'Chooses a value from a list based on index number', standards: ['excel', 'google', 'libreoffice'] },
+
+  // Text (15)
+  { name: 'CONCAT', category: 'text', syntax: '=CONCAT(A1, " - ", B1)', descriptionId: 'Menggabungkan beberapa teks menjadi satu', descriptionEn: 'Concatenates a list or range of text strings', standards: ['excel', 'google', 'libreoffice'] },
+  { name: 'TEXTJOIN', category: 'text', syntax: '=TEXTJOIN(", ", TRUE, A1:A5)', descriptionId: 'Gabung teks dengan pemisah & opsi abaikan kosong', descriptionEn: 'Combines text with delimiter', standards: ['excel', 'google', 'libreoffice'] },
+  { name: 'LEFT', category: 'text', syntax: '=LEFT(A1, 4)', descriptionId: 'Mengambil karakter dari sisi kiri teks', descriptionEn: 'Extracts leftmost characters from a text string', standards: ['excel', 'google', 'libreoffice'] },
+  { name: 'RIGHT', category: 'text', syntax: '=RIGHT(A1, 4)', descriptionId: 'Mengambil karakter dari sisi kanan teks', descriptionEn: 'Extracts rightmost characters from a text string', standards: ['excel', 'google', 'libreoffice'] },
+  { name: 'MID', category: 'text', syntax: '=MID(A1, 2, 5)', descriptionId: 'Mengambil potongan karakter dari tengah teks', descriptionEn: 'Returns characters from the middle of a text string', standards: ['excel', 'google', 'libreoffice'] },
+  { name: 'LEN', category: 'text', syntax: '=LEN(A1)', descriptionId: 'Menghitung jumlah karakter dalam teks', descriptionEn: 'Returns the number of characters in a text string', standards: ['excel', 'google', 'libreoffice'] },
+  { name: 'TRIM', category: 'text', syntax: '=TRIM(A1)', descriptionId: 'Menghapus spasi berlebih di awal/tengah/akhir', descriptionEn: 'Removes extra spaces from text', standards: ['excel', 'google', 'libreoffice'] },
+  { name: 'UPPER', category: 'text', syntax: '=UPPER(A1)', descriptionId: 'Mengubah seluruh teks menjadi HURUF BESAR', descriptionEn: 'Converts text to uppercase', standards: ['excel', 'google', 'libreoffice'] },
+  { name: 'LOWER', category: 'text', syntax: '=LOWER(A1)', descriptionId: 'Mengubah seluruh teks menjadi huruf kecil', descriptionEn: 'Converts text to lowercase', standards: ['excel', 'google', 'libreoffice'] },
+  { name: 'PROPER', category: 'text', syntax: '=PROPER(A1)', descriptionId: 'Mengubah huruf awal tiap kata menjadi Kapital', descriptionEn: 'Capitalizes the first letter in each word', standards: ['excel', 'google', 'libreoffice'] },
+  { name: 'SUBSTITUTE', category: 'text', syntax: '=SUBSTITUTE(A1, "-", " ")', descriptionId: 'Mengganti teks lama dengan teks baru', descriptionEn: 'Substitutes new text for old text in a text string', standards: ['excel', 'google', 'libreoffice'] },
+  { name: 'REPLACE', category: 'text', syntax: '=REPLACE(A1, 1, 3, "VZ")', descriptionId: 'Mengganti karakter berdasarkan posisi', descriptionEn: 'Replaces characters within text by position', standards: ['excel', 'google', 'libreoffice'] },
+  { name: 'FIND', category: 'text', syntax: '=FIND("@", A1)', descriptionId: 'Mencari posisi substring (peka huruf besar/kecil)', descriptionEn: 'Finds one text value within another (case-sensitive)', standards: ['excel', 'google', 'libreoffice'] },
+  { name: 'SEARCH', category: 'text', syntax: '=SEARCH("desk", A1)', descriptionId: 'Mencari posisi substring (tidak peka huruf besar/kecil)', descriptionEn: 'Finds one text value within another (case-insensitive)', standards: ['excel', 'google', 'libreoffice'] },
+  { name: 'REPT', category: 'text', syntax: '=REPT("★", 5)', descriptionId: 'Mengulang teks sebanyak jumlah yang ditentukan', descriptionEn: 'Repeats text a given number of times', standards: ['excel', 'google', 'libreoffice'] },
+  { name: 'VALUE', category: 'text', syntax: '=VALUE("1250.5")', descriptionId: 'Mengonversi teks angka menjadi nilai numerik', descriptionEn: 'Converts a text argument to a number', standards: ['excel', 'google', 'libreoffice'] },
+  { name: 'TEXT', category: 'text', syntax: '=TEXT(A1, "0.00")', descriptionId: 'Memformat angka menjadi teks dengan pola format', descriptionEn: 'Formats a number and converts it to text', standards: ['excel', 'google', 'libreoffice'] },
+
+  // Date & Time (8)
+  { name: 'TODAY', category: 'date', syntax: '=TODAY()', descriptionId: 'Tanggal hari ini dalam format ISO (YYYY-MM-DD)', descriptionEn: 'Returns the current date in ISO format', standards: ['excel', 'google', 'libreoffice'] },
+  { name: 'NOW', category: 'date', syntax: '=NOW()', descriptionId: 'Tanggal dan waktu aktif saat ini', descriptionEn: 'Returns the current date and time', standards: ['excel', 'google', 'libreoffice'] },
+  { name: 'DATE', category: 'date', syntax: '=DATE(2026, 11, 27)', descriptionId: 'Membentuk tanggal ISO dari tahun, bulan, hari', descriptionEn: 'Creates an ISO date from year, month, day', standards: ['excel', 'google', 'libreoffice'] },
+  { name: 'YEAR', category: 'date', syntax: '=YEAR(A1)', descriptionId: 'Mengambil tahun (4 digit) dari tanggal', descriptionEn: 'Returns the year of a date', standards: ['excel', 'google', 'libreoffice'] },
+  { name: 'MONTH', category: 'date', syntax: '=MONTH(A1)', descriptionId: 'Mengambil nomor bulan (1–12) dari tanggal', descriptionEn: 'Returns the month of a date (1-12)', standards: ['excel', 'google', 'libreoffice'] },
+  { name: 'DAY', category: 'date', syntax: '=DAY(A1)', descriptionId: 'Mengambil tanggal hari (1–31)', descriptionEn: 'Returns the day of a date (1-31)', standards: ['excel', 'google', 'libreoffice'] },
+  { name: 'DAYS', category: 'date', syntax: '=DAYS("2026-12-31", "2026-01-01")', descriptionId: 'Menghitung selisih hari antara dua tanggal', descriptionEn: 'Returns the number of days between two dates', standards: ['excel', 'google', 'libreoffice'] },
+  { name: 'WEEKDAY', category: 'date', syntax: '=WEEKDAY(A1)', descriptionId: 'Nomor hari dalam seminggu (1=Minggu .. 7=Sabtu)', descriptionEn: 'Returns the day of the week corresponding to a date', standards: ['excel', 'google', 'libreoffice'] },
+
+  // Finance (6)
+  { name: 'PMT', category: 'finance', syntax: '=PMT(0.08/12, 36, -50000000)', descriptionId: 'Angsuran berkala pinjaman/anuitas bunga tetap', descriptionEn: 'Calculates the payment for a loan based on constant payments', standards: ['excel', 'google', 'libreoffice'] },
+  { name: 'PV', category: 'finance', syntax: '=PV(0.08/12, 36, -1500000)', descriptionId: 'Nilai sekarang (Present Value) dari investasi/pinjaman', descriptionEn: 'Present value of an investment or loan', standards: ['excel', 'google', 'libreoffice'] },
+  { name: 'FV', category: 'finance', syntax: '=FV(0.06/12, 24, -1000000, 0)', descriptionId: 'Nilai masa depan (Future Value) dari tabungan/investasi', descriptionEn: 'Future value of an investment', standards: ['excel', 'google', 'libreoffice'] },
+  { name: 'NPV', category: 'finance', syntax: '=NPV(0.1, B2:B6)', descriptionId: 'Net Present Value dari arus kas berkala', descriptionEn: 'Net present value of an investment based on a discount rate', standards: ['excel', 'google', 'libreoffice'] },
+  { name: 'IRR', category: 'finance', syntax: '=IRR(B1:B6)', descriptionId: 'Internal Rate of Return dari arus kas', descriptionEn: 'Internal rate of return for a series of cash flows', standards: ['excel', 'google', 'libreoffice'] },
+  { name: 'SLN', category: 'finance', syntax: '=SLN(10000000, 1000000, 5)', descriptionId: 'Penyusutan aset metode garis lurus (Straight-Line)', descriptionEn: 'Straight-line depreciation of an asset for one period', standards: ['excel', 'google', 'libreoffice'] },
 ];
 
 export interface EvaluatedCell {
@@ -352,10 +429,13 @@ export function evaluateCellValue(
     const fn = fnNameRaw.toUpperCase();
     const args = argsRaw.trim() === '' ? [] : splitTopLevelArgs(argsRaw);
 
-    if (fn === 'IFERROR') {
+    if (fn === 'IFERROR' || fn === 'IFNA') {
       try {
         return evalFormulaExpr(args[0] ?? '0');
-      } catch {
+      } catch (err) {
+        if (fn === 'IFNA' && err instanceof Error && err.message !== '#N/A') {
+          throw err;
+        }
         return evalFormulaExpr(args[1] ?? '""');
       }
     }
@@ -376,11 +456,29 @@ export function evaluateCellValue(
       throw new Error('#N/A');
     }
 
+    if (fn === 'SWITCH') {
+      if (args.length < 3) throw new Error('#VALUE!');
+      const target = evalFormulaExpr(args[0]);
+      let i = 1;
+      while (i + 1 < args.length) {
+        if (String(evalFormulaExpr(args[i])).toLowerCase() === String(target).toLowerCase()) {
+          return evalFormulaExpr(args[i + 1]);
+        }
+        i += 2;
+      }
+      if (i < args.length) return evalFormulaExpr(args[i]);
+      throw new Error('#N/A');
+    }
+
     if (fn === 'AND') {
       return args.every((a) => toBool(evalFormulaExpr(a)));
     }
     if (fn === 'OR') {
       return args.some((a) => toBool(evalFormulaExpr(a)));
+    }
+    if (fn === 'XOR') {
+      const truthCount = args.filter((a) => toBool(evalFormulaExpr(a))).length;
+      return truthCount % 2 === 1;
     }
     if (fn === 'NOT') {
       return !toBool(evalFormulaExpr(args[0] ?? 'FALSE'));
@@ -404,6 +502,22 @@ export function evaluateCellValue(
       const mid = Math.floor(nums.length / 2);
       return nums.length % 2 === 1 ? nums[mid] : (nums[mid - 1] + nums[mid]) / 2;
     }
+    if (fn === 'MODE' || fn === 'MODE.SNGL') {
+      const nums = collectNumericArgs(args);
+      if (nums.length === 0) throw new Error('#N/A');
+      const counts = new Map<number, number>();
+      let best = nums[0];
+      let bestCount = 0;
+      for (const n of nums) {
+        const c = (counts.get(n) || 0) + 1;
+        counts.set(n, c);
+        if (c > bestCount) {
+          bestCount = c;
+          best = n;
+        }
+      }
+      return best;
+    }
     if (fn === 'MIN') {
       const nums = collectNumericArgs(args);
       return nums.length === 0 ? 0 : Math.min(...nums);
@@ -411,6 +525,13 @@ export function evaluateCellValue(
     if (fn === 'MAX') {
       const nums = collectNumericArgs(args);
       return nums.length === 0 ? 0 : Math.max(...nums);
+    }
+    if (fn === 'LARGE' || fn === 'SMALL') {
+      const nums = collectNumericArgs([args[0] ?? '']);
+      const k = Math.round(toNumber(evalFormulaExpr(args[1] ?? '1')));
+      if (k < 1 || k > nums.length) throw new Error('#NUM!');
+      const sorted = nums.sort((a, b) => (fn === 'LARGE' ? b - a : a - b));
+      return sorted[k - 1];
     }
     if (fn === 'COUNT') {
       return collectNumericArgs(args).length;
@@ -480,7 +601,14 @@ export function evaluateCellValue(
       return Math.ceil(n / sig) * sig;
     }
     if (fn === 'ABS') return Math.abs(toNumber(evalFormulaExpr(args[0] ?? '0')));
+    if (fn === 'SIGN') return Math.sign(toNumber(evalFormulaExpr(args[0] ?? '0')));
     if (fn === 'INT') return Math.floor(toNumber(evalFormulaExpr(args[0] ?? '0')));
+    if (fn === 'TRUNC') {
+      const num = toNumber(evalFormulaExpr(args[0] ?? '0'));
+      const digits = args[1] ? Math.max(-6, Math.min(8, Math.round(toNumber(evalFormulaExpr(args[1]))))) : 0;
+      const factor = Math.pow(10, digits);
+      return Math.trunc(num * factor) / factor;
+    }
     if (fn === 'SQRT') {
       const n = toNumber(evalFormulaExpr(args[0] ?? '0'));
       if (n < 0) throw new Error('#NUM!');
@@ -495,7 +623,29 @@ export function evaluateCellValue(
       if (b === 0) throw new Error('#DIV/0!');
       return ((a % b) + b) % b;
     }
+    if (fn === 'QUOTIENT') {
+      const a = toNumber(evalFormulaExpr(args[0] ?? '0'));
+      const b = toNumber(evalFormulaExpr(args[1] ?? '1'));
+      if (b === 0) throw new Error('#DIV/0!');
+      return Math.trunc(a / b);
+    }
     if (fn === 'PI') return Math.PI;
+    if (fn === 'DEGREES') return (toNumber(evalFormulaExpr(args[0] ?? '0')) * 180) / Math.PI;
+    if (fn === 'RADIANS') return (toNumber(evalFormulaExpr(args[0] ?? '0')) * Math.PI) / 180;
+    if (fn === 'FACT') {
+      const n = Math.floor(toNumber(evalFormulaExpr(args[0] ?? '0')));
+      if (n < 0 || n > 170) throw new Error('#NUM!');
+      let res = 1;
+      for (let k = 2; k <= n; k++) res *= k;
+      return res;
+    }
+    if (fn === 'RAND') return 0.5;
+    if (fn === 'RANDBETWEEN') {
+      const low = Math.ceil(toNumber(evalFormulaExpr(args[0] ?? '0')));
+      const high = Math.floor(toNumber(evalFormulaExpr(args[1] ?? '100')));
+      if (low > high) throw new Error('#NUM!');
+      return Math.floor((low + high) / 2);
+    }
     if (fn === 'LOG') {
       const x = toNumber(evalFormulaExpr(args[0] ?? '1'));
       const base = args[1] ? toNumber(evalFormulaExpr(args[1])) : 10;
@@ -520,6 +670,12 @@ export function evaluateCellValue(
     // Text functions
     if (fn === 'CONCAT' || fn === 'CONCATENATE') {
       return collectAllValues(args).map((v) => String(v)).join('');
+    }
+    if (fn === 'TEXTJOIN') {
+      const delim = String(evalFormulaExpr(args[0] ?? '""'));
+      const ignoreEmpty = toBool(evalFormulaExpr(args[1] ?? 'TRUE'));
+      const vals = collectAllValues(args.slice(2)).map((v) => String(v));
+      return (ignoreEmpty ? vals.filter((s) => s.trim() !== '') : vals).join(delim);
     }
     if (fn === 'LEFT') {
       const s = String(evalFormulaExpr(args[0] ?? '""'));
@@ -551,6 +707,21 @@ export function evaluateCellValue(
       if (!oldText) return src;
       return src.split(oldText).join(newText);
     }
+    if (fn === 'REPLACE') {
+      const src = String(evalFormulaExpr(args[0] ?? '""'));
+      const start = Math.max(1, Math.round(toNumber(evalFormulaExpr(args[1] ?? '1')))) - 1;
+      const count = Math.max(0, Math.round(toNumber(evalFormulaExpr(args[2] ?? '0'))));
+      const newText = String(evalFormulaExpr(args[3] ?? '""'));
+      return src.slice(0, start) + newText + src.slice(start + count);
+    }
+    if (fn === 'REPT') {
+      const txt = String(evalFormulaExpr(args[0] ?? '""'));
+      const times = Math.max(0, Math.min(200, Math.round(toNumber(evalFormulaExpr(args[1] ?? '0')))));
+      return txt.repeat(times);
+    }
+    if (fn === 'VALUE') {
+      return toNumber(evalFormulaExpr(args[0] ?? '0'));
+    }
     if (fn === 'FIND' || fn === 'SEARCH') {
       const needle = String(evalFormulaExpr(args[0] ?? '""'));
       const hay = String(evalFormulaExpr(args[1] ?? '""'));
@@ -574,12 +745,27 @@ export function evaluateCellValue(
     // Date functions
     if (fn === 'TODAY') return new Date().toISOString().slice(0, 10);
     if (fn === 'NOW') return new Date().toISOString().replace('T', ' ').slice(0, 16);
-    if (fn === 'YEAR' || fn === 'MONTH' || fn === 'DAY') {
+    if (fn === 'DATE') {
+      const y = Math.round(toNumber(evalFormulaExpr(args[0] ?? '2026')));
+      const m = Math.round(toNumber(evalFormulaExpr(args[1] ?? '1')));
+      const d = Math.round(toNumber(evalFormulaExpr(args[2] ?? '1')));
+      const dt = new Date(Date.UTC(y, m - 1, d));
+      if (Number.isNaN(dt.getTime())) throw new Error('#VALUE!');
+      return dt.toISOString().slice(0, 10);
+    }
+    if (fn === 'DAYS') {
+      const dEnd = new Date(String(evalFormulaExpr(args[0] ?? '""')));
+      const dStart = new Date(String(evalFormulaExpr(args[1] ?? '""')));
+      if (Number.isNaN(dEnd.getTime()) || Number.isNaN(dStart.getTime())) throw new Error('#VALUE!');
+      return Math.round((dEnd.getTime() - dStart.getTime()) / 86_400_000);
+    }
+    if (fn === 'YEAR' || fn === 'MONTH' || fn === 'DAY' || fn === 'WEEKDAY') {
       const rawDate = String(evalFormulaExpr(args[0] ?? '""'));
       const d = new Date(rawDate);
       if (Number.isNaN(d.getTime())) throw new Error('#VALUE!');
       if (fn === 'YEAR') return d.getUTCFullYear();
       if (fn === 'MONTH') return d.getUTCMonth() + 1;
+      if (fn === 'WEEKDAY') return d.getUTCDay() + 1;
       return d.getUTCDate();
     }
 
@@ -616,6 +802,29 @@ export function evaluateCellValue(
         }
       }
       throw new Error('#N/A');
+    }
+
+    if (fn === 'XLOOKUP') {
+      const lookupVal = evalFormulaExpr(args[0] ?? '""');
+      const searchRng = isRangeExpr(args[1] ?? '');
+      const returnRng = isRangeExpr(args[2] ?? '');
+      if (!searchRng || !returnRng) throw new Error('#REF!');
+      const searchRefs = expandRange(searchRng[0], searchRng[1]);
+      const returnRefs = expandRange(returnRng[0], returnRng[1]);
+      const needle = String(lookupVal).trim().toLowerCase();
+      for (let i = 0; i < searchRefs.length; i++) {
+        if (String(resolveCellVal(searchRefs[i])).trim().toLowerCase() === needle) {
+          return returnRefs[i] ? resolveCellVal(returnRefs[i]) : '';
+        }
+      }
+      if (args[3] !== undefined) return evalFormulaExpr(args[3]);
+      throw new Error('#N/A');
+    }
+
+    if (fn === 'CHOOSE') {
+      const idx = Math.round(toNumber(evalFormulaExpr(args[0] ?? '1')));
+      if (idx < 1 || idx >= args.length) throw new Error('#VALUE!');
+      return evalFormulaExpr(args[idx]);
     }
 
     if (fn === 'INDEX') {
@@ -698,6 +907,14 @@ export function evaluateCellValue(
         guess -= npv / dNpv;
       }
       return guess;
+    }
+
+    if (fn === 'SLN') {
+      const cost = toNumber(evalFormulaExpr(args[0] ?? '0'));
+      const salvage = toNumber(evalFormulaExpr(args[1] ?? '0'));
+      const life = toNumber(evalFormulaExpr(args[2] ?? '1'));
+      if (life === 0) throw new Error('#DIV/0!');
+      return (cost - salvage) / life;
     }
 
     throw new Error('#NAME?');

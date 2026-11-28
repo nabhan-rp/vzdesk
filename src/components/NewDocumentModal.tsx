@@ -256,49 +256,143 @@ export const NewDocumentModal: React.FC<NewDocumentModalProps> = ({
                       </span>
                     </div>
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-                      {apps.map((app) => (
-                        <button
-                          key={app.docType}
-                          type="button"
-                          data-create-doctype={app.docType}
-                          onClick={() => {
-                            if (app.docType === 'docs') {
-                              setSelectingDocsProfile(true);
-                              return;
-                            }
-                            onCreateDocType(app.docType);
-                            handleClose();
-                          }}
-                          className="group flex items-start gap-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/80 p-3 text-left transition-all hover:border-blue-500 dark:hover:border-blue-500 hover:bg-blue-50/40 dark:hover:bg-blue-950/20"
-                        >
-                          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 group-hover:bg-blue-100 dark:group-hover:bg-blue-900/50 group-hover:text-blue-600 dark:group-hover:text-blue-400 transition-colors">
-                            <ServiceIcon name={app.iconName} className="h-5 w-5" />
-                          </div>
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
-                                {app.name[lang]}
-                              </span>
-                              <span className="text-[10px] font-mono text-slate-400 shrink-0">
-                                {app.domain}
-                              </span>
+                      {apps.map((app) => {
+                        if (app.docType === 'docs') {
+                          return (
+                            <div
+                              key={app.docType}
+                              data-create-doctype="docs"
+                              className="group flex flex-col gap-2.5 rounded-xl border border-blue-200 dark:border-blue-500/40 bg-blue-50/30 dark:bg-blue-950/20 p-3 text-left transition-all hover:border-blue-500"
+                            >
+                              <div
+                                role="button"
+                                tabIndex={0}
+                                onClick={() => setSelectingDocsProfile(true)}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter' || e.key === ' ') {
+                                    e.preventDefault();
+                                    setSelectingDocsProfile(true);
+                                  }
+                                }}
+                                className="flex items-start gap-3 cursor-pointer"
+                              >
+                                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-blue-100 dark:bg-blue-900/50 text-blue-600 dark:text-blue-400">
+                                  <ServiceIcon name={app.iconName} className="h-5 w-5" />
+                                </div>
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
+                                      {app.name[lang]}
+                                    </span>
+                                    <span className="text-[10px] font-mono text-blue-600 dark:text-blue-400 shrink-0">
+                                      {app.domain}
+                                    </span>
+                                  </div>
+                                  <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 line-clamp-2">
+                                    {app.description[lang]}
+                                  </p>
+                                </div>
+                              </div>
+
+                              <div className="pt-2 border-t border-blue-200/70 dark:border-blue-500/25">
+                                <div className="flex items-center justify-between mb-1.5">
+                                  <span className="text-[10px] font-semibold uppercase tracking-wider text-blue-700 dark:text-blue-300 flex items-center gap-1">
+                                    <FileText className="w-3 h-3" />
+                                    {lang === 'id' ? '3 Opsi Profil VZ Docs:' : '3 VZ Docs Profiles:'}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => setSelectingDocsProfile(true)}
+                                    className="text-[10px] font-semibold text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+                                  >
+                                    {lang === 'id' ? 'Detail 3 Mode →' : '3 Modes Detail →'}
+                                  </button>
+                                </div>
+                                <div className="grid grid-cols-3 gap-1.5">
+                                  <button
+                                    type="button"
+                                    data-testid="new-doc-docs-quick-flexi"
+                                    onClick={() => {
+                                      onCreateDocType('docs', 'flexi');
+                                      handleClose();
+                                    }}
+                                    title={
+                                      lang === 'id'
+                                        ? 'VZDocs Flexi — Kertas Pintar Auto-.md + Kertas Murni + Kode .md'
+                                        : 'VZDocs Flexi — Smart Auto-.md Paper + Pure Paper + Raw .md'
+                                    }
+                                    className="px-2 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[10px] font-semibold text-center transition-colors cursor-pointer"
+                                  >
+                                    Flexi (3 Mode)
+                                  </button>
+                                  <button
+                                    type="button"
+                                    data-testid="new-doc-docs-quick-fixed-md"
+                                    onClick={() => {
+                                      onCreateDocType('docs', 'fixed_md');
+                                      handleClose();
+                                    }}
+                                    title={
+                                      lang === 'id'
+                                        ? 'Fixed Simplified (.md) — Fokus Auto-Tagging Markdown & Simpan .md'
+                                        : 'Fixed Simplified (.md) — Markdown Auto-Tagging & Save as .md'
+                                    }
+                                    className="px-2 py-1.5 rounded-lg border border-emerald-300 dark:border-emerald-500/40 bg-emerald-50 dark:bg-emerald-500/15 hover:bg-emerald-100 dark:hover:bg-emerald-500/25 text-emerald-800 dark:text-emerald-200 text-[10px] font-semibold text-center transition-colors cursor-pointer"
+                                  >
+                                    Fixed .md
+                                  </button>
+                                  <button
+                                    type="button"
+                                    data-testid="new-doc-docs-quick-fixed-complex"
+                                    onClick={() => {
+                                      onCreateDocType('docs', 'fixed_complex');
+                                      handleClose();
+                                    }}
+                                    title={
+                                      lang === 'id'
+                                        ? 'Fixed Complex (Non-.md) — Kertas Bersih Murni Tanpa Auto-Tagging Markdown'
+                                        : 'Fixed Complex (Non-.md) — Pure Clean Paper without Markdown Auto-Tagging'
+                                    }
+                                    className="px-2 py-1.5 rounded-lg border border-indigo-300 dark:border-indigo-500/40 bg-indigo-50 dark:bg-indigo-500/15 hover:bg-indigo-100 dark:hover:bg-indigo-500/25 text-indigo-800 dark:text-indigo-200 text-[10px] font-semibold text-center transition-colors cursor-pointer"
+                                  >
+                                    Fixed Complex
+                                  </button>
+                                </div>
+                              </div>
                             </div>
-                            <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 line-clamp-2">
-                              {app.description[lang]}
-                            </p>
-                            {app.docType === 'docs' && (
-                              <p className="mt-1 text-[11px] font-mono text-blue-600 dark:text-blue-400 flex items-center gap-1">
-                                <FileText className="w-3 h-3" />
-                                <span>
-                                  {lang === 'id'
-                                    ? 'Pilih Profil: Flexi · Fixed .md · Fixed Complex'
-                                    : 'Pick Profile: Flexi · Fixed .md · Fixed Complex'}
+                          );
+                        }
+
+                        return (
+                          <button
+                            key={app.docType}
+                            type="button"
+                            data-create-doctype={app.docType}
+                            onClick={() => {
+                              onCreateDocType(app.docType);
+                              handleClose();
+                            }}
+                            className="group flex items-start gap-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/80 p-3 text-left transition-all hover:border-blue-500 dark:hover:border-blue-500 hover:bg-blue-50/40 dark:hover:bg-blue-950/20 cursor-pointer"
+                          >
+                            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 group-hover:bg-blue-100 dark:group-hover:bg-blue-900/50 group-hover:text-blue-600 dark:group-hover:text-blue-400 transition-colors">
+                              <ServiceIcon name={app.iconName} className="h-5 w-5" />
+                            </div>
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
+                                  {app.name[lang]}
                                 </span>
+                                <span className="text-[10px] font-mono text-slate-400 shrink-0">
+                                  {app.domain}
+                                </span>
+                              </div>
+                              <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 line-clamp-2">
+                                {app.description[lang]}
                               </p>
-                            )}
-                          </div>
-                        </button>
-                      ))}
+                            </div>
+                          </button>
+                        );
+                      })}
                     </div>
                   </section>
                 ))

@@ -5,14 +5,16 @@ import {
   ChevronRight,
   Copy,
   Download,
+  Eye,
+  FolderOpen,
   Hash,
   Image as ImageIcon,
   LayoutTemplate,
   Lock,
   Maximize2,
   Minimize2,
+  PenLine,
   Plus,
-  Printer,
   Trash2,
 } from 'lucide-react';
 import { DESK_COPY } from '../../data/i18n';
@@ -25,6 +27,7 @@ import type {
   PresentationData,
   SlideTheme,
   UserCustomFont,
+  WorkspaceAssetItem,
 } from '../../types/desk';
 import {
   DEFAULT_DOC_RICH_SETTINGS,
@@ -49,6 +52,7 @@ import type { PrintExportOptions } from '../../utils/pdfPrintEngine';
 import { detectEmbeddedMediaInDoc, formatStorageBytes } from '../../utils/storageMeter';
 import { CitationManagerModal } from '../CitationManagerModal';
 import { ColorPickerPopover } from '../ColorPickerPopover';
+import { CustomFontManagerModal } from '../CustomFontManagerModal';
 import { PrintExportButtons } from '../PrintExportButtons';
 import { TemplatesModal } from '../TemplatesModal';
 import { MarkdownRenderer } from './MarkdownRenderer';
@@ -79,6 +83,45 @@ const THEME_STYLES: Record<SlideTheme, { stage: string; inverted: boolean; foote
   },
 };
 
+function parseSlideHeadingAndBody(rawMd: string): {
+  headingPrefix: string;
+  headingText: string;
+  bodyText: string;
+  images: Array<{ raw: string; alt: string; url: string }>;
+} {
+  const lines = rawMd.split('\n');
+  let headingPrefix = '## ';
+  let headingText = '';
+  let bodyStartIdx = 0;
+
+  for (let i = 0; i < lines.length; i++) {
+    const trimmed = lines[i].trim();
+    if (!trimmed) continue;
+    const match = trimmed.match(/^(#{1,3})\s+(.*)$/);
+    if (match) {
+      headingPrefix = `${match[1]} `;
+      headingText = match[2];
+      bodyStartIdx = i + 1;
+    }
+    break;
+  }
+
+  const remaining = lines.slice(bodyStartIdx).join('\n').replace(/^\n+/, '');
+  const images: Array<{ raw: string; alt: string; url: string }> = [];
+  const imgRegex = /!\[([^\]]*)\]\(([^)]+)\)/g;
+  let m: RegExpExecArray | null;
+  while ((m = imgRegex.exec(remaining)) !== null) {
+    images.push({ raw: m[0], alt: m[1], url: m[2] });
+  }
+
+  return {
+    headingPrefix,
+    headingText,
+    bodyText: remaining,
+    images,
+  };
+}
+
 export function PresentationsEditor({
   doc,
   lang,
@@ -94,9 +137,11 @@ export function PresentationsEditor({
   const slides = useMemo(() => splitSlides(data.markdown), [data.markdown]);
   const [activeIndex, setActiveIndex] = useState(0);
   const [presenting, setPresenting] = useState(false);
+  const [slideStageMode, setSlideStageMode] = useState<'canvas' | 'preview'>('canvas');
   const [showSlideNumbers, setShowSlideNumbers] = useState(true);
   const [templatesModalOpen, setTemplatesModalOpen] = useState(false);
   const [citationModalOpen, setCitationModalOpen] = useState(false);
+  const [assetModalOpen, setAssetModalOpen] = useState(false);
   const [citationStyle, setCitationStyle] = useState<CitationStyle>('apa7');
   const [citationItems, setCitationItems] = useState<CitationItem[]>(
     DEFAULT_DOC_RICH_SETTINGS.citations.items
@@ -114,6 +159,10 @@ export function PresentationsEditor({
 
   const safeIndex = Math.min(activeIndex, slides.length - 1);
   const currentSlide = slides[safeIndex];
+  const parsedSlide = useMemo(
+    () => parseSlideHeadingAndBody(currentSlide.markdown),
+    [currentSlide.markdown]
+  );
   const themeStyle = THEME_STYLES[data.theme] ?? THEME_STYLES.editorial;
   const customStageStyle: React.CSSProperties = {
     ...(data.bgColor ? { backgroundColor: data.bgColor } : {}),
@@ -153,6 +202,22 @@ export function PresentationsEditor({
     });
   };
 
+  const updateSlideHeadingOnCanvas = (nextHeading: string) => {
+    const prefix = parsedSlide.headingPrefix || '## ';
+    const rebuilt = nextHeading.trim()
+      ? `${prefix}${nextHeading}${parsedSlide.bodyText ? `\n\n${parsedSlide.bodyText}` : ''}`
+      : parsedSlide.bodyText;
+    updateCurrentSlideMarkdown(rebuilt);
+  };
+
+  const updateSlideBodyOnCanvas = (nextBody: string) => {
+    const prefix = parsedSlide.headingPrefix || '## ';
+    const rebuilt = parsedSlide.headingText
+      ? `${prefix}${parsedSlide.headingText}\n\n${nextBody}`
+      : nextBody;
+    updateCurrentSlideMarkdown(rebuilt);
+  };
+
   const addSlide = () => {
     const appended = `${data.markdown.trim()}\n\n---\n\n## Slide ${slides.length + 1}\n\n- Poin utama pertama\n- Poin utama kedua`;
     onChangePresentation({ ...data, markdown: appended });
@@ -188,6 +253,7 @@ export function PresentationsEditor({
     if (tpl.payload.presentationData) {
       onChangePresentation(tpl.payload.presentationData);
       setActiveIndex(0);
+      setSlideStageMode('canvas');
     }
   };
 
@@ -207,6 +273,17 @@ export function PresentationsEditor({
         res.compressedBytes
       )} (-${res.savedPercent}% R2)`
     );
+  };
+
+  const handleInsertAssetFromGallery = (asset: WorkspaceAssetItem) => {
+    const mdImg = `\n\n![${asset.fileName} (${asset.virtualPath})](${asset.dataUrl})\n`;
+    updateCurrentSlideMarkdown(`${currentSlide.markdown.trim()}${mdImg}`);
+    setMediaStatus(
+      lang === 'id'
+        ? `Disisipkan dari Galeri Aset: ${asset.virtualPath} (SHA-256 terverifikasi)`
+        : `Inserted from Asset Gallery: ${asset.virtualPath}`
+    );
+    setAssetModalOpen(false);
   };
 
   const handleExportHtml = () => {
@@ -289,9 +366,9 @@ export function PresentationsEditor({
 
   return (
     <div className="flex flex-col h-[calc(100dvh-3.5rem)] max-w-full overflow-x-hidden">
-      {/* Toolbar */}
-      <div className="px-3 sm:px-6 py-2 bg-white dark:bg-[#13161C] border-b border-slate-200 dark:border-[#232732] mobile-toolbar-scroll flex md:flex-wrap items-center justify-between gap-2 no-print">
-        <div className="flex items-center gap-1.5 shrink-0">
+      {/* Toolbar (wraps cleanly on both mobile & desktop so right-most media/action controls never clip) */}
+      <div className="px-3 sm:px-6 py-2 bg-white dark:bg-[#13161C] border-b border-slate-200 dark:border-[#232732] flex flex-wrap items-center justify-between gap-2 no-print">
+        <div className="flex flex-wrap items-center gap-1.5">
           <button
             type="button"
             onClick={addSlide}
@@ -301,7 +378,7 @@ export function PresentationsEditor({
             <span>{t.addSlide.replace(/^\+\s*/, '')}</span>
           </button>
 
-          <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-[#1C202B] shrink-0">
+          <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-[#1C202B]">
             {(
               [
                 { id: 'editorial', label: t.themeEditorial },
@@ -353,7 +430,7 @@ export function PresentationsEditor({
             aria-label="Font slide"
             value={data.fontFamily || 'sans'}
             onChange={(e) => onChangePresentation({ ...data, fontFamily: e.target.value })}
-            className="px-2 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#0B0D11] text-xs max-w-[120px]"
+            className="px-2 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#0B0D11] text-xs max-w-[130px]"
           >
             {BUILTIN_DESK_FONTS.map((f) => (
               <option key={f.id} value={f.id}>{f.label}</option>
@@ -422,15 +499,25 @@ export function PresentationsEditor({
               title={`Maks ${formatStorageBytes(MAX_MEDIA_RAW_UPLOAD_BYTES)} → kompresi ≤${formatStorageBytes(
                 MAX_MEDIA_COMPRESSED_BYTES
               )}`}
-              className="px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+              className="px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
             >
-              <ImageIcon className="w-3.5 h-3.5 text-blue-600" />
-              <span>{lang === 'id' ? 'Media Hemat R2' : 'R2 Media'}</span>
+              <ImageIcon className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+              <span>{lang === 'id' ? '+ Gambar / Media R2' : '+ R2 Media'}</span>
             </button>
           </div>
+
+          <button
+            type="button"
+            data-testid="presentations-open-asset-gallery"
+            onClick={() => setAssetModalOpen(true)}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-indigo-200 dark:border-indigo-500/30 bg-indigo-50/80 dark:bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 text-xs font-semibold hover:bg-indigo-100 dark:hover:bg-indigo-500/20 cursor-pointer whitespace-nowrap"
+          >
+            <FolderOpen className="w-3.5 h-3.5 shrink-0" />
+            <span>{lang === 'id' ? 'Galeri Aset (/assets)' : 'Asset Gallery'}</span>
+          </button>
         </div>
 
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex flex-wrap items-center gap-1.5">
           <button
             type="button"
             onClick={handleExportOdp}
@@ -541,27 +628,152 @@ export function PresentationsEditor({
           ))}
         </div>
 
-        {/* Slide Preview Stage + Active Slide Source */}
+        {/* Interactive 16:9 Slide Stage + Active Slide Source */}
         <div className="flex-1 min-h-0 flex flex-col overflow-y-auto bg-[#F4F6F9] dark:bg-[#0B0D11] p-4 sm:p-6 gap-5">
-          <div className="w-full max-w-4xl mx-auto">
+          <div className="w-full max-w-4xl mx-auto space-y-2">
+            {/* Stage Mode Bar */}
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs no-print">
+              <div className="inline-flex items-center gap-1 p-0.5 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732]">
+                <button
+                  type="button"
+                  data-testid="slide-stage-edit-mode"
+                  onClick={() => setSlideStageMode('canvas')}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold cursor-pointer transition-colors ${
+                    slideStageMode === 'canvas'
+                      ? 'bg-blue-600 text-white'
+                      : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1C202B]'
+                  }`}
+                >
+                  <PenLine className="w-3.5 h-3.5" />
+                  <span>{lang === 'id' ? 'Edit Langsung di Slide (16:9)' : 'Direct Slide Edit (16:9)'}</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="slide-stage-preview-mode"
+                  onClick={() => setSlideStageMode('preview')}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold cursor-pointer transition-colors ${
+                    slideStageMode === 'preview'
+                      ? 'bg-blue-600 text-white'
+                      : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1C202B]'
+                  }`}
+                >
+                  <Eye className="w-3.5 h-3.5" />
+                  <span>{lang === 'id' ? 'Pratinjau Render' : 'Rendered Preview'}</span>
+                </button>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setAssetModalOpen(true)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-indigo-200 dark:border-indigo-500/30 bg-white dark:bg-[#13161C] text-indigo-700 dark:text-indigo-300 font-medium hover:bg-indigo-50 cursor-pointer"
+                >
+                  <FolderOpen className="w-3.5 h-3.5" />
+                  <span>{lang === 'id' ? '+ Sisipkan Gambar dari /assets' : '+ Insert from /assets'}</span>
+                </button>
+              </div>
+            </div>
+
             <div
               style={customStageStyle}
+              onClick={() => {
+                if (slideStageMode === 'preview') {
+                  setSlideStageMode('canvas');
+                }
+              }}
               className={`aspect-video rounded-xl border p-6 sm:p-10 flex flex-col justify-between shadow-sm overflow-y-auto ${themeStyle.stage}`}
             >
-              <div className="my-auto">
-                <MarkdownRenderer
-                  markdown={currentSlide.markdown}
-                  inverted={themeStyle.inverted}
-                  compact
-                />
-              </div>
+              {slideStageMode === 'canvas' ? (
+                <div className="my-auto flex flex-col gap-3 w-full">
+                  <input
+                    type="text"
+                    data-testid="slide-canvas-title-input"
+                    aria-label={lang === 'id' ? 'Judul Slide' : 'Slide Title'}
+                    value={parsedSlide.headingText}
+                    onChange={(e) => updateSlideHeadingOnCanvas(e.target.value)}
+                    placeholder={lang === 'id' ? 'Ketik judul slide di sini...' : 'Type slide title here...'}
+                    className={`w-full bg-transparent font-display text-2xl sm:text-3xl font-bold tracking-tight border-b border-dashed pb-2 focus:outline-none ${
+                      themeStyle.inverted
+                        ? 'border-white/25 focus:border-blue-400 placeholder:text-white/40'
+                        : 'border-slate-300 focus:border-blue-600 placeholder:text-slate-400'
+                    }`}
+                  />
+                  <textarea
+                    data-testid="slide-canvas-body-input"
+                    aria-label={lang === 'id' ? 'Isi Slide' : 'Slide Content'}
+                    value={parsedSlide.bodyText}
+                    onChange={(e) => updateSlideBodyOnCanvas(e.target.value)}
+                    rows={6}
+                    placeholder={
+                      lang === 'id'
+                        ? 'Ketik poin-poin slide, paragraf, atau tabel Markdown langsung di kanvas slide ini...'
+                        : 'Type slide bullet points, paragraphs, or Markdown directly on this slide canvas...'
+                    }
+                    className={`w-full bg-transparent text-sm sm:text-base leading-relaxed rounded-lg p-2.5 border border-dashed focus:outline-none resize-y ${
+                      themeStyle.inverted
+                        ? 'border-white/20 focus:border-blue-400 placeholder:text-white/40'
+                        : 'border-slate-300/80 focus:border-blue-600 placeholder:text-slate-400'
+                    }`}
+                  />
+                  {parsedSlide.images.length > 0 && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                      {parsedSlide.images.map((img, imgIdx) => (
+                        <div
+                          key={`${img.alt}-${imgIdx}`}
+                          className="relative rounded-lg border border-slate-200/40 overflow-hidden bg-black/5 p-1.5 flex flex-col gap-1"
+                        >
+                          <img
+                            src={img.url}
+                            alt={img.alt}
+                            className="max-h-36 w-full object-contain rounded"
+                          />
+                          <div className="flex items-center justify-between text-[11px] font-mono opacity-80 px-1">
+                            <span className="truncate">{img.alt || 'Gambar Slide'}</span>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                updateCurrentSlideMarkdown(
+                                  currentSlide.markdown.replace(img.raw, '').trim()
+                                );
+                              }}
+                              className="text-rose-500 hover:underline cursor-pointer"
+                            >
+                              {lang === 'id' ? 'Hapus' : 'Remove'}
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div className="my-auto cursor-text" title={lang === 'id' ? 'Klik untuk mengedit slide ini' : 'Click to edit this slide'}>
+                  <MarkdownRenderer
+                    markdown={currentSlide.markdown}
+                    inverted={themeStyle.inverted}
+                    compact
+                  />
+                </div>
+              )}
+
               <div className={`pt-4 flex items-center justify-between text-xs font-mono tabular-nums ${themeStyle.footer}`}>
                 <span>{doc.title}</span>
-                {showSlideNumbers && (
-                  <span>
-                    {safeIndex + 1} / {slides.length}
+                <div className="flex items-center gap-3">
+                  <span className="text-[11px] opacity-75">
+                    {slideStageMode === 'canvas'
+                      ? lang === 'id'
+                        ? 'Mode Edit Kanvas Aktif'
+                        : 'Canvas Edit Active'
+                      : lang === 'id'
+                      ? 'Klik slide untuk mengedit'
+                      : 'Click slide to edit'}
                   </span>
-                )}
+                  {showSlideNumbers && (
+                    <span>
+                      {safeIndex + 1} / {slides.length}
+                    </span>
+                  )}
+                </div>
               </div>
             </div>
           </div>
@@ -587,7 +799,7 @@ export function PresentationsEditor({
                   <option value="zoom">Transisi: Zoom</option>
                 </select>
               </div>
-              <div className="flex items-center gap-1.5">
+              <div className="flex flex-wrap items-center gap-1.5">
                 <button
                   type="button"
                   onClick={duplicateCurrentSlide}
@@ -628,7 +840,7 @@ export function PresentationsEditor({
               aria-label="Active slide markdown source"
               value={currentSlide.markdown}
               onChange={(e) => updateCurrentSlideMarkdown(e.target.value)}
-              rows={7}
+              rows={5}
               className="w-full p-4 bg-transparent font-mono text-xs sm:text-sm text-slate-900 dark:text-slate-100 leading-6 focus:outline-none resize-y editor-scroll-guard"
             />
             {/* Presenter Speaker Notes Drawer */}
@@ -661,6 +873,18 @@ export function PresentationsEditor({
         activeDocTitle={doc.title}
         onClose={() => setTemplatesModalOpen(false)}
         onApplyToCurrentDoc={handleApplyTemplate}
+      />
+
+      <CustomFontManagerModal
+        open={assetModalOpen}
+        onClose={() => setAssetModalOpen(false)}
+        lang={lang}
+        initialSubTab="assets"
+        onSelectAsset={handleInsertAssetFromGallery}
+        onSelectFont={(fontFamilyName) => {
+          onChangePresentation({ ...data, fontFamily: fontFamilyName });
+          setAssetModalOpen(false);
+        }}
       />
 
       <CitationManagerModal

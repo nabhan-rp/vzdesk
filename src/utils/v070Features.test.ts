@@ -463,6 +463,60 @@ describe('VZ Desk v0.7.0 Pure Logic Suite (Color, Sheets, Math, Ekonometrics, Pa
     deleteUserCustomFontPermanently(font1.font.id);
     assert.equal(loadTrashedUserCustomFonts().length, 0);
   });
+
+  it('provides 80+ individual VZ Sheets formulas and never locks .md export when VZ Docs is in Fixed Simplified (.md) profile', async () => {
+    const { analyzeDocComplexityForMdLock, DEFAULT_DOC_RICH_SETTINGS } = await import(
+      './citationEngine'
+    );
+
+    assert.ok(
+      SHEET_FORMULA_CATALOG.length >= 80,
+      `Expected >= 80 individual formula catalog items, got ${SHEET_FORMULA_CATALOG.length}`
+    );
+
+    const sheet: SheetData = {
+      rows: 4,
+      columns: 4,
+      cells: {
+        A1: '10',
+        B1: '20',
+        C1: '20',
+        D1: '40',
+        A2: '=MODE(A1:D1)',
+        B2: '=LARGE(A1:D1, 2)',
+        C2: '=SMALL(A1:D1, 2)',
+        D2: '=FACT(5)',
+        A3: '=SWITCH(2, 1, "Satu", 2, "Dua", "Lain")',
+        B3: '=TEXTJOIN("-", TRUE, "VZ", "", "Desk")',
+        C3: '=SLN(1000, 100, 9)',
+        D3: '=DEGREES(3.141592653589793)',
+      },
+    };
+    const evaluated = evaluateSheet(sheet);
+    assert.equal(evaluated.A2.display, '20');
+    assert.equal(evaluated.B2.display, '20');
+    assert.equal(evaluated.C2.display, '20');
+    assert.equal(evaluated.D2.display, '120');
+    assert.equal(evaluated.A3.display, 'Dua');
+    assert.equal(evaluated.B3.display, 'VZ-Desk');
+    assert.equal(evaluated.C3.display, '100');
+    assert.equal(evaluated.D3.display, '180');
+
+    // Even if pageNumberPosition is bottom-right, fixed_md profile must never lock .md download
+    const fixedMdCheck = analyzeDocComplexityForMdLock({
+      docContent: '# Judul Markdown\n\nIsi dokumen',
+      docSettings: {
+        ...DEFAULT_DOC_RICH_SETTINGS,
+        pageLayout: {
+          ...DEFAULT_DOC_RICH_SETTINGS.pageLayout,
+          docProfile: 'fixed_md',
+          pageNumberPosition: 'bottom-right',
+        },
+      },
+    });
+    assert.equal(fixedMdCheck.isComplexLockMd, false);
+    assert.equal(fixedMdCheck.locked, false);
+  });
 });
 
 

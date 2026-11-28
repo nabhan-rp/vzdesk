@@ -632,7 +632,7 @@ export function DocsEditor({
     <div className="flex flex-col h-[calc(100dvh-3.5rem)] max-w-full overflow-x-hidden">
       {/* Categorized Office / Google Docs Ribbon Tabs */}
       <div className="px-3 sm:px-6 pt-1.5 bg-white dark:bg-[#13161C] border-b border-slate-200 dark:border-[#232732] flex flex-wrap items-center justify-between gap-2 no-print">
-        <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
+        <div className="flex flex-wrap items-center gap-1">
           {(
             [
               { id: 'home', idLabel: 'Beranda', enLabel: 'Home' },
@@ -673,9 +673,13 @@ export function DocsEditor({
                   autoMarkdownTagging: false,
                 });
               } else if (nextProfile === 'fixed_md') {
-                updatePageLayout({
-                  docProfile: 'fixed_md',
-                  autoMarkdownTagging: true,
+                updateSettings({
+                  pageLayout: {
+                    ...pageLayout,
+                    docProfile: 'fixed_md',
+                    autoMarkdownTagging: true,
+                    pageNumberPosition: 'none',
+                  },
                 });
               } else {
                 updatePageLayout({
@@ -817,6 +821,19 @@ export function DocsEditor({
             <span>·</span>
             <span>{chars} {t.chars}</span>
           </div>
+
+          {!complexity.isComplexLockMd && (
+            <button
+              type="button"
+              data-testid="docs-toolbar-save-md-btn"
+              onClick={handleExportMd}
+              title={lang === 'id' ? 'Simpan sebagai berkas Markdown (.md)' : 'Save as Markdown (.md)'}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-500/40 bg-emerald-50/80 dark:bg-emerald-500/15 hover:bg-emerald-100 dark:hover:bg-emerald-500/25 text-emerald-800 dark:text-emerald-200 text-xs font-semibold cursor-pointer whitespace-nowrap"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>{lang === 'id' ? 'Simpan .md' : 'Save .md'}</span>
+            </button>
+          )}
 
           <PrintExportButtons
             doc={doc}

@@ -1,5 +1,19 @@
 import { useEffect, useState } from 'react';
-import { Check, CheckCircle2, Copy, Download, FileSpreadsheet, LayoutTemplate, Link2, Palette, Plus, Table2, Trash2 } from 'lucide-react';
+import {
+  Check,
+  CheckCircle2,
+  Copy,
+  Download,
+  FileSpreadsheet,
+  FolderOpen,
+  Image as ImageIcon,
+  LayoutTemplate,
+  Link2,
+  Palette,
+  Plus,
+  Table2,
+  Trash2,
+} from 'lucide-react';
 import { DESK_COPY } from '../../data/i18n';
 import type {
   DeskDocument,
@@ -10,6 +24,7 @@ import type {
   FormThemeConfig,
   Language,
   UserCustomFont,
+  WorkspaceAssetItem,
 } from '../../types/desk';
 import { copyTextToClipboard } from '../../utils/browserCompat';
 import {
@@ -28,8 +43,24 @@ import {
   validateFormResponseFields,
 } from '../../utils/securityPolicy';
 import { ColorPickerPopover } from '../ColorPickerPopover';
+import { CustomFontManagerModal } from '../CustomFontManagerModal';
 import { PrintExportButtons } from '../PrintExportButtons';
 import { TemplatesModal } from '../TemplatesModal';
+
+function isSafeFormMediaHref(url?: string): boolean {
+  if (!url || typeof url !== 'string') return false;
+  const trimmed = url.trim();
+  return (
+    isSafeDesignImageHref(trimmed) ||
+    /^data:image\/(png|jpeg|jpg|webp|gif|avif|svg\+xml);base64,/i.test(trimmed)
+  );
+}
+
+type FormAssetPickerTarget =
+  | { kind: 'new_image_block' }
+  | { kind: 'field_image'; fieldId: string }
+  | { kind: 'header_banner' }
+  | null;
 
 interface FormsEditorProps {
   doc: DeskDocument;
@@ -70,6 +101,7 @@ export function FormsEditor({
   const [activatingLink, setActivatingLink] = useState(false);
   const [templatesModalOpen, setTemplatesModalOpen] = useState(false);
   const [themeDrawerOpen, setThemeDrawerOpen] = useState(false);
+  const [assetPickerTarget, setAssetPickerTarget] = useState<FormAssetPickerTarget>(null);
   const [customFonts, setCustomFonts] = useState<UserCustomFont[]>(() => loadUserCustomFonts());
 
   useEffect(() => {
@@ -128,6 +160,35 @@ export function FormsEditor({
       placeholder: '',
     };
     onChangeForm({ ...form, fields: [...form.fields, next] });
+  };
+
+  const addImageBlockField = (initialUrl = '', initialLabel?: string) => {
+    const next: FormField = {
+      id: `f-${Date.now().toString(36).slice(-5)}`,
+      label:
+        initialLabel ||
+        (lang === 'id'
+          ? `Ilustrasi / Gambar ${form.fields.length + 1}`
+          : `Image Block ${form.fields.length + 1}`),
+      type: 'image',
+      required: false,
+      imageUrl: initialUrl,
+    };
+    onChangeForm({ ...form, fields: [...form.fields, next] });
+  };
+
+  const handleSelectAssetFromGallery = (asset: WorkspaceAssetItem) => {
+    if (!assetPickerTarget) return;
+    if (assetPickerTarget.kind === 'new_image_block') {
+      addImageBlockField(asset.dataUrl, `${asset.fileName} (${asset.virtualPath})`);
+    } else if (assetPickerTarget.kind === 'field_image') {
+      updateField(assetPickerTarget.fieldId, {
+        imageUrl: asset.dataUrl,
+      });
+    } else if (assetPickerTarget.kind === 'header_banner') {
+      updateTheme({ bannerImageUrl: asset.dataUrl });
+    }
+    setAssetPickerTarget(null);
   };
 
   const updateField = (id: string, patch: Partial<FormField>) => {
@@ -195,10 +256,10 @@ export function FormsEditor({
 
   return (
     <div className="flex flex-col h-[calc(100dvh-3.5rem)] max-w-full overflow-x-hidden bg-[#FAFAFA] dark:bg-[#0B0D11]">
-      {/* Mode Tabs & Actions */}
-      <div className="px-3 sm:px-6 py-2 bg-white dark:bg-[#13161C] border-b border-slate-200 dark:border-[#232732] mobile-toolbar-scroll flex md:flex-wrap items-center justify-between gap-2 no-print">
-        <div className="flex items-center gap-2 shrink-0">
-          <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-[#1C202B] shrink-0">
+      {/* Mode Tabs & Actions (wraps cleanly so no buttons clip on mobile/desktop) */}
+      <div className="px-3 sm:px-6 py-2 bg-white dark:bg-[#13161C] border-b border-slate-200 dark:border-[#232732] flex flex-wrap items-center justify-between gap-2 no-print">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-[#1C202B]">
             {(
               [
                 { id: 'builder', label: t.builderTab },
@@ -261,7 +322,7 @@ export function FormsEditor({
           </button>
         </div>
 
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex flex-wrap items-center gap-1.5">
           {tab === 'builder' && (
             <>
               <button
@@ -283,6 +344,15 @@ export function FormsEditor({
               >
                 <LayoutTemplate className="w-3.5 h-3.5" />
                 <span>{lang === 'id' ? 'Galeri Template' : 'Templates Gallery'}</span>
+              </button>
+              <button
+                type="button"
+                data-testid="forms-ribbon-add-media-gallery"
+                onClick={() => setAssetPickerTarget({ kind: 'new_image_block' })}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-indigo-200 dark:border-indigo-500/30 bg-indigo-50/80 dark:bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 text-xs font-semibold hover:bg-indigo-100 dark:hover:bg-indigo-500/20 cursor-pointer whitespace-nowrap"
+              >
+                <FolderOpen className="w-3.5 h-3.5" />
+                <span>{lang === 'id' ? '+ Media dari Galeri Aset' : '+ Media from Asset Gallery'}</span>
               </button>
               <button
                 type="button"
@@ -378,13 +448,23 @@ export function FormsEditor({
                     ))}
                   </select>
                 </div>
-                <input
-                  type="url"
-                  value={formTheme.bannerImageUrl || ''}
-                  onChange={(e) => updateTheme({ bannerImageUrl: e.target.value })}
-                  placeholder={lang === 'id' ? 'URL Gambar Banner Header (opsional, https://...)' : 'Header Banner Image URL (optional)'}
-                  className="w-full px-3 py-1.5 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] text-xs"
-                />
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="url"
+                    value={formTheme.bannerImageUrl || ''}
+                    onChange={(e) => updateTheme({ bannerImageUrl: e.target.value })}
+                    placeholder={lang === 'id' ? 'URL Gambar Banner Header (opsional, https://...)' : 'Header Banner Image URL (optional)'}
+                    className="flex-1 min-w-[200px] px-3 py-1.5 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] text-xs"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setAssetPickerTarget({ kind: 'header_banner' })}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-indigo-200 dark:border-indigo-500/30 bg-indigo-50/80 dark:bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 text-xs font-semibold hover:bg-indigo-100 cursor-pointer whitespace-nowrap"
+                  >
+                    <FolderOpen className="w-3.5 h-3.5" />
+                    <span>{lang === 'id' ? 'Pilih dari Galeri Aset' : 'Pick from Asset Gallery'}</span>
+                  </button>
+                </div>
               </div>
             )}
 
@@ -468,13 +548,70 @@ export function FormsEditor({
                 )}
 
                 {field.type === 'image' && (
-                  <input
-                    type="url"
-                    value={field.imageUrl || ''}
-                    onChange={(e) => updateField(field.id, { imageUrl: e.target.value })}
-                    placeholder="URL Gambar untuk ditampilkan di formulir (https://...)"
-                    className="w-full px-3 py-1.5 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] text-xs"
-                  />
+                  <div className="space-y-2.5 rounded-xl border border-slate-200 dark:border-[#232732] bg-slate-50/70 dark:bg-[#0F131A] p-3">
+                    {/* Media Picker Bar ABOVE the URL input */}
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 inline-flex items-center gap-1.5">
+                        <ImageIcon className="w-3.5 h-3.5 text-blue-600" />
+                        <span>
+                          {lang === 'id'
+                            ? 'Sumber Gambar Blok Formulir (Tautan HTTPS atau Galeri Aset /assets)'
+                            : 'Form Block Image Source (HTTPS URL or /assets Gallery)'}
+                        </span>
+                      </span>
+                      <button
+                        type="button"
+                        data-testid={`form-field-pick-asset-above-${index}`}
+                        onClick={() => setAssetPickerTarget({ kind: 'field_image', fieldId: field.id })}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold cursor-pointer"
+                      >
+                        <FolderOpen className="w-3.5 h-3.5" />
+                        <span>{lang === 'id' ? 'Pilih Media dari Galeri Aset (/assets)' : 'Pick Media from Asset Gallery'}</span>
+                      </button>
+                    </div>
+
+                    {/* URL Input with Media Picker Button BESIDE it */}
+                    <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
+                      <input
+                        type="url"
+                        value={field.imageUrl || ''}
+                        onChange={(e) => updateField(field.id, { imageUrl: e.target.value })}
+                        placeholder={
+                          lang === 'id'
+                            ? 'URL Gambar untuk ditampilkan di formulir (https://... atau pilih dari Galeri Aset)'
+                            : 'Image URL to display in form (https://... or pick from Asset Gallery)'
+                        }
+                        className="flex-1 min-w-[200px] px-3 py-1.5 rounded-lg bg-white dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] text-xs"
+                      />
+                      <button
+                        type="button"
+                        data-testid={`form-field-pick-asset-beside-${index}`}
+                        onClick={() => setAssetPickerTarget({ kind: 'field_image', fieldId: field.id })}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-indigo-200 dark:border-indigo-500/30 bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 text-xs font-semibold hover:bg-indigo-100 cursor-pointer whitespace-nowrap shrink-0"
+                      >
+                        <FolderOpen className="w-3.5 h-3.5" />
+                        <span>{lang === 'id' ? 'Galeri Aset' : 'Asset Gallery'}</span>
+                      </button>
+                    </div>
+
+                    {/* Live Preview inside Builder Card */}
+                    {field.imageUrl && isSafeFormMediaHref(field.imageUrl) && (
+                      <div className="pt-1 flex items-center justify-between gap-3">
+                        <img
+                          src={field.imageUrl}
+                          alt={field.label}
+                          className="max-h-40 rounded-lg border border-slate-200 dark:border-[#232732] object-contain bg-white dark:bg-[#13161C] p-1"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => updateField(field.id, { imageUrl: '' })}
+                          className="text-xs text-rose-600 hover:underline cursor-pointer"
+                        >
+                          {lang === 'id' ? 'Hapus Gambar' : 'Clear Image'}
+                        </button>
+                      </div>
+                    )}
+                  </div>
                 )}
 
                 {field.type === 'file' && (
@@ -578,7 +715,7 @@ export function FormsEditor({
               }}
               className="max-w-2xl mx-auto p-6 sm:p-8 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] space-y-5"
             >
-              {formTheme.bannerImageUrl && isSafeDesignImageHref(formTheme.bannerImageUrl) && (
+              {formTheme.bannerImageUrl && isSafeFormMediaHref(formTheme.bannerImageUrl) && (
                 <img
                   src={formTheme.bannerImageUrl}
                   alt={doc.title}
@@ -628,10 +765,10 @@ export function FormsEditor({
                   </label>
 
                   {field.type === 'image' ? (
-                    field.imageUrl && isSafeDesignImageHref(field.imageUrl) ? (
+                    field.imageUrl && isSafeFormMediaHref(field.imageUrl) ? (
                       <img src={field.imageUrl} alt={field.label} className="max-h-64 rounded-lg border border-slate-200" />
                     ) : (
-                      <p className="text-xs text-slate-400 italic">Tambahkan URL gambar (https://) pada tab Builder.</p>
+                      <p className="text-xs text-slate-400 italic">Tambahkan URL gambar (https://) atau pilih dari Galeri Aset pada tab Builder.</p>
                     )
                   ) : field.type === 'textarea' ? (
                     <textarea
@@ -832,6 +969,18 @@ export function FormsEditor({
               responses: form.responses,
             });
           }
+        }}
+      />
+
+      <CustomFontManagerModal
+        open={assetPickerTarget !== null}
+        onClose={() => setAssetPickerTarget(null)}
+        lang={lang}
+        initialSubTab="assets"
+        onSelectAsset={handleSelectAssetFromGallery}
+        onSelectFont={(fontFamilyName) => {
+          updateTheme({ fontFamily: fontFamilyName });
+          setAssetPickerTarget(null);
         }}
       />
     </div>

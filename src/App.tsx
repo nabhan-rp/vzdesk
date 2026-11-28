@@ -1200,9 +1200,14 @@ export default function App() {
   );
 
   const handleCreateDocumentWithProfile = useCallback(
-    async (type: DeskDocType, docsProfile?: DocProfileMode) => {
+    async (
+      type: DeskDocType,
+      docsProfile?: DocProfileMode,
+      extraPayload?: Partial<DeskDocument>,
+      customTitle?: string
+    ) => {
       if (type !== 'docs') {
-        await handleCreateDocument(type);
+        await handleCreateDocument(type, customTitle, extraPayload);
         return;
       }
       if (!docsProfile) {
@@ -1215,9 +1220,18 @@ export default function App() {
         editorMode: 'clean',
         docProfile: docsProfile,
         autoMarkdownTagging: docsProfile !== 'fixed_complex',
+        pageNumberPosition: docsProfile === 'fixed_md' ? 'none' : settings.pageLayout.pageNumberPosition,
       };
+      if (docsProfile === 'fixed_md') {
+        settings.citations = {
+          style: 'apa',
+          autoAppendBibliography: true,
+          items: [],
+        };
+      }
       const title =
-        docsProfile === 'fixed_md'
+        customTitle ||
+        (docsProfile === 'fixed_md'
           ? lang === 'id'
             ? 'Dokumen Baru Markdown (.md)'
             : 'Untitled Markdown (.md)'
@@ -1227,10 +1241,11 @@ export default function App() {
             : 'Untitled Complex Paper'
           : lang === 'id'
           ? 'Dokumen Baru VZ Docs (Flexi)'
-          : 'Untitled VZ Docs (Flexi)';
+          : 'Untitled VZ Docs (Flexi)');
       await handleCreateDocument('docs', title, {
         docContent: '',
         docSettings: settings,
+        ...extraPayload,
       });
     },
     [handleCreateDocument, lang]
@@ -1568,6 +1583,42 @@ export default function App() {
     showActionToast(lang === 'id' ? 'Ember Bersama dibuat.' : 'Shared Bucket created.');
   };
 
+  const handleUpdateBucket = async (
+    bucketId: string,
+    payload: {
+      name: string;
+      description: string;
+      color: string;
+      memberEmails: string[];
+      memberGroupIds: string[];
+    }
+  ) => {
+    const token = bearerToken || (await getAuth0AccessToken());
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (token) headers.Authorization = `Bearer ${token}`;
+    const res = await fetch(`/api/buckets/${bucketId}`, {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify(payload),
+    });
+    const data = (await res.json().catch(() => ({}))) as { bucket?: SharedBucket; error?: string };
+    if (!res.ok || !data.bucket) {
+      showActionToast(
+        data.error ||
+          (lang === 'id'
+            ? 'Gagal memperbarui izin Ember Bersama.'
+            : 'Failed to update Shared Bucket permissions.')
+      );
+      return;
+    }
+    setSharedBuckets((prev) => prev.map((b) => (b.id === data.bucket!.id ? data.bucket! : b)));
+    showActionToast(
+      lang === 'id'
+        ? 'Izin & anggota Ember Bersama berhasil diperbarui.'
+        : 'Shared Bucket permissions & members updated.'
+    );
+  };
+
   const handleDeleteBucket = async (bucketId: string) => {
     const token = bearerToken || (await getAuth0AccessToken());
     const headers: Record<string, string> = {};
@@ -1578,9 +1629,13 @@ export default function App() {
     }
   };
 
-  const handleCreateDocInBucket = async (bucketId: string, type: DeskDocType) => {
+  const handleCreateDocInBucket = async (
+    bucketId: string,
+    type: DeskDocType,
+    docsProfile?: DocProfileMode
+  ) => {
     const bucket = sharedBuckets.find((b) => b.id === bucketId);
-    await handleCreateDocument(type, undefined, {
+    await handleCreateDocumentWithProfile(type, docsProfile, {
       sharedBucketId: bucketId,
       folder: bucket ? `Ember: ${bucket.name}` : 'Ember Bersama',
     });
@@ -1816,7 +1871,7 @@ export default function App() {
             : hostContext.mode === 'app' && hostContext.appType
             ? hostContext.appType
             : 'docs';
-        void handleCreateDocument(targetType);
+        void handleCreateDocumentWithProfile(targetType);
       },
       save_snapshot: () => {
         if (activeView === 'editor' && activeDoc) {
@@ -2089,6 +2144,7 @@ export default function App() {
               availableGroups={allGroups}
               lang={lang}
               onCreateBucket={handleCreateBucket}
+              onUpdateBucket={handleUpdateBucket}
               onDeleteBucket={handleDeleteBucket}
               onOpenDoc={handleOpenDocument}
               onCreateDocInBucket={handleCreateDocInBucket}
@@ -2143,7 +2199,7 @@ export default function App() {
             <SuiteHubView
               lang={lang}
               onLaunchIntegrated={(type, appTitle) =>
-                void handleCreateDocument(type, `${appTitle} — Draft`)
+                void handleCreateDocumentWithProfile(type, undefined, undefined, `${appTitle} — Draft`)
               }
               onSwitchSubdomain={(domain) => navigateToHost(domain)}
               onOpenCite={() => navigateToHost(CITE_SUBDOMAIN_HOST)}
