@@ -85,6 +85,7 @@ import {
   compressUploadedImageFile,
   type NextGenImageFormat,
 } from '../../utils/mediaCompressor';
+import { formatStorageBytes } from '../../utils/storageMeter';
 import { formatDocPageNumber, type PrintExportOptions } from '../../utils/pdfPrintEngine';
 import { CitationManagerModal } from '../CitationManagerModal';
 import { ColorPickerPopover } from '../ColorPickerPopover';
@@ -98,7 +99,7 @@ import {
   parseMarkdownTocHeadings,
   type TocHeadingItem,
 } from '../../utils/tocAndMetricsEngine';
-import { addWorkspaceAssetFile } from '../../utils/workspaceAssets';
+import { addWorkspaceAssetFile, getWorkspaceAssetUrl } from '../../utils/workspaceAssets';
 
 interface DocsEditorProps {
   doc: DeskDocument;
@@ -652,10 +653,26 @@ export function DocsEditor({
     if (editorMode === 'clean') {
       const sel = typeof window !== 'undefined' ? window.getSelection() : null;
       const selectedText = sel && sel.toString().trim() ? sel.toString().trim() : fallback;
-      const base = content.trimEnd();
+      let liveBase = content;
+      if (cleanEditableRef.current) {
+        const domMd = cleanDomElementToMarkdown(cleanEditableRef.current, {
+          preserveLiteralParagraphPrefixes: !autoMarkdownTagging,
+        });
+        if (domMd.trim() || !content.trim()) {
+          liveBase = domMd;
+        }
+      }
+      const base = liveBase.trimEnd();
       const sep = base ? '\n\n' : '';
       const next = `${base}${sep}${prefix}${selectedText}${suffix}`;
       isCleanLocalInputRef.current = false;
+      const normalizedNext = autoMarkdownTagging ? stripMarkdownLiteralGuards(next) : next;
+      lastCleanDomMarkdownRef.current = normalizedNext;
+      if (cleanEditableRef.current) {
+        cleanEditableRef.current.innerHTML = normalizedNext.trim()
+          ? markdownToSafeHtml(normalizedNext)
+          : '';
+      }
       applyProgrammaticEdit(next);
       setCleanHydrateTick((n) => n + 1);
       return;
@@ -673,19 +690,79 @@ export function DocsEditor({
     applyProgrammaticEdit(next, cursor);
   };
 
+  const insertImageMarkdownBlock = (imageMarkdown: string) => {
+    const cleanImgBlock = imageMarkdown.trim();
+    if (editorMode === 'clean') {
+      let liveBase = content;
+      if (cleanEditableRef.current) {
+        const domMd = cleanDomElementToMarkdown(cleanEditableRef.current, {
+          preserveLiteralParagraphPrefixes: !autoMarkdownTagging,
+        });
+        if (domMd.trim() || !content.trim()) {
+          liveBase = domMd;
+        }
+      }
+      const base = liveBase.trimEnd();
+      const next = base ? `${base}\n\n${cleanImgBlock}\n\n` : `${cleanImgBlock}\n\n`;
+      isCleanLocalInputRef.current = false;
+      const normalizedNext = autoMarkdownTagging ? stripMarkdownLiteralGuards(next) : next;
+      lastCleanDomMarkdownRef.current = normalizedNext;
+      if (cleanEditableRef.current) {
+        cleanEditableRef.current.innerHTML = markdownToSafeHtml(normalizedNext);
+      }
+      applyProgrammaticEdit(next);
+      setCleanHydrateTick((n) => n + 1);
+      return;
+    }
+
+    const el = textareaRef.current;
+    if (!el) {
+      const base = content.trimEnd();
+      applyProgrammaticEdit(base ? `${base}\n\n${cleanImgBlock}\n\n` : `${cleanImgBlock}\n\n`);
+      return;
+    }
+    const start = el.selectionStart;
+    const end = el.selectionEnd;
+    const before = content.slice(0, start).trimEnd();
+    const after = content.slice(end).trimStart();
+    const prefixSep = before ? '\n\n' : '';
+    const suffixSep = after ? '\n\n' : '\n';
+    const next = `${before}${prefixSep}${cleanImgBlock}${suffixSep}${after}`;
+    const cursor = before.length + prefixSep.length + cleanImgBlock.length + suffixSep.length;
+    applyProgrammaticEdit(next, cursor);
+  };
+
   const handleUploadCompressedImage = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     setMediaError(null);
     setCompressingMedia(true);
     try {
-      // Also register in Shared Workspace Assets Library (/assets/$FILENAME) with SHA-256 deduplication
-      let assetPathLabel = '';
+      // Register & automatically compress in Shared Workspace Assets Library (/assets/$FILENAME) with SHA-256 deduplication
       try {
-        const assetRes = await addWorkspaceAssetFile(file);
-        assetPathLabel = ` · ${assetRes.item.virtualPath}`;
+        const assetRes = await addWorkspaceAssetFile(file, {
+          targetCodec: targetImageFormat,
+          autoCompress: true,
+        });
+        const item = assetRes.item;
+        const origBytes = item.originalSizeBytes || file.size || item.sizeBytes;
+        const savingsPct =
+          typeof item.compressedSavingsPercent === 'number'
+            ? item.compressedSavingsPercent
+            : origBytes > item.sizeBytes
+            ? Math.round((1 - item.sizeBytes / origBytes) * 100)
+            : 0;
+        const codecLabel = item.codecLabel || item.format.toUpperCase();
+        const badgeText =
+          savingsPct > 0
+            ? `${formatStorageBytes(origBytes)} → ${formatStorageBytes(item.sizeBytes)} ${codecLabel} (-${savingsPct}% hemat) · ${item.virtualPath}`
+            : `${formatStorageBytes(item.sizeBytes)} ${codecLabel} · ${item.virtualPath}`;
+        setMediaCompressionBadge(badgeText);
+        const cleanAlt = item.fileName.replace(/\.[^.]+$/, '').replace(/[\]()]/g, '');
+        insertImageMarkdownBlock(`![${cleanAlt} (${item.virtualPath})](${getWorkspaceAssetUrl(item)})`);
+        return;
       } catch {
-        // Ignore if asset library slot full; still allow inline compressed image
+        // Fallback if asset library slot is full: still compress & insert inline
       }
 
       const compressed = await compressUploadedImageFile(file, {
@@ -693,9 +770,11 @@ export function DocsEditor({
         quality: 0.82,
         maxDimension: 1200,
       });
-      setMediaCompressionBadge(`${compressed.summaryBadge}${assetPathLabel}`);
+      setMediaCompressionBadge(compressed.summaryBadge);
       const cleanAlt = file.name.replace(/\.[^.]+$/, '').replace(/[\]()]/g, '');
-      insertSnippet(`\n![${cleanAlt} (${compressed.actualFormatLabel})](${compressed.dataUrl})\n`, '', '');
+      insertImageMarkdownBlock(
+        `![${cleanAlt} (${compressed.actualFormatLabel})](${compressed.dataUrl})`
+      );
     } catch (err) {
       setMediaError(err instanceof Error ? err.message : 'Gagal mengompresi gambar.');
     } finally {
@@ -706,8 +785,10 @@ export function DocsEditor({
 
   const handleInsertWorkspaceAsset = (asset: WorkspaceAssetItem) => {
     const cleanAlt = asset.fileName.replace(/\.[^.]+$/, '').replace(/[\]()]/g, '');
-    insertSnippet(`\n![${cleanAlt} (${asset.virtualPath})](${asset.dataUrl})\n`, '', '');
-    setMediaCompressionBadge(`Disisipkan dari Pustaka ${asset.virtualPath} (SHA256:${asset.sha256.slice(0, 8)})`);
+    insertImageMarkdownBlock(`![${cleanAlt} (${asset.virtualPath})](${getWorkspaceAssetUrl(asset)})`);
+    setMediaCompressionBadge(
+      `Disisipkan dari Pustaka ${asset.virtualPath} (SHA256:${asset.sha256.slice(0, 8)})`
+    );
   };
 
   const handleImportContactsToMailMerge = () => {

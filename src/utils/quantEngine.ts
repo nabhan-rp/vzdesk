@@ -716,7 +716,8 @@ export function isSafeSvgImageHref(url?: string): boolean {
   if (!url || typeof url !== 'string') return false;
   const trimmed = url.trim();
   return (
-    /^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(trimmed) ||
+    /^data:image\/(png|jpeg|jpg|webp|avif|jxl|gif);base64,/i.test(trimmed) ||
+    /^\/api\/assets\/file\/[A-Za-z0-9._-]+$/.test(trimmed) ||
     /^https:\/\//i.test(trimmed)
   );
 }

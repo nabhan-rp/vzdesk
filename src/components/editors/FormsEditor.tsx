@@ -42,6 +42,7 @@ import {
   validateFormFileUpload,
   validateFormResponseFields,
 } from '../../utils/securityPolicy';
+import { getWorkspaceAssetUrl } from '../../utils/workspaceAssets';
 import { ColorPickerPopover } from '../ColorPickerPopover';
 import { CustomFontManagerModal } from '../CustomFontManagerModal';
 import { PrintExportButtons } from '../PrintExportButtons';
@@ -179,14 +180,15 @@ export function FormsEditor({
 
   const handleSelectAssetFromGallery = (asset: WorkspaceAssetItem) => {
     if (!assetPickerTarget) return;
+    const assetUrl = getWorkspaceAssetUrl(asset);
     if (assetPickerTarget.kind === 'new_image_block') {
-      addImageBlockField(asset.dataUrl, `${asset.fileName} (${asset.virtualPath})`);
+      addImageBlockField(assetUrl, `${asset.fileName} (${asset.virtualPath})`);
     } else if (assetPickerTarget.kind === 'field_image') {
       updateField(assetPickerTarget.fieldId, {
-        imageUrl: asset.dataUrl,
+        imageUrl: assetUrl,
       });
     } else if (assetPickerTarget.kind === 'header_banner') {
-      updateTheme({ bannerImageUrl: asset.dataUrl });
+      updateTheme({ bannerImageUrl: assetUrl });
     }
     setAssetPickerTarget(null);
   };

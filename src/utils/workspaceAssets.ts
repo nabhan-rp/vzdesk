@@ -2,18 +2,55 @@
  * Unified Serverless Workspace Assets Manager (inspired by builder.vz.gay).
  * Features:
  * - Strict MIME type, magic-byte binary header verification, and polyglot / SVG code injection prevention
- * - SHA-256 content hashing for deduplication & conflict resolution:
- *   • Identical SHA-256 hash -> reuses existing asset at /assets/$FILENAME without duplicating storage
- *   • Same filename but different SHA-256 hash -> preserves existing asset and assigns unique path /assets/$NAME-2 ($HASH6).$EXT
+ * - Automatic Next-Gen image compression (WebP / AVIF / JPEG XL) with browser encoder negotiation
+ * - Extension rewriting (.png/.jpg -> .webp/.avif) + original-vs-compressed byte savings metadata (-XX%)
+ * - Batch retroactive compression for legacy PNG/JPEG assets already stored in /assets
+ * - Dual SHA-256 content hashing (compressed sha256 + raw originalSha256) for instant deduplication
  * - Soft-delete into Recycle Bin (14-day retention) before permanent purge
  */
 import type { WorkspaceAssetFormat, WorkspaceAssetItem } from '../types/desk';
+import {
+  compressUploadedImageFile,
+  describeMimeFormatLabel,
+  encodeCanvasWithNextGenFallback,
+  estimateDataUrlByteSize,
+  MAX_COMPRESSED_DATA_URL_BYTES,
+  type NextGenImageFormat,
+} from './mediaCompressor';
+import { formatStorageBytes } from './storageMeter';
 
 const ASSETS_STORAGE_KEY = 'vz_desk_workspace_assets_v1';
-export const MAX_WORKSPACE_ASSET_BYTES = 5 * 1024 * 1024; // 5 MB per image asset
+const PREFERRED_CODEC_STORAGE_KEY = 'vz_desk_assets_preferred_codec_v1';
+export const MAX_WORKSPACE_ASSET_BYTES = 10 * 1024 * 1024; // 10 MB raw input (compressed down to <=450 KB Next-Gen)
 export const MAX_WORKSPACE_ASSETS_PER_USER = 48;
 
 let currentWorkspaceUserScope = 'default';
+let assetAuthTokenProvider: (() => Promise<string | null>) | null = null;
+const MAX_LOCAL_PREVIEW_DATA_URL_CHARS = 140_000;
+
+export function setWorkspaceAssetAuthTokenProvider(
+  provider: (() => Promise<string | null>) | null
+): void {
+  assetAuthTokenProvider = provider;
+}
+
+async function buildAssetAuthHeaders(json = false): Promise<Record<string, string>> {
+  const headers: Record<string, string> = {};
+  if (json) headers['Content-Type'] = 'application/json';
+  if (assetAuthTokenProvider) {
+    try {
+      const token = await assetAuthTokenProvider();
+      if (token) headers.Authorization = `Bearer ${token}`;
+    } catch {
+      // Proceed without token (will fall back to localStorage if server rejects)
+    }
+  }
+  return headers;
+}
+
+export function getWorkspaceAssetUrl(asset: Pick<WorkspaceAssetItem, 'remoteUrl' | 'dataUrl'>): string {
+  return asset.remoteUrl || asset.dataUrl || '';
+}
 
 export function normalizeWorkspaceUserScope(raw?: string | null): string {
   const cleaned = String(raw ?? '')
@@ -33,10 +70,42 @@ export function getWorkspaceAssetStorageKey(userScope = currentWorkspaceUserScop
   return scope === 'default' ? ASSETS_STORAGE_KEY : `${ASSETS_STORAGE_KEY}:${scope}`;
 }
 
+export function getPreferredAssetCodec(): NextGenImageFormat {
+  if (typeof window === 'undefined') return 'webp';
+  try {
+    const raw = window.localStorage.getItem(PREFERRED_CODEC_STORAGE_KEY);
+    if (raw === 'webp' || raw === 'avif' || raw === 'jxl') return raw;
+  } catch {
+    // ignore storage errors
+  }
+  return 'webp';
+}
+
+export function setPreferredAssetCodec(codec: NextGenImageFormat): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(PREFERRED_CODEC_STORAGE_KEY, codec);
+  } catch {
+    // ignore storage errors
+  }
+}
+
 export interface AssetUploadResult {
   item: WorkspaceAssetItem;
   status: 'uploaded_new' | 'reused_identical_hash' | 'renamed_different_hash' | 'restored_from_trash';
   conflictingPath?: string;
+  message: { id: string; en: string };
+}
+
+export interface BatchAssetCompressionReport {
+  compressedCount: number;
+  skippedCount: number;
+  originalBytesTotal: number;
+  compressedBytesTotal: number;
+  savedBytesTotal: number;
+  savedPercentTotal: number;
+  targetCodec: NextGenImageFormat;
+  updatedItems: WorkspaceAssetItem[];
   message: { id: string; en: string };
 }
 
@@ -62,6 +131,53 @@ export function sanitizeAssetFileName(rawName: string): string {
       .slice(0, 48) || 'asset';
   const cleanExt = rawExt.replace(/[^a-z0-9]/g, '').slice(0, 8) || 'png';
   return `${cleanBase}.${cleanExt}`;
+}
+
+export function replaceAssetExtensionForMime(
+  fileName: string,
+  actualMime: string
+): { fileName: string; format: WorkspaceAssetFormat; mimeType: string } {
+  const clean = sanitizeAssetFileName(fileName);
+  const lastDot = clean.lastIndexOf('.');
+  const baseName = lastDot > 0 ? clean.slice(0, lastDot) : clean;
+  const lowerMime = (actualMime || '').toLowerCase();
+
+  if (lowerMime.includes('avif')) {
+    return { fileName: `${baseName}.avif`, format: 'avif', mimeType: 'image/avif' };
+  }
+  if (lowerMime.includes('jxl')) {
+    return { fileName: `${baseName}.jxl`, format: 'jxl', mimeType: 'image/jxl' };
+  }
+  if (lowerMime.includes('webp')) {
+    return { fileName: `${baseName}.webp`, format: 'webp', mimeType: 'image/webp' };
+  }
+  if (lowerMime.includes('jpeg') || lowerMime.includes('jpg')) {
+    return { fileName: `${baseName}.jpg`, format: 'jpeg', mimeType: 'image/jpeg' };
+  }
+  if (lowerMime.includes('gif')) {
+    return { fileName: `${baseName}.gif`, format: 'gif', mimeType: 'image/gif' };
+  }
+  if (lowerMime.includes('svg')) {
+    return { fileName: `${baseName}.svg`, format: 'svg', mimeType: 'image/svg+xml' };
+  }
+  return { fileName: `${baseName}.png`, format: 'png', mimeType: 'image/png' };
+}
+
+export function dataUrlToUint8Array(dataUrl: string): Uint8Array {
+  const commaIdx = dataUrl.indexOf(',');
+  if (commaIdx === -1) {
+    return new TextEncoder().encode(dataUrl);
+  }
+  const base64 = dataUrl.slice(commaIdx + 1).replace(/\s+/g, '');
+  if (typeof atob === 'function') {
+    const binary = atob(base64);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return bytes;
+  }
+  return new Uint8Array(Buffer.from(base64, 'base64'));
 }
 
 export async function computeSha256Hex(bytes: Uint8Array): Promise<string> {
@@ -116,7 +232,7 @@ export function detectAndValidateImageBinary(
   if (bytes.byteLength > MAX_WORKSPACE_ASSET_BYTES) {
     return {
       valid: false,
-      error: 'Ukuran berkas melebihi batas maksimal 5 MB per aset gambar.',
+      error: 'Ukuran berkas melebihi batas maksimal 10 MB per aset gambar.',
     };
   }
 
@@ -204,7 +320,19 @@ export function detectAndValidateImageBinary(
     }
   }
 
-  // 6. Check SVG vector XML (must contain <svg and </svg> and pass strict script/event handler sanitization)
+  // 6. Check JPEG XL magic bytes: FF 0A (codestream) or 00 00 00 0C 4A 58 4C 20 0D 0A 87 0A
+  if (
+    (bytes.byteLength >= 2 && bytes[0] === 0xff && bytes[1] === 0x0a) ||
+    (bytes.byteLength >= 12 &&
+      bytes[4] === 0x4a &&
+      bytes[5] === 0x58 &&
+      bytes[6] === 0x4c &&
+      bytes[7] === 0x20)
+  ) {
+    return { valid: true, format: 'jxl', mimeType: 'image/jxl' };
+  }
+
+  // 7. Check SVG vector XML (must contain <svg and </svg> and pass strict script/event handler sanitization)
   const fullText = bytes.byteLength <= 512 * 1024 ? decoder.decode(bytes) : headText;
   if (
     (cleanName.toLowerCase().endsWith('.svg') ||
@@ -224,7 +352,7 @@ export function detectAndValidateImageBinary(
   return {
     valid: false,
     error:
-      'Format berkas tidak dikenali atau header biner tidak cocok dengan MIME type gambar (.png, .jpg, .webp, .avif, .gif, .svg).',
+      'Format berkas tidak dikenali atau header biner tidak cocok dengan MIME type gambar (.png, .jpg, .webp, .avif, .jxl, .gif, .svg).',
   };
 }
 
@@ -246,6 +374,21 @@ export function loadWorkspaceAssets(): WorkspaceAssetItem[] {
 
 export function loadTrashedWorkspaceAssets(): WorkspaceAssetItem[] {
   return loadAllWorkspaceAssetsRaw().filter((item) => Boolean(item.trashedAt));
+}
+
+export function countUncompressedLegacyAssets(items = loadWorkspaceAssets()): number {
+  return items.filter(
+    (a) =>
+      !a.trashedAt &&
+      (a.format === 'png' || a.format === 'jpeg') &&
+      typeof a.compressedSavingsPercent !== 'number'
+  ).length;
+}
+
+export function countLocalOnlyWorkspaceAssets(items = loadWorkspaceAssets()): number {
+  return items.filter(
+    (a) => !a.trashedAt && (a.storageBackend !== 'r2' || !a.remoteUrl) && Boolean(a.dataUrl)
+  ).length;
 }
 
 export function saveAllWorkspaceAssetsRaw(items: WorkspaceAssetItem[]): void {
@@ -272,7 +415,8 @@ export function resolveUniqueAssetVirtualPath(
       !a.trashedAt &&
       (a.virtualPath.toLowerCase() === baseVirtualPath.toLowerCase() ||
         a.fileName.toLowerCase() === cleanFileName.toLowerCase()) &&
-      a.sha256 !== sha256
+      a.sha256 !== sha256 &&
+      a.originalSha256 !== sha256
   );
 
   if (!collision) {
@@ -319,6 +463,11 @@ export async function addWorkspaceAssetFromBuffer(params: {
   dataUrl: string;
   width?: number;
   height?: number;
+  originalSha256?: string;
+  originalSizeBytes?: number;
+  originalFormat?: string;
+  compressedSavingsPercent?: number;
+  codecLabel?: string;
 }): Promise<AssetUploadResult> {
   const check = detectAndValidateImageBinary(params.fileName, params.mimeType, params.bytes);
   if (!check.valid || !check.format || !check.mimeType) {
@@ -326,11 +475,17 @@ export async function addWorkspaceAssetFromBuffer(params: {
   }
 
   const sha256 = await computeSha256Hex(params.bytes);
+  const rawSha = params.originalSha256 || sha256;
   const allItems = loadAllWorkspaceAssetsRaw();
   const activeItems = allItems.filter((a) => !a.trashedAt);
 
-  // 1. Check if identical SHA-256 already exists in active assets
-  const identicalActive = activeItems.find((a) => a.sha256 === sha256);
+  // 1. Check if identical SHA-256 (either compressed or original raw hash) already exists in active assets
+  const identicalActive = activeItems.find(
+    (a) =>
+      a.sha256 === sha256 ||
+      a.sha256 === rawSha ||
+      (Boolean(a.originalSha256) && (a.originalSha256 === sha256 || a.originalSha256 === rawSha))
+  );
   if (identicalActive) {
     return {
       item: identicalActive,
@@ -343,7 +498,13 @@ export async function addWorkspaceAssetFromBuffer(params: {
   }
 
   // 2. Check if identical SHA-256 exists in Recycle Bin -> auto-restore
-  const identicalTrashed = allItems.find((a) => Boolean(a.trashedAt) && a.sha256 === sha256);
+  const identicalTrashed = allItems.find(
+    (a) =>
+      Boolean(a.trashedAt) &&
+      (a.sha256 === sha256 ||
+        a.sha256 === rawSha ||
+        (Boolean(a.originalSha256) && (a.originalSha256 === sha256 || a.originalSha256 === rawSha)))
+  );
   if (identicalTrashed) {
     const restored: WorkspaceAssetItem = {
       ...identicalTrashed,
@@ -370,6 +531,14 @@ export async function addWorkspaceAssetFromBuffer(params: {
   const cleanFileName = sanitizeAssetFileName(params.fileName);
   const pathResolution = resolveUniqueAssetVirtualPath(cleanFileName, sha256, activeItems);
 
+  const computedSavingsPercent =
+    typeof params.compressedSavingsPercent === 'number'
+      ? params.compressedSavingsPercent
+      : typeof params.originalSizeBytes === 'number' &&
+        params.originalSizeBytes > params.bytes.byteLength
+      ? Math.max(0, Math.round((1 - params.bytes.byteLength / params.originalSizeBytes) * 100))
+      : undefined;
+
   const entry: WorkspaceAssetItem = {
     id: `asset-${Date.now().toString(36)}-${sha256.slice(0, 6)}`,
     fileName: pathResolution.finalFileName,
@@ -378,7 +547,13 @@ export async function addWorkspaceAssetFromBuffer(params: {
     format: check.format,
     sizeBytes: params.bytes.byteLength,
     sha256,
+    originalSha256: params.originalSha256,
+    originalSizeBytes: params.originalSizeBytes,
+    originalFormat: params.originalFormat,
+    compressedSavingsPercent: computedSavingsPercent,
+    codecLabel: params.codecLabel,
     dataUrl: params.dataUrl,
+    storageBackend: 'local',
     width: params.width,
     height: params.height,
     uploadedAt: new Date().toISOString(),
@@ -386,14 +561,29 @@ export async function addWorkspaceAssetFromBuffer(params: {
 
   saveAllWorkspaceAssetsRaw([entry, ...allItems]);
 
+  const hasSavings =
+    typeof params.originalSizeBytes === 'number' &&
+    params.originalSizeBytes > entry.sizeBytes &&
+    typeof computedSavingsPercent === 'number';
+  const savingsInfoId = hasSavings
+    ? ` (dikompresi dari ${formatStorageBytes(params.originalSizeBytes!)} → ${formatStorageBytes(
+        entry.sizeBytes
+      )}, hemat ${computedSavingsPercent}% · ${entry.format.toUpperCase()})`
+    : ` (${formatStorageBytes(entry.sizeBytes)} · ${entry.format.toUpperCase()})`;
+  const savingsInfoEn = hasSavings
+    ? ` (compressed from ${formatStorageBytes(params.originalSizeBytes!)} → ${formatStorageBytes(
+        entry.sizeBytes
+      )}, saved ${computedSavingsPercent}% · ${entry.format.toUpperCase()})`
+    : ` (${formatStorageBytes(entry.sizeBytes)} · ${entry.format.toUpperCase()})`;
+
   if (pathResolution.hadNameCollision) {
     return {
       item: entry,
       status: 'renamed_different_hash',
       conflictingPath: pathResolution.conflictingPath,
       message: {
-        id: `Nama berkas sudah ada di ${pathResolution.conflictingPath} namun hash SHA-256 berbeda. Disimpan sebagai ${entry.virtualPath}.`,
-        en: `Filename already exists at ${pathResolution.conflictingPath} with a different SHA-256 hash. Saved as ${entry.virtualPath}.`,
+        id: `Nama berkas sudah ada di ${pathResolution.conflictingPath} namun hash SHA-256 berbeda. Dikompresi & disimpan sebagai ${entry.virtualPath}${savingsInfoId}.`,
+        en: `Filename already exists at ${pathResolution.conflictingPath} with a different SHA-256 hash. Compressed & saved as ${entry.virtualPath}${savingsInfoEn}.`,
       },
     };
   }
@@ -402,15 +592,345 @@ export async function addWorkspaceAssetFromBuffer(params: {
     item: entry,
     status: 'uploaded_new',
     message: {
-      id: `Aset berhasil disimpan di ${entry.virtualPath} (SHA-256: ${sha256.slice(0, 10)}…).`,
-      en: `Asset saved at ${entry.virtualPath} (SHA-256: ${sha256.slice(0, 10)}…).`,
+      id: `Aset berhasil dikompresi & disimpan di ${entry.virtualPath}${savingsInfoId} · SHA-256: ${sha256.slice(0, 10)}….`,
+      en: `Asset compressed & saved at ${entry.virtualPath}${savingsInfoEn} · SHA-256: ${sha256.slice(0, 10)}….`,
     },
   };
 }
 
-export async function addWorkspaceAssetFile(file: File): Promise<AssetUploadResult> {
+function mergeServerAssetIntoCache(
+  serverItem: WorkspaceAssetItem,
+  fallbackPreviewDataUrl?: string
+): WorkspaceAssetItem {
+  const cachedDataUrl =
+    fallbackPreviewDataUrl && fallbackPreviewDataUrl.length <= MAX_LOCAL_PREVIEW_DATA_URL_CHARS
+      ? fallbackPreviewDataUrl
+      : serverItem.dataUrl || '';
+  const mergedItem: WorkspaceAssetItem = {
+    ...serverItem,
+    dataUrl: cachedDataUrl,
+    storageBackend: 'r2',
+  };
+  const existing = loadAllWorkspaceAssetsRaw();
+  const filtered = existing.filter(
+    (a) =>
+      a.id !== mergedItem.id &&
+      a.sha256 !== mergedItem.sha256 &&
+      (!mergedItem.originalSha256 ||
+        (a.originalSha256 !== mergedItem.originalSha256 && a.sha256 !== mergedItem.originalSha256))
+  );
+  saveAllWorkspaceAssetsRaw([mergedItem, ...filtered]);
+  return mergedItem;
+}
+
+async function uploadCompressedAssetToR2(params: {
+  fileName: string;
+  mimeType: string;
+  dataUrl: string;
+  width?: number;
+  height?: number;
+  originalSha256?: string;
+  originalSizeBytes?: number;
+  originalFormat?: string;
+  compressedSavingsPercent?: number;
+  codecLabel?: string;
+}): Promise<AssetUploadResult | null> {
+  if (typeof window === 'undefined' || typeof fetch === 'undefined') return null;
+  try {
+    const headers = await buildAssetAuthHeaders(true);
+    const res = await fetch('/api/assets', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        fileName: params.fileName,
+        mimeType: params.mimeType,
+        base64: params.dataUrl,
+        width: params.width,
+        height: params.height,
+        originalSha256: params.originalSha256,
+        originalSizeBytes: params.originalSizeBytes,
+        originalFormat: params.originalFormat,
+        compressedSavingsPercent: params.compressedSavingsPercent,
+        codecLabel: params.codecLabel,
+      }),
+    });
+    if (!res.ok) return null;
+    const payload = (await res.json()) as {
+      item?: WorkspaceAssetItem;
+      status?: AssetUploadResult['status'];
+    };
+    if (!payload.item) return null;
+    const item = mergeServerAssetIntoCache(payload.item, params.dataUrl);
+    const status = payload.status || 'uploaded_new';
+    const hasSavings =
+      typeof item.originalSizeBytes === 'number' &&
+      item.originalSizeBytes > item.sizeBytes &&
+      typeof item.compressedSavingsPercent === 'number' &&
+      item.compressedSavingsPercent > 0;
+    const savingsInfoId = hasSavings
+      ? ` (${formatStorageBytes(item.originalSizeBytes!)} → ${formatStorageBytes(
+          item.sizeBytes
+        )}, hemat ${item.compressedSavingsPercent}% · ${item.format.toUpperCase()})`
+      : ` (${formatStorageBytes(item.sizeBytes)} · ${item.format.toUpperCase()})`;
+    const savingsInfoEn = hasSavings
+      ? ` (${formatStorageBytes(item.originalSizeBytes!)} → ${formatStorageBytes(
+          item.sizeBytes
+        )}, saved ${item.compressedSavingsPercent}% · ${item.format.toUpperCase()})`
+      : ` (${formatStorageBytes(item.sizeBytes)} · ${item.format.toUpperCase()})`;
+
+    if (status === 'reused_identical_hash') {
+      return {
+        item,
+        status,
+        message: {
+          id: `Hash SHA-256 identik (${item.sha256.slice(0, 10)}…) sudah tersimpan di Cloudflare R2 (${item.virtualPath}). Memakai ulang objek R2 tanpa duplikasi.`,
+          en: `Identical SHA-256 hash (${item.sha256.slice(0, 10)}…) already stored in Cloudflare R2 (${item.virtualPath}). Reusing R2 object.`,
+        },
+      };
+    }
+    if (status === 'restored_from_trash') {
+      return {
+        item,
+        status,
+        message: {
+          id: `Aset identik di Recycle Bin Cloudflare R2 dipulihkan ke ${item.virtualPath}.`,
+          en: `Identical asset in Cloudflare R2 Recycle Bin restored to ${item.virtualPath}.`,
+        },
+      };
+    }
+    return {
+      item,
+      status,
+      message: {
+        id: `Aset berhasil dikompresi & disimpan ke Cloudflare R2 (${item.virtualPath})${savingsInfoId} · SHA-256: ${item.sha256.slice(0, 10)}….`,
+        en: `Asset compressed & uploaded to Cloudflare R2 (${item.virtualPath})${savingsInfoEn} · SHA-256: ${item.sha256.slice(0, 10)}….`,
+      },
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function syncWorkspaceAssetsFromServer(): Promise<{
+  synced: boolean;
+  count: number;
+  totalBytes: number;
+}> {
+  if (typeof window === 'undefined' || typeof fetch === 'undefined') {
+    return { synced: false, count: 0, totalBytes: 0 };
+  }
+  try {
+    const headers = await buildAssetAuthHeaders(false);
+    const res = await fetch('/api/assets', { headers });
+    if (!res.ok) return { synced: false, count: 0, totalBytes: 0 };
+    const payload = (await res.json()) as {
+      assets?: WorkspaceAssetItem[];
+      trashedAssets?: WorkspaceAssetItem[];
+      totalBytes?: number;
+    };
+    const serverActive = Array.isArray(payload.assets) ? payload.assets : [];
+    const serverTrashed = Array.isArray(payload.trashedAssets) ? payload.trashedAssets : [];
+    const serverAll = [...serverActive, ...serverTrashed].map((item) => ({
+      ...item,
+      storageBackend: 'r2' as const,
+    }));
+
+    const existingLocal = loadAllWorkspaceAssetsRaw();
+    const serverIds = new Set(serverAll.map((a) => a.id));
+    const serverHashes = new Set(
+      serverAll.flatMap((a) => [a.sha256, a.originalSha256].filter((h): h is string => Boolean(h)))
+    );
+
+    // Keep cached dataUrl on R2 items if previously cached & small, plus preserve local-only unsynced items
+    const existingById = new Map(existingLocal.map((a) => [a.id, a]));
+    const hydratedServer = serverAll.map((item) => {
+      const prev = existingById.get(item.id);
+      return prev?.dataUrl && prev.dataUrl.length <= MAX_LOCAL_PREVIEW_DATA_URL_CHARS
+        ? { ...item, dataUrl: prev.dataUrl }
+        : item;
+    });
+
+    const localOnlyUnsynced = existingLocal.filter(
+      (a) =>
+        (a.storageBackend !== 'r2' || !a.remoteUrl) &&
+        !serverIds.has(a.id) &&
+        !serverHashes.has(a.sha256) &&
+        (!a.originalSha256 || !serverHashes.has(a.originalSha256))
+    );
+
+    saveAllWorkspaceAssetsRaw([...hydratedServer, ...localOnlyUnsynced]);
+    return {
+      synced: true,
+      count: serverActive.length,
+      totalBytes:
+        typeof payload.totalBytes === 'number'
+          ? payload.totalBytes
+          : serverActive.reduce((acc, a) => acc + (a.sizeBytes || 0), 0),
+    };
+  } catch {
+    return { synced: false, count: 0, totalBytes: 0 };
+  }
+}
+
+export async function syncLocalAssetsToR2(): Promise<{
+  syncedCount: number;
+  failedCount: number;
+  totalBytesSynced: number;
+  message: { id: string; en: string };
+}> {
+  const localOnly = loadWorkspaceAssets().filter(
+    (a) => (a.storageBackend !== 'r2' || !a.remoteUrl) && Boolean(a.dataUrl)
+  );
+  if (localOnly.length === 0) {
+    return {
+      syncedCount: 0,
+      failedCount: 0,
+      totalBytesSynced: 0,
+      message: {
+        id: 'Seluruh aset gambar Anda sudah tersinkron ke Cloudflare R2.',
+        en: 'All your image assets are already synced to Cloudflare R2.',
+      },
+    };
+  }
+
+  let syncedCount = 0;
+  let failedCount = 0;
+  let totalBytesSynced = 0;
+
+  for (const item of localOnly) {
+    const uploaded = await uploadCompressedAssetToR2({
+      fileName: item.fileName,
+      mimeType: item.mimeType,
+      dataUrl: item.dataUrl,
+      width: item.width,
+      height: item.height,
+      originalSha256: item.originalSha256 || item.sha256,
+      originalSizeBytes: item.originalSizeBytes || item.sizeBytes,
+      originalFormat: item.originalFormat || item.format.toUpperCase(),
+      compressedSavingsPercent: item.compressedSavingsPercent,
+      codecLabel: item.codecLabel,
+    });
+    if (uploaded) {
+      syncedCount += 1;
+      totalBytesSynced += uploaded.item.sizeBytes || item.sizeBytes;
+    } else {
+      failedCount += 1;
+    }
+  }
+
+  return {
+    syncedCount,
+    failedCount,
+    totalBytesSynced,
+    message:
+      syncedCount > 0
+        ? {
+            id: `${syncedCount} aset gambar lokal berhasil disinkronkan ke bucket Cloudflare R2 (${formatStorageBytes(
+              totalBytesSynced
+            )})${failedCount > 0 ? ` · ${failedCount} gagal.` : '.'}`,
+            en: `${syncedCount} local image asset(s) synced to Cloudflare R2 (${formatStorageBytes(
+              totalBytesSynced
+            )})${failedCount > 0 ? ` · ${failedCount} failed.` : '.'}`,
+          }
+        : {
+            id: 'Gagal menyinkronkan aset ke Cloudflare R2. Pastikan Anda masuk dengan akun SSO dan koneksi aktif.',
+            en: 'Failed to sync assets to Cloudflare R2. Ensure you are signed in with SSO and online.',
+          },
+  };
+}
+
+export async function addWorkspaceAssetFile(
+  file: File,
+  options?: {
+    targetCodec?: NextGenImageFormat;
+    autoCompress?: boolean;
+  }
+): Promise<AssetUploadResult> {
   const arrayBuffer = await file.arrayBuffer();
-  const bytes = new Uint8Array(arrayBuffer);
+  const rawBytes = new Uint8Array(arrayBuffer);
+
+  // 1. Always run strict magic-bytes and polyglot security validation on the raw uploaded file first
+  const rawCheck = detectAndValidateImageBinary(file.name, file.type || 'image/png', rawBytes);
+  if (!rawCheck.valid || !rawCheck.format || !rawCheck.mimeType) {
+    throw new Error(rawCheck.error || 'Berkas aset tidak valid.');
+  }
+
+  const rawSha256 = await computeSha256Hex(rawBytes);
+
+  // 2. Check fast-path deduplication against rawSha256 ONLY if already synced to R2 (so local-only items still get uploaded to R2 when online)
+  const allItems = loadAllWorkspaceAssetsRaw();
+  const existingR2Active = allItems.find(
+    (a) =>
+      !a.trashedAt &&
+      a.storageBackend === 'r2' &&
+      Boolean(a.remoteUrl) &&
+      (a.sha256 === rawSha256 || a.originalSha256 === rawSha256)
+  );
+  if (existingR2Active) {
+    return {
+      item: existingR2Active,
+      status: 'reused_identical_hash',
+      message: {
+        id: `Hash SHA-256 berkas asli (${rawSha256.slice(0, 10)}…) sudah tersimpan di R2 (${existingR2Active.virtualPath}). Memakai ulang aset terkompresi tanpa duplikasi penyimpanan.`,
+        en: `Original file SHA-256 hash (${rawSha256.slice(0, 10)}…) already stored in R2 (${existingR2Active.virtualPath}). Reusing existing compressed asset.`,
+      },
+    };
+  }
+
+  const shouldCompress =
+    options?.autoCompress !== false &&
+    rawCheck.format !== 'svg' &&
+    rawCheck.format !== 'gif' &&
+    typeof document !== 'undefined' &&
+    typeof window !== 'undefined';
+
+  const targetCodec: NextGenImageFormat = options?.targetCodec || getPreferredAssetCodec();
+
+  if (shouldCompress) {
+    try {
+      const compressed = await compressUploadedImageFile(file, {
+        targetFormat: targetCodec,
+        quality: 0.82,
+        maxDimension: 1280,
+      });
+
+      const compressedBytes = dataUrlToUint8Array(compressed.dataUrl);
+      const renamed = replaceAssetExtensionForMime(file.name, compressed.actualMime);
+
+      // Upload directly to Cloudflare R2 (/api/assets) first; fall back to localStorage cache if offline
+      const r2Result = await uploadCompressedAssetToR2({
+        fileName: renamed.fileName,
+        mimeType: renamed.mimeType,
+        dataUrl: compressed.dataUrl,
+        width: compressed.width,
+        height: compressed.height,
+        originalSha256: rawSha256,
+        originalSizeBytes: rawBytes.byteLength,
+        originalFormat: rawCheck.format.toUpperCase(),
+        compressedSavingsPercent: compressed.savedPercent,
+        codecLabel: compressed.actualFormatLabel,
+      });
+      if (r2Result) {
+        return r2Result;
+      }
+
+      return await addWorkspaceAssetFromBuffer({
+        fileName: renamed.fileName,
+        mimeType: renamed.mimeType,
+        bytes: compressedBytes,
+        dataUrl: compressed.dataUrl,
+        width: compressed.width,
+        height: compressed.height,
+        originalSha256: rawSha256,
+        originalSizeBytes: rawBytes.byteLength,
+        originalFormat: rawCheck.format.toUpperCase(),
+        compressedSavingsPercent: compressed.savedPercent,
+        codecLabel: compressed.actualFormatLabel,
+      });
+    } catch {
+      // Fall back to raw validated buffer if canvas decoding fails in headless environment
+    }
+  }
 
   const dataUrl = await new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
@@ -419,12 +939,205 @@ export async function addWorkspaceAssetFile(file: File): Promise<AssetUploadResu
     reader.readAsDataURL(file);
   });
 
+  const r2RawResult = await uploadCompressedAssetToR2({
+    fileName: file.name,
+    mimeType: rawCheck.mimeType,
+    dataUrl,
+    originalSha256: rawSha256,
+    originalSizeBytes: rawBytes.byteLength,
+    originalFormat: rawCheck.format.toUpperCase(),
+  });
+  if (r2RawResult) {
+    return r2RawResult;
+  }
+
   return addWorkspaceAssetFromBuffer({
     fileName: file.name,
-    mimeType: file.type || 'image/png',
-    bytes,
+    mimeType: rawCheck.mimeType,
+    bytes: rawBytes,
     dataUrl,
+    originalSha256: rawSha256,
   });
+}
+
+/**
+ * Retroactively compresses all unoptimized PNG/JPEG assets currently stored in /assets
+ * into the selected Next-Gen codec (WebP / AVIF / JPEG XL), updating their virtualPath
+ * extension (.webp / .avif) and recording originalSizeBytes & compressedSavingsPercent.
+ */
+export async function compressExistingWorkspaceAssets(
+  targetCodec: NextGenImageFormat = getPreferredAssetCodec()
+): Promise<BatchAssetCompressionReport> {
+  const allItems = loadAllWorkspaceAssetsRaw();
+  let compressedCount = 0;
+  let skippedCount = 0;
+  let originalBytesTotal = 0;
+  let compressedBytesTotal = 0;
+
+  const updatedAll: WorkspaceAssetItem[] = [];
+
+  for (const item of allItems) {
+    const isCandidate =
+      !item.trashedAt &&
+      (item.format === 'png' || item.format === 'jpeg') &&
+      typeof item.compressedSavingsPercent !== 'number';
+
+    if (!isCandidate) {
+      skippedCount += 1;
+      updatedAll.push(item);
+      continue;
+    }
+
+    const origBytes = item.originalSizeBytes || item.sizeBytes;
+    const origSha = item.originalSha256 || item.sha256;
+    const origFormat = item.originalFormat || item.format.toUpperCase();
+
+    if (typeof document !== 'undefined' && typeof window !== 'undefined') {
+      try {
+        const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+          const el = new window.Image();
+          el.crossOrigin = 'anonymous';
+          el.onload = () => resolve(el);
+          el.onerror = () => reject(new Error('Failed to decode legacy asset image'));
+          el.src = getWorkspaceAssetUrl(item);
+        });
+
+        const maxDim = 1280;
+        const scale = Math.min(
+          1,
+          maxDim / Math.max(img.naturalWidth || 1, img.naturalHeight || 1)
+        );
+        const width = Math.max(1, Math.round((img.naturalWidth || 400) * scale));
+        const height = Math.max(1, Math.round((img.naturalHeight || 300) * scale));
+
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) throw new Error('No 2D canvas context');
+        ctx.drawImage(img, 0, 0, width, height);
+
+        let stepQuality = 0.82;
+        let encoded = encodeCanvasWithNextGenFallback(canvas, targetCodec, stepQuality);
+        let estBytes = estimateDataUrlByteSize(encoded.dataUrl);
+
+        while (estBytes > MAX_COMPRESSED_DATA_URL_BYTES && stepQuality > 0.45) {
+          stepQuality = Number((stepQuality - 0.12).toFixed(2));
+          encoded = encodeCanvasWithNextGenFallback(canvas, targetCodec, stepQuality);
+          estBytes = estimateDataUrlByteSize(encoded.dataUrl);
+        }
+
+        const newBytes = dataUrlToUint8Array(encoded.dataUrl);
+        const newSha = await computeSha256Hex(newBytes);
+        const renamed = replaceAssetExtensionForMime(item.fileName, encoded.actualMime);
+        const pathRes = resolveUniqueAssetVirtualPath(
+          renamed.fileName,
+          newSha,
+          updatedAll.filter((a) => !a.trashedAt && a.id !== item.id)
+        );
+
+        const savedBytes = Math.max(0, origBytes - newBytes.byteLength);
+        const savedPercent =
+          origBytes > 0
+            ? Math.max(1, Math.min(99, Math.round((savedBytes / origBytes) * 100)))
+            : 0;
+
+        const codecLabel = describeMimeFormatLabel(encoded.actualMime, targetCodec);
+        originalBytesTotal += origBytes;
+        compressedBytesTotal += newBytes.byteLength;
+        compressedCount += 1;
+
+        // Also upload the newly compressed asset to R2 when online
+        let nextItem: WorkspaceAssetItem = {
+          ...item,
+          fileName: pathRes.finalFileName,
+          virtualPath: pathRes.virtualPath,
+          mimeType: renamed.mimeType,
+          format: renamed.format,
+          sizeBytes: newBytes.byteLength,
+          sha256: newSha,
+          originalSha256: origSha,
+          originalSizeBytes: origBytes,
+          originalFormat: origFormat,
+          compressedSavingsPercent: savedPercent,
+          codecLabel,
+          dataUrl: encoded.dataUrl,
+          width,
+          height,
+        };
+
+        const r2Uploaded = await uploadCompressedAssetToR2({
+          fileName: pathRes.finalFileName,
+          mimeType: renamed.mimeType,
+          dataUrl: encoded.dataUrl,
+          width,
+          height,
+          originalSha256: origSha,
+          originalSizeBytes: origBytes,
+          originalFormat: origFormat,
+          compressedSavingsPercent: savedPercent,
+          codecLabel,
+        });
+        if (r2Uploaded) {
+          // If the old uncompressed item was on R2 under a different ID, purge the old heavy object
+          if (item.storageBackend === 'r2' && item.id !== r2Uploaded.item.id) {
+            void buildAssetAuthHeaders(false).then((headers) =>
+              fetch(`/api/assets/${encodeURIComponent(item.id)}?permanent=true`, {
+                method: 'DELETE',
+                headers,
+              }).catch(() => undefined)
+            );
+          }
+          nextItem = r2Uploaded.item;
+        }
+
+        updatedAll.push(nextItem);
+        continue;
+      } catch {
+        // If canvas is unavailable or fails, fall through
+      }
+    }
+
+    skippedCount += 1;
+    updatedAll.push(item);
+  }
+
+  if (compressedCount > 0) {
+    saveAllWorkspaceAssetsRaw(updatedAll);
+  }
+
+  const savedBytesTotal = Math.max(0, originalBytesTotal - compressedBytesTotal);
+  const savedPercentTotal =
+    originalBytesTotal > 0
+      ? Math.max(0, Math.min(99, Math.round((savedBytesTotal / originalBytesTotal) * 100)))
+      : 0;
+
+  const message =
+    compressedCount > 0
+      ? {
+          id: `${compressedCount} aset PNG/JPEG lama berhasil dikompresi ke ${targetCodec.toUpperCase()} (${formatStorageBytes(
+            originalBytesTotal
+          )} → ${formatStorageBytes(compressedBytesTotal)}, hemat ${savedPercentTotal}%).`,
+          en: `${compressedCount} legacy PNG/JPEG asset(s) compressed to ${targetCodec.toUpperCase()} (${formatStorageBytes(
+            originalBytesTotal
+          )} → ${formatStorageBytes(compressedBytesTotal)}, saved ${savedPercentTotal}%).`,
+        }
+      : {
+          id: 'Seluruh aset gambar di Galeri Aset sudah dalam format terkompresi Next-Gen.',
+          en: 'All image assets in the gallery are already compressed in Next-Gen format.',
+        };
+
+  return {
+    compressedCount,
+    skippedCount,
+    originalBytesTotal,
+    compressedBytesTotal,
+    savedBytesTotal,
+    savedPercentTotal,
+    targetCodec,
+    updatedItems: updatedAll.filter((a) => !a.trashedAt),
+    message,
+  };
 }
 
 /**
@@ -432,10 +1145,19 @@ export async function addWorkspaceAssetFile(file: File): Promise<AssetUploadResu
  */
 export function trashWorkspaceAsset(id: string): WorkspaceAssetItem[] {
   const now = new Date().toISOString();
-  const updated = loadAllWorkspaceAssetsRaw().map((item) =>
+  const current = loadAllWorkspaceAssetsRaw();
+  const target = current.find((item) => item.id === id);
+  const updated = current.map((item) =>
     item.id === id ? { ...item, trashedAt: now } : item
   );
   saveAllWorkspaceAssetsRaw(updated);
+  if (target?.storageBackend === 'r2' && typeof fetch !== 'undefined') {
+    void buildAssetAuthHeaders(false).then((headers) =>
+      fetch(`/api/assets/${encodeURIComponent(id)}`, { method: 'DELETE', headers }).catch(
+        () => undefined
+      )
+    );
+  }
   return updated.filter((item) => !item.trashedAt);
 }
 
@@ -443,10 +1165,19 @@ export function trashWorkspaceAsset(id: string): WorkspaceAssetItem[] {
  * Restores a soft-deleted asset from the Recycle Bin.
  */
 export function restoreWorkspaceAsset(id: string): WorkspaceAssetItem[] {
-  const updated = loadAllWorkspaceAssetsRaw().map((item) =>
+  const current = loadAllWorkspaceAssetsRaw();
+  const target = current.find((item) => item.id === id);
+  const updated = current.map((item) =>
     item.id === id ? { ...item, trashedAt: undefined } : item
   );
   saveAllWorkspaceAssetsRaw(updated);
+  if (target?.storageBackend === 'r2' && typeof fetch !== 'undefined') {
+    void buildAssetAuthHeaders(false).then((headers) =>
+      fetch(`/api/assets/${encodeURIComponent(id)}/restore`, { method: 'POST', headers }).catch(
+        () => undefined
+      )
+    );
+  }
   return updated.filter((item) => Boolean(item.trashedAt));
 }
 
@@ -454,8 +1185,18 @@ export function restoreWorkspaceAsset(id: string): WorkspaceAssetItem[] {
  * Permanently deletes an asset from the Recycle Bin.
  */
 export function deleteWorkspaceAssetPermanently(id: string): WorkspaceAssetItem[] {
-  const updated = loadAllWorkspaceAssetsRaw().filter((item) => item.id !== id);
+  const current = loadAllWorkspaceAssetsRaw();
+  const target = current.find((item) => item.id === id);
+  const updated = current.filter((item) => item.id !== id);
   saveAllWorkspaceAssetsRaw(updated);
+  if (target?.storageBackend === 'r2' && typeof fetch !== 'undefined') {
+    void buildAssetAuthHeaders(false).then((headers) =>
+      fetch(`/api/assets/${encodeURIComponent(id)}?permanent=true`, {
+        method: 'DELETE',
+        headers,
+      }).catch(() => undefined)
+    );
+  }
   return updated.filter((item) => Boolean(item.trashedAt));
 }
 
@@ -463,6 +1204,18 @@ export function deleteWorkspaceAssetPermanently(id: string): WorkspaceAssetItem[
  * Permanently purges all trashed assets in the Recycle Bin.
  */
 export function emptyTrashedWorkspaceAssets(): void {
-  const activeOnly = loadAllWorkspaceAssetsRaw().filter((item) => !item.trashedAt);
+  const current = loadAllWorkspaceAssetsRaw();
+  const trashedR2 = current.filter((item) => Boolean(item.trashedAt) && item.storageBackend === 'r2');
+  const activeOnly = current.filter((item) => !item.trashedAt);
   saveAllWorkspaceAssetsRaw(activeOnly);
+  if (trashedR2.length > 0 && typeof fetch !== 'undefined') {
+    void buildAssetAuthHeaders(false).then((headers) => {
+      for (const item of trashedR2) {
+        void fetch(`/api/assets/${encodeURIComponent(item.id)}?permanent=true`, {
+          method: 'DELETE',
+          headers,
+        }).catch(() => undefined);
+      }
+    });
+  }
 }

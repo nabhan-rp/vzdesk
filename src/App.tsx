@@ -107,10 +107,17 @@ import {
   createDefaultDocRichSettings,
   formatInTextCitation,
 } from './utils/citationEngine';
-import { hydrateAllCustomFonts, setCustomFontUserScope } from './utils/customFonts';
+import {
+  hydrateAllCustomFonts,
+  setCustomFontAuthTokenProvider,
+  setCustomFontUserScope,
+  syncCustomFontsFromServer,
+} from './utils/customFonts';
 import {
   normalizeWorkspaceUserScope,
+  setWorkspaceAssetAuthTokenProvider,
   setWorkspaceAssetUserScope,
+  syncWorkspaceAssetsFromServer,
 } from './utils/workspaceAssets';
 import {
   ALL_DESK_DOC_TYPES,
@@ -328,6 +335,21 @@ export default function App() {
     window.dispatchEvent(new CustomEvent('vz:custom-fonts-updated'));
     void hydrateAllCustomFonts();
   }, [activeUserScope, customFoldersStorageKey]);
+
+  // Register Auth0 Bearer token provider for Cloudflare R2 asset & font API routes, and hydrate from server
+  useEffect(() => {
+    const tokenProvider = async () => bearerToken || (await getAuth0AccessToken()) || null;
+    setWorkspaceAssetAuthTokenProvider(tokenProvider);
+    setCustomFontAuthTokenProvider(tokenProvider);
+    if (auth0Authenticated && user) {
+      void syncWorkspaceAssetsFromServer();
+      void syncCustomFontsFromServer();
+    }
+    return () => {
+      setWorkspaceAssetAuthTokenProvider(null);
+      setCustomFontAuthTokenProvider(null);
+    };
+  }, [activeUserScope, auth0Authenticated, bearerToken, getAuth0AccessToken, user]);
 
   const handleCreateFolder = useCallback((folderName: string) => {
     const clean = folderName.trim().slice(0, 60);

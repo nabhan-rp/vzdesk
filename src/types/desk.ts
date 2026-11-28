@@ -126,11 +126,14 @@ export interface UserCustomFont {
   sizeBytes: number;
   sha256?: string;
   dataUrl: string;
+  r2Key?: string;
+  remoteUrl?: string;
+  storageBackend?: 'r2' | 'local';
   uploadedAt: string;
   trashedAt?: string;
 }
 
-export type WorkspaceAssetFormat = 'png' | 'jpeg' | 'webp' | 'avif' | 'gif' | 'svg';
+export type WorkspaceAssetFormat = 'png' | 'jpeg' | 'webp' | 'avif' | 'jxl' | 'gif' | 'svg';
 
 export interface WorkspaceAssetItem {
   id: string;
@@ -140,7 +143,15 @@ export interface WorkspaceAssetItem {
   format: WorkspaceAssetFormat;
   sizeBytes: number;
   sha256: string;
+  originalSha256?: string;
+  originalSizeBytes?: number;
+  originalFormat?: string;
+  compressedSavingsPercent?: number;
+  codecLabel?: string;
   dataUrl: string;
+  r2Key?: string;
+  remoteUrl?: string;
+  storageBackend?: 'r2' | 'local';
   width?: number;
   height?: number;
   uploadedAt: string;

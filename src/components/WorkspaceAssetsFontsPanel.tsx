@@ -3,12 +3,14 @@ import {
   AlertTriangle,
   Check,
   CheckCircle2,
+  CloudUpload,
   Copy,
   FileImage,
   Fingerprint,
   Image as ImageIcon,
   Plus,
   Search,
+  Sparkles,
   Trash2,
   Type,
   Upload,
@@ -18,17 +20,29 @@ import type { Language, UserCustomFont, WorkspaceAssetItem } from '../types/desk
 import {
   addUserCustomFontFileWithReport,
   BUILTIN_DESK_FONTS,
+  countLocalOnlyCustomFonts,
   loadTrashedUserCustomFonts,
   loadUserCustomFonts,
   MAX_CUSTOM_FONTS_PER_USER,
+  syncCustomFontsFromServer,
+  syncLocalFontsToR2,
   trashUserCustomFont,
 } from '../utils/customFonts';
+import type { NextGenImageFormat } from '../utils/mediaCompressor';
 import { formatStorageBytes } from '../utils/storageMeter';
 import {
   addWorkspaceAssetFile,
+  compressExistingWorkspaceAssets,
+  countLocalOnlyWorkspaceAssets,
+  countUncompressedLegacyAssets,
+  getPreferredAssetCodec,
+  getWorkspaceAssetUrl,
   loadTrashedWorkspaceAssets,
   loadWorkspaceAssets,
   MAX_WORKSPACE_ASSETS_PER_USER,
+  setPreferredAssetCodec,
+  syncLocalAssetsToR2,
+  syncWorkspaceAssetsFromServer,
   trashWorkspaceAsset,
 } from '../utils/workspaceAssets';
 
@@ -56,6 +70,13 @@ export const WorkspaceAssetsFontsPanel: React.FC<WorkspaceAssetsFontsPanelProps>
   const [trashedCount, setTrashedCount] = useState<number>(
     () => loadTrashedWorkspaceAssets().length + loadTrashedUserCustomFonts().length
   );
+  const [targetCodec, setTargetCodec] = useState<NextGenImageFormat>(() =>
+    getPreferredAssetCodec()
+  );
+  const [uploadingAsset, setUploadingAsset] = useState(false);
+  const [batchCompressing, setBatchCompressing] = useState(false);
+  const [syncingAssetsR2, setSyncingAssetsR2] = useState(false);
+  const [syncingFontsR2, setSyncingFontsR2] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [previewSampleText, setPreviewSampleText] = useState(
     'VZ Desk Ekosistem Serverless — Contoh Tipografi 0123456789'
@@ -65,6 +86,19 @@ export const WorkspaceAssetsFontsPanel: React.FC<WorkspaceAssetsFontsPanelProps>
     text: string;
   } | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+
+  const legacyUncompressedCount = useMemo(
+    () => countUncompressedLegacyAssets(assets),
+    [assets]
+  );
+  const localOnlyAssetsCount = useMemo(
+    () => countLocalOnlyWorkspaceAssets(assets),
+    [assets]
+  );
+  const localOnlyFontsCount = useMemo(
+    () => countLocalOnlyCustomFonts(fonts),
+    [fonts]
+  );
 
   const syncAll = () => {
     setAssets(loadWorkspaceAssets());
@@ -78,6 +112,8 @@ export const WorkspaceAssetsFontsPanel: React.FC<WorkspaceAssetsFontsPanelProps>
 
   useEffect(() => {
     syncAll();
+    void syncWorkspaceAssetsFromServer().then(() => syncAll());
+    void syncCustomFontsFromServer().then(() => syncAll());
     window.addEventListener('vz:workspace-assets-updated', syncAll);
     window.addEventListener('vz:custom-fonts-updated', syncAll);
     return () => {
@@ -86,13 +122,22 @@ export const WorkspaceAssetsFontsPanel: React.FC<WorkspaceAssetsFontsPanelProps>
     };
   }, []);
 
+  const handleCodecChange = (nextCodec: NextGenImageFormat) => {
+    setTargetCodec(nextCodec);
+    setPreferredAssetCodec(nextCodec);
+  };
+
   const handleUploadAsset = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
     setFeedback(null);
+    setUploadingAsset(true);
     try {
-      const res = await addWorkspaceAssetFile(file);
+      const res = await addWorkspaceAssetFile(file, {
+        targetCodec,
+        autoCompress: true,
+      });
       syncAll();
       setFeedback({
         kind:
@@ -108,6 +153,71 @@ export const WorkspaceAssetsFontsPanel: React.FC<WorkspaceAssetsFontsPanelProps>
         kind: 'error',
         text: err instanceof Error ? err.message : 'Gagal mengunggah aset gambar.',
       });
+    } finally {
+      setUploadingAsset(false);
+    }
+  };
+
+  const handleBatchCompressLegacyAssets = async () => {
+    if (batchCompressing) return;
+    setFeedback(null);
+    setBatchCompressing(true);
+    try {
+      const report = await compressExistingWorkspaceAssets(targetCodec);
+      syncAll();
+      setFeedback({
+        kind: report.compressedCount > 0 ? 'success' : 'info',
+        text: report.message[lang],
+      });
+    } catch (err) {
+      setFeedback({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'Gagal mengompresi aset lama.',
+      });
+    } finally {
+      setBatchCompressing(false);
+    }
+  };
+
+  const handleSyncLocalAssetsToR2 = async () => {
+    if (syncingAssetsR2) return;
+    setFeedback(null);
+    setSyncingAssetsR2(true);
+    try {
+      const report = await syncLocalAssetsToR2();
+      syncAll();
+      setFeedback({
+        kind: report.syncedCount > 0 ? 'success' : report.failedCount > 0 ? 'error' : 'info',
+        text: report.message[lang],
+      });
+    } catch (err) {
+      setFeedback({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'Gagal menyinkronkan aset ke Cloudflare R2.',
+      });
+    } finally {
+      setSyncingAssetsR2(false);
+    }
+  };
+
+  const handleSyncLocalFontsToR2 = async () => {
+    if (syncingFontsR2) return;
+    setFeedback(null);
+    setSyncingFontsR2(true);
+    try {
+      const report = await syncLocalFontsToR2();
+      syncAll();
+      setFeedback({
+        kind: report.syncedCount > 0 ? 'success' : report.failedCount > 0 ? 'error' : 'info',
+        text: report.message[lang],
+      });
+    } catch (err) {
+      setFeedback({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'Gagal menyinkronkan font ke Cloudflare R2.',
+      });
+    } finally {
+      setSyncingFontsR2(false);
     }
   };
 
@@ -273,6 +383,7 @@ export const WorkspaceAssetsFontsPanel: React.FC<WorkspaceAssetsFontsPanelProps>
       {/* Feedback Banner */}
       {feedback && (
         <div
+          data-testid="workspace-assets-feedback"
           className={`flex items-start justify-between gap-3 p-3.5 rounded-xl border text-xs ${
             feedback.kind === 'error'
               ? 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300'
@@ -304,33 +415,119 @@ export const WorkspaceAssetsFontsPanel: React.FC<WorkspaceAssetsFontsPanelProps>
       {/* SUBTAB 1: IMAGE ASSETS GALLERY */}
       {subTab === 'assets' && (
         <div className="space-y-4">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-900/50 p-4">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-900/50 p-4">
             <div className="space-y-1">
               <div className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-2">
                 <Fingerprint className="w-4 h-4 text-blue-600" />
                 <span>
                   {lang === 'id'
-                    ? 'Pustaka Aset Serverless (/assets/$NAMAFILE) — Validasi Magic-Bytes & Deduplikasi SHA-256'
-                    : 'Serverless Assets Library (/assets/$FILENAME) — Magic-Byte Validation & SHA-256 Deduplication'}
+                    ? 'Pustaka Aset Serverless (/assets/$NAMAFILE) — Kompresi Next-Gen Otomatis & Deduplikasi SHA-256'
+                    : 'Serverless Assets Library (/assets/$FILENAME) — Automatic Next-Gen Compression & SHA-256 Deduplication'}
                 </span>
               </div>
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
                 {lang === 'id'
-                  ? 'Unggah sekali untuk dipakai ulang di semua dokumen. Jika hash SHA-256 sama, aset otomatis dipakai ulang. Jika nama sama tetapi hash berbeda, otomatis diberi path unik.'
-                  : 'Upload once and reuse across all documents. Identical SHA-256 hashes reuse existing assets; same names with different hashes get a unique path.'}
+                  ? 'Setiap unggahan PNG/JPEG otomatis dikompresi ke WebP/AVIF/JXL dan ekstensi diubah ke format hasil kompresi. Hash SHA-256 identik otomatis memakai aset yang sudah ada.'
+                  : 'Uploaded PNG/JPEG images are automatically compressed into WebP/AVIF/JXL with updated extension. Identical SHA-256 hashes reuse existing assets.'}
               </p>
             </div>
-            <label className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold cursor-pointer shrink-0">
-              <Upload className="w-3.5 h-3.5" />
-              <span>{lang === 'id' ? 'Unggah Gambar Aset' : 'Upload Image Asset'}</span>
-              <input
-                type="file"
-                accept=".png,.jpg,.jpeg,.webp,.avif,.gif,.svg,image/png,image/jpeg,image/webp,image/avif,image/gif,image/svg+xml"
-                onChange={handleUploadAsset}
-                className="hidden"
-                data-testid="upload-workspace-asset-input"
-              />
-            </label>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <div className="inline-flex items-center gap-1.5">
+                <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                  {lang === 'id' ? 'Codec:' : 'Codec:'}
+                </span>
+                <select
+                  value={targetCodec}
+                  onChange={(e) => handleCodecChange(e.target.value as NextGenImageFormat)}
+                  data-testid="assets-target-codec-select"
+                  className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-800 dark:text-slate-200 focus:border-blue-500 focus:outline-none"
+                >
+                  <option value="webp">
+                    {lang === 'id' ? 'WebP (.webp) — Hemat & Kompatibel' : 'WebP (.webp) — Fast & Compatible'}
+                  </option>
+                  <option value="avif">
+                    {lang === 'id' ? 'AVIF (.avif) — Ultra Hemat' : 'AVIF (.avif) — Ultra Compact'}
+                  </option>
+                  <option value="jxl">
+                    {lang === 'id' ? 'JPEG XL (.jxl) — Next-Gen' : 'JPEG XL (.jxl) — Next-Gen'}
+                  </option>
+                </select>
+              </div>
+
+              <button
+                type="button"
+                onClick={handleBatchCompressLegacyAssets}
+                disabled={batchCompressing || legacyUncompressedCount === 0}
+                data-testid="batch-compress-legacy-assets-btn"
+                title={
+                  lang === 'id'
+                    ? 'Kompres ulang semua aset PNG/JPG lama di Galeri Aset ke format Next-Gen terpilih'
+                    : 'Re-compress all existing legacy PNG/JPG assets into the selected Next-Gen codec'
+                }
+                className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-semibold transition-colors whitespace-nowrap ${
+                  legacyUncompressedCount > 0
+                    ? 'border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 cursor-pointer'
+                    : 'border-slate-200 dark:border-slate-800 bg-slate-100/70 dark:bg-slate-800/50 text-slate-400 dark:text-slate-500 cursor-not-allowed'
+                }`}
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>
+                  {batchCompressing
+                    ? lang === 'id'
+                      ? 'Mengompresi...'
+                      : 'Compressing...'
+                    : lang === 'id'
+                    ? `Kompres Aset Lama (${legacyUncompressedCount})`
+                    : `Compress Legacy (${legacyUncompressedCount})`}
+                </span>
+              </button>
+
+              {localOnlyAssetsCount > 0 && (
+                <button
+                  type="button"
+                  onClick={handleSyncLocalAssetsToR2}
+                  disabled={syncingAssetsR2}
+                  data-testid="sync-local-assets-r2-btn"
+                  title={
+                    lang === 'id'
+                      ? 'Unggah aset gambar yang masih tersimpan di cache lokal browser ke bucket Cloudflare R2'
+                      : 'Upload browser-local image assets to Cloudflare R2 bucket'
+                  }
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-blue-300 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-900/50 text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50"
+                >
+                  <CloudUpload className="w-3.5 h-3.5" />
+                  <span>
+                    {syncingAssetsR2
+                      ? lang === 'id'
+                        ? 'Menyinkronkan R2...'
+                        : 'Syncing R2...'
+                      : lang === 'id'
+                      ? `Sinkronkan ke R2 (${localOnlyAssetsCount})`
+                      : `Sync to R2 (${localOnlyAssetsCount})`}
+                  </span>
+                </button>
+              )}
+
+              <label className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold cursor-pointer shrink-0">
+                <Upload className="w-3.5 h-3.5" />
+                <span>
+                  {uploadingAsset
+                    ? lang === 'id'
+                      ? 'Mengompresi...'
+                      : 'Compressing...'
+                    : lang === 'id'
+                    ? 'Unggah Gambar Aset'
+                    : 'Upload Image Asset'}
+                </span>
+                <input
+                  type="file"
+                  accept=".png,.jpg,.jpeg,.webp,.avif,.gif,.svg,image/png,image/jpeg,image/webp,image/avif,image/gif,image/svg+xml"
+                  onChange={handleUploadAsset}
+                  className="hidden"
+                  data-testid="upload-workspace-asset-input"
+                />
+              </label>
+            </div>
           </div>
 
           {filteredAssets.length === 0 ? (
@@ -341,13 +538,19 @@ export const WorkspaceAssetsFontsPanel: React.FC<WorkspaceAssetsFontsPanelProps>
               </p>
               <p className="text-xs text-slate-500 max-w-md mx-auto">
                 {lang === 'id'
-                  ? 'Unggah PNG, JPEG, WebP, AVIF, GIF, atau SVG (maks 5 MB). Setiap aset diverifikasi keamanan MIME/magic-bytes dan dapat disisipkan ulang di seluruh 17 aplikasi.'
-                  : 'Upload PNG, JPEG, WebP, AVIF, GIF, or SVG (max 5 MB). Every asset is security-verified and reusable across all 17 apps.'}
+                  ? 'Unggah PNG, JPEG, WebP, AVIF, GIF, atau SVG (maks 5 MB). Setiap aset diverifikasi keamanan MIME/magic-bytes, dikompresi otomatis, dan dapat disisipkan ulang di seluruh 17 aplikasi.'
+                  : 'Upload PNG, JPEG, WebP, AVIF, GIF, or SVG (max 5 MB). Every asset is security-verified, automatically compressed, and reusable across all 17 apps.'}
               </p>
             </div>
           ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-              {filteredAssets.map((asset) => (
+              {filteredAssets.map((asset) => {
+                const hasSavings =
+                  typeof asset.originalSizeBytes === 'number' &&
+                  asset.originalSizeBytes > asset.sizeBytes &&
+                  typeof asset.compressedSavingsPercent === 'number' &&
+                  asset.compressedSavingsPercent > 0;
+                return (
                 <div
                   key={asset.id}
                   data-testid={`asset-card-${asset.id}`}
@@ -355,9 +558,14 @@ export const WorkspaceAssetsFontsPanel: React.FC<WorkspaceAssetsFontsPanelProps>
                 >
                   <div className="h-36 bg-slate-100 dark:bg-slate-950 flex items-center justify-center p-2 border-b border-slate-100 dark:border-slate-800 overflow-hidden">
                     <img
-                      src={asset.dataUrl}
+                      src={getWorkspaceAssetUrl(asset)}
                       alt={asset.fileName}
                       referrerPolicy="no-referrer"
+                      onError={(e) => {
+                        if (asset.dataUrl && e.currentTarget.src !== asset.dataUrl) {
+                          e.currentTarget.src = asset.dataUrl;
+                        }
+                      }}
                       className="max-h-full max-w-full object-contain rounded"
                     />
                   </div>
@@ -381,10 +589,36 @@ export const WorkspaceAssetsFontsPanel: React.FC<WorkspaceAssetsFontsPanelProps>
                           )}
                         </button>
                       </div>
-                      <div className="flex items-center gap-1.5 text-[11px] text-slate-500 font-mono tabular-nums mt-1">
-                        <span>{asset.format.toUpperCase()}</span>
+                      <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-slate-500 font-mono tabular-nums mt-1">
+                        <span className="font-semibold text-slate-700 dark:text-slate-300">
+                          {asset.format.toUpperCase()}
+                        </span>
                         <span aria-hidden="true">·</span>
                         <span>{formatStorageBytes(asset.sizeBytes)}</span>
+                        {hasSavings && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span
+                              data-testid={`asset-savings-${asset.id}`}
+                              className="text-emerald-600 dark:text-emerald-400 font-semibold"
+                            >
+                              {lang === 'id' ? 'dari' : 'from'}{' '}
+                              {formatStorageBytes(asset.originalSizeBytes!)} (-
+                              {asset.compressedSavingsPercent}%)
+                            </span>
+                          </>
+                        )}
+                        <span aria-hidden="true">·</span>
+                        <span
+                          data-testid={`asset-storage-${asset.id}`}
+                          className={
+                            asset.storageBackend === 'r2'
+                              ? 'text-emerald-600 dark:text-emerald-400 font-semibold'
+                              : 'text-amber-600 dark:text-amber-400 font-semibold'
+                          }
+                        >
+                          {asset.storageBackend === 'r2' ? 'R2' : lang === 'id' ? 'Lokal' : 'Local'}
+                        </span>
                         <span aria-hidden="true">·</span>
                         <span title={`SHA-256: ${asset.sha256}`}>
                           SHA256:{asset.sha256.slice(0, 8)}
@@ -436,7 +670,8 @@ export const WorkspaceAssetsFontsPanel: React.FC<WorkspaceAssetsFontsPanelProps>
                     </div>
                   </div>
                 </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>
@@ -461,17 +696,39 @@ export const WorkspaceAssetsFontsPanel: React.FC<WorkspaceAssetsFontsPanelProps>
                   : 'Upload .woff2, .ttf, or .otf (max 1.5 MB). Fonts automatically appear in the font selector of all editors and deletions go to Recycle Bin first.'}
               </p>
             </div>
-            <label className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold cursor-pointer shrink-0">
-              <Upload className="w-3.5 h-3.5" />
-              <span>{lang === 'id' ? 'Unggah Font (.woff2/.ttf/.otf)' : 'Upload Font'}</span>
-              <input
-                type="file"
-                accept=".woff2,.ttf,.otf"
-                onChange={handleUploadFont}
-                className="hidden"
-                data-testid="upload-custom-font-input"
-              />
-            </label>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {localOnlyFontsCount > 0 && (
+                <button
+                  type="button"
+                  onClick={handleSyncLocalFontsToR2}
+                  disabled={syncingFontsR2}
+                  data-testid="sync-local-fonts-r2-btn"
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-indigo-300 dark:border-indigo-800 bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-900/50 text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50"
+                >
+                  <CloudUpload className="w-3.5 h-3.5" />
+                  <span>
+                    {syncingFontsR2
+                      ? lang === 'id'
+                        ? 'Menyinkronkan R2...'
+                        : 'Syncing R2...'
+                      : lang === 'id'
+                      ? `Sinkronkan ke R2 (${localOnlyFontsCount})`
+                      : `Sync to R2 (${localOnlyFontsCount})`}
+                  </span>
+                </button>
+              )}
+              <label className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold cursor-pointer shrink-0">
+                <Upload className="w-3.5 h-3.5" />
+                <span>{lang === 'id' ? 'Unggah Font (.woff2/.ttf/.otf)' : 'Upload Font'}</span>
+                <input
+                  type="file"
+                  accept=".woff2,.ttf,.otf"
+                  onChange={handleUploadFont}
+                  className="hidden"
+                  data-testid="upload-custom-font-input"
+                />
+              </label>
+            </div>
           </div>
 
           {/* Live Specimen Preview Input */}
@@ -574,10 +831,21 @@ export const WorkspaceAssetsFontsPanel: React.FC<WorkspaceAssetsFontsPanelProps>
                         {previewSampleText || font.familyName}
                       </div>
 
-                      <div className="flex items-center gap-1.5 text-[11px] text-slate-500 font-mono tabular-nums">
+                      <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500 font-mono tabular-nums">
                         <span>.{font.format.toUpperCase()}</span>
                         <span aria-hidden="true">·</span>
                         <span>{formatStorageBytes(font.sizeBytes)}</span>
+                        <span aria-hidden="true">·</span>
+                        <span
+                          data-testid={`font-storage-${font.id}`}
+                          className={
+                            font.storageBackend === 'r2'
+                              ? 'text-emerald-600 dark:text-emerald-400 font-semibold'
+                              : 'text-amber-600 dark:text-amber-400 font-semibold'
+                          }
+                        >
+                          {font.storageBackend === 'r2' ? 'R2' : lang === 'id' ? 'Lokal' : 'Local'}
+                        </span>
                         {font.sha256 && (
                           <>
                             <span aria-hidden="true">·</span>

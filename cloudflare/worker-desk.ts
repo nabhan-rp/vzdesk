@@ -85,6 +85,16 @@ import {
   validateBugReportPayload,
 } from '../src/utils/bugReportHelper';
 import { renderAppIconSvg, renderOgCardSvg } from '../src/utils/ogSvgGenerator';
+import {
+  detectAndValidateImageBinary,
+  MAX_WORKSPACE_ASSETS_PER_USER,
+  resolveUniqueAssetVirtualPath,
+  sanitizeAssetFileName,
+} from '../src/utils/workspaceAssets';
+import {
+  MAX_CUSTOM_FONTS_PER_USER,
+  validateCustomFontFile,
+} from '../src/utils/customFonts';
 import type {
   AbuseReportRecord,
   BugReportRecord,
@@ -96,6 +106,8 @@ import type {
   SharePolicy,
   ShareRole,
   ShareVisibility,
+  UserCustomFont,
+  WorkspaceAssetItem,
 } from '../src/types/desk';
 
 export { DeskRoomDO };
@@ -130,9 +142,34 @@ interface DurableObjectNamespace {
   get(id: unknown): Fetcher;
 }
 
+interface R2ObjectBody {
+  arrayBuffer(): Promise<ArrayBuffer>;
+  httpMetadata?: {
+    contentType?: string;
+    cacheControl?: string;
+    contentDisposition?: string;
+  };
+  customMetadata?: Record<string, string>;
+  size?: number;
+  etag?: string;
+}
+
 interface R2BucketBinding {
+  get(key: string): Promise<R2ObjectBody | null>;
+  put(
+    key: string,
+    value: ArrayBuffer | Uint8Array | string,
+    options?: {
+      httpMetadata?: {
+        contentType?: string;
+        cacheControl?: string;
+        contentDisposition?: string;
+      };
+      customMetadata?: Record<string, string>;
+    }
+  ): Promise<unknown>;
   delete(key: string): Promise<void>;
-  list?(options?: { prefix?: string; limit?: number }): Promise<{ objects: Array<{ key: string }> }>;
+  list?(options?: { prefix?: string; limit?: number }): Promise<{ objects: Array<{ key: string; size?: number }> }>;
 }
 
 export interface DeskWorkerEnv {
@@ -194,6 +231,48 @@ async function sha256Hex(input: string): Promise<string> {
   return Array.from(new Uint8Array(buf))
     .map((b) => b.toString(16).padStart(2, '0'))
     .join('');
+}
+
+async function sha256HexBytes(bytes: Uint8Array): Promise<string> {
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  const buf = await crypto.subtle.digest('SHA-256', copy.buffer);
+  return Array.from(new Uint8Array(buf))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+function decodeBase64ToUint8Array(rawInput: string, maxBytes: number): Uint8Array | null {
+  const cleaned = String(rawInput || '')
+    .replace(/^data:[^;]+;base64,/i, '')
+    .replace(/\s+/g, '');
+  if (!cleaned || cleaned.length > Math.ceil((maxBytes * 4) / 3) + 64) {
+    return null;
+  }
+  try {
+    const bin = atob(cleaned);
+    if (bin.length === 0 || bin.length > maxBytes) return null;
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) {
+      out[i] = bin.charCodeAt(i);
+    }
+    return out;
+  } catch {
+    return null;
+  }
+}
+
+const ASSET_OBJECT_ID_PATTERN = /^(ast|fnt)_[a-zA-Z0-9_-]{8,72}$/;
+
+function fontMimeTypeForFormat(format: 'woff2' | 'ttf' | 'otf'): string {
+  if (format === 'woff2') return 'font/woff2';
+  if (format === 'otf') return 'font/otf';
+  return 'font/ttf';
+}
+
+function assetExtForFormat(format: string): string {
+  if (format === 'jpeg') return 'jpg';
+  return format;
 }
 
 const EDGE_RATE_LIMIT_MEM = new Map<string, number[]>();
@@ -663,7 +742,7 @@ async function loadAllDocuments(env: DeskWorkerEnv): Promise<DeskDocument[]> {
     try {
       await ensureD1Seeded(env.DESK_DB);
       const rows = await env.DESK_DB.prepare(
-        `SELECT payload_json FROM documents WHERE type NOT IN ('anf_cloud_backup', 'shared_bucket') ORDER BY updated_at DESC LIMIT 500`
+        `SELECT payload_json FROM documents WHERE type NOT IN ('anf_cloud_backup', 'shared_bucket', 'workspace_asset', 'workspace_font') ORDER BY updated_at DESC LIMIT 500`
       ).all<{ payload_json: string }>();
       for (const r of rows.results) {
         try {
@@ -709,7 +788,7 @@ async function loadDocumentById(env: DeskWorkerEnv, id: string): Promise<DeskDoc
     try {
       await ensureD1Seeded(env.DESK_DB);
       const row = await env.DESK_DB.prepare(
-        `SELECT payload_json FROM documents WHERE id = ? AND type NOT IN ('anf_cloud_backup', 'shared_bucket')`
+        `SELECT payload_json FROM documents WHERE id = ? AND type NOT IN ('anf_cloud_backup', 'shared_bucket', 'workspace_asset', 'workspace_font')`
       )
         .bind(id)
         .first<{ payload_json: string }>();
@@ -2822,6 +2901,773 @@ export default {
           .bind(backupId, auth.user.sub)
           .run();
         return jsonRes({ deleted: true, id: backupId });
+      }
+    }
+
+    // 6c. Cloudflare R2 Workspace Assets (/api/assets) & Custom Fonts (/api/fonts)
+    // Writes real binary payloads to env.DESK_R2 (`vz-desk-assets`) and indexes lightweight metadata in D1/KV.
+    if (pathname.startsWith('/api/assets/file/') && request.method === 'GET') {
+      const assetId = pathname.slice('/api/assets/file/'.length).trim();
+      if (!ASSET_OBJECT_ID_PATTERN.test(assetId)) {
+        return jsonRes({ error: 'ID aset tidak valid.' }, 400);
+      }
+      let meta: WorkspaceAssetItem | null = null;
+      if (env.DESK_DB) {
+        try {
+          const row = await env.DESK_DB.prepare(
+            `SELECT payload_json FROM documents WHERE id = ? AND type = 'workspace_asset'`
+          )
+            .bind(assetId)
+            .first<{ payload_json: string }>();
+          if (row?.payload_json) meta = JSON.parse(row.payload_json) as WorkspaceAssetItem;
+        } catch {
+          // fallback to KV
+        }
+      }
+      if (!meta && env.DESK_KV) {
+        try {
+          const raw = await env.DESK_KV.get(`r2asset:${assetId}`, 'text');
+          if (typeof raw === 'string' && raw) meta = JSON.parse(raw) as WorkspaceAssetItem;
+        } catch {
+          // ignore
+        }
+      }
+      if (!meta || meta.trashedAt || !meta.r2Key) {
+        return jsonRes({ error: 'Aset tidak ditemukan.' }, 404);
+      }
+      if (!env.DESK_R2) {
+        return jsonRes({ error: 'Bucket R2 DESK_R2 belum terpasang pada Worker.' }, 503);
+      }
+      const obj = await env.DESK_R2.get(meta.r2Key);
+      if (!obj) {
+        return jsonRes({ error: 'Objek biner aset tidak ditemukan di bucket R2.' }, 404);
+      }
+      const body = await obj.arrayBuffer();
+      const headers = new Headers({
+        'Content-Type': meta.mimeType || obj.httpMetadata?.contentType || 'application/octet-stream',
+        'Cache-Control': 'public, max-age=31536000, immutable',
+        'X-Content-Type-Options': 'nosniff',
+        'Referrer-Policy': 'strict-origin-when-cross-origin',
+      });
+      if (meta.format === 'svg' || meta.mimeType === 'image/svg+xml') {
+        headers.set('Content-Security-Policy', "sandbox; default-src 'none'");
+      }
+      return new Response(body, { status: 200, headers });
+    }
+
+    if (pathname === '/api/assets' && request.method === 'GET') {
+      const auth = await verifyAuth0Bearer(request, env);
+      if (!auth.authenticated || !auth.user) {
+        return buildWorkerUnauthorizedResponse(auth, 'Auth0 SSO token required to list workspace assets.');
+      }
+      const allAssets: WorkspaceAssetItem[] = [];
+      if (env.DESK_DB) {
+        try {
+          const rows = await env.DESK_DB.prepare(
+            `SELECT payload_json FROM documents WHERE type = 'workspace_asset' AND owner_sub = ? ORDER BY updated_at DESC LIMIT 120`
+          )
+            .bind(auth.user.sub)
+            .all<{ payload_json: string }>();
+          for (const r of rows.results) {
+            try {
+              allAssets.push(JSON.parse(r.payload_json) as WorkspaceAssetItem);
+            } catch {
+              // skip malformed
+            }
+          }
+        } catch {
+          // fallback below
+        }
+      }
+      if (allAssets.length === 0 && env.DESK_KV) {
+        try {
+          const ownerHash = (await sha256Hex(auth.user.sub)).slice(0, 16);
+          const listed = await env.DESK_KV.list({ prefix: `r2asset_idx:${ownerHash}:`, limit: 120 });
+          const vals = await Promise.all(listed.keys.map((k) => env.DESK_KV!.get(k.name, 'text')));
+          for (const v of vals) {
+            if (typeof v === 'string' && v) {
+              try {
+                allAssets.push(JSON.parse(v) as WorkspaceAssetItem);
+              } catch {
+                // skip
+              }
+            }
+          }
+        } catch {
+          // ignore
+        }
+      }
+      const assets = allAssets.filter((a) => !a.trashedAt);
+      const trashedAssets = allAssets.filter((a) => Boolean(a.trashedAt));
+      const totalBytes = assets.reduce((sum, a) => sum + Number(a.sizeBytes || 0), 0);
+      return jsonRes({
+        assets,
+        trashedAssets,
+        totalBytes,
+        r2Configured: Boolean(env.DESK_R2),
+      });
+    }
+
+    if (pathname === '/api/assets' && request.method === 'POST') {
+      const auth = await verifyAuth0Bearer(request, env);
+      if (!auth.authenticated || !auth.user) {
+        return buildWorkerUnauthorizedResponse(auth, 'Auth0 SSO token required to upload workspace assets.');
+      }
+      if (!env.DESK_R2) {
+        return jsonRes({ error: 'Bucket R2 DESK_R2 (vz-desk-assets) belum aktif pada Worker.' }, 503);
+      }
+      const parsedBody = await readBoundedJson<{
+        fileName?: string;
+        mimeType?: string;
+        base64?: string;
+        originalSha256?: string;
+        originalSizeBytes?: number;
+        originalFormat?: string;
+        compressedSavingsPercent?: number;
+        codecLabel?: string;
+        width?: number;
+        height?: number;
+      }>(request, 7_500_000);
+      if (!parsedBody.ok) {
+        return jsonRes({ error: parsedBody.error }, parsedBody.status);
+      }
+      const payload = parsedBody.data;
+      const bytes = decodeBase64ToUint8Array(payload.base64 || '', 5 * 1024 * 1024);
+      if (!bytes) {
+        return jsonRes({ error: 'Payload gambar tidak valid atau melebihi batas 5 MB.' }, 400);
+      }
+      const rawFileName = String(payload.fileName || 'image.webp');
+      const check = detectAndValidateImageBinary(rawFileName, String(payload.mimeType || ''), bytes);
+      if (!check.valid || !check.format || !check.mimeType) {
+        return jsonRes({ error: check.error || 'Berkas aset gambar tidak valid.' }, 400);
+      }
+
+      const sha256 = await sha256HexBytes(bytes);
+      const rawSha =
+        typeof payload.originalSha256 === 'string' && /^[a-f0-9]{64}$/i.test(payload.originalSha256)
+          ? payload.originalSha256.toLowerCase()
+          : sha256;
+
+      const existingAll: WorkspaceAssetItem[] = [];
+      if (env.DESK_DB) {
+        try {
+          const rows = await env.DESK_DB.prepare(
+            `SELECT payload_json FROM documents WHERE type = 'workspace_asset' AND owner_sub = ? LIMIT 120`
+          )
+            .bind(auth.user.sub)
+            .all<{ payload_json: string }>();
+          for (const r of rows.results) {
+            try {
+              existingAll.push(JSON.parse(r.payload_json) as WorkspaceAssetItem);
+            } catch {
+              // skip
+            }
+          }
+        } catch {
+          // ignore
+        }
+      }
+      const activeExisting = existingAll.filter((a) => !a.trashedAt);
+      const identicalActive = activeExisting.find(
+        (a) =>
+          a.sha256 === sha256 ||
+          a.sha256 === rawSha ||
+          (Boolean(a.originalSha256) && (a.originalSha256 === sha256 || a.originalSha256 === rawSha))
+      );
+      if (identicalActive) {
+        return jsonRes({
+          status: 'reused_identical_hash',
+          item: identicalActive,
+          r2Stored: true,
+        });
+      }
+
+      const identicalTrashed = existingAll.find(
+        (a) =>
+          Boolean(a.trashedAt) &&
+          (a.sha256 === sha256 ||
+            a.sha256 === rawSha ||
+            (Boolean(a.originalSha256) && (a.originalSha256 === sha256 || a.originalSha256 === rawSha)))
+      );
+      if (identicalTrashed) {
+        const restored: WorkspaceAssetItem = { ...identicalTrashed, trashedAt: undefined };
+        const nowIso = new Date().toISOString();
+        if (env.DESK_DB) {
+          await env.DESK_DB.prepare(
+            `UPDATE documents SET payload_json = ?, updated_at = ? WHERE id = ? AND type = 'workspace_asset' AND owner_sub = ?`
+          )
+            .bind(JSON.stringify(restored), nowIso, restored.id, auth.user.sub)
+            .run();
+        }
+        if (env.DESK_KV) {
+          const ownerHash = (await sha256Hex(auth.user.sub)).slice(0, 16);
+          await env.DESK_KV.put(`r2asset:${restored.id}`, JSON.stringify(restored));
+          await env.DESK_KV.put(`r2asset_idx:${ownerHash}:${restored.id}`, JSON.stringify(restored));
+        }
+        return jsonRes({
+          status: 'restored_from_trash',
+          item: restored,
+          r2Stored: true,
+        });
+      }
+
+      if (activeExisting.length >= MAX_WORKSPACE_ASSETS_PER_USER) {
+        return jsonRes(
+          { error: `Batas maksimal ${MAX_WORKSPACE_ASSETS_PER_USER} aset aktif tercapai.` },
+          400
+        );
+      }
+
+      const cleanFileName = sanitizeAssetFileName(rawFileName);
+      const pathResolution = resolveUniqueAssetVirtualPath(cleanFileName, sha256, activeExisting);
+      const ownerHash = (await sha256Hex(auth.user.sub)).slice(0, 16);
+      const assetId = `ast_${sha256.slice(0, 12)}_${randomHex(8)}`;
+      const ext = assetExtForFormat(check.format);
+      const r2Key = `users/${ownerHash}/assets/${assetId}.${ext}`;
+      const remoteUrl = `/api/assets/file/${assetId}`;
+
+      await env.DESK_R2.put(r2Key, bytes, {
+        httpMetadata: {
+          contentType: check.mimeType,
+          cacheControl: 'public, max-age=31536000, immutable',
+        },
+        customMetadata: {
+          ownerSub: auth.user.sub,
+          sha256,
+          virtualPath: pathResolution.virtualPath,
+          fileName: pathResolution.finalFileName,
+        },
+      });
+
+      const nowIso = new Date().toISOString();
+      const origBytes =
+        typeof payload.originalSizeBytes === 'number' && payload.originalSizeBytes > 0
+          ? payload.originalSizeBytes
+          : undefined;
+      const computedSavings =
+        typeof payload.compressedSavingsPercent === 'number'
+          ? payload.compressedSavingsPercent
+          : origBytes && origBytes > bytes.byteLength
+          ? Math.max(0, Math.round((1 - bytes.byteLength / origBytes) * 100))
+          : undefined;
+
+      const entry: WorkspaceAssetItem = {
+        id: assetId,
+        fileName: pathResolution.finalFileName,
+        virtualPath: pathResolution.virtualPath,
+        mimeType: check.mimeType,
+        format: check.format,
+        sizeBytes: bytes.byteLength,
+        sha256,
+        originalSha256: rawSha !== sha256 ? rawSha : undefined,
+        originalSizeBytes: origBytes,
+        originalFormat: payload.originalFormat,
+        compressedSavingsPercent: computedSavings,
+        codecLabel: payload.codecLabel,
+        dataUrl: '',
+        r2Key,
+        remoteUrl,
+        storageBackend: 'r2',
+        width: typeof payload.width === 'number' ? payload.width : undefined,
+        height: typeof payload.height === 'number' ? payload.height : undefined,
+        uploadedAt: nowIso,
+      };
+
+      if (env.DESK_DB) {
+        await env.DESK_DB.prepare(
+          `INSERT INTO documents (
+            id, type, title, folder, starred, version,
+            owner_sub, owner_name, owner_email, visibility,
+            unlisted_token, unlisted_can_edit, payload_json, created_at, updated_at
+          ) VALUES (?, 'workspace_asset', ?, '/assets', 0, 1, ?, ?, ?, 'private', NULL, 0, ?, ?, ?)
+          ON CONFLICT(id) DO UPDATE SET payload_json = excluded.payload_json, updated_at = excluded.updated_at`
+        )
+          .bind(
+            entry.id,
+            entry.fileName,
+            auth.user.sub,
+            auth.user.name || auth.user.email || 'Pengguna SSO',
+            auth.user.email || '',
+            JSON.stringify(entry),
+            nowIso,
+            nowIso
+          )
+          .run();
+      }
+      if (env.DESK_KV) {
+        await env.DESK_KV.put(`r2asset:${entry.id}`, JSON.stringify(entry));
+        await env.DESK_KV.put(`r2asset_idx:${ownerHash}:${entry.id}`, JSON.stringify(entry));
+      }
+
+      return jsonRes(
+        {
+          status: pathResolution.hadNameCollision ? 'renamed_different_hash' : 'uploaded_new',
+          conflictingPath: pathResolution.conflictingPath,
+          item: entry,
+          r2Stored: true,
+        },
+        201
+      );
+    }
+
+    if (pathname.startsWith('/api/assets/') && !pathname.startsWith('/api/assets/file/')) {
+      const auth = await verifyAuth0Bearer(request, env);
+      if (!auth.authenticated || !auth.user) {
+        return buildWorkerUnauthorizedResponse(auth, 'Auth0 SSO token required to manage workspace assets.');
+      }
+      const rest = pathname.slice('/api/assets/'.length);
+      const isRestore = rest.endsWith('/restore') && request.method === 'POST';
+      const assetId = isRestore ? rest.slice(0, -'/restore'.length) : rest;
+      if (!ASSET_OBJECT_ID_PATTERN.test(assetId)) {
+        return jsonRes({ error: 'ID aset tidak valid.' }, 400);
+      }
+
+      const ownerHash = (await sha256Hex(auth.user.sub)).slice(0, 16);
+      let meta: WorkspaceAssetItem | null = null;
+      if (env.DESK_DB) {
+        const row = await env.DESK_DB.prepare(
+          `SELECT payload_json FROM documents WHERE id = ? AND type = 'workspace_asset' AND owner_sub = ?`
+        )
+          .bind(assetId, auth.user.sub)
+          .first<{ payload_json: string }>();
+        if (row?.payload_json) meta = JSON.parse(row.payload_json) as WorkspaceAssetItem;
+      }
+      if (!meta && env.DESK_KV) {
+        const rawKv = await env.DESK_KV.get(`r2asset_idx:${ownerHash}:${assetId}`);
+        if (typeof rawKv === 'string' && rawKv) {
+          try {
+            meta = JSON.parse(rawKv) as WorkspaceAssetItem;
+          } catch {
+            // ignore malformed KV entry
+          }
+        }
+      }
+      if (!meta) {
+        return jsonRes({ error: 'Aset tidak ditemukan atau bukan milik akun Anda.' }, 404);
+      }
+
+      if (isRestore) {
+        const restored: WorkspaceAssetItem = { ...meta, trashedAt: undefined };
+        const nowIso = new Date().toISOString();
+        if (env.DESK_DB) {
+          await env.DESK_DB.prepare(
+            `UPDATE documents SET payload_json = ?, updated_at = ? WHERE id = ? AND type = 'workspace_asset' AND owner_sub = ?`
+          )
+            .bind(JSON.stringify(restored), nowIso, assetId, auth.user.sub)
+            .run();
+        }
+        if (env.DESK_KV) {
+          await env.DESK_KV.put(`r2asset:${assetId}`, JSON.stringify(restored));
+          await env.DESK_KV.put(`r2asset_idx:${ownerHash}:${assetId}`, JSON.stringify(restored));
+        }
+        return jsonRes({ restored: true, item: restored });
+      }
+
+      if (request.method === 'DELETE') {
+        const permanent = url.searchParams.get('permanent') === 'true';
+        if (permanent) {
+          if (env.DESK_R2 && meta.r2Key) {
+            try {
+              await env.DESK_R2.delete(meta.r2Key);
+            } catch {
+              // ignore R2 deletion failure
+            }
+          }
+          if (env.DESK_DB) {
+            await env.DESK_DB.prepare(
+              `DELETE FROM documents WHERE id = ? AND type = 'workspace_asset' AND owner_sub = ?`
+            )
+              .bind(assetId, auth.user.sub)
+              .run();
+          }
+          if (env.DESK_KV) {
+            await env.DESK_KV.delete(`r2asset:${assetId}`);
+            await env.DESK_KV.delete(`r2asset_idx:${ownerHash}:${assetId}`);
+          }
+          return jsonRes({ deleted: true, permanent: true, id: assetId });
+        }
+
+        const trashed: WorkspaceAssetItem = { ...meta, trashedAt: new Date().toISOString() };
+        if (env.DESK_DB) {
+          await env.DESK_DB.prepare(
+            `UPDATE documents SET payload_json = ?, updated_at = ? WHERE id = ? AND type = 'workspace_asset' AND owner_sub = ?`
+          )
+            .bind(JSON.stringify(trashed), trashed.trashedAt, assetId, auth.user.sub)
+            .run();
+        }
+        if (env.DESK_KV) {
+          await env.DESK_KV.put(`r2asset:${assetId}`, JSON.stringify(trashed));
+          await env.DESK_KV.put(`r2asset_idx:${ownerHash}:${assetId}`, JSON.stringify(trashed));
+        }
+        return jsonRes({ trashed: true, item: trashed });
+      }
+    }
+
+    // 6d. Cloudflare R2 Custom Fonts (/api/fonts)
+    if (pathname.startsWith('/api/fonts/file/') && request.method === 'GET') {
+      const fontId = pathname.slice('/api/fonts/file/'.length).trim();
+      if (!ASSET_OBJECT_ID_PATTERN.test(fontId)) {
+        return jsonRes({ error: 'ID font tidak valid.' }, 400);
+      }
+      let meta: UserCustomFont | null = null;
+      if (env.DESK_DB) {
+        try {
+          const row = await env.DESK_DB.prepare(
+            `SELECT payload_json FROM documents WHERE id = ? AND type = 'workspace_font'`
+          )
+            .bind(fontId)
+            .first<{ payload_json: string }>();
+          if (row?.payload_json) meta = JSON.parse(row.payload_json) as UserCustomFont;
+        } catch {
+          // fallback
+        }
+      }
+      if (!meta && env.DESK_KV) {
+        try {
+          const raw = await env.DESK_KV.get(`r2font:${fontId}`, 'text');
+          if (typeof raw === 'string' && raw) meta = JSON.parse(raw) as UserCustomFont;
+        } catch {
+          // ignore
+        }
+      }
+      if (!meta || meta.trashedAt || !meta.r2Key) {
+        return jsonRes({ error: 'Font tidak ditemukan.' }, 404);
+      }
+      if (!env.DESK_R2) {
+        return jsonRes({ error: 'Bucket R2 DESK_R2 belum terpasang pada Worker.' }, 503);
+      }
+      const obj = await env.DESK_R2.get(meta.r2Key);
+      if (!obj) {
+        return jsonRes({ error: 'Objek biner font tidak ditemukan di bucket R2.' }, 404);
+      }
+      const body = await obj.arrayBuffer();
+      return new Response(body, {
+        status: 200,
+        headers: {
+          'Content-Type': fontMimeTypeForFormat(meta.format),
+          'Cache-Control': 'public, max-age=31536000, immutable',
+          'X-Content-Type-Options': 'nosniff',
+        },
+      });
+    }
+
+    if (pathname === '/api/fonts' && request.method === 'GET') {
+      const auth = await verifyAuth0Bearer(request, env);
+      if (!auth.authenticated || !auth.user) {
+        return buildWorkerUnauthorizedResponse(auth, 'Auth0 SSO token required to list custom fonts.');
+      }
+      const allFonts: UserCustomFont[] = [];
+      if (env.DESK_DB) {
+        try {
+          const rows = await env.DESK_DB.prepare(
+            `SELECT payload_json FROM documents WHERE type = 'workspace_font' AND owner_sub = ? ORDER BY updated_at DESC LIMIT 64`
+          )
+            .bind(auth.user.sub)
+            .all<{ payload_json: string }>();
+          for (const r of rows.results) {
+            try {
+              allFonts.push(JSON.parse(r.payload_json) as UserCustomFont);
+            } catch {
+              // skip
+            }
+          }
+        } catch {
+          // fallback
+        }
+      }
+      if (allFonts.length === 0 && env.DESK_KV) {
+        try {
+          const ownerHash = (await sha256Hex(auth.user.sub)).slice(0, 16);
+          const listed = await env.DESK_KV.list({ prefix: `r2font_idx:${ownerHash}:`, limit: 64 });
+          const vals = await Promise.all(listed.keys.map((k) => env.DESK_KV!.get(k.name, 'text')));
+          for (const v of vals) {
+            if (typeof v === 'string' && v) {
+              try {
+                allFonts.push(JSON.parse(v) as UserCustomFont);
+              } catch {
+                // skip
+              }
+            }
+          }
+        } catch {
+          // ignore
+        }
+      }
+      const fonts = allFonts.filter((f) => !f.trashedAt);
+      const trashedFonts = allFonts.filter((f) => Boolean(f.trashedAt));
+      const totalBytes = fonts.reduce((sum, f) => sum + Number(f.sizeBytes || 0), 0);
+      return jsonRes({
+        fonts,
+        trashedFonts,
+        totalBytes,
+        r2Configured: Boolean(env.DESK_R2),
+      });
+    }
+
+    if (pathname === '/api/fonts' && request.method === 'POST') {
+      const auth = await verifyAuth0Bearer(request, env);
+      if (!auth.authenticated || !auth.user) {
+        return buildWorkerUnauthorizedResponse(auth, 'Auth0 SSO token required to upload custom fonts.');
+      }
+      if (!env.DESK_R2) {
+        return jsonRes({ error: 'Bucket R2 DESK_R2 belum aktif pada Worker.' }, 503);
+      }
+      const parsedBody = await readBoundedJson<{
+        fileName?: string;
+        base64?: string;
+      }>(request, 2_500_000);
+      if (!parsedBody.ok) {
+        return jsonRes({ error: parsedBody.error }, parsedBody.status);
+      }
+      const bytes = decodeBase64ToUint8Array(parsedBody.data.base64 || '', 1.5 * 1024 * 1024);
+      if (!bytes) {
+        return jsonRes({ error: 'Payload font tidak valid atau melebihi batas 1,5 MB.' }, 400);
+      }
+      const rawFileName = String(parsedBody.data.fileName || 'custom-font.woff2');
+      const check = validateCustomFontFile({ name: rawFileName, size: bytes.byteLength }, bytes);
+      if (!check.valid || !check.format) {
+        return jsonRes({ error: check.error || 'Berkas font tidak valid.' }, 400);
+      }
+
+      const sha256 = await sha256HexBytes(bytes);
+      const existingAll: UserCustomFont[] = [];
+      if (env.DESK_DB) {
+        try {
+          const rows = await env.DESK_DB.prepare(
+            `SELECT payload_json FROM documents WHERE type = 'workspace_font' AND owner_sub = ? LIMIT 64`
+          )
+            .bind(auth.user.sub)
+            .all<{ payload_json: string }>();
+          for (const r of rows.results) {
+            try {
+              existingAll.push(JSON.parse(r.payload_json) as UserCustomFont);
+            } catch {
+              // skip
+            }
+          }
+        } catch {
+          // ignore
+        }
+      }
+      const activeExisting = existingAll.filter((f) => !f.trashedAt);
+      const identicalActive = activeExisting.find((f) => f.sha256 && f.sha256 === sha256);
+      if (identicalActive) {
+        return jsonRes({
+          status: 'reused_identical_hash',
+          font: identicalActive,
+          r2Stored: true,
+        });
+      }
+
+      const identicalTrashed = existingAll.find((f) => Boolean(f.trashedAt) && f.sha256 === sha256);
+      if (identicalTrashed) {
+        const restored: UserCustomFont = { ...identicalTrashed, trashedAt: undefined };
+        const nowIso = new Date().toISOString();
+        if (env.DESK_DB) {
+          await env.DESK_DB.prepare(
+            `UPDATE documents SET payload_json = ?, updated_at = ? WHERE id = ? AND type = 'workspace_font' AND owner_sub = ?`
+          )
+            .bind(JSON.stringify(restored), nowIso, restored.id, auth.user.sub)
+            .run();
+        }
+        return jsonRes({ status: 'restored_from_trash', font: restored, r2Stored: true });
+      }
+
+      if (activeExisting.length >= MAX_CUSTOM_FONTS_PER_USER) {
+        return jsonRes({ error: `Maksimal ${MAX_CUSTOM_FONTS_PER_USER} font kustom aktif.` }, 400);
+      }
+
+      const cleanFileName = sanitizeAssetFileName(rawFileName);
+      const baseVirtualPath = `/fonts/${cleanFileName}`;
+      const baseName = cleanFileName
+        .replace(/\.(woff2|ttf|otf)$/i, '')
+        .replace(/[^a-zA-Z0-9 \-]/g, ' ')
+        .trim();
+      let familyName = baseName || `VZ Custom Font ${activeExisting.length + 1}`;
+      let finalFileName = cleanFileName;
+      let virtualPath = baseVirtualPath;
+      let hadCollision = false;
+      let conflictingPath: string | undefined;
+
+      const collision = activeExisting.find(
+        (f) =>
+          ((f.virtualPath || `/fonts/${f.fileName}`).toLowerCase() === baseVirtualPath.toLowerCase() ||
+            f.familyName.toLowerCase() === familyName.toLowerCase()) &&
+          f.sha256 !== sha256
+      );
+      if (collision) {
+        hadCollision = true;
+        conflictingPath = collision.virtualPath || `/fonts/${collision.fileName}`;
+        const shortHash = sha256.slice(0, 6);
+        const lastDot = cleanFileName.lastIndexOf('.');
+        const namePart = lastDot > 0 ? cleanFileName.slice(0, lastDot) : cleanFileName;
+        const extPart = lastDot > 0 ? cleanFileName.slice(lastDot) : `.${check.format}`;
+        finalFileName = `${namePart}-2-${shortHash}${extPart}`;
+        virtualPath = `/fonts/${finalFileName}`;
+        familyName = `${familyName} (${shortHash.slice(0, 4)})`;
+      }
+
+      const ownerHash = (await sha256Hex(auth.user.sub)).slice(0, 16);
+      const fontId = `fnt_${sha256.slice(0, 12)}_${randomHex(8)}`;
+      const r2Key = `users/${ownerHash}/fonts/${fontId}.${check.format}`;
+      const remoteUrl = `/api/fonts/file/${fontId}`;
+
+      await env.DESK_R2.put(r2Key, bytes, {
+        httpMetadata: {
+          contentType: fontMimeTypeForFormat(check.format),
+          cacheControl: 'public, max-age=31536000, immutable',
+        },
+        customMetadata: {
+          ownerSub: auth.user.sub,
+          sha256,
+          familyName,
+          virtualPath,
+        },
+      });
+
+      const nowIso = new Date().toISOString();
+      const entry: UserCustomFont = {
+        id: fontId,
+        familyName,
+        fileName: finalFileName,
+        virtualPath,
+        format: check.format,
+        sizeBytes: bytes.byteLength,
+        sha256,
+        dataUrl: '',
+        r2Key,
+        remoteUrl,
+        storageBackend: 'r2',
+        uploadedAt: nowIso,
+      };
+
+      if (env.DESK_DB) {
+        await env.DESK_DB.prepare(
+          `INSERT INTO documents (
+            id, type, title, folder, starred, version,
+            owner_sub, owner_name, owner_email, visibility,
+            unlisted_token, unlisted_can_edit, payload_json, created_at, updated_at
+          ) VALUES (?, 'workspace_font', ?, '/fonts', 0, 1, ?, ?, ?, 'private', NULL, 0, ?, ?, ?)
+          ON CONFLICT(id) DO UPDATE SET payload_json = excluded.payload_json, updated_at = excluded.updated_at`
+        )
+          .bind(
+            entry.id,
+            entry.familyName,
+            auth.user.sub,
+            auth.user.name || auth.user.email || 'Pengguna SSO',
+            auth.user.email || '',
+            JSON.stringify(entry),
+            nowIso,
+            nowIso
+          )
+          .run();
+      }
+      if (env.DESK_KV) {
+        await env.DESK_KV.put(`r2font:${entry.id}`, JSON.stringify(entry));
+        await env.DESK_KV.put(`r2font_idx:${ownerHash}:${entry.id}`, JSON.stringify(entry));
+      }
+
+      return jsonRes(
+        {
+          status: hadCollision ? 'renamed_different_hash' : 'uploaded_new',
+          conflictingPath,
+          font: entry,
+          r2Stored: true,
+        },
+        201
+      );
+    }
+
+    if (pathname.startsWith('/api/fonts/') && !pathname.startsWith('/api/fonts/file/')) {
+      const auth = await verifyAuth0Bearer(request, env);
+      if (!auth.authenticated || !auth.user) {
+        return buildWorkerUnauthorizedResponse(auth, 'Auth0 SSO token required to manage custom fonts.');
+      }
+      const rest = pathname.slice('/api/fonts/'.length);
+      const isRestore = rest.endsWith('/restore') && request.method === 'POST';
+      const fontId = isRestore ? rest.slice(0, -'/restore'.length) : rest;
+      if (!ASSET_OBJECT_ID_PATTERN.test(fontId)) {
+        return jsonRes({ error: 'ID font tidak valid.' }, 400);
+      }
+
+      const ownerHash = (await sha256Hex(auth.user.sub)).slice(0, 16);
+      let meta: UserCustomFont | null = null;
+      if (env.DESK_DB) {
+        const row = await env.DESK_DB.prepare(
+          `SELECT payload_json FROM documents WHERE id = ? AND type = 'workspace_font' AND owner_sub = ?`
+        )
+          .bind(fontId, auth.user.sub)
+          .first<{ payload_json: string }>();
+        if (row?.payload_json) meta = JSON.parse(row.payload_json) as UserCustomFont;
+      }
+      if (!meta && env.DESK_KV) {
+        const rawKv = await env.DESK_KV.get(`r2font_idx:${ownerHash}:${fontId}`);
+        if (typeof rawKv === 'string' && rawKv) {
+          try {
+            meta = JSON.parse(rawKv) as UserCustomFont;
+          } catch {
+            // ignore malformed KV entry
+          }
+        }
+      }
+      if (!meta) {
+        return jsonRes({ error: 'Font tidak ditemukan atau bukan milik akun Anda.' }, 404);
+      }
+
+      if (isRestore) {
+        const restored: UserCustomFont = { ...meta, trashedAt: undefined };
+        const nowIso = new Date().toISOString();
+        if (env.DESK_DB) {
+          await env.DESK_DB.prepare(
+            `UPDATE documents SET payload_json = ?, updated_at = ? WHERE id = ? AND type = 'workspace_font' AND owner_sub = ?`
+          )
+            .bind(JSON.stringify(restored), nowIso, fontId, auth.user.sub)
+            .run();
+        }
+        if (env.DESK_KV) {
+          await env.DESK_KV.put(`r2font:${fontId}`, JSON.stringify(restored));
+          await env.DESK_KV.put(`r2font_idx:${ownerHash}:${fontId}`, JSON.stringify(restored));
+        }
+        return jsonRes({ restored: true, font: restored });
+      }
+
+      if (request.method === 'DELETE') {
+        const permanent = url.searchParams.get('permanent') === 'true';
+        if (permanent) {
+          if (env.DESK_R2 && meta.r2Key) {
+            try {
+              await env.DESK_R2.delete(meta.r2Key);
+            } catch {
+              // ignore
+            }
+          }
+          if (env.DESK_DB) {
+            await env.DESK_DB.prepare(
+              `DELETE FROM documents WHERE id = ? AND type = 'workspace_font' AND owner_sub = ?`
+            )
+              .bind(fontId, auth.user.sub)
+              .run();
+          }
+          if (env.DESK_KV) {
+            await env.DESK_KV.delete(`r2font:${fontId}`);
+            await env.DESK_KV.delete(`r2font_idx:${ownerHash}:${fontId}`);
+          }
+          return jsonRes({ deleted: true, permanent: true, id: fontId });
+        }
+
+        const trashed: UserCustomFont = { ...meta, trashedAt: new Date().toISOString() };
+        if (env.DESK_DB) {
+          await env.DESK_DB.prepare(
+            `UPDATE documents SET payload_json = ?, updated_at = ? WHERE id = ? AND type = 'workspace_font' AND owner_sub = ?`
+          )
+            .bind(JSON.stringify(trashed), trashed.trashedAt, fontId, auth.user.sub)
+            .run();
+        }
+        if (env.DESK_KV) {
+          await env.DESK_KV.put(`r2font:${fontId}`, JSON.stringify(trashed));
+          await env.DESK_KV.put(`r2font_idx:${ownerHash}:${fontId}`, JSON.stringify(trashed));
+        }
+        return jsonRes({ trashed: true, font: trashed });
       }
     }
 

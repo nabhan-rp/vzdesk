@@ -792,8 +792,176 @@ describe('VZ Desk v0.7.0 Pure Logic Suite (Color, Sheets, Math, Ekonometrics, Pa
       }
     }
   });
+
+  it('tracks Next-Gen asset compression savings, rewrites extension to .webp/.avif, deduplicates via originalSha256, and renders inline markdown images reliably', async () => {
+    const {
+      addWorkspaceAssetFromBuffer,
+      computeSha256Hex,
+      countUncompressedLegacyAssets,
+      loadWorkspaceAssets,
+      replaceAssetExtensionForMime,
+      setWorkspaceAssetUserScope,
+    } = await import('./workspaceAssets');
+
+    setWorkspaceAssetUserScope('test-compression-user');
+
+    // 1. Extension replacement
+    assert.equal(
+      replaceAssetExtensionForMime('Cuplikan-Layar_2026.png', 'image/webp').fileName,
+      'Cuplikan-Layar_2026.webp'
+    );
+    assert.equal(
+      replaceAssetExtensionForMime('IMG-20260705.jpg', 'image/avif').fileName,
+      'IMG-20260705.avif'
+    );
+    assert.equal(
+      replaceAssetExtensionForMime('Photo.jpeg', 'image/jxl').fileName,
+      'Photo.jxl'
+    );
+
+    // 2. Upload compressed WebP asset with original PNG metadata + originalSha256 deduplication
+    const rawPngBytes = new Uint8Array([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44,
+      0x52, 0xaa, 0xbb, 0xcc,
+    ]);
+    const rawPngSha = await computeSha256Hex(rawPngBytes);
+
+    // Valid WebP magic header: RIFF....WEBP
+    const compressedWebpBytes = new Uint8Array([
+      0x52, 0x49, 0x46, 0x46, 0x24, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50, 0x56, 0x50, 0x38,
+      0x20,
+    ]);
+
+    const res1 = await addWorkspaceAssetFromBuffer({
+      fileName: 'Cuplikan-Layar.webp',
+      mimeType: 'image/webp',
+      bytes: compressedWebpBytes,
+      dataUrl: 'data:image/webp;base64,UklGRiQAAABXRUJQVlA4IA==',
+      originalSizeBytes: 356200,
+      originalFormat: 'png',
+      originalSha256: rawPngSha,
+      codecLabel: 'WebP',
+    });
+
+    assert.equal(res1.status, 'uploaded_new');
+    assert.equal(res1.item.virtualPath, '/assets/Cuplikan-Layar.webp');
+    assert.equal(res1.item.format, 'webp');
+    assert.equal(res1.item.originalSizeBytes, 356200);
+    assert.ok(
+      typeof res1.item.compressedSavingsPercent === 'number' &&
+        res1.item.compressedSavingsPercent >= 90
+    );
+    assert.ok(res1.message.id.includes('dikompresi dari'));
+
+    // Re-uploading the same original PNG hash deduplicates against originalSha256
+    const resReuse = await addWorkspaceAssetFromBuffer({
+      fileName: 'Cuplikan-Layar.webp',
+      mimeType: 'image/webp',
+      bytes: new Uint8Array([
+        0x52, 0x49, 0x46, 0x46, 0x24, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50, 0x56, 0x50, 0x38,
+        0x99,
+      ]),
+      dataUrl: 'data:image/webp;base64,UklGRiQAAABXRUJQVlA4IA==',
+      originalSizeBytes: 356200,
+      originalFormat: 'png',
+      originalSha256: rawPngSha,
+      codecLabel: 'WebP',
+    });
+    assert.equal(resReuse.status, 'reused_identical_hash');
+    assert.equal(resReuse.item.id, res1.item.id);
+
+    // 3. Uncompressed legacy PNG count detection
+    assert.equal(countUncompressedLegacyAssets(loadWorkspaceAssets()), 0);
+    const distinctLegacyPngBytes = new Uint8Array([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44,
+      0x52, 0x11, 0x22, 0x33, 0x44,
+    ]);
+    await addWorkspaceAssetFromBuffer({
+      fileName: 'LegacyScreenshot.png',
+      mimeType: 'image/png',
+      bytes: distinctLegacyPngBytes,
+      dataUrl: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUg==',
+    });
+    assert.equal(countUncompressedLegacyAssets(loadWorkspaceAssets()), 1);
+
+    // 4. markdownToSafeHtml renders standalone <figure><img></figure> even with single newline \n
+    const mdSingleNewline =
+      'Paragraf sebelum gambar\n![Cuplikan (/assets/Cuplikan-Layar.webp)](data:image/webp;base64,UklGRiQAAABXRUJQVlA4IA==)\nParagraf sesudah gambar';
+    const rendered = markdownToSafeHtml(mdSingleNewline);
+    assert.ok(
+      rendered.includes('<figure data-vz-img-alt="Cuplikan (/assets/Cuplikan-Layar.webp)"'),
+      'Expected <figure> block to render even when separated by single newline'
+    );
+    assert.ok(
+      rendered.includes('<img src="data:image/webp;base64,UklGRiQAAABXRUJQVlA4IA=="'),
+      'Expected <img> tag to render with base64 dataUrl'
+    );
+  });
+
+  it('Cloudflare R2 asset URLs render safely in Markdown, distinguish R2 vs Local cache, and block unsafe URLs', async () => {
+    const { markdownToSafeHtml } = await import('./markdownEngine');
+    const { isSafeSvgImageHref } = await import('./quantEngine');
+    const { countLocalOnlyWorkspaceAssets, getWorkspaceAssetUrl } = await import('./workspaceAssets');
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+
+    // 1. Safe same-origin R2 URL renders as <figure><img></figure>
+    const r2Url = '/api/assets/file/ast_1234567890ab_deadbeef';
+    const r2Html = markdownToSafeHtml(`Teks atas\n![Foto R2 (/assets/foto.webp)](${r2Url})\nTeks bawah`);
+    assert.ok(r2Html.includes(`<img src="${r2Url}"`), 'Expected same-origin R2 URL to render as <img>');
+    assert.ok(r2Html.includes('<figure data-vz-img-alt="Foto R2 (/assets/foto.webp)"'));
+
+    // 2. Arbitrary external or javascript: URLs are NOT rendered as raw <img>
+    const unsafeHtml = markdownToSafeHtml(
+      '![Evil](javascript:alert(1))\n![Tracker](https://evil.example/pixel.png)\n![Traversal](/api/assets/file/../../etc/passwd)'
+    );
+    assert.ok(!unsafeHtml.includes('<img'), 'Unsafe or traversal image URLs must never render <img>');
+
+    // 3. isSafeSvgImageHref accepts R2 URLs & AVIF/JXL data URLs, rejects traversal & javascript:
+    assert.equal(isSafeSvgImageHref(r2Url), true);
+    assert.equal(isSafeSvgImageHref('data:image/avif;base64,AAAA'), true);
+    assert.equal(isSafeSvgImageHref('/api/assets/file/../../secret'), false);
+    assert.equal(isSafeSvgImageHref('javascript:alert(1)'), false);
+
+    // 4. getWorkspaceAssetUrl prefers remoteUrl over dataUrl & countLocalOnlyWorkspaceAssets counts only local items
+    const r2Item = {
+      id: 'ast_1',
+      fileName: 'a.webp',
+      virtualPath: '/assets/a.webp',
+      mimeType: 'image/webp',
+      format: 'webp' as const,
+      sizeBytes: 1200,
+      sha256: 'abc',
+      dataUrl: 'data:image/webp;base64,AAA',
+      remoteUrl: r2Url,
+      storageBackend: 'r2' as const,
+      uploadedAt: new Date().toISOString(),
+    };
+    const localItem = {
+      id: 'ast_2',
+      fileName: 'b.webp',
+      virtualPath: '/assets/b.webp',
+      mimeType: 'image/webp',
+      format: 'webp' as const,
+      sizeBytes: 2400,
+      sha256: 'def',
+      dataUrl: 'data:image/webp;base64,BBB',
+      storageBackend: 'local' as const,
+      uploadedAt: new Date().toISOString(),
+    };
+    assert.equal(getWorkspaceAssetUrl(r2Item), r2Url);
+    assert.equal(getWorkspaceAssetUrl(localItem), 'data:image/webp;base64,BBB');
+    assert.equal(countLocalOnlyWorkspaceAssets([r2Item, localItem]), 1);
+
+    // 5. Verify Cloudflare Worker implements R2 DESK_R2 put/get/delete for /api/assets & /api/fonts
+    const workerSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'cloudflare/worker-desk.ts'),
+      'utf8'
+    );
+    assert.ok(workerSrc.includes('env.DESK_R2.put('), 'Worker must upload objects via env.DESK_R2.put');
+    assert.ok(workerSrc.includes('env.DESK_R2.get('), 'Worker must serve objects via env.DESK_R2.get');
+    assert.ok(workerSrc.includes("pathname.startsWith('/api/assets/file/')"));
+    assert.ok(workerSrc.includes("pathname.startsWith('/api/fonts/file/')"));
+  });
 });
-
-
-
 

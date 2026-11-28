@@ -73,6 +73,16 @@ import {
   validateBugReportPayload,
 } from './src/utils/bugReportHelper';
 import { renderAppIconSvg, renderOgCardSvg } from './src/utils/ogSvgGenerator';
+import {
+  detectAndValidateImageBinary,
+  MAX_WORKSPACE_ASSETS_PER_USER,
+  resolveUniqueAssetVirtualPath,
+  sanitizeAssetFileName,
+} from './src/utils/workspaceAssets';
+import {
+  MAX_CUSTOM_FONTS_PER_USER,
+  validateCustomFontFile,
+} from './src/utils/customFonts';
 import type {
   AbuseReportRecord,
   Auth0PublicConfig,
@@ -90,6 +100,8 @@ import type {
   SharePolicy,
   ShareRole,
   ShareVisibility,
+  UserCustomFont,
+  WorkspaceAssetItem,
 } from './src/types/desk';
 
 const PORT = Number(process.env.PORT) || 3000;
@@ -114,6 +126,93 @@ const ABUSE_REPORTS_FILE = path.join(DATA_DIR, 'abuse-reports.store');
 const BUG_REPORTS_FILE = path.join(DATA_DIR, 'bug-reports.store');
 const SHARED_BUCKETS_FILE = path.join(DATA_DIR, 'shared-buckets.store');
 const VAULT_BACKUPS_FILE = path.join(DATA_DIR, 'vault-backups.store');
+const WORKSPACE_ASSETS_META_FILE = path.join(DATA_DIR, 'workspace-assets.store');
+const WORKSPACE_FONTS_META_FILE = path.join(DATA_DIR, 'workspace-fonts.store');
+const R2_ASSETS_DIR = path.resolve(DATA_DIR, 'r2-assets');
+const R2_FONTS_DIR = path.resolve(DATA_DIR, 'r2-fonts');
+const R2_OBJECT_ID_PATTERN = /^(ast|fnt)_[a-zA-Z0-9_-]{8,72}$/;
+
+interface StoredR2Asset extends WorkspaceAssetItem {
+  ownerSub: string;
+  localFileName: string;
+}
+
+interface StoredR2Font extends UserCustomFont {
+  ownerSub: string;
+  localFileName: string;
+}
+
+function loadStoredR2Assets(): StoredR2Asset[] {
+  try {
+    if (fs.existsSync(WORKSPACE_ASSETS_META_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(WORKSPACE_ASSETS_META_FILE, 'utf8'));
+      if (Array.isArray(parsed)) return parsed as StoredR2Asset[];
+    }
+  } catch {
+    // ignore
+  }
+  return [];
+}
+
+function saveStoredR2Assets(items: StoredR2Asset[]): void {
+  try {
+    if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
+    fs.writeFileSync(WORKSPACE_ASSETS_META_FILE, JSON.stringify(items, null, 2), 'utf8');
+  } catch {
+    // ignore
+  }
+}
+
+function loadStoredR2Fonts(): StoredR2Font[] {
+  try {
+    if (fs.existsSync(WORKSPACE_FONTS_META_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(WORKSPACE_FONTS_META_FILE, 'utf8'));
+      if (Array.isArray(parsed)) return parsed as StoredR2Font[];
+    }
+  } catch {
+    // ignore
+  }
+  return [];
+}
+
+function saveStoredR2Fonts(items: StoredR2Font[]): void {
+  try {
+    if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
+    fs.writeFileSync(WORKSPACE_FONTS_META_FILE, JSON.stringify(items, null, 2), 'utf8');
+  } catch {
+    // ignore
+  }
+}
+
+function resolveConfinedPath(baseDir: string, fileName: string): string | null {
+  const safeBase = path.basename(fileName);
+  const resolved = path.resolve(baseDir, safeBase);
+  if (!resolved.startsWith(baseDir + path.sep)) return null;
+  return resolved;
+}
+
+function decodeBase64PayloadNode(rawInput: string, maxBytes: number): Uint8Array | null {
+  const cleaned = String(rawInput || '')
+    .replace(/^data:[^;]+;base64,/i, '')
+    .replace(/\s+/g, '');
+  if (!cleaned || cleaned.length > Math.ceil((maxBytes * 4) / 3) + 64) {
+    return null;
+  }
+  try {
+    const buf = Buffer.from(cleaned, 'base64');
+    if (buf.length === 0 || buf.length > maxBytes) return null;
+    return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+  } catch {
+    return null;
+  }
+}
+
+function stripOwnerMeta<T extends { ownerSub?: string; localFileName?: string }>(
+  item: T
+): Omit<T, 'ownerSub' | 'localFileName'> {
+  const { ownerSub: _o, localFileName: _l, ...clean } = item;
+  return clean;
+}
 
 function ensureSharePolicy(doc: DeskDocument, seedById?: Map<string, DeskDocument>): DeskDocument {
   if (doc.sharing && typeof doc.sharing.visibility === 'string') {
@@ -2519,6 +2618,426 @@ async function startServer() {
       saveBugReports(bugReportsStore);
     }
     res.json({ deleted: true, ticketId });
+  });
+
+  // Cloudflare R2 Mirror Routes (Workspace Assets `/api/assets` & Custom Fonts `/api/fonts`)
+  const r2AssetsStore = loadStoredR2Assets();
+  const r2FontsStore = loadStoredR2Fonts();
+
+  app.get('/api/assets/file/:id', (req, res) => {
+    const assetId = String(req.params.id || '').trim();
+    if (!R2_OBJECT_ID_PATTERN.test(assetId)) {
+      res.status(400).json({ error: 'ID aset tidak valid.' });
+      return;
+    }
+    const found = r2AssetsStore.find((a) => a.id === assetId && !a.trashedAt);
+    if (!found) {
+      res.status(404).json({ error: 'Aset tidak ditemukan.' });
+      return;
+    }
+    const diskPath = resolveConfinedPath(R2_ASSETS_DIR, found.localFileName);
+    if (!diskPath || !fs.existsSync(diskPath)) {
+      res.status(404).json({ error: 'Berkas biner aset tidak ditemukan.' });
+      return;
+    }
+    res.setHeader('Content-Type', found.mimeType || 'application/octet-stream');
+    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    if (found.format === 'svg' || found.mimeType === 'image/svg+xml') {
+      res.setHeader('Content-Security-Policy', "sandbox; default-src 'none'");
+    }
+    res.sendFile(diskPath);
+  });
+
+  app.get('/api/assets', authGuard, async (req, res) => {
+    const caller = await resolveCallerFromRequest(req);
+    const ownerSub = caller.sub || caller.email || 'local-dev-user';
+    const owned = r2AssetsStore.filter((a) => a.ownerSub === ownerSub);
+    const assets = owned.filter((a) => !a.trashedAt).map(stripOwnerMeta);
+    const trashedAssets = owned.filter((a) => Boolean(a.trashedAt)).map(stripOwnerMeta);
+    const totalBytes = assets.reduce((sum, a) => sum + Number(a.sizeBytes || 0), 0);
+    res.json({ assets, trashedAssets, totalBytes, r2Configured: true });
+  });
+
+  app.post('/api/assets', authGuard, express.json({ limit: '8mb' }), async (req, res) => {
+    const caller = await resolveCallerFromRequest(req);
+    const ownerSub = caller.sub || caller.email || 'local-dev-user';
+    const payload = (req.body || {}) as {
+      fileName?: string;
+      mimeType?: string;
+      base64?: string;
+      originalSha256?: string;
+      originalSizeBytes?: number;
+      originalFormat?: string;
+      compressedSavingsPercent?: number;
+      codecLabel?: string;
+      width?: number;
+      height?: number;
+    };
+    const bytes = decodeBase64PayloadNode(payload.base64 || '', 5 * 1024 * 1024);
+    if (!bytes) {
+      res.status(400).json({ error: 'Payload gambar tidak valid atau melebihi batas 5 MB.' });
+      return;
+    }
+    const rawFileName = String(payload.fileName || 'image.webp');
+    const check = detectAndValidateImageBinary(rawFileName, String(payload.mimeType || ''), bytes);
+    if (!check.valid || !check.format || !check.mimeType) {
+      res.status(400).json({ error: check.error || 'Berkas aset gambar tidak valid.' });
+      return;
+    }
+    const sha256 = crypto.createHash('sha256').update(bytes).digest('hex');
+    const rawSha =
+      typeof payload.originalSha256 === 'string' && /^[a-f0-9]{64}$/i.test(payload.originalSha256)
+        ? payload.originalSha256.toLowerCase()
+        : sha256;
+
+    const owned = r2AssetsStore.filter((a) => a.ownerSub === ownerSub);
+    const activeOwned = owned.filter((a) => !a.trashedAt);
+    const identicalActive = activeOwned.find(
+      (a) =>
+        a.sha256 === sha256 ||
+        a.sha256 === rawSha ||
+        (Boolean(a.originalSha256) && (a.originalSha256 === sha256 || a.originalSha256 === rawSha))
+    );
+    if (identicalActive) {
+      res.json({
+        status: 'reused_identical_hash',
+        item: stripOwnerMeta(identicalActive),
+        r2Stored: true,
+      });
+      return;
+    }
+
+    const identicalTrashed = owned.find(
+      (a) =>
+        Boolean(a.trashedAt) &&
+        (a.sha256 === sha256 ||
+          a.sha256 === rawSha ||
+          (Boolean(a.originalSha256) && (a.originalSha256 === sha256 || a.originalSha256 === rawSha)))
+    );
+    if (identicalTrashed) {
+      identicalTrashed.trashedAt = undefined;
+      saveStoredR2Assets(r2AssetsStore);
+      res.json({
+        status: 'restored_from_trash',
+        item: stripOwnerMeta(identicalTrashed),
+        r2Stored: true,
+      });
+      return;
+    }
+
+    if (activeOwned.length >= MAX_WORKSPACE_ASSETS_PER_USER) {
+      res.status(400).json({ error: `Batas maksimal ${MAX_WORKSPACE_ASSETS_PER_USER} aset aktif tercapai.` });
+      return;
+    }
+
+    const cleanFileName = sanitizeAssetFileName(rawFileName);
+    const pathResolution = resolveUniqueAssetVirtualPath(cleanFileName, sha256, activeOwned);
+    const ownerHash = crypto.createHash('sha256').update(ownerSub).digest('hex').slice(0, 16);
+    const assetId = `ast_${sha256.slice(0, 12)}_${crypto.randomBytes(8).toString('hex')}`;
+    const ext = check.format === 'jpeg' ? 'jpg' : check.format;
+    const localFileName = `${assetId}.${ext}`;
+    const r2Key = `users/${ownerHash}/assets/${localFileName}`;
+    const diskPath = resolveConfinedPath(R2_ASSETS_DIR, localFileName);
+    if (!diskPath) {
+      res.status(400).json({ error: 'Jalur berkas tidak valid.' });
+      return;
+    }
+    if (!fs.existsSync(R2_ASSETS_DIR)) fs.mkdirSync(R2_ASSETS_DIR, { recursive: true });
+    fs.writeFileSync(diskPath, bytes);
+
+    const origBytes =
+      typeof payload.originalSizeBytes === 'number' && payload.originalSizeBytes > 0
+        ? payload.originalSizeBytes
+        : undefined;
+    const computedSavings =
+      typeof payload.compressedSavingsPercent === 'number'
+        ? payload.compressedSavingsPercent
+        : origBytes && origBytes > bytes.byteLength
+        ? Math.max(0, Math.round((1 - bytes.byteLength / origBytes) * 100))
+        : undefined;
+
+    const entry: StoredR2Asset = {
+      id: assetId,
+      ownerSub,
+      localFileName,
+      fileName: pathResolution.finalFileName,
+      virtualPath: pathResolution.virtualPath,
+      mimeType: check.mimeType,
+      format: check.format,
+      sizeBytes: bytes.byteLength,
+      sha256,
+      originalSha256: rawSha !== sha256 ? rawSha : undefined,
+      originalSizeBytes: origBytes,
+      originalFormat: payload.originalFormat,
+      compressedSavingsPercent: computedSavings,
+      codecLabel: payload.codecLabel,
+      dataUrl: '',
+      r2Key,
+      remoteUrl: `/api/assets/file/${assetId}`,
+      storageBackend: 'r2',
+      width: typeof payload.width === 'number' ? payload.width : undefined,
+      height: typeof payload.height === 'number' ? payload.height : undefined,
+      uploadedAt: new Date().toISOString(),
+    };
+    r2AssetsStore.unshift(entry);
+    saveStoredR2Assets(r2AssetsStore);
+
+    res.status(201).json({
+      status: pathResolution.hadNameCollision ? 'renamed_different_hash' : 'uploaded_new',
+      conflictingPath: pathResolution.conflictingPath,
+      item: stripOwnerMeta(entry),
+      r2Stored: true,
+    });
+  });
+
+  app.post('/api/assets/:id/restore', authGuard, async (req, res) => {
+    const caller = await resolveCallerFromRequest(req);
+    const ownerSub = caller.sub || caller.email || 'local-dev-user';
+    const assetId = String(req.params.id || '').trim();
+    if (!R2_OBJECT_ID_PATTERN.test(assetId)) {
+      res.status(400).json({ error: 'ID aset tidak valid.' });
+      return;
+    }
+    const found = r2AssetsStore.find((a) => a.id === assetId && a.ownerSub === ownerSub);
+    if (!found) {
+      res.status(404).json({ error: 'Aset tidak ditemukan.' });
+      return;
+    }
+    found.trashedAt = undefined;
+    saveStoredR2Assets(r2AssetsStore);
+    res.json({ restored: true, item: stripOwnerMeta(found) });
+  });
+
+  app.delete('/api/assets/:id', authGuard, async (req, res) => {
+    const caller = await resolveCallerFromRequest(req);
+    const ownerSub = caller.sub || caller.email || 'local-dev-user';
+    const assetId = String(req.params.id || '').trim();
+    if (!R2_OBJECT_ID_PATTERN.test(assetId)) {
+      res.status(400).json({ error: 'ID aset tidak valid.' });
+      return;
+    }
+    const idx = r2AssetsStore.findIndex((a) => a.id === assetId && a.ownerSub === ownerSub);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Aset tidak ditemukan.' });
+      return;
+    }
+    const permanent = String(req.query.permanent || '') === 'true';
+    if (permanent) {
+      const [removed] = r2AssetsStore.splice(idx, 1);
+      const diskPath = resolveConfinedPath(R2_ASSETS_DIR, removed.localFileName);
+      if (diskPath && fs.existsSync(diskPath)) {
+        try {
+          fs.unlinkSync(diskPath);
+        } catch {
+          // ignore
+        }
+      }
+      saveStoredR2Assets(r2AssetsStore);
+      res.json({ deleted: true, permanent: true, id: assetId });
+      return;
+    }
+    r2AssetsStore[idx].trashedAt = new Date().toISOString();
+    saveStoredR2Assets(r2AssetsStore);
+    res.json({ trashed: true, item: stripOwnerMeta(r2AssetsStore[idx]) });
+  });
+
+  // Custom Fonts R2 Mirror Routes
+  app.get('/api/fonts/file/:id', (req, res) => {
+    const fontId = String(req.params.id || '').trim();
+    if (!R2_OBJECT_ID_PATTERN.test(fontId)) {
+      res.status(400).json({ error: 'ID font tidak valid.' });
+      return;
+    }
+    const found = r2FontsStore.find((f) => f.id === fontId && !f.trashedAt);
+    if (!found) {
+      res.status(404).json({ error: 'Font tidak ditemukan.' });
+      return;
+    }
+    const diskPath = resolveConfinedPath(R2_FONTS_DIR, found.localFileName);
+    if (!diskPath || !fs.existsSync(diskPath)) {
+      res.status(404).json({ error: 'Berkas biner font tidak ditemukan.' });
+      return;
+    }
+    const mime =
+      found.format === 'woff2' ? 'font/woff2' : found.format === 'otf' ? 'font/otf' : 'font/ttf';
+    res.setHeader('Content-Type', mime);
+    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.sendFile(diskPath);
+  });
+
+  app.get('/api/fonts', authGuard, async (req, res) => {
+    const caller = await resolveCallerFromRequest(req);
+    const ownerSub = caller.sub || caller.email || 'local-dev-user';
+    const owned = r2FontsStore.filter((f) => f.ownerSub === ownerSub);
+    const fonts = owned.filter((f) => !f.trashedAt).map(stripOwnerMeta);
+    const trashedFonts = owned.filter((f) => Boolean(f.trashedAt)).map(stripOwnerMeta);
+    const totalBytes = fonts.reduce((sum, f) => sum + Number(f.sizeBytes || 0), 0);
+    res.json({ fonts, trashedFonts, totalBytes, r2Configured: true });
+  });
+
+  app.post('/api/fonts', authGuard, express.json({ limit: '3mb' }), async (req, res) => {
+    const caller = await resolveCallerFromRequest(req);
+    const ownerSub = caller.sub || caller.email || 'local-dev-user';
+    const payload = (req.body || {}) as { fileName?: string; base64?: string };
+    const bytes = decodeBase64PayloadNode(payload.base64 || '', 1.5 * 1024 * 1024);
+    if (!bytes) {
+      res.status(400).json({ error: 'Payload font tidak valid atau melebihi batas 1,5 MB.' });
+      return;
+    }
+    const rawFileName = String(payload.fileName || 'custom-font.woff2');
+    const check = validateCustomFontFile({ name: rawFileName, size: bytes.byteLength }, bytes);
+    if (!check.valid || !check.format) {
+      res.status(400).json({ error: check.error || 'Berkas font tidak valid.' });
+      return;
+    }
+    const sha256 = crypto.createHash('sha256').update(bytes).digest('hex');
+    const owned = r2FontsStore.filter((f) => f.ownerSub === ownerSub);
+    const activeOwned = owned.filter((f) => !f.trashedAt);
+    const identicalActive = activeOwned.find((f) => f.sha256 && f.sha256 === sha256);
+    if (identicalActive) {
+      res.json({
+        status: 'reused_identical_hash',
+        font: stripOwnerMeta(identicalActive),
+        r2Stored: true,
+      });
+      return;
+    }
+    const identicalTrashed = owned.find((f) => Boolean(f.trashedAt) && f.sha256 === sha256);
+    if (identicalTrashed) {
+      identicalTrashed.trashedAt = undefined;
+      saveStoredR2Fonts(r2FontsStore);
+      res.json({
+        status: 'restored_from_trash',
+        font: stripOwnerMeta(identicalTrashed),
+        r2Stored: true,
+      });
+      return;
+    }
+    if (activeOwned.length >= MAX_CUSTOM_FONTS_PER_USER) {
+      res.status(400).json({ error: `Maksimal ${MAX_CUSTOM_FONTS_PER_USER} font kustom aktif.` });
+      return;
+    }
+
+    const cleanFileName = sanitizeAssetFileName(rawFileName);
+    const baseVirtualPath = `/fonts/${cleanFileName}`;
+    const baseName = cleanFileName
+      .replace(/\.(woff2|ttf|otf)$/i, '')
+      .replace(/[^a-zA-Z0-9 \-]/g, ' ')
+      .trim();
+    let familyName = baseName || `VZ Custom Font ${activeOwned.length + 1}`;
+    let finalFileName = cleanFileName;
+    let virtualPath = baseVirtualPath;
+    let hadCollision = false;
+    let conflictingPath: string | undefined;
+
+    const collision = activeOwned.find(
+      (f) =>
+        ((f.virtualPath || `/fonts/${f.fileName}`).toLowerCase() === baseVirtualPath.toLowerCase() ||
+          f.familyName.toLowerCase() === familyName.toLowerCase()) &&
+        f.sha256 !== sha256
+    );
+    if (collision) {
+      hadCollision = true;
+      conflictingPath = collision.virtualPath || `/fonts/${collision.fileName}`;
+      const shortHash = sha256.slice(0, 6);
+      const lastDot = cleanFileName.lastIndexOf('.');
+      const namePart = lastDot > 0 ? cleanFileName.slice(0, lastDot) : cleanFileName;
+      const extPart = lastDot > 0 ? cleanFileName.slice(lastDot) : `.${check.format}`;
+      finalFileName = `${namePart}-2-${shortHash}${extPart}`;
+      virtualPath = `/fonts/${finalFileName}`;
+      familyName = `${familyName} (${shortHash.slice(0, 4)})`;
+    }
+
+    const ownerHash = crypto.createHash('sha256').update(ownerSub).digest('hex').slice(0, 16);
+    const fontId = `fnt_${sha256.slice(0, 12)}_${crypto.randomBytes(8).toString('hex')}`;
+    const localFileName = `${fontId}.${check.format}`;
+    const r2Key = `users/${ownerHash}/fonts/${localFileName}`;
+    const diskPath = resolveConfinedPath(R2_FONTS_DIR, localFileName);
+    if (!diskPath) {
+      res.status(400).json({ error: 'Jalur berkas font tidak valid.' });
+      return;
+    }
+    if (!fs.existsSync(R2_FONTS_DIR)) fs.mkdirSync(R2_FONTS_DIR, { recursive: true });
+    fs.writeFileSync(diskPath, bytes);
+
+    const entry: StoredR2Font = {
+      id: fontId,
+      ownerSub,
+      localFileName,
+      familyName,
+      fileName: finalFileName,
+      virtualPath,
+      format: check.format,
+      sizeBytes: bytes.byteLength,
+      sha256,
+      dataUrl: '',
+      r2Key,
+      remoteUrl: `/api/fonts/file/${fontId}`,
+      storageBackend: 'r2',
+      uploadedAt: new Date().toISOString(),
+    };
+    r2FontsStore.unshift(entry);
+    saveStoredR2Fonts(r2FontsStore);
+
+    res.status(201).json({
+      status: hadCollision ? 'renamed_different_hash' : 'uploaded_new',
+      conflictingPath,
+      font: stripOwnerMeta(entry),
+      r2Stored: true,
+    });
+  });
+
+  app.post('/api/fonts/:id/restore', authGuard, async (req, res) => {
+    const caller = await resolveCallerFromRequest(req);
+    const ownerSub = caller.sub || caller.email || 'local-dev-user';
+    const fontId = String(req.params.id || '').trim();
+    if (!R2_OBJECT_ID_PATTERN.test(fontId)) {
+      res.status(400).json({ error: 'ID font tidak valid.' });
+      return;
+    }
+    const found = r2FontsStore.find((f) => f.id === fontId && f.ownerSub === ownerSub);
+    if (!found) {
+      res.status(404).json({ error: 'Font tidak ditemukan.' });
+      return;
+    }
+    found.trashedAt = undefined;
+    saveStoredR2Fonts(r2FontsStore);
+    res.json({ restored: true, font: stripOwnerMeta(found) });
+  });
+
+  app.delete('/api/fonts/:id', authGuard, async (req, res) => {
+    const caller = await resolveCallerFromRequest(req);
+    const ownerSub = caller.sub || caller.email || 'local-dev-user';
+    const fontId = String(req.params.id || '').trim();
+    if (!R2_OBJECT_ID_PATTERN.test(fontId)) {
+      res.status(400).json({ error: 'ID font tidak valid.' });
+      return;
+    }
+    const idx = r2FontsStore.findIndex((f) => f.id === fontId && f.ownerSub === ownerSub);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Font tidak ditemukan.' });
+      return;
+    }
+    const permanent = String(req.query.permanent || '') === 'true';
+    if (permanent) {
+      const [removed] = r2FontsStore.splice(idx, 1);
+      const diskPath = resolveConfinedPath(R2_FONTS_DIR, removed.localFileName);
+      if (diskPath && fs.existsSync(diskPath)) {
+        try {
+          fs.unlinkSync(diskPath);
+        } catch {
+          // ignore
+        }
+      }
+      saveStoredR2Fonts(r2FontsStore);
+      res.json({ deleted: true, permanent: true, id: fontId });
+      return;
+    }
+    r2FontsStore[idx].trashedAt = new Date().toISOString();
+    saveStoredR2Fonts(r2FontsStore);
+    res.json({ trashed: true, font: stripOwnerMeta(r2FontsStore[idx]) });
   });
 
   // Server-side Deep Thinking AI route using @google/genai (Auth0 required + per-user rate limit)

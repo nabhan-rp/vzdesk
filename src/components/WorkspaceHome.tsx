@@ -1,7 +1,8 @@
-import { useMemo, useRef, useState, type RefObject } from 'react';
+import { useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import {
   AlertTriangle,
   BookMarked,
+  Check,
   ChevronDown,
   ChevronRight,
   Copy,
@@ -13,6 +14,7 @@ import {
   Globe,
   HardDrive,
   Image as ImageIcon,
+  LayoutGrid,
   LayoutTemplate,
   Link2,
   List,
@@ -150,6 +152,28 @@ export function WorkspaceHome({
   const [creatingFolder, setCreatingFolder] = useState(false);
   const [newFolderName, setNewFolderName] = useState('');
   const [pendingDeleteDoc, setPendingDeleteDoc] = useState<DeskDocument | null>(null);
+  const [appsDropdownOpen, setAppsDropdownOpen] = useState(false);
+  const appsDropdownRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!appsDropdownOpen) return;
+    const handlePointerDown = (event: MouseEvent) => {
+      if (appsDropdownRef.current && !appsDropdownRef.current.contains(event.target as Node)) {
+        setAppsDropdownOpen(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setAppsDropdownOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [appsDropdownOpen]);
 
   const handleRequestCreateDoc = (type: DeskDocType) => {
     if (type === 'docs') {
@@ -904,34 +928,162 @@ export function WorkspaceHome({
           />
         ) : (
           <>
-            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-              <div className="flex items-center gap-1 p-1 rounded-lg bg-slate-100 dark:bg-[#161A23] overflow-x-auto no-scrollbar max-w-full">
-            {(
-              [
-                { id: 'all', label: t.home.filterAll },
-                { id: 'docs', label: t.docTypes.docs.short },
-                { id: 'sheets', label: t.docTypes.sheets.short },
-                { id: 'presentations', label: t.docTypes.presentations.short },
-                { id: 'flowcharts', label: t.docTypes.flowcharts.short },
-                { id: 'draw', label: t.docTypes.draw.short },
-                { id: 'ekonometrics', label: t.docTypes.ekonometrics.short },
-                { id: 'forms', label: t.docTypes.forms.short },
-              ] as const
-            ).map((tab) => (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => onFilterChange(tab.id)}
-                className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                  effectiveFilter === tab.id
-                    ? 'bg-white dark:bg-[#242A37] text-slate-900 dark:text-white shadow-xs'
-                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                }`}
-              >
-                {tab.label}
-              </button>
-            ))}
-          </div>
+            <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3">
+              {(() => {
+                const PRIMARY_FILTER_TABS = [
+                  { id: 'all' as const, label: t.home.filterAll },
+                  { id: 'docs' as const, label: t.docTypes.docs.short },
+                  { id: 'sheets' as const, label: t.docTypes.sheets.short },
+                  { id: 'presentations' as const, label: t.docTypes.presentations.short },
+                  { id: 'forms' as const, label: t.docTypes.forms.short },
+                ];
+                const primaryIds = new Set<string>(PRIMARY_FILTER_TABS.map((tab) => tab.id));
+                const activeExtraApp =
+                  effectiveFilter !== 'starred' && !primaryIds.has(effectiveFilter)
+                    ? VZ_DESK_SUITE_APPS.find((a) => a.docType === effectiveFilter) || null
+                    : null;
+
+                return (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div
+                      data-testid="workspace-primary-filter-tabs"
+                      className="inline-flex items-center gap-1 p-1 rounded-lg bg-slate-100 dark:bg-[#161A23]"
+                    >
+                      {PRIMARY_FILTER_TABS.map((tab) => (
+                        <button
+                          key={tab.id}
+                          type="button"
+                          data-testid={`filter-tab-${tab.id}`}
+                          onClick={() => {
+                            onFilterChange(tab.id);
+                            setAppsDropdownOpen(false);
+                          }}
+                          className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                            effectiveFilter === tab.id
+                              ? 'bg-white dark:bg-[#242A37] text-slate-900 dark:text-white shadow-xs'
+                              : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                          }`}
+                        >
+                          {tab.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    {/* Grouped 17-Apps Filter Dropdown */}
+                    <div className="relative" ref={appsDropdownRef}>
+                      <button
+                        type="button"
+                        data-testid="filter-17-apps-dropdown-btn"
+                        aria-haspopup="listbox"
+                        aria-expanded={appsDropdownOpen}
+                        onClick={() => setAppsDropdownOpen((prev) => !prev)}
+                        className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                          activeExtraApp
+                            ? 'border-blue-600 bg-blue-600 text-white shadow-xs'
+                            : 'border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#1C202B]'
+                        }`}
+                      >
+                        {activeExtraApp ? (
+                          <ServiceIcon
+                            name={activeExtraApp.iconName}
+                            className="w-3.5 h-3.5 text-white shrink-0"
+                          />
+                        ) : (
+                          <LayoutGrid className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
+                        )}
+                        <span>
+                          {activeExtraApp
+                            ? t.docTypes[activeExtraApp.docType]?.short || activeExtraApp.name[lang]
+                            : lang === 'id'
+                            ? '17 Aplikasi'
+                            : '17 Apps'}
+                        </span>
+                        <ChevronDown
+                          className={`w-3.5 h-3.5 transition-transform ${
+                            appsDropdownOpen ? 'rotate-180' : ''
+                          }`}
+                        />
+                      </button>
+
+                      {appsDropdownOpen && (
+                        <div
+                          data-testid="filter-17-apps-dropdown-menu"
+                          role="listbox"
+                          className="absolute left-0 mt-1.5 w-72 sm:w-80 max-h-[70vh] overflow-y-auto rounded-xl border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] shadow-lg z-40 p-2 space-y-2"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onFilterChange('all');
+                              setAppsDropdownOpen(false);
+                            }}
+                            className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                              effectiveFilter === 'all'
+                                ? 'bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300'
+                                : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B]'
+                            }`}
+                          >
+                            <span>
+                              {lang === 'id' ? 'Semua 17 Aplikasi VZ Desk' : 'All 17 VZ Desk Apps'}
+                            </span>
+                            {effectiveFilter === 'all' && <Check className="w-3.5 h-3.5" />}
+                          </button>
+
+                          {LAUNCH_CATEGORIES.map((cat) => {
+                            const appsInCat = VZ_DESK_SUITE_APPS.filter((a) => a.group === cat.id);
+                            return (
+                              <div key={cat.id} className="pt-1 border-t border-slate-100 dark:border-[#1E232D]">
+                                <div className="px-2.5 py-1 text-[11px] font-semibold text-slate-400 dark:text-slate-500">
+                                  {lang === 'id' ? cat.labelId : cat.labelEn}
+                                </div>
+                                <div className="space-y-0.5">
+                                  {appsInCat.map((app) => {
+                                    const selected = effectiveFilter === app.docType;
+                                    return (
+                                      <button
+                                        key={app.docType}
+                                        type="button"
+                                        data-testid={`filter-app-option-${app.docType}`}
+                                        onClick={() => {
+                                          onFilterChange(app.docType);
+                                          setAppsDropdownOpen(false);
+                                        }}
+                                        className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-xs transition-colors cursor-pointer ${
+                                          selected
+                                            ? 'bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300 font-semibold'
+                                            : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B]'
+                                        }`}
+                                      >
+                                        <span className="flex items-center gap-2 min-w-0">
+                                          <ServiceIcon
+                                            name={app.iconName}
+                                            className={`w-3.5 h-3.5 shrink-0 ${
+                                              selected
+                                                ? 'text-blue-600 dark:text-blue-400'
+                                                : 'text-slate-500 dark:text-slate-400'
+                                            }`}
+                                          />
+                                          <span className="truncate">{app.name[lang]}</span>
+                                        </span>
+                                        <span className="flex items-center gap-1.5 shrink-0">
+                                          <span className="text-[10px] font-mono text-slate-400 dark:text-slate-500">
+                                            {app.domain.split('.')[0]}
+                                          </span>
+                                          {selected && <Check className="w-3.5 h-3.5 text-blue-600" />}
+                                        </span>
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                );
+              })()}
 
           <div className="flex flex-wrap items-center gap-2">
             {/* List vs Folder Tree Toggle */}

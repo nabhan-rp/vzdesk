@@ -16,6 +16,31 @@ export const MAX_CUSTOM_FONT_BYTES = 1.5 * 1024 * 1024; // 1.5 MB max font file
 export const MAX_CUSTOM_FONTS_PER_USER = 16;
 
 let currentCustomFontUserScope = 'default';
+let customFontAuthTokenProvider: (() => Promise<string | null>) | null = null;
+
+export function setCustomFontAuthTokenProvider(
+  provider: (() => Promise<string | null>) | null
+): void {
+  customFontAuthTokenProvider = provider;
+}
+
+async function buildFontAuthHeaders(json = false): Promise<Record<string, string>> {
+  const headers: Record<string, string> = {};
+  if (json) headers['Content-Type'] = 'application/json';
+  if (customFontAuthTokenProvider) {
+    try {
+      const token = await customFontAuthTokenProvider();
+      if (token) headers.Authorization = `Bearer ${token}`;
+    } catch {
+      // ignore token errors; fallback to local cache
+    }
+  }
+  return headers;
+}
+
+export function getCustomFontUrl(font: Pick<UserCustomFont, 'remoteUrl' | 'dataUrl'>): string {
+  return font.remoteUrl || font.dataUrl || '';
+}
 
 export function setCustomFontUserScope(userScope?: string | null): string {
   currentCustomFontUserScope = normalizeWorkspaceUserScope(userScope);
@@ -63,6 +88,12 @@ export const loadCustomFonts = loadUserCustomFonts;
 
 export function loadTrashedUserCustomFonts(): UserCustomFont[] {
   return loadAllUserCustomFontsRaw().filter((f) => Boolean(f.trashedAt));
+}
+
+export function countLocalOnlyCustomFonts(fonts = loadUserCustomFonts()): number {
+  return fonts.filter(
+    (f) => !f.trashedAt && (f.storageBackend !== 'r2' || !f.remoteUrl) && Boolean(f.dataUrl)
+  ).length;
 }
 
 export function saveAllUserCustomFontsRaw(fonts: UserCustomFont[]): void {
@@ -148,13 +179,26 @@ export function validateCustomFontFile(
 
 export async function registerCustomFontFace(font: UserCustomFont): Promise<boolean> {
   if (typeof window === 'undefined' || typeof FontFace === 'undefined') return false;
+  const safeName = font.familyName.replace(/["'\\]/g, '');
+  const primarySrc = getCustomFontUrl(font);
+  if (!primarySrc) return false;
   try {
-    const safeName = font.familyName.replace(/["'\\]/g, '');
-    const face = new FontFace(safeName, `url(${font.dataUrl})`);
+    const face = new FontFace(safeName, `url(${primarySrc})`);
     const loaded = await face.load();
     document.fonts.add(loaded);
     return true;
   } catch {
+    // Offline fallback to cached base64 dataUrl if remoteUrl failed
+    if (font.remoteUrl && font.dataUrl && font.dataUrl !== primarySrc) {
+      try {
+        const fallbackFace = new FontFace(safeName, `url(${font.dataUrl})`);
+        const loaded = await fallbackFace.load();
+        document.fonts.add(loaded);
+        return true;
+      } catch {
+        return false;
+      }
+    }
     return false;
   }
 }
@@ -257,6 +301,7 @@ export async function addUserCustomFontFromBuffer(params: {
     sizeBytes: params.bytes.byteLength,
     sha256,
     dataUrl: params.dataUrl,
+    storageBackend: 'local',
     uploadedAt: new Date().toISOString(),
   };
 
@@ -285,6 +330,169 @@ export async function addUserCustomFontFromBuffer(params: {
   };
 }
 
+function mergeServerFontIntoCache(serverFont: UserCustomFont): UserCustomFont {
+  const merged: UserCustomFont = {
+    ...serverFont,
+    dataUrl: '',
+    storageBackend: 'r2',
+  };
+  const existing = loadAllUserCustomFontsRaw();
+  const filtered = existing.filter(
+    (f) => f.id !== merged.id && (!merged.sha256 || f.sha256 !== merged.sha256)
+  );
+  saveAllUserCustomFontsRaw([merged, ...filtered]);
+  return merged;
+}
+
+async function uploadCustomFontToR2(params: {
+  fileName: string;
+  dataUrl: string;
+}): Promise<CustomFontUploadResult | null> {
+  if (typeof window === 'undefined' || typeof fetch === 'undefined') return null;
+  try {
+    const headers = await buildFontAuthHeaders(true);
+    const res = await fetch('/api/fonts', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        fileName: params.fileName,
+        base64: params.dataUrl,
+      }),
+    });
+    if (!res.ok) return null;
+    const payload = (await res.json()) as {
+      font?: UserCustomFont;
+      status?: CustomFontUploadResult['status'];
+    };
+    if (!payload.font) return null;
+    const font = mergeServerFontIntoCache(payload.font);
+    await registerCustomFontFace(font);
+    const status = payload.status || 'uploaded_new';
+    if (status === 'reused_identical_hash') {
+      return {
+        font,
+        status,
+        message: {
+          id: `Font dengan hash SHA-256 identik (${(font.sha256 || '').slice(0, 10)}…) sudah tersimpan di Cloudflare R2 sebagai "${font.familyName}".`,
+          en: `Font with identical SHA-256 hash is already stored in Cloudflare R2 as "${font.familyName}".`,
+        },
+      };
+    }
+    if (status === 'restored_from_trash') {
+      return {
+        font,
+        status,
+        message: {
+          id: `Font "${font.familyName}" di Recycle Bin Cloudflare R2 telah dipulihkan.`,
+          en: `Font "${font.familyName}" in Cloudflare R2 Recycle Bin has been restored.`,
+        },
+      };
+    }
+    return {
+      font,
+      status,
+      message: {
+        id: `Font "${font.familyName}" berhasil disimpan ke Cloudflare R2 (${font.virtualPath || `/fonts/${font.fileName}`}) dan tersedia di seluruh 17 aplikasi VZ Desk.`,
+        en: `Font "${font.familyName}" uploaded to Cloudflare R2 (${font.virtualPath || `/fonts/${font.fileName}`}) and available across all 17 VZ Desk apps.`,
+      },
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function syncCustomFontsFromServer(): Promise<{ synced: boolean; count: number }> {
+  if (typeof window === 'undefined' || typeof fetch === 'undefined') {
+    return { synced: false, count: 0 };
+  }
+  try {
+    const headers = await buildFontAuthHeaders(false);
+    const res = await fetch('/api/fonts', { headers });
+    if (!res.ok) return { synced: false, count: 0 };
+    const payload = (await res.json()) as {
+      fonts?: UserCustomFont[];
+      trashedFonts?: UserCustomFont[];
+    };
+    const serverActive = Array.isArray(payload.fonts) ? payload.fonts : [];
+    const serverTrashed = Array.isArray(payload.trashedFonts) ? payload.trashedFonts : [];
+    const serverAll = [...serverActive, ...serverTrashed].map((f) => ({
+      ...f,
+      storageBackend: 'r2' as const,
+    }));
+
+    const existingLocal = loadAllUserCustomFontsRaw();
+    const serverIds = new Set(serverAll.map((f) => f.id));
+    const serverHashes = new Set(
+      serverAll.map((f) => f.sha256).filter((h): h is string => Boolean(h))
+    );
+    const localOnlyUnsynced = existingLocal.filter(
+      (f) =>
+        (f.storageBackend !== 'r2' || !f.remoteUrl) &&
+        !serverIds.has(f.id) &&
+        (!f.sha256 || !serverHashes.has(f.sha256))
+    );
+
+    saveAllUserCustomFontsRaw([...serverAll, ...localOnlyUnsynced]);
+    for (const font of serverActive) {
+      void registerCustomFontFace({ ...font, storageBackend: 'r2' });
+    }
+    return { synced: true, count: serverActive.length };
+  } catch {
+    return { synced: false, count: 0 };
+  }
+}
+
+export async function syncLocalFontsToR2(): Promise<{
+  syncedCount: number;
+  failedCount: number;
+  message: { id: string; en: string };
+}> {
+  const localOnly = loadUserCustomFonts().filter(
+    (f) => (f.storageBackend !== 'r2' || !f.remoteUrl) && Boolean(f.dataUrl)
+  );
+  if (localOnly.length === 0) {
+    return {
+      syncedCount: 0,
+      failedCount: 0,
+      message: {
+        id: 'Seluruh font kustom Anda sudah tersinkron ke Cloudflare R2.',
+        en: 'All your custom fonts are already synced to Cloudflare R2.',
+      },
+    };
+  }
+  let syncedCount = 0;
+  let failedCount = 0;
+  for (const font of localOnly) {
+    const uploaded = await uploadCustomFontToR2({
+      fileName: font.fileName,
+      dataUrl: font.dataUrl,
+    });
+    if (uploaded) {
+      syncedCount += 1;
+    } else {
+      failedCount += 1;
+    }
+  }
+  return {
+    syncedCount,
+    failedCount,
+    message:
+      syncedCount > 0
+        ? {
+            id: `${syncedCount} font kustom lokal berhasil disinkronkan ke Cloudflare R2${
+              failedCount > 0 ? ` · ${failedCount} gagal.` : '.'
+            }`,
+            en: `${syncedCount} local custom font(s) synced to Cloudflare R2${
+              failedCount > 0 ? ` · ${failedCount} failed.` : '.'
+            }`,
+          }
+        : {
+            id: 'Gagal menyinkronkan font ke Cloudflare R2. Pastikan Anda masuk dengan akun SSO.',
+            en: 'Failed to sync fonts to Cloudflare R2. Ensure you are signed in with SSO.',
+          },
+  };
+}
+
 export async function addUserCustomFontFileWithReport(file: File): Promise<CustomFontUploadResult> {
   const check = validateCustomFontFile(file);
   if (!check.valid || !check.format) {
@@ -292,12 +500,22 @@ export async function addUserCustomFontFileWithReport(file: File): Promise<Custo
   }
   const buffer = await file.arrayBuffer();
   const bytes = new Uint8Array(buffer);
+  const fullCheck = validateCustomFontFile(file, bytes);
+  if (!fullCheck.valid || !fullCheck.format) {
+    throw new Error(fullCheck.error || 'Berkas font tidak valid.');
+  }
   const dataUrl = await new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(String(reader.result || ''));
     reader.onerror = () => reject(new Error('Gagal membaca berkas font.'));
     reader.readAsDataURL(file);
   });
+
+  // Upload to Cloudflare R2 first; fall back to localStorage cache if offline
+  const r2Res = await uploadCustomFontToR2({ fileName: file.name, dataUrl });
+  if (r2Res) {
+    return r2Res;
+  }
 
   return addUserCustomFontFromBuffer({
     fileName: file.name,
@@ -316,10 +534,19 @@ export async function addUserCustomFontFile(file: File): Promise<UserCustomFont>
  */
 export function trashUserCustomFont(id: string): UserCustomFont[] {
   const now = new Date().toISOString();
-  const updated = loadAllUserCustomFontsRaw().map((f) =>
+  const current = loadAllUserCustomFontsRaw();
+  const target = current.find((f) => f.id === id);
+  const updated = current.map((f) =>
     f.id === id ? { ...f, trashedAt: now } : f
   );
   saveAllUserCustomFontsRaw(updated);
+  if (target?.storageBackend === 'r2' && typeof fetch !== 'undefined') {
+    void buildFontAuthHeaders(false).then((headers) =>
+      fetch(`/api/fonts/${encodeURIComponent(id)}`, { method: 'DELETE', headers }).catch(
+        () => undefined
+      )
+    );
+  }
   return updated.filter((f) => !f.trashedAt);
 }
 
@@ -329,13 +556,22 @@ export const deleteUserCustomFont = trashUserCustomFont;
  * Restores a trashed custom font from the Recycle Bin.
  */
 export function restoreUserCustomFont(id: string): UserCustomFont[] {
-  const updated = loadAllUserCustomFontsRaw().map((f) =>
+  const current = loadAllUserCustomFontsRaw();
+  const target = current.find((f) => f.id === id);
+  const updated = current.map((f) =>
     f.id === id ? { ...f, trashedAt: undefined } : f
   );
   saveAllUserCustomFontsRaw(updated);
   const restored = updated.find((f) => f.id === id);
   if (restored) {
     void registerCustomFontFace(restored);
+  }
+  if (target?.storageBackend === 'r2' && typeof fetch !== 'undefined') {
+    void buildFontAuthHeaders(false).then((headers) =>
+      fetch(`/api/fonts/${encodeURIComponent(id)}/restore`, { method: 'POST', headers }).catch(
+        () => undefined
+      )
+    );
   }
   return updated.filter((f) => Boolean(f.trashedAt));
 }
@@ -344,8 +580,18 @@ export function restoreUserCustomFont(id: string): UserCustomFont[] {
  * Permanently removes a custom font from the Recycle Bin.
  */
 export function deleteUserCustomFontPermanently(id: string): UserCustomFont[] {
-  const updated = loadAllUserCustomFontsRaw().filter((f) => f.id !== id);
+  const current = loadAllUserCustomFontsRaw();
+  const target = current.find((f) => f.id === id);
+  const updated = current.filter((f) => f.id !== id);
   saveAllUserCustomFontsRaw(updated);
+  if (target?.storageBackend === 'r2' && typeof fetch !== 'undefined') {
+    void buildFontAuthHeaders(false).then((headers) =>
+      fetch(`/api/fonts/${encodeURIComponent(id)}?permanent=true`, {
+        method: 'DELETE',
+        headers,
+      }).catch(() => undefined)
+    );
+  }
   return updated.filter((f) => Boolean(f.trashedAt));
 }
 
@@ -353,8 +599,20 @@ export function deleteUserCustomFontPermanently(id: string): UserCustomFont[] {
  * Permanently empties all trashed custom fonts in the Recycle Bin.
  */
 export function emptyTrashedUserCustomFonts(): void {
-  const activeOnly = loadAllUserCustomFontsRaw().filter((f) => !f.trashedAt);
+  const current = loadAllUserCustomFontsRaw();
+  const trashedR2 = current.filter((f) => Boolean(f.trashedAt) && f.storageBackend === 'r2');
+  const activeOnly = current.filter((f) => !f.trashedAt);
   saveAllUserCustomFontsRaw(activeOnly);
+  if (trashedR2.length > 0 && typeof fetch !== 'undefined') {
+    void buildFontAuthHeaders(false).then((headers) => {
+      for (const f of trashedR2) {
+        void fetch(`/api/fonts/${encodeURIComponent(f.id)}?permanent=true`, {
+          method: 'DELETE',
+          headers,
+        }).catch(() => undefined);
+      }
+    });
+  }
 }
 
 export function resolveFontFamilyCss(fontId?: string): string {

@@ -208,17 +208,27 @@ export function parseMarkdownBlocks(markdown: string): MarkdownBlock[] {
       continue;
     }
 
+    // Standalone embedded image figure block
+    if (trimmed.startsWith('<figure data-vz-img-') && trimmed.endsWith('</figure>')) {
+      blocks.push({ type: 'paragraph', text: trimmed });
+      i++;
+      continue;
+    }
+
     // Paragraph
     const paraLines: string[] = [];
     while (
       i < lines.length &&
       lines[i].trim() !== '' &&
+      !lines[i].trim().startsWith('<figure data-vz-img-') &&
       !/^(#{1,4}\s|```|>|[-*+]\s|\d+\.\s|-{3,})/.test(lines[i].trim())
     ) {
       paraLines.push(lines[i].trim());
       i++;
     }
-    blocks.push({ type: 'paragraph', text: paraLines.join(' ') });
+    if (paraLines.length > 0) {
+      blocks.push({ type: 'paragraph', text: paraLines.join(' ') });
+    }
   }
 
   return blocks;
@@ -391,17 +401,19 @@ export function countCharacters(markdown: string): number {
 }
 
 export function markdownToSafeHtml(markdown: string): string {
-  // Handle embedded base64 data:image/* markdown images safely
+  // Handle embedded base64 data:image/* AND safe same-origin R2 /api/assets/file/... markdown images
   const withImages = (markdown || '').replace(
-    /!\[([^\]]*)\]\((data:image\/(?:png|jpeg|jpg|webp|avif|jxl|gif|svg\+xml);base64,[A-Za-z0-9+/=]+)\)/gi,
-    (_m, alt: string, src: string) =>
-      `<figure data-vz-img-alt="${escapeHtml(alt)}" data-vz-img-src="${escapeHtml(
+    /!\[([^\]]*)\]\(((?:data:image\/(?:png|jpeg|jpg|webp|avif|jxl|gif|svg\+xml);base64,[A-Za-z0-9+/=\s]+)|(?:\/api\/assets\/file\/[A-Za-z0-9._-]+))\)/gi,
+    (_m, alt: string, rawSrc: string) => {
+      const src = rawSrc.startsWith('data:') ? rawSrc.replace(/\s+/g, '') : rawSrc.trim();
+      return `\n\n<figure data-vz-img-alt="${escapeHtml(alt)}" data-vz-img-src="${escapeHtml(
         src
       )}" style="margin:12px 0"><img src="${escapeHtml(src)}" alt="${escapeHtml(
         alt
-      )}" style="max-width:100%;height:auto;border-radius:8px;border:1px solid #e2e8f0" /><figcaption style="font-size:11px;color:#64748b;margin-top:4px">${escapeHtml(
+      )}" referrerPolicy="no-referrer" style="max-width:100%;height:auto;border-radius:8px;border:1px solid #e2e8f0" /><figcaption style="font-size:11px;color:#64748b;margin-top:4px">${escapeHtml(
         alt
-      )}</figcaption></figure>`
+      )}</figcaption></figure>\n\n`;
+    }
   );
 
   const blocks = parseMarkdownBlocks(withImages);
@@ -529,8 +541,25 @@ export function cleanDomElementToMarkdown(
     const tag = el.tagName.toLowerCase();
 
     if (tag === 'figure' && el.hasAttribute('data-vz-img-src')) {
-      const alt = (el.getAttribute('data-vz-img-alt') || 'image').replace(/[\]()]/g, '');
+      const alt = (el.getAttribute('data-vz-img-alt') || 'image').replace(/[\[\]]/g, '');
       const src = el.getAttribute('data-vz-img-src') || '';
+      if (src.startsWith('data:image/')) {
+        blocks.push(`![${alt}](${src})`);
+      }
+      continue;
+    }
+    if (tag === 'img') {
+      const alt = (el.getAttribute('alt') || 'image').replace(/[\[\]]/g, '');
+      const src = el.getAttribute('src') || '';
+      if (src.startsWith('data:image/')) {
+        blocks.push(`![${alt}](${src})`);
+      }
+      continue;
+    }
+    const nestedFigure = el.querySelector<HTMLElement>('figure[data-vz-img-src]');
+    if (nestedFigure) {
+      const alt = (nestedFigure.getAttribute('data-vz-img-alt') || 'image').replace(/[\[\]]/g, '');
+      const src = nestedFigure.getAttribute('data-vz-img-src') || '';
       if (src.startsWith('data:image/')) {
         blocks.push(`![${alt}](${src})`);
       }

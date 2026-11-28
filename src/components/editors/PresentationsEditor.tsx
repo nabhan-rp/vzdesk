@@ -42,6 +42,7 @@ import {
 import { downloadTextFile, slugifyFilename } from '../../utils/download';
 import { presentationToOdpXml } from '../../utils/exportFormats';
 import { markdownToWordHtml, splitSlides } from '../../utils/markdownEngine';
+import { getWorkspaceAssetUrl } from '../../utils/workspaceAssets';
 import {
   compressUploadedImageFile,
   MAX_MEDIA_COMPRESSED_BYTES,
@@ -276,7 +277,7 @@ export function PresentationsEditor({
   };
 
   const handleInsertAssetFromGallery = (asset: WorkspaceAssetItem) => {
-    const mdImg = `\n\n![${asset.fileName} (${asset.virtualPath})](${asset.dataUrl})\n`;
+    const mdImg = `\n\n![${asset.fileName} (${asset.virtualPath})](${getWorkspaceAssetUrl(asset)})\n`;
     updateCurrentSlideMarkdown(`${currentSlide.markdown.trim()}${mdImg}`);
     setMediaStatus(
       lang === 'id'
