@@ -16,6 +16,13 @@ import {
 } from './pdfPrintEngine';
 import { richDocToWordHtml } from './exportFormats';
 import { markdownToSafeHtml, parseInlineTokens } from './markdownEngine';
+import {
+  TEXT_SUPPORTED_DOC_TYPES,
+  computeRealtimeTextMetrics,
+  getDocumentRealtimeTextMetrics,
+  parseMarkdownTocHeadings,
+  parsePressTocHeadings,
+} from './tocAndMetricsEngine';
 import { DEFAULT_USER_STORAGE_QUOTA_BYTES, formatStorageBytes } from './storageMeter';
 import { createDefaultPayloadForType, createSeedDocuments } from '../data/seedDocuments';
 import {
@@ -544,8 +551,8 @@ describe('VZ Desk v0.7.0 Pure Logic Suite (Color, Sheets, Math, Ekonometrics, Pa
     const unguarded = stripMarkdownLiteralGuards(literalGuarded);
     assert.equal(unguarded, '# Kucing\n\n## Anak Kucing');
     const renderedHtml = markdownToSafeHtml(unguarded);
-    assert.ok(renderedHtml.includes('<h1>Kucing</h1>'));
-    assert.ok(renderedHtml.includes('<h2>Anak Kucing</h2>'));
+    assert.ok(renderedHtml.includes('>Kucing</h1>') && renderedHtml.includes('<h1'));
+    assert.ok(renderedHtml.includes('>Anak Kucing</h2>') && renderedHtml.includes('<h2'));
 
     // 2. All 8 paper sizes (A3, A4, A5, B5, Letter, Legal, F4, Custom) + custom mm resolution
     assert.deepEqual(PAPER_DIMENSIONS_MM.a3, { w: 297, h: 420 });
@@ -700,7 +707,93 @@ describe('VZ Desk v0.7.0 Pure Logic Suite (Color, Sheets, Math, Ekonometrics, Pa
     assert.ok(sortedByTitleAsc.length >= 2);
     assert.ok(sortedByTitleAsc[0].title.localeCompare(sortedByTitleAsc[1].title) <= 0);
   });
+
+  it('parses dynamic TOC headings for VZ Docs (H1-H4, skipping code blocks) and VZ Press', () => {
+    const sampleMd = [
+      '# Bab 1: Pendahuluan',
+      'Paragraf pembuka dokumen.',
+      '```python',
+      '# Ini komentar kode bukan heading',
+      '```',
+      '## 1.1 Latar Belakang',
+      '### 1.1.1 Rumusan Masalah',
+      '#### Detail Tambahan H4',
+      '\u200B# Baris literal dengan guard',
+    ].join('\n');
+
+    const docsHeadings = parseMarkdownTocHeadings(sampleMd);
+    assert.equal(docsHeadings.length, 4);
+    assert.equal(docsHeadings[0].level, 1);
+    assert.equal(docsHeadings[0].text, 'Bab 1: Pendahuluan');
+    assert.equal(docsHeadings[0].headingOrderIndex, 0);
+    assert.equal(docsHeadings[1].level, 2);
+    assert.equal(docsHeadings[1].text, '1.1 Latar Belakang');
+    assert.equal(docsHeadings[2].level, 3);
+    assert.equal(docsHeadings[3].level, 4);
+    assert.equal(docsHeadings[3].text, 'Detail Tambahan H4');
+
+    const html = markdownToSafeHtml(sampleMd);
+    assert.ok(html.includes('data-toc-heading-index="0"'));
+    assert.ok(html.includes('data-toc-heading-index="3"'));
+    assert.ok(html.includes('<h4 data-toc-heading-index="3"'));
+
+    const pressHeadings = parsePressTocHeadings(
+      {
+        format: 'a4',
+        columns: 2,
+        masthead: 'VZ PRESS',
+        issueLabel: 'Vol. 12 · Jakarta',
+        leadTitle: 'Transformasi Digital 2026',
+        leadSummary: 'Laporan Khusus',
+        sections: [
+          {
+            id: 'sec-utama',
+            kicker: 'FOKUS UTAMA',
+            heading: 'Arsitektur Edge Cloud',
+            body: 'Paragraf pertama.\n## Sub-Topik Edge\nIsi lanjutan.',
+          },
+        ],
+      },
+      'Fallback'
+    );
+    assert.equal(pressHeadings.length, 3);
+    assert.equal(pressHeadings[0].sectionId, 'press-lead');
+    assert.equal(pressHeadings[0].text, 'Transformasi Digital 2026');
+    assert.equal(pressHeadings[1].sectionId, 'sec-utama');
+    assert.equal(pressHeadings[1].kicker, 'FOKUS UTAMA');
+    assert.equal(pressHeadings[2].level, 3);
+    assert.equal(pressHeadings[2].text, 'Sub-Topik Edge');
+  });
+
+  it('computes real-time word, character, paragraph, and reading-time metrics dynamically across docContent and text document types', () => {
+    const rawWithBase64 =
+      'Halo dunia VZ Desk!\n\n![Logo](data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAUA) Baris kedua.';
+    const m = computeRealtimeTextMetrics(rawWithBase64);
+    assert.equal(m.words, 7);
+    assert.ok(m.characters < 60, 'Base64 payload must not inflate character count');
+    assert.equal(m.paragraphs, 2);
+    assert.equal(m.readingTimeMinutes, 1);
+
+    const seeds = createSeedDocuments();
+    const docsDoc = seeds.find((d) => d.type === 'docs')!;
+    const initialMetrics = getDocumentRealtimeTextMetrics(docsDoc);
+    const updatedMetrics = getDocumentRealtimeTextMetrics(
+      docsDoc,
+      'Satu dua tiga empat lima enam tujuh delapan sembilan sepuluh.'
+    );
+    assert.notEqual(initialMetrics.words, updatedMetrics.words);
+    assert.equal(updatedMetrics.words, 10);
+
+    for (const seed of seeds) {
+      if (TEXT_SUPPORTED_DOC_TYPES.has(seed.type)) {
+        const docMetrics = getDocumentRealtimeTextMetrics(seed);
+        assert.ok(docMetrics.words >= 0);
+        assert.ok(docMetrics.characters >= docMetrics.charactersNoSpaces);
+      }
+    }
+  });
 });
+
 
 
 

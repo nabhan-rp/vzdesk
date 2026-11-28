@@ -7,6 +7,8 @@ export type DataDriveSection =
   | 'shared_with_me'
   | 'starred'
   | 'recent'
+  | 'assets'
+  | 'fonts'
   | 'trash'
   | 'assets_fonts';
 

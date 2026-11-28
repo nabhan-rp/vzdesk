@@ -12,7 +12,7 @@ export type InlineToken =
   | { type: 'link'; label: string; href: string };
 
 export type MarkdownBlock =
-  | { type: 'heading'; level: 1 | 2 | 3; text: string }
+  | { type: 'heading'; level: 1 | 2 | 3 | 4; text: string }
   | { type: 'paragraph'; text: string }
   | { type: 'blockquote'; text: string }
   | { type: 'code'; language: string; code: string }
@@ -141,10 +141,10 @@ export function parseMarkdownBlocks(markdown: string): MarkdownBlock[] {
       continue;
     }
 
-    // Heading
-    const hMatch = /^(#{1,3})\s+(.+)$/.exec(trimmed);
+    // Heading (H1 - H4)
+    const hMatch = /^(#{1,4})\s+(.+)$/.exec(trimmed);
     if (hMatch) {
-      const level = hMatch[1].length as 1 | 2 | 3;
+      const level = Math.min(4, Math.max(1, hMatch[1].length)) as 1 | 2 | 3 | 4;
       blocks.push({ type: 'heading', level, text: hMatch[2].trim() });
       i++;
       continue;
@@ -213,7 +213,7 @@ export function parseMarkdownBlocks(markdown: string): MarkdownBlock[] {
     while (
       i < lines.length &&
       lines[i].trim() !== '' &&
-      !/^(#{1,3}\s|```|>|[-*+]\s|\d+\.\s|-{3,})/.test(lines[i].trim())
+      !/^(#{1,4}\s|```|>|[-*+]\s|\d+\.\s|-{3,})/.test(lines[i].trim())
     ) {
       paraLines.push(lines[i].trim());
       i++;
@@ -405,11 +405,14 @@ export function markdownToSafeHtml(markdown: string): string {
   );
 
   const blocks = parseMarkdownBlocks(withImages);
+  let headingCounter = 0;
   return blocks
     .map((b) => {
       switch (b.type) {
-        case 'heading':
-          return `<h${b.level}>${renderInlineToSafeHtml(b.text)}</h${b.level}>`;
+        case 'heading': {
+          const idx = headingCounter++;
+          return `<h${b.level} data-toc-heading-index="${idx}">${renderInlineToSafeHtml(b.text)}</h${b.level}>`;
+        }
         case 'paragraph':
           if (b.text.startsWith('<figure ') && b.text.endsWith('</figure>')) {
             return b.text;
@@ -546,6 +549,11 @@ export function cleanDomElementToMarkdown(
     if (tag === 'h3') {
       const t = Array.from(el.childNodes).map(serializeInline).join('').trim();
       if (t) blocks.push(`### ${t}`);
+      continue;
+    }
+    if (tag === 'h4') {
+      const t = Array.from(el.childNodes).map(serializeInline).join('').trim();
+      if (t) blocks.push(`#### ${t}`);
       continue;
     }
     if (tag === 'blockquote') {

@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   ArrowDownAZ,
   ArrowUpAZ,
@@ -17,6 +17,7 @@ import {
   FolderTree,
   Globe,
   HardDrive,
+  Image as ImageIcon,
   Info,
   LayoutGrid,
   Link2,
@@ -31,6 +32,7 @@ import {
   Square,
   Star,
   Trash2,
+  Type,
   Users,
   X,
 } from 'lucide-react';
@@ -42,7 +44,15 @@ import type {
   Language,
   ShareVisibility,
   SharedBucket,
+  UserCustomFont,
+  WorkspaceAssetItem,
 } from '../types/desk';
+import {
+  deleteUserCustomFontPermanently,
+  loadTrashedUserCustomFonts,
+  loadUserCustomFonts,
+  restoreUserCustomFont,
+} from '../utils/customFonts';
 import {
   buildDriveFolderStats,
   estimateDocumentSizeBytes,
@@ -58,7 +68,14 @@ import {
 import { APP_SUBDOMAIN_MAP, DATA_SUBDOMAIN_HOST } from '../utils/hybridRouter';
 import { COMM_DOC_TYPES, evaluateSharePermissionsMatrix, getRecycleBinDaysRemaining } from '../utils/securityPolicy';
 import { computeUserStorageSummary, formatStorageBytes } from '../utils/storageMeter';
+import {
+  deleteWorkspaceAssetPermanently,
+  loadTrashedWorkspaceAssets,
+  loadWorkspaceAssets,
+  restoreWorkspaceAsset,
+} from '../utils/workspaceAssets';
 import { ServiceIcon } from './ServiceIcon';
+import { WorkspaceAssetsFontsPanel } from './WorkspaceAssetsFontsPanel';
 
 interface DataDriveViewProps {
   lang: Language;
@@ -202,6 +219,33 @@ export function DataDriveView({
   const [newFolderName, setNewFolderName] = useState('');
   const [renameFolderTarget, setRenameFolderTarget] = useState<string | null>(null);
   const [renameFolderInput, setRenameFolderInput] = useState('');
+
+  // Workspace Assets (/assets) & Custom Fonts (/fonts) live inventory for VZ Data
+  const [workspaceAssets, setWorkspaceAssets] = useState<WorkspaceAssetItem[]>(() =>
+    loadWorkspaceAssets()
+  );
+  const [trashedAssets, setTrashedAssets] = useState<WorkspaceAssetItem[]>(() =>
+    loadTrashedWorkspaceAssets()
+  );
+  const [customFonts, setCustomFonts] = useState<UserCustomFont[]>(() => loadUserCustomFonts());
+  const [trashedFonts, setTrashedFonts] = useState<UserCustomFont[]>(() =>
+    loadTrashedUserCustomFonts()
+  );
+
+  useEffect(() => {
+    const syncAssetsAndFonts = () => {
+      setWorkspaceAssets(loadWorkspaceAssets());
+      setTrashedAssets(loadTrashedWorkspaceAssets());
+      setCustomFonts(loadUserCustomFonts());
+      setTrashedFonts(loadTrashedUserCustomFonts());
+    };
+    window.addEventListener('vz:workspace-assets-updated', syncAssetsAndFonts);
+    window.addEventListener('vz:custom-fonts-updated', syncAssetsAndFonts);
+    return () => {
+      window.removeEventListener('vz:workspace-assets-updated', syncAssetsAndFonts);
+      window.removeEventListener('vz:custom-fonts-updated', syncAssetsAndFonts);
+    };
+  }, []);
 
   const storageSummary = useMemo(
     () => computeUserStorageSummary(documents, user),
@@ -432,9 +476,21 @@ export function DataDriveView({
       icon: Clock,
     },
     {
+      id: 'assets',
+      label: lang === 'id' ? 'Galeri Aset (/assets)' : 'Assets Gallery (/assets)',
+      count: workspaceAssets.length,
+      icon: ImageIcon,
+    },
+    {
+      id: 'fonts',
+      label: lang === 'id' ? 'Font Kustom (/fonts)' : 'Custom Fonts (/fonts)',
+      count: customFonts.length,
+      icon: Type,
+    },
+    {
       id: 'trash',
       label: 'Recycle Bin',
-      count: trashedDocuments.length,
+      count: trashedDocuments.length + trashedAssets.length + trashedFonts.length,
       icon: Trash2,
     },
   ];
@@ -599,6 +655,14 @@ export function DataDriveView({
                   ? lang === 'id'
                     ? 'Terbaru'
                     : 'Recent'
+                  : section === 'assets'
+                  ? lang === 'id'
+                    ? 'Galeri Aset (/assets)'
+                    : 'Assets Gallery (/assets)'
+                  : section === 'fonts'
+                  ? lang === 'id'
+                    ? 'Font Kustom (/fonts)'
+                    : 'Custom Fonts (/fonts)'
                   : 'Recycle Bin'}
               </span>
             </button>
@@ -807,9 +871,84 @@ export function DataDriveView({
         </div>
       )}
 
-      {/* Main Split Workspace: File Browser + Optional Detail Inspector */}
+      {/* Main Split Workspace: Left Navigation Sidebar + File/Asset Browser + Optional Detail Inspector */}
       <div className="flex flex-col xl:flex-row items-start gap-4">
+        {/* Dedicated Left Navigation Sidebar for VZ Data (data.vz.gay) */}
+        <aside
+          data-testid="drive-left-sidebar"
+          aria-label={lang === 'id' ? 'Navigasi VZ Data' : 'VZ Data Navigation'}
+          className="w-full xl:w-64 shrink-0 bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] rounded-xl p-3 space-y-3 xl:sticky xl:top-20"
+        >
+          <div className="px-2 pt-0.5 flex items-center justify-between">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+              {lang === 'id' ? 'Navigasi Drive' : 'Drive Sections'}
+            </span>
+            <span className="font-mono text-[10px] text-slate-400">{DATA_SUBDOMAIN_HOST}</span>
+          </div>
+          <nav className="space-y-1">
+            {sectionItems.map((item) => {
+              const Icon = item.icon;
+              const active = section === item.id;
+              return (
+                <button
+                  key={`sidebar-${item.id}`}
+                  type="button"
+                  data-testid={`drive-sidebar-${item.id}`}
+                  onClick={() => switchSection(item.id)}
+                  className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-xs transition-colors cursor-pointer ${
+                    active
+                      ? 'bg-sky-50 dark:bg-sky-500/15 text-sky-700 dark:text-sky-300 font-semibold border border-sky-200/80 dark:border-sky-500/30'
+                      : 'text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-[#1C202B] border border-transparent'
+                  }`}
+                >
+                  <span className="inline-flex items-center gap-2 min-w-0">
+                    <Icon className="w-4 h-4 shrink-0" />
+                    <span className="truncate">{item.label}</span>
+                  </span>
+                  <span className="font-mono text-[11px] tabular-nums opacity-75 shrink-0">
+                    {item.count}
+                  </span>
+                </button>
+              );
+            })}
+          </nav>
+
+          {/* Virtual Path Quick Reference for /assets & /fonts */}
+          <div className="pt-2 border-t border-slate-100 dark:border-[#1E222D] px-2 space-y-1">
+            <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+              {lang === 'id' ? 'Path Virtual Terpadu' : 'Unified Virtual Paths'}
+            </div>
+            <div className="flex flex-wrap gap-1">
+              <button
+                type="button"
+                onClick={() => switchSection('assets')}
+                className="px-2 py-0.5 rounded bg-slate-100 dark:bg-[#1C202B] hover:bg-sky-50 dark:hover:bg-sky-500/15 font-mono text-[10px] text-slate-600 dark:text-slate-300 cursor-pointer"
+              >
+                /assets ({workspaceAssets.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => switchSection('fonts')}
+                className="px-2 py-0.5 rounded bg-slate-100 dark:bg-[#1C202B] hover:bg-sky-50 dark:hover:bg-sky-500/15 font-mono text-[10px] text-slate-600 dark:text-slate-300 cursor-pointer"
+              >
+                /fonts ({customFonts.length})
+              </button>
+            </div>
+          </div>
+        </aside>
+
         <div className="flex-1 min-w-0 w-full space-y-4">
+          {section === 'assets' || section === 'fonts' ? (
+            <div data-testid={`drive-unified-${section}-panel`}>
+              <WorkspaceAssetsFontsPanel
+                lang={lang}
+                initialSubTab={section === 'fonts' ? 'fonts' : 'assets'}
+                onSubTabChange={(sub) => setSection(sub)}
+                onOpenRecycleBin={() => switchSection('trash')}
+              />
+            </div>
+          ) : (
+            <>
           {/* Folder Cards Strip (Shown in My Drive Root; shows top 6 by default so file list stays above the fold) */}
           {section === 'my_drive' && !activeFolder && folderStats.length > 0 && viewMode !== 'tree' && (
             <section aria-label={lang === 'id' ? 'Folder Saya' : 'Folders'} className="space-y-2">
@@ -1508,6 +1647,121 @@ export function DataDriveView({
                 );
               })}
             </div>
+          )}
+
+          {/* Trashed Assets (/assets) & Custom Fonts (/fonts) inside VZ Data Recycle Bin */}
+          {section === 'trash' && (trashedAssets.length > 0 || trashedFonts.length > 0) && (
+            <div
+              data-testid="drive-trash-assets-fonts-section"
+              className="bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] rounded-xl p-4 space-y-3"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-200">
+                  {lang === 'id'
+                    ? `Aset (/assets) & Font Kustom (/fonts) di Recycle Bin (${trashedAssets.length + trashedFonts.length})`
+                    : `Trashed Assets (/assets) & Custom Fonts (/fonts) (${trashedAssets.length + trashedFonts.length})`}
+                </h3>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                {trashedAssets.map((asset) => (
+                  <div
+                    key={asset.id}
+                    className="p-3 rounded-lg border border-slate-200 dark:border-[#232732] bg-[#FAFAFA] dark:bg-[#0E1117] flex items-center justify-between gap-3"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold text-slate-900 dark:text-white truncate">
+                        {asset.fileName}
+                      </div>
+                      <div className="font-mono text-[10px] text-slate-500 dark:text-slate-400 truncate">
+                        {asset.virtualPath} · {formatStorageBytes(asset.sizeBytes)}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          restoreWorkspaceAsset(asset.id);
+                          onNotify(
+                            lang === 'id'
+                              ? `Aset "${asset.fileName}" dipulihkan ke /assets.`
+                              : `Asset "${asset.fileName}" restored to /assets.`
+                          );
+                        }}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[11px] font-semibold cursor-pointer"
+                      >
+                        <RotateCcw className="w-3 h-3" />
+                        <span>{lang === 'id' ? 'Pulihkan' : 'Restore'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          deleteWorkspaceAssetPermanently(asset.id);
+                          onNotify(
+                            lang === 'id'
+                              ? `Aset "${asset.fileName}" dihapus permanen.`
+                              : `Asset "${asset.fileName}" permanently deleted.`
+                          );
+                        }}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded bg-rose-50 dark:bg-rose-500/15 text-rose-700 dark:text-rose-300 text-[11px] font-semibold cursor-pointer"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                        <span>{lang === 'id' ? 'Hapus Permanen' : 'Delete Forever'}</span>
+                      </button>
+                    </div>
+                  </div>
+                ))}
+
+                {trashedFonts.map((font) => (
+                  <div
+                    key={font.id}
+                    className="p-3 rounded-lg border border-slate-200 dark:border-[#232732] bg-[#FAFAFA] dark:bg-[#0E1117] flex items-center justify-between gap-3"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold text-slate-900 dark:text-white truncate">
+                        {font.familyName}
+                      </div>
+                      <div className="font-mono text-[10px] text-slate-500 dark:text-slate-400 truncate">
+                        {font.virtualPath || `/fonts/${font.fileName}`} · {font.format.toUpperCase()}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          restoreUserCustomFont(font.id);
+                          onNotify(
+                            lang === 'id'
+                              ? `Font "${font.familyName}" dipulihkan ke /fonts.`
+                              : `Font "${font.familyName}" restored to /fonts.`
+                          );
+                        }}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[11px] font-semibold cursor-pointer"
+                      >
+                        <RotateCcw className="w-3 h-3" />
+                        <span>{lang === 'id' ? 'Pulihkan' : 'Restore'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          deleteUserCustomFontPermanently(font.id);
+                          onNotify(
+                            lang === 'id'
+                              ? `Font "${font.familyName}" dihapus permanen.`
+                              : `Font "${font.familyName}" permanently deleted.`
+                          );
+                        }}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded bg-rose-50 dark:bg-rose-500/15 text-rose-700 dark:text-rose-300 text-[11px] font-semibold cursor-pointer"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                        <span>{lang === 'id' ? 'Hapus Permanen' : 'Delete Forever'}</span>
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+            </>
           )}
         </div>
 

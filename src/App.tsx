@@ -13,6 +13,7 @@ import { DataDriveView } from './components/DataDriveView';
 import { DocsProfilePickerModal } from './components/DocsProfilePickerModal';
 import { DocumentActivityPanel } from './components/DocumentActivityPanel';
 import { EcosystemSyncView } from './components/EcosystemSyncView';
+import { EditorTextStatusBar } from './components/EditorTextStatusBar';
 import { InAppBrowserBanner } from './components/InAppBrowserBanner';
 import { LegalCenterView } from './components/LegalCenterView';
 import { MobileBottomNav } from './components/MobileBottomNav';
@@ -2717,6 +2718,12 @@ export default function App() {
                   onOpenPrintPreview={handleOpenPrintPreview}
                 />
               )}
+
+              {activeDoc.type !== 'docs' &&
+                activeDoc.type !== 'press' &&
+                activeDoc.type !== 'diary' && (
+                  <EditorTextStatusBar doc={activeDoc} lang={lang} />
+                )}
             </div>
           )}
         </main>

@@ -89,9 +89,15 @@ import { formatDocPageNumber, type PrintExportOptions } from '../../utils/pdfPri
 import { CitationManagerModal } from '../CitationManagerModal';
 import { ColorPickerPopover } from '../ColorPickerPopover';
 import { CustomFontManagerModal } from '../CustomFontManagerModal';
+import { DynamicTocSidebar } from '../DynamicTocSidebar';
+import { EditorTextStatusBar } from '../EditorTextStatusBar';
 import { EmojiSymbolPicker } from '../EmojiSymbolPicker';
 import { PrintExportButtons } from '../PrintExportButtons';
 import { TemplatesModal } from '../TemplatesModal';
+import {
+  parseMarkdownTocHeadings,
+  type TocHeadingItem,
+} from '../../utils/tocAndMetricsEngine';
 import { addWorkspaceAssetFile } from '../../utils/workspaceAssets';
 
 interface DocsEditorProps {
@@ -228,6 +234,8 @@ export function DocsEditor({
 
   // LibreOffice / Word / Google Docs productivity tools
   const [showOutline, setShowOutline] = useState(false);
+  const [activeTocId, setActiveTocId] = useState<string | null>(null);
+  const resultPaneRef = useRef<HTMLDivElement | null>(null);
   const [showFindReplace, setShowFindReplace] = useState(false);
   const [findQuery, setFindQuery] = useState('');
   const [replaceQuery, setReplaceQuery] = useState('');
@@ -239,30 +247,79 @@ export function DocsEditor({
   const [mediaError, setMediaError] = useState<string | null>(null);
   const [compressingMedia, setCompressingMedia] = useState(false);
 
-  const headingsOutline = useMemo(() => {
-    const lines = content.split(/\r?\n/);
-    const items: Array<{ level: number; text: string; lineIndex: number }> = [];
-    lines.forEach((line, idx) => {
-      const m = line.match(/^(#{1,3})\s+(.+)$/);
-      if (m) {
-        items.push({ level: m[1].length, text: m[2].trim(), lineIndex: idx });
-      }
-    });
-    return items;
-  }, [content]);
+  const headingsOutline = useMemo(() => parseMarkdownTocHeadings(content), [content]);
 
-  const jumpToHeadingLine = (lineIndex: number) => {
-    const el = textareaRef.current;
+  const highlightTargetElement = (el: HTMLElement | null) => {
     if (!el) return;
-    const lines = content.split(/\r?\n/);
-    let pos = 0;
-    for (let i = 0; i < lineIndex && i < lines.length; i++) {
-      pos += lines[i].length + 1;
+    el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    const prevTransition = el.style.transition;
+    const prevBg = el.style.backgroundColor;
+    const prevRadius = el.style.borderRadius;
+    el.style.transition = 'background-color 200ms ease';
+    el.style.backgroundColor = 'rgba(37, 99, 235, 0.14)';
+    el.style.borderRadius = '6px';
+    setTimeout(() => {
+      el.style.backgroundColor = prevBg;
+      el.style.borderRadius = prevRadius;
+      el.style.transition = prevTransition;
+    }, 1100);
+  };
+
+  const jumpToTocHeading = (item: TocHeadingItem) => {
+    setActiveTocId(item.id);
+
+    // 1. Clean Paper Mode (contentEditable DOM)
+    if (editorMode === 'clean' && cleanEditableRef.current) {
+      const root = cleanEditableRef.current;
+      const byAttr = root.querySelector<HTMLElement>(
+        `[data-toc-heading-index="${item.headingOrderIndex}"]`
+      );
+      const allDomHeadings = Array.from(root.querySelectorAll<HTMLElement>('h1, h2, h3, h4'));
+      const targetEl = byAttr || allDomHeadings[item.headingOrderIndex] || null;
+      if (targetEl) {
+        highlightTargetElement(targetEl);
+        try {
+          const sel = window.getSelection();
+          if (sel) {
+            const range = document.createRange();
+            range.selectNodeContents(targetEl);
+            range.collapse(true);
+            sel.removeAllRanges();
+            sel.addRange(range);
+          }
+        } catch {
+          // ignore selection errors
+        }
+      }
+      return;
     }
-    el.focus();
-    el.setSelectionRange(pos, pos);
-    const approxLineHeight = 22;
-    el.scrollTop = Math.max(0, lineIndex * approxLineHeight - 80);
+
+    // 2. Markdown Code View (textarea)
+    const el = textareaRef.current;
+    if (el) {
+      const lines = content.split(/\r?\n/);
+      let pos = 0;
+      for (let i = 0; i < item.lineIndex && i < lines.length; i++) {
+        pos += lines[i].length + 1;
+      }
+      el.focus();
+      el.setSelectionRange(pos, pos);
+      const approxLineHeight = 22;
+      el.scrollTop = Math.max(0, item.lineIndex * approxLineHeight - 80);
+    }
+
+    // 3. Markdown 2-View / Result Preview Pane
+    if (resultPaneRef.current) {
+      const pane = resultPaneRef.current;
+      const byAttr = pane.querySelector<HTMLElement>(
+        `[data-toc-heading-index="${item.headingOrderIndex}"]`
+      );
+      const allPreviewHeadings = Array.from(
+        pane.querySelectorAll<HTMLElement>('.vz-doc-preview h1, .vz-doc-preview h2, .vz-doc-preview h3, .vz-doc-preview h4')
+      );
+      const targetEl = byAttr || allPreviewHeadings[item.headingOrderIndex] || null;
+      highlightTargetElement(targetEl);
+    }
   };
 
   const handleReplaceAll = () => {
@@ -1061,8 +1118,10 @@ export function DocsEditor({
 
             <button
               type="button"
+              data-testid="docs-toggle-toc-btn"
               onClick={() => setShowOutline((v) => !v)}
-              title={lang === 'id' ? 'Garis Besar Dokumen (Outline)' : 'Document Outline'}
+              aria-pressed={showOutline}
+              title={lang === 'id' ? 'Daftar Isi Dinamis (TOC)' : 'Dynamic Table of Contents (TOC)'}
               className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium cursor-pointer ${
                 showOutline
                   ? 'bg-blue-100 dark:bg-blue-500/20 text-blue-700 dark:text-blue-300'
@@ -1070,7 +1129,10 @@ export function DocsEditor({
               }`}
             >
               <ListTree className="w-3.5 h-3.5" />
-              <span>Outline</span>
+              <span>{lang === 'id' ? 'Daftar Isi (TOC)' : 'TOC'}</span>
+              <span className="font-mono text-[10px] tabular-nums opacity-75">
+                ({headingsOutline.length})
+              </span>
             </button>
             <button
               type="button"
@@ -1689,43 +1751,16 @@ export function DocsEditor({
 
       {/* Editor Body */}
       <div className="flex-1 min-h-0 flex">
-        {/* Optional Document Outline (Daftar Isi) Sidebar */}
+        {/* Dynamic Table of Contents (TOC) Sidebar */}
         {showOutline && (
-          <aside className="hidden md:flex w-56 shrink-0 flex-col border-r border-slate-200 dark:border-[#232732] bg-[#FAFAFA] dark:bg-[#0F1218] p-3 overflow-y-auto editor-scroll-guard no-print">
-            <div className="flex items-center justify-between mb-2">
-              <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
-                {lang === 'id' ? 'Garis Besar (Outline)' : 'Document Outline'}
-              </span>
-              <button
-                type="button"
-                onClick={() => setShowOutline(false)}
-                className="text-slate-400 hover:text-slate-600"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            </div>
-            {headingsOutline.length === 0 ? (
-              <p className="text-xs text-slate-400">
-                {lang === 'id'
-                  ? 'Gunakan # atau ## untuk menampilkan struktur bab otomatis.'
-                  : 'Add # or ## headings to build an automatic outline.'}
-              </p>
-            ) : (
-              <div className="space-y-1">
-                {headingsOutline.map((h, i) => (
-                  <button
-                    key={`${h.lineIndex}-${i}`}
-                    type="button"
-                    onClick={() => jumpToHeadingLine(h.lineIndex)}
-                    style={{ paddingLeft: `${(h.level - 1) * 10 + 8}px` }}
-                    className="w-full text-left py-1 pr-2 rounded text-xs text-slate-700 dark:text-slate-300 hover:bg-blue-50 dark:hover:bg-blue-950/30 hover:text-blue-600 truncate cursor-pointer"
-                  >
-                    {h.text}
-                  </button>
-                ))}
-              </div>
-            )}
-          </aside>
+          <DynamicTocSidebar
+            lang={lang}
+            editorType="docs"
+            headings={headingsOutline}
+            activeHeadingId={activeTocId}
+            onSelectHeading={jumpToTocHeading}
+            onClose={() => setShowOutline(false)}
+          />
         )}
 
         {editorMode === 'clean' ? (
@@ -1907,6 +1942,7 @@ export function DocsEditor({
 
             {(mode === 'preview' || mode === 'split') && (
               <div
+                ref={resultPaneRef}
                 data-testid="docs-md-result-pane"
                 className="flex-1 min-w-0 flex flex-col overflow-y-auto editor-scroll-guard bg-[#F1F5F9] dark:bg-[#0E1117] print-full-bleed"
               >
@@ -2098,6 +2134,24 @@ export function DocsEditor({
           </>
         )}
       </div>
+
+      {/* Real-Time Word, Character, Paragraph & Reading Time Status Bar */}
+      <EditorTextStatusBar
+        doc={doc}
+        lang={lang}
+        liveDocContentOverride={content}
+        contextLabel={
+          docProfile === 'fixed_md'
+            ? 'Profil: Fixed Simplified (.md)'
+            : docProfile === 'fixed_complex'
+            ? 'Profil: Fixed Complex (Non-.md)'
+            : editorMode === 'clean' && autoMarkdownTagging
+            ? 'Flexi · Kertas Auto-.md'
+            : editorMode === 'clean'
+            ? 'Flexi · Kertas Murni'
+            : 'Flexi · Kode .md'
+        }
+      />
 
       {/* Dedicated Template Gallery Popup Modal */}
       <TemplatesModal

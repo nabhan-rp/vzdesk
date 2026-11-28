@@ -35,6 +35,7 @@ import {
 interface WorkspaceAssetsFontsPanelProps {
   lang: Language;
   initialSubTab?: 'assets' | 'fonts';
+  onSubTabChange?: (tab: 'assets' | 'fonts') => void;
   /** When provided, displays a "Sisipkan ke Dokumen" / "Pilih Font" action button on each item */
   onSelectAsset?: (asset: WorkspaceAssetItem) => void;
   onSelectFont?: (fontFamilyName: string) => void;
@@ -44,6 +45,7 @@ interface WorkspaceAssetsFontsPanelProps {
 export const WorkspaceAssetsFontsPanel: React.FC<WorkspaceAssetsFontsPanelProps> = ({
   lang,
   initialSubTab = 'assets',
+  onSubTabChange,
   onSelectAsset,
   onSelectFont,
   onOpenRecycleBin,
@@ -197,9 +199,12 @@ export const WorkspaceAssetsFontsPanel: React.FC<WorkspaceAssetsFontsPanelProps>
         <div className="flex items-center gap-1.5 p-1 rounded-lg bg-slate-100 dark:bg-slate-800">
           <button
             type="button"
-            onClick={() => setSubTab('assets')}
+            onClick={() => {
+              setSubTab('assets');
+              onSubTabChange?.('assets');
+            }}
             data-testid="tab-assets-gallery"
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               subTab === 'assets'
                 ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
                 : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
@@ -213,9 +218,12 @@ export const WorkspaceAssetsFontsPanel: React.FC<WorkspaceAssetsFontsPanelProps>
           </button>
           <button
             type="button"
-            onClick={() => setSubTab('fonts')}
+            onClick={() => {
+              setSubTab('fonts');
+              onSubTabChange?.('fonts');
+            }}
             data-testid="tab-custom-fonts"
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               subTab === 'fonts'
                 ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
                 : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
