@@ -6,6 +6,7 @@ import {
   Copy,
   Eye,
   EyeOff,
+  Flag,
   Globe,
   Hash,
   Link2,
@@ -14,6 +15,7 @@ import {
   MessageSquare,
   Pencil,
   Send,
+  ShieldAlert,
   ShieldCheck,
   Upload,
   Users,
@@ -53,6 +55,7 @@ import { evaluateSheet, formatCellRef } from '../utils/sheetEngine';
 import { sanitizeGuestDisplayName } from '../utils/unlistedCollabPolicy';
 import { setWorkspaceAssetTargetDocContext } from '../utils/workspaceAssets';
 import { BrandFooter } from './BrandFooter';
+import type { ReportContentTarget } from './ReportContentModal';
 import { UniversalDocumentEditor } from './UniversalDocumentEditor';
 import { MarkdownRenderer } from './editors/MarkdownRenderer';
 
@@ -70,6 +73,7 @@ interface PublicViewerPageProps {
   onSwitchUgcSlug: (slug: string, asAlias?: boolean) => void;
   onOpenLegal: (tab: LegalTab) => void;
   onOpenChangelog: () => void;
+  onReportContent?: (target: ReportContentTarget) => void;
 }
 
 export function PublicViewerPage({
@@ -84,6 +88,7 @@ export function PublicViewerPage({
   onSwitchUgcSlug,
   onOpenLegal,
   onOpenChangelog,
+  onReportContent,
 }: PublicViewerPageProps) {
   const t = DESK_COPY[lang];
   const isId = lang === 'id';
@@ -92,6 +97,7 @@ export function PublicViewerPage({
   const [directory, setDirectory] = useState<{ document: DeskDocument; seo: UgcSeoMeta }[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [takenDownInfo, setTakenDownInfo] = useState<{ reason: string } | null>(null);
   const [unlistedRole, setUnlistedRole] = useState<ShareRole>('viewer');
   const [channelScoped, setChannelScoped] = useState(false);
 
@@ -119,6 +125,7 @@ export function PublicViewerPage({
     let active = true;
     setLoading(true);
     setError(null);
+    setTakenDownInfo(null);
     setDoc(null);
     setUnlistedRole('viewer');
     setChannelScoped(false);
@@ -137,8 +144,21 @@ export function PublicViewerPage({
             unlistedRole?: ShareRole;
             channelScoped?: boolean;
             channelId?: string;
+            takenDown?: boolean;
+            reason?: string;
             error?: string;
           };
+          if (res.status === 410 || data.takenDown) {
+            if (active) {
+              setTakenDownInfo({
+                reason:
+                  data.reason ||
+                  data.error ||
+                  'Konten ini telah diturunkan oleh moderasi VZ Desk.',
+              });
+            }
+            return;
+          }
           if (!res.ok || !data.document) {
             throw new Error(data.error || 'Tautan tidak ditemukan atau sudah dicabut.');
           }
@@ -153,7 +173,24 @@ export function PublicViewerPage({
           }
         } else if (hostContext.mode === 'ugc' && hostContext.slug) {
           const res = await fetch(`/api/public/ugc/${encodeURIComponent(hostContext.slug)}`);
-          const data = (await res.json()) as { document?: DeskDocument; seo?: UgcSeoMeta; error?: string };
+          const data = (await res.json()) as {
+            document?: DeskDocument;
+            seo?: UgcSeoMeta;
+            takenDown?: boolean;
+            reason?: string;
+            error?: string;
+          };
+          if (res.status === 410 || data.takenDown) {
+            if (active) {
+              setTakenDownInfo({
+                reason:
+                  data.reason ||
+                  data.error ||
+                  'Publikasi ini telah diturunkan oleh moderasi VZ Desk.',
+              });
+            }
+            return;
+          }
           if (!res.ok || !data.document) {
             throw new Error(data.error || 'Publikasi tidak ditemukan di view.vz.gay.');
           }
@@ -1842,6 +1879,40 @@ export function PublicViewerPage({
             <div className="h-4 w-48 bg-slate-200 dark:bg-[#1C202B] rounded" />
             <div className="h-7 w-96 bg-slate-200 dark:bg-[#1C202B] rounded" />
           </div>
+        ) : takenDownInfo ? (
+          <div
+            data-testid="public-takedown-notice"
+            className="p-8 rounded-2xl bg-white dark:bg-[#13161C] border border-rose-200 dark:border-rose-500/30 text-center space-y-3"
+          >
+            <div className="inline-flex items-center gap-1.5 font-mono text-xs text-rose-600 dark:text-rose-400">
+              <ShieldAlert className="w-4 h-4" />
+              <span>410 · MODERATION TAKEDOWN</span>
+            </div>
+            <h1 className="font-display text-xl font-bold text-slate-900 dark:text-white">
+              {isId
+                ? 'Konten Diturunkan oleh Moderasi VZ Desk'
+                : 'Content Removed by VZ Desk Moderation'}
+            </h1>
+            <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 max-w-lg mx-auto leading-relaxed">
+              {takenDownInfo.reason}
+            </p>
+            <div className="pt-2 flex flex-wrap items-center justify-center gap-2">
+              <button
+                type="button"
+                onClick={onExitToDesk}
+                className="px-4 py-2 rounded-lg bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-medium cursor-pointer"
+              >
+                {isId ? 'Kembali ke VZ Desk' : 'Back to VZ Desk'}
+              </button>
+              <button
+                type="button"
+                onClick={() => onOpenLegal('abuse')}
+                className="px-4 py-2 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#1C202B] cursor-pointer"
+              >
+                {isId ? 'Kebijakan Moderasi & Banding' : 'Moderation Policy & Appeals'}
+              </button>
+            </div>
+          </div>
         ) : error ? (
           <div className="p-8 rounded-2xl bg-white dark:bg-[#13161C] border border-rose-200 dark:border-rose-500/30 text-center space-y-3">
             <h1 className="font-display text-lg font-bold text-slate-900 dark:text-white">{error}</h1>
@@ -2046,7 +2117,7 @@ export function PublicViewerPage({
                     )}
 
                     {/* Recipient Action Controls (Strictly governed by Owner's 2x3 Permission Matrix) */}
-                    {(shareMatrix || isUnlistedEditorEligible) && (
+                    {(shareMatrix || isUnlistedEditorEligible || onReportContent) && (
                       <div className="flex flex-wrap items-center gap-2 pt-1">
                         {isUnlistedEditorEligible && (
                           <button
@@ -2100,6 +2171,30 @@ export function PublicViewerPage({
                                 ? 'Tambah Pintasan'
                                 : 'Add Shortcut'}
                             </span>
+                          </button>
+                        )}
+                        {onReportContent && (
+                          <button
+                            type="button"
+                            data-testid="public-report-doc-btn"
+                            onClick={() =>
+                              onReportContent({
+                                targetType: 'document',
+                                targetUrl:
+                                  typeof window !== 'undefined' ? window.location.href : '',
+                                targetDocId: doc.id,
+                                targetDocTitle: doc.title,
+                                reportedEmail:
+                                  doc.ownerEmail && doc.ownerEmail.toLowerCase() !== 'published@vz.gay'
+                                    ? doc.ownerEmail
+                                    : undefined,
+                                reportedName: doc.ownerName,
+                              })
+                            }
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-amber-200 dark:border-amber-500/30 bg-white dark:bg-[#13161C] text-xs font-medium text-amber-700 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-500/10 cursor-pointer whitespace-nowrap"
+                          >
+                            <Flag className="w-3.5 h-3.5" />
+                            <span>{isId ? 'Laporkan' : 'Report'}</span>
                           </button>
                         )}
                         {shareMatrix &&
@@ -2206,9 +2301,34 @@ export function PublicViewerPage({
                             <span className="font-semibold text-slate-900 dark:text-white">
                               {c.authorName}
                             </span>
-                            <span className="font-mono text-slate-400">
-                              {new Date(c.createdAt).toLocaleString(lang === 'id' ? 'id-ID' : 'en-US')}
-                            </span>
+                            <div className="flex items-center gap-2">
+                              <span className="font-mono text-slate-400 tabular-nums">
+                                {new Date(c.createdAt).toLocaleString(lang === 'id' ? 'id-ID' : 'en-US')}
+                              </span>
+                              {onReportContent && (
+                                <button
+                                  type="button"
+                                  data-testid={`report-comment-btn-${c.id}`}
+                                  onClick={() =>
+                                    onReportContent({
+                                      targetType: 'public_comment',
+                                      targetUrl:
+                                        typeof window !== 'undefined' ? window.location.href : '',
+                                      targetDocId: doc.id,
+                                      targetDocTitle: doc.title,
+                                      targetItemId: c.id,
+                                      targetSnippet: c.text.slice(0, 200),
+                                      reportedName: c.authorName,
+                                    })
+                                  }
+                                  title={isId ? 'Laporkan komentar ini' : 'Report this comment'}
+                                  className="inline-flex items-center gap-1 text-slate-400 hover:text-amber-600 dark:hover:text-amber-400 cursor-pointer"
+                                >
+                                  <Flag className="w-3 h-3" />
+                                  <span>{isId ? 'Laporkan' : 'Report'}</span>
+                                </button>
+                              )}
+                            </div>
                           </div>
                           <p className="text-xs text-slate-700 dark:text-slate-300 whitespace-pre-wrap">
                             {c.text}

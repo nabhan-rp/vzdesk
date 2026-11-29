@@ -2,17 +2,21 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
+  Ban,
   Bug,
   Check,
   Copy,
   ExternalLink,
+  FileX2,
   Inbox,
   Mail,
+  MessageSquareOff,
   RefreshCw,
   Search,
   ShieldAlert,
   ShieldCheck,
   Trash2,
+  UserCheck,
 } from 'lucide-react';
 import { DESK_COPY } from '../data/i18n';
 import type {
@@ -20,6 +24,7 @@ import type {
   AbuseReportRecord,
   BugReportRecord,
   Language,
+  PlatformBanRecord,
 } from '../types/desk';
 import { copyTextToClipboard } from '../utils/browserCompat';
 
@@ -51,17 +56,26 @@ export function AbuseInboxView({
   onOpenBugReport,
 }: AbuseInboxViewProps) {
   const t = DESK_COPY[lang].moderation;
-  const [activeTab, setActiveTab] = useState<'abuse' | 'bugs'>('abuse');
+  const isId = lang === 'id';
+  const [activeTab, setActiveTab] = useState<'abuse' | 'bugs' | 'bans'>('abuse');
   const [reports, setReports] = useState<AbuseReportRecord[]>([]);
   const [bugReports, setBugReports] = useState<BugReportRecord[]>([]);
+  const [bans, setBans] = useState<PlatformBanRecord[]>([]);
   const [brevoConfigured, setBrevoConfigured] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [categoryFilter, setCategoryFilter] = useState<'all' | AbuseReportCategory>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [confirmModKey, setConfirmModKey] = useState<string | null>(null);
+  const [modBusyKey, setModBusyKey] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [manualBanEmail, setManualBanEmail] = useState('');
+  const [manualBanReason, setManualBanReason] = useState('');
+  const [manualBanBusy, setManualBanBusy] = useState(false);
+  const [unbanningId, setUnbanningId] = useState<string | null>(null);
 
   const fetchAll = useCallback(async () => {
     if (!isOwner) {
@@ -75,9 +89,10 @@ export function AbuseInboxView({
       const headers: Record<string, string> = {};
       if (token) headers.Authorization = `Bearer ${token}`;
 
-      const [abuseRes, bugRes] = await Promise.all([
+      const [abuseRes, bugRes, bansRes] = await Promise.all([
         fetch('/api/admin/abuse-reports', { headers }),
         fetch('/api/admin/bug-reports', { headers }),
+        fetch('/api/admin/moderation/bans', { headers }),
       ]);
 
       const abuseData = (await abuseRes.json().catch(() => ({}))) as {
@@ -98,6 +113,13 @@ export function AbuseInboxView({
         };
         setBugReports(Array.isArray(bugData.reports) ? bugData.reports : []);
       }
+
+      if (bansRes.ok) {
+        const bansData = (await bansRes.json().catch(() => ({}))) as {
+          bans?: PlatformBanRecord[];
+        };
+        setBans(Array.isArray(bansData.bans) ? bansData.bans : []);
+      }
     } catch {
       setError(
         lang === 'id'
@@ -112,6 +134,127 @@ export function AbuseInboxView({
   useEffect(() => {
     void fetchAll();
   }, [fetchAll]);
+
+  const handleTakedownOrRemoveItem = async (
+    ticket: AbuseReportRecord,
+    action: 'takedown_document' | 'delete_comment' | 'delete_chat_message'
+  ) => {
+    const busyKey = `${ticket.ticketId}:${action}`;
+    setModBusyKey(busyKey);
+    setError(null);
+    setNotice(null);
+    try {
+      const token = bearerToken || (await getAuth0AccessToken());
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (token) headers.Authorization = `Bearer ${token}`;
+      const res = await fetch('/api/admin/moderation/takedown', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          action,
+          docId: ticket.targetDocId,
+          itemId: ticket.targetItemId,
+          ticketId: ticket.ticketId,
+          reason: `Ditindak dari tiket ${ticket.ticketId} (${ticket.category})`,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) {
+        setError(data.error || (isId ? 'Gagal menjalankan aksi moderasi.' : 'Moderation action failed.'));
+        return;
+      }
+      setConfirmModKey(null);
+      setNotice(
+        action === 'takedown_document'
+          ? isId
+            ? `Dokumen untuk tiket ${ticket.ticketId} berhasil diturunkan (HTTP 410).`
+            : `Document for ticket ${ticket.ticketId} taken down (HTTP 410).`
+          : isId
+          ? `Konten item untuk tiket ${ticket.ticketId} berhasil dihapus.`
+          : `Item for ticket ${ticket.ticketId} removed.`
+      );
+      await fetchAll();
+    } catch {
+      setError(isId ? 'Gagal menghubungi server moderasi.' : 'Failed to reach moderation server.');
+    } finally {
+      setModBusyKey(null);
+    }
+  };
+
+  const handleBanAccount = async (
+    email: string,
+    reason: string,
+    ticketId?: string,
+    busyKey?: string
+  ) => {
+    if (busyKey) setModBusyKey(busyKey);
+    else setManualBanBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const token = bearerToken || (await getAuth0AccessToken());
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (token) headers.Authorization = `Bearer ${token}`;
+      const res = await fetch('/api/admin/moderation/bans', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          bannedEmail: email,
+          reason: reason.trim() || 'Pelanggaran Ketentuan Layanan VZ Desk',
+          ticketId,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as { error?: string; ban?: PlatformBanRecord };
+      if (!res.ok) {
+        setError(data.error || (isId ? 'Gagal mem-ban akun.' : 'Failed to ban account.'));
+        return;
+      }
+      setConfirmModKey(null);
+      if (!ticketId) {
+        setManualBanEmail('');
+        setManualBanReason('');
+      }
+      setNotice(
+        isId
+          ? `Akun ${email} berhasil dibanned secara global.`
+          : `Account ${email} globally banned.`
+      );
+      await fetchAll();
+    } catch {
+      setError(isId ? 'Gagal menghubungi server moderasi.' : 'Failed to reach moderation server.');
+    } finally {
+      setModBusyKey(null);
+      setManualBanBusy(false);
+    }
+  };
+
+  const handleUnbanAccount = async (ban: PlatformBanRecord) => {
+    setUnbanningId(ban.id);
+    setError(null);
+    setNotice(null);
+    try {
+      const token = bearerToken || (await getAuth0AccessToken());
+      const headers: Record<string, string> = {};
+      if (token) headers.Authorization = `Bearer ${token}`;
+      const res = await fetch(`/api/admin/moderation/bans/${encodeURIComponent(ban.bannedEmail)}`, {
+        method: 'DELETE',
+        headers,
+      });
+      if (!res.ok) {
+        const data = (await res.json().catch(() => ({}))) as { error?: string };
+        setError(data.error || (isId ? 'Gagal mencabut ban.' : 'Failed to lift ban.'));
+        return;
+      }
+      setBans((prev) => prev.filter((b) => b.id !== ban.id));
+      setNotice(
+        isId ? `Ban untuk ${ban.bannedEmail} berhasil dicabut.` : `Ban lifted for ${ban.bannedEmail}.`
+      );
+    } catch {
+      setError(isId ? 'Gagal mencabut ban.' : 'Failed to lift ban.');
+    } finally {
+      setUnbanningId(null);
+    }
+  };
 
   const handleCopy = async (key: string, value: string) => {
     const ok = await copyTextToClipboard(value);
@@ -218,6 +361,18 @@ export function AbuseInboxView({
     });
   }, [bugReports, searchQuery]);
 
+  const filteredBans = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return bans.filter((b) => {
+      if (!q) return true;
+      return (
+        b.bannedEmail.toLowerCase().includes(q) ||
+        b.reason.toLowerCase().includes(q) ||
+        (b.ticketId || '').toLowerCase().includes(q)
+      );
+    });
+  }, [bans, searchQuery]);
+
   if (!isOwner) {
     return (
       <div className="max-w-3xl mx-auto px-4 sm:px-6 lg:px-8 py-12">
@@ -318,8 +473,8 @@ export function AbuseInboxView({
         </div>
       </div>
 
-      {/* Primary Inbox Tab Switcher: Abuse & DMCA vs Bug & Support */}
-      <div className="flex items-center gap-2 border-b border-slate-200 dark:border-[#232732] pb-3">
+      {/* Primary Inbox Tab Switcher: Abuse & DMCA vs Bug & Support vs Banned Accounts */}
+      <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 dark:border-[#232732] pb-3">
         <button
           type="button"
           data-testid="moderation-tab-abuse"
@@ -332,7 +487,7 @@ export function AbuseInboxView({
         >
           <ShieldAlert className="w-3.5 h-3.5" />
           <span>{lang === 'id' ? 'Laporan Abuse & DMCA' : 'Abuse & DMCA Reports'}</span>
-          <span className="font-mono text-[11px] opacity-80">({reports.length})</span>
+          <span className="font-mono text-[11px] opacity-80 tabular-nums">({reports.length})</span>
         </button>
 
         <button
@@ -347,7 +502,22 @@ export function AbuseInboxView({
         >
           <Bug className="w-3.5 h-3.5" />
           <span>{lang === 'id' ? 'Laporan Bug & Bantuan' : 'Bug & Support Reports'}</span>
-          <span className="font-mono text-[11px] opacity-80">({bugReports.length})</span>
+          <span className="font-mono text-[11px] opacity-80 tabular-nums">({bugReports.length})</span>
+        </button>
+
+        <button
+          type="button"
+          data-testid="moderation-tab-bans"
+          onClick={() => setActiveTab('bans')}
+          className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+            activeTab === 'bans'
+              ? 'bg-rose-600 text-white'
+              : 'bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] text-slate-700 dark:text-slate-300'
+          }`}
+        >
+          <Ban className="w-3.5 h-3.5" />
+          <span>{lang === 'id' ? 'Akun Dibanned' : 'Banned Accounts'}</span>
+          <span className="font-mono text-[11px] opacity-80 tabular-nums">({bans.length})</span>
         </button>
       </div>
 
@@ -367,9 +537,20 @@ export function AbuseInboxView({
         <div className="text-xs font-mono text-slate-500 dark:text-slate-400 tabular-nums">
           {activeTab === 'abuse'
             ? `${filteredReports.length} / ${reports.length}`
-            : `${filteredBugs.length} / ${bugReports.length}`}
+            : activeTab === 'bugs'
+            ? `${filteredBugs.length} / ${bugReports.length}`
+            : `${filteredBans.length} / ${bans.length}`}
         </div>
       </div>
+
+      {notice && (
+        <div
+          role="status"
+          className="p-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-500/30 text-xs text-emerald-700 dark:text-emerald-300"
+        >
+          {notice}
+        </div>
+      )}
 
       {error && (
         <div
@@ -541,41 +722,221 @@ export function AbuseInboxView({
                       </div>
                     </div>
 
+                    {(ticket.targetType ||
+                      ticket.targetDocId ||
+                      ticket.reportedEmail ||
+                      ticket.targetSnippet ||
+                      ticket.moderationAction) && (
+                      <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-[#0E1117] border border-slate-200/80 dark:border-[#232732] text-xs space-y-1.5">
+                        <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-slate-600 dark:text-slate-300">
+                          {ticket.targetType && (
+                            <span className="font-semibold text-slate-900 dark:text-white">
+                              target:{ticket.targetType}
+                            </span>
+                          )}
+                          {ticket.targetDocId && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span>
+                                doc: {ticket.targetDocTitle || ticket.targetDocId} ({ticket.targetDocId})
+                              </span>
+                            </>
+                          )}
+                          {ticket.reportedEmail && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="text-rose-600 dark:text-rose-400">
+                                {ticket.reportedName ? `${ticket.reportedName} <${ticket.reportedEmail}>` : ticket.reportedEmail}
+                              </span>
+                            </>
+                          )}
+                          {ticket.moderationAction && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="text-emerald-700 dark:text-emerald-400 font-semibold">
+                                {isId ? 'Tindakan:' : 'Action:'} {ticket.moderationAction}
+                              </span>
+                            </>
+                          )}
+                        </div>
+                        {ticket.targetSnippet && (
+                          <div className="text-xs italic text-slate-600 dark:text-slate-400 border-l-2 border-amber-400 pl-2.5">
+                            “{ticket.targetSnippet}”
+                          </div>
+                        )}
+                      </div>
+                    )}
+
                     <div className="p-4 rounded-xl bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200/80 dark:border-[#232732] text-sm text-slate-800 dark:text-slate-200 whitespace-pre-wrap leading-relaxed max-w-[85ch]">
                       {ticket.details}
                     </div>
 
-                    <div className="flex items-center justify-end gap-2 pt-1">
-                      {isConfirming ? (
-                        <>
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        {ticket.targetDocId && (
+                          confirmModKey === `${ticket.ticketId}:takedown_document` ? (
+                            <span className="inline-flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                disabled={modBusyKey === `${ticket.ticketId}:takedown_document`}
+                                onClick={() =>
+                                  void handleTakedownOrRemoveItem(ticket, 'takedown_document')
+                                }
+                                className="px-2.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-medium cursor-pointer"
+                              >
+                                {isId ? 'Konfirmasi Takedown' : 'Confirm Takedown'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmModKey(null)}
+                                className="px-2 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs cursor-pointer"
+                              >
+                                {isId ? 'Batal' : 'Cancel'}
+                              </button>
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              data-testid={`takedown-doc-btn-${ticket.ticketId}`}
+                              onClick={() =>
+                                setConfirmModKey(`${ticket.ticketId}:takedown_document`)
+                              }
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-amber-200 dark:border-amber-500/30 text-xs font-medium text-amber-700 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-500/10 cursor-pointer"
+                            >
+                              <FileX2 className="w-3.5 h-3.5" />
+                              <span>{isId ? 'Takedown Dokumen' : 'Takedown Document'}</span>
+                            </button>
+                          )
+                        )}
+
+                        {ticket.targetDocId &&
+                          ticket.targetItemId &&
+                          (ticket.targetType === 'public_comment' ||
+                            ticket.targetType === 'chat_message') && (
+                            confirmModKey === `${ticket.ticketId}:delete_item` ? (
+                              <span className="inline-flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  disabled={
+                                    modBusyKey ===
+                                    `${ticket.ticketId}:${
+                                      ticket.targetType === 'chat_message'
+                                        ? 'delete_chat_message'
+                                        : 'delete_comment'
+                                    }`
+                                  }
+                                  onClick={() =>
+                                    void handleTakedownOrRemoveItem(
+                                      ticket,
+                                      ticket.targetType === 'chat_message'
+                                        ? 'delete_chat_message'
+                                        : 'delete_comment'
+                                    )
+                                  }
+                                  className="px-2.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-medium cursor-pointer"
+                                >
+                                  {isId ? 'Konfirmasi Hapus Item' : 'Confirm Remove Item'}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmModKey(null)}
+                                  className="px-2 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs cursor-pointer"
+                                >
+                                  {isId ? 'Batal' : 'Cancel'}
+                                </button>
+                              </span>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmModKey(`${ticket.ticketId}:delete_item`)}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer"
+                              >
+                                <MessageSquareOff className="w-3.5 h-3.5" />
+                                <span>
+                                  {ticket.targetType === 'chat_message'
+                                    ? isId
+                                      ? 'Hapus Pesan Chat'
+                                      : 'Remove Chat Message'
+                                    : isId
+                                    ? 'Hapus Komentar'
+                                    : 'Remove Comment'}
+                                </span>
+                              </button>
+                            )
+                          )}
+
+                        {ticket.reportedEmail && (
+                          confirmModKey === `${ticket.ticketId}:ban_user` ? (
+                            <span className="inline-flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                disabled={modBusyKey === `${ticket.ticketId}:ban_user`}
+                                onClick={() =>
+                                  void handleBanAccount(
+                                    ticket.reportedEmail!,
+                                    `Dibanned dari tiket ${ticket.ticketId} (${ticket.category})`,
+                                    ticket.ticketId,
+                                    `${ticket.ticketId}:ban_user`
+                                  )
+                                }
+                                className="px-2.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-medium cursor-pointer"
+                              >
+                                {isId ? 'Konfirmasi Ban Global' : 'Confirm Global Ban'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmModKey(null)}
+                                className="px-2 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs cursor-pointer"
+                              >
+                                {isId ? 'Batal' : 'Cancel'}
+                              </button>
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              data-testid={`ban-user-btn-${ticket.ticketId}`}
+                              onClick={() => setConfirmModKey(`${ticket.ticketId}:ban_user`)}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-rose-200 dark:border-rose-500/30 text-xs font-medium text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-500/10 cursor-pointer"
+                            >
+                              <Ban className="w-3.5 h-3.5" />
+                              <span>{isId ? 'Ban Akun Global' : 'Global Ban Account'}</span>
+                            </button>
+                          )
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-2">
+                        {isConfirming ? (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteId(null)}
+                              disabled={isDeleting}
+                              className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer"
+                            >
+                              {t.cancelDeleteBtn}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleDeleteAbuseTicket(ticket.ticketId)}
+                              disabled={isDeleting}
+                              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white text-xs font-medium transition-colors cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              <span>{isDeleting ? t.deletingBtn : t.confirmDeleteBtn}</span>
+                            </button>
+                          </>
+                        ) : (
                           <button
                             type="button"
-                            onClick={() => setConfirmDeleteId(null)}
-                            disabled={isDeleting}
-                            className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer"
-                          >
-                            {t.cancelDeleteBtn}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void handleDeleteAbuseTicket(ticket.ticketId)}
-                            disabled={isDeleting}
-                            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white text-xs font-medium transition-colors cursor-pointer"
+                            onClick={() => setConfirmDeleteId(ticket.ticketId)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-rose-200 dark:border-rose-500/30 text-xs font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/10 transition-colors cursor-pointer"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
-                            <span>{isDeleting ? t.deletingBtn : t.confirmDeleteBtn}</span>
+                            <span>{t.deleteBtn}</span>
                           </button>
-                        </>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => setConfirmDeleteId(ticket.ticketId)}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-rose-200 dark:border-rose-500/30 text-xs font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/10 transition-colors cursor-pointer"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                          <span>{t.deleteBtn}</span>
-                        </button>
-                      )}
+                        )}
+                      </div>
                     </div>
                   </article>
                 );
@@ -583,7 +944,7 @@ export function AbuseInboxView({
             </div>
           )}
         </>
-      ) : (
+      ) : activeTab === 'bugs' ? (
         /* Bug & Support Reports Queue */
         <div className="space-y-4">
           {loading ? (
@@ -698,6 +1059,130 @@ export function AbuseInboxView({
                 </article>
               );
             })
+          )}
+        </div>
+      ) : (
+        /* Banned Accounts Management Tab */
+        <div data-testid="moderation-bans-panel" className="space-y-4">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!manualBanEmail.trim()) return;
+              void handleBanAccount(manualBanEmail.trim(), manualBanReason.trim());
+            }}
+            className="p-4 sm:p-5 rounded-2xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] space-y-3"
+          >
+            <div className="text-xs font-semibold text-slate-900 dark:text-white">
+              {isId ? 'Ban Akun SSO Secara Global' : 'Globally Ban an SSO Account'}
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-[260px_1fr_auto] gap-2.5">
+              <input
+                type="email"
+                required
+                value={manualBanEmail}
+                onChange={(e) => setManualBanEmail(e.target.value)}
+                placeholder="user@domain.com"
+                className="px-3 py-2 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] text-xs font-mono text-slate-900 dark:text-white"
+              />
+              <input
+                type="text"
+                maxLength={240}
+                value={manualBanReason}
+                onChange={(e) => setManualBanReason(e.target.value)}
+                placeholder={
+                  isId
+                    ? 'Alasan ban (spam, phishing, DMCA berulang, dll.)'
+                    : 'Ban reason (spam, phishing, repeated abuse, etc.)'
+                }
+                className="px-3 py-2 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] text-xs text-slate-900 dark:text-white"
+              />
+              <button
+                type="submit"
+                disabled={manualBanBusy || !manualBanEmail.trim()}
+                className="px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+              >
+                <Ban className="w-3.5 h-3.5" />
+                <span>
+                  {manualBanBusy
+                    ? isId
+                      ? 'Memproses...'
+                      : 'Banning...'
+                    : isId
+                    ? 'Ban Akun'
+                    : 'Ban Account'}
+                </span>
+              </button>
+            </div>
+          </form>
+
+          {loading ? (
+            <div className="p-12 rounded-2xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] text-center text-xs font-mono text-slate-500">
+              {isId ? 'Memuat daftar akun dibanned...' : 'Loading banned accounts...'}
+            </div>
+          ) : filteredBans.length === 0 ? (
+            <div className="p-12 rounded-2xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] text-center space-y-2">
+              <UserCheck className="w-8 h-8 mx-auto text-emerald-500" />
+              <h2 className="font-display text-base font-bold text-slate-900 dark:text-white">
+                {isId ? 'Tidak ada akun yang sedang dibanned' : 'No globally banned accounts'}
+              </h2>
+              <p className="text-xs text-slate-500 max-w-md mx-auto">
+                {isId
+                  ? 'Akun yang dibanned akan diblokir dari membuat, menyunting, membagikan dokumen, atau mengunggah aset di seluruh ekosistem VZ Desk.'
+                  : 'Banned accounts are prevented from creating, editing, sharing documents, or uploading assets across VZ Desk.'}
+              </p>
+            </div>
+          ) : (
+            <div className="rounded-2xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] divide-y divide-slate-100 dark:divide-[#1E232D]">
+              {filteredBans.map((ban) => (
+                <div
+                  key={ban.id}
+                  data-testid={`platform-ban-row-${ban.bannedEmail}`}
+                  className="p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                >
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-mono text-xs font-bold text-rose-600 dark:text-rose-400">
+                        {ban.bannedEmail}
+                      </span>
+                      {ban.ticketId && (
+                        <>
+                          <span aria-hidden="true" className="text-slate-400">
+                            ·
+                          </span>
+                          <span className="font-mono text-[11px] text-blue-600 dark:text-blue-400">
+                            {ban.ticketId}
+                          </span>
+                        </>
+                      )}
+                      <span aria-hidden="true" className="text-slate-400">
+                        ·
+                      </span>
+                      <span className="font-mono text-[11px] text-slate-500 tabular-nums">
+                        {new Date(ban.createdAt).toLocaleString()}
+                      </span>
+                    </div>
+                    <div className="text-xs text-slate-700 dark:text-slate-300">{ban.reason}</div>
+                    <div className="text-[11px] font-mono text-slate-400">
+                      {isId ? 'Oleh:' : 'By:'} {ban.bannedByEmail}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={unbanningId === ban.id}
+                    onClick={() => void handleUnbanAccount(ban)}
+                    className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] disabled:opacity-50 shrink-0 cursor-pointer"
+                  >
+                    {unbanningId === ban.id
+                      ? isId
+                        ? 'Mencabut...'
+                        : 'Lifting...'
+                      : isId
+                      ? 'Cabut Ban'
+                      : 'Lift Ban'}
+                  </button>
+                </div>
+              ))}
+            </div>
           )}
         </div>
       )}

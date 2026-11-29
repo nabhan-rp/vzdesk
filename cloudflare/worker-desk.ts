@@ -127,7 +127,20 @@ import {
   sanitizeGuestDisplayName,
   sanitizeUnlistedEditorPatch,
 } from '../src/utils/unlistedCollabPolicy';
+import {
+  buildBlockedEmailSet,
+  filterDocumentsForBlocker,
+  findActivePlatformBan,
+  findRecipientsWhoBlockedSender,
+  hasUserBlockedCaller,
+  isDocumentTakenDown,
+  MAX_BLOCKED_USERS_PER_ACCOUNT,
+  normalizeSafetyEmail,
+  sanitizeSafetyReason,
+  validateUserBlockRequest,
+} from '../src/utils/safetyPolicy';
 import type {
+  AbuseModerationAction,
   AbuseReportRecord,
   BugReportRecord,
   CloudAnfBackupItem,
@@ -135,10 +148,12 @@ import type {
   DeskDocument,
   DocumentPublicComment,
   FormResponseRecord,
+  PlatformBanRecord,
   SharedBucket,
   SharePolicy,
   ShareRole,
   ShareVisibility,
+  UserBlockRecord,
   UserCustomFont,
   WorkspaceAssetItem,
 } from '../src/types/desk';
@@ -372,6 +387,297 @@ async function ensureTieredStorageTables(env: DeskWorkerEnv): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+let safetyTablesEnsured = false;
+
+async function ensureSafetyTables(env: DeskWorkerEnv): Promise<boolean> {
+  if (!env.DESK_DB) return false;
+  if (safetyTablesEnsured) return true;
+  try {
+    await env.DESK_DB.prepare(
+      `CREATE TABLE IF NOT EXISTS user_blocks (
+        id TEXT PRIMARY KEY,
+        blocker_sub TEXT NOT NULL,
+        blocker_email TEXT NOT NULL,
+        blocked_email TEXT NOT NULL,
+        blocked_name TEXT,
+        reason TEXT,
+        created_at TEXT NOT NULL
+      )`
+    ).run();
+    await env.DESK_DB.prepare(
+      `CREATE UNIQUE INDEX IF NOT EXISTS idx_user_blocks_pair
+        ON user_blocks (blocker_email, blocked_email)`
+    ).run();
+    await env.DESK_DB.prepare(
+      `CREATE INDEX IF NOT EXISTS idx_user_blocks_blocked
+        ON user_blocks (blocked_email)`
+    ).run();
+    await env.DESK_DB.prepare(
+      `CREATE TABLE IF NOT EXISTS platform_bans (
+        id TEXT PRIMARY KEY,
+        banned_email TEXT NOT NULL UNIQUE,
+        banned_sub TEXT,
+        reason TEXT NOT NULL,
+        banned_by_email TEXT NOT NULL,
+        ticket_id TEXT,
+        created_at TEXT NOT NULL
+      )`
+    ).run();
+    safetyTablesEnsured = true;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function loadAllUserBlocks(env: DeskWorkerEnv): Promise<UserBlockRecord[]> {
+  if (env.DESK_DB && (await ensureSafetyTables(env))) {
+    try {
+      const rows = await env.DESK_DB.prepare(
+        `SELECT id, blocker_sub, blocker_email, blocked_email, blocked_name, reason, created_at
+         FROM user_blocks ORDER BY created_at DESC LIMIT 5000`
+      ).all<{
+        id: string;
+        blocker_sub: string;
+        blocker_email: string;
+        blocked_email: string;
+        blocked_name: string | null;
+        reason: string | null;
+        created_at: string;
+      }>();
+      return (rows.results || []).map((r) => ({
+        id: r.id,
+        blockerSub: r.blocker_sub,
+        blockerEmail: r.blocker_email,
+        blockedEmail: r.blocked_email,
+        blockedName: r.blocked_name || undefined,
+        reason: r.reason || undefined,
+        createdAt: r.created_at,
+      }));
+    } catch {
+      // fall back to KV
+    }
+  }
+  if (env.DESK_KV) {
+    try {
+      const raw = await env.DESK_KV.get('safety:user_blocks', 'text');
+      if (typeof raw === 'string' && raw) {
+        const parsed = JSON.parse(raw) as UserBlockRecord[];
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {
+      // ignore
+    }
+  }
+  return [];
+}
+
+async function loadUserBlocksForCaller(
+  env: DeskWorkerEnv,
+  user: VerifiedDeskUser
+): Promise<UserBlockRecord[]> {
+  const cleanEmail = normalizeSafetyEmail(getTrustedAuthEmail(user) || user.email);
+  const all = await loadAllUserBlocks(env);
+  return all.filter(
+    (b) =>
+      (Boolean(user.sub) && b.blockerSub === user.sub) ||
+      (Boolean(cleanEmail) && normalizeSafetyEmail(b.blockerEmail) === cleanEmail)
+  );
+}
+
+async function upsertUserBlock(env: DeskWorkerEnv, record: UserBlockRecord): Promise<void> {
+  if (env.DESK_DB && (await ensureSafetyTables(env))) {
+    try {
+      await env.DESK_DB.prepare(
+        `INSERT INTO user_blocks (id, blocker_sub, blocker_email, blocked_email, blocked_name, reason, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(blocker_email, blocked_email) DO UPDATE SET
+           blocker_sub = excluded.blocker_sub,
+           blocked_name = COALESCE(excluded.blocked_name, user_blocks.blocked_name),
+           reason = COALESCE(excluded.reason, user_blocks.reason)`
+      )
+        .bind(
+          record.id,
+          record.blockerSub,
+          normalizeSafetyEmail(record.blockerEmail),
+          normalizeSafetyEmail(record.blockedEmail),
+          record.blockedName || null,
+          record.reason || null,
+          record.createdAt
+        )
+        .run();
+      return;
+    } catch {
+      // fall through to KV
+    }
+  }
+  if (env.DESK_KV) {
+    const existing = await loadAllUserBlocks(env);
+    const cleanBlocker = normalizeSafetyEmail(record.blockerEmail);
+    const cleanBlocked = normalizeSafetyEmail(record.blockedEmail);
+    const next = [
+      record,
+      ...existing.filter(
+        (b) =>
+          !(
+            (b.blockerSub === record.blockerSub ||
+              (cleanBlocker && normalizeSafetyEmail(b.blockerEmail) === cleanBlocker)) &&
+            normalizeSafetyEmail(b.blockedEmail) === cleanBlocked
+          )
+      ),
+    ].slice(0, 5000);
+    await env.DESK_KV.put('safety:user_blocks', JSON.stringify(next));
+  }
+}
+
+async function deleteUserBlock(
+  env: DeskWorkerEnv,
+  user: VerifiedDeskUser,
+  rawTarget: string
+): Promise<void> {
+  const cleanEmail = normalizeSafetyEmail(getTrustedAuthEmail(user) || user.email);
+  const cleanTargetEmail = normalizeSafetyEmail(rawTarget);
+  if (env.DESK_DB && (await ensureSafetyTables(env))) {
+    try {
+      await env.DESK_DB.prepare(
+        `DELETE FROM user_blocks
+         WHERE (blocker_sub = ? OR blocker_email = ?)
+           AND (id = ? OR blocked_email = ?)`
+      )
+        .bind(user.sub, cleanEmail, rawTarget, cleanTargetEmail)
+        .run();
+      return;
+    } catch {
+      // fall through to KV
+    }
+  }
+  if (env.DESK_KV) {
+    const existing = await loadAllUserBlocks(env);
+    const next = existing.filter((b) => {
+      const isMine =
+        b.blockerSub === user.sub ||
+        (Boolean(cleanEmail) && normalizeSafetyEmail(b.blockerEmail) === cleanEmail);
+      if (!isMine) return true;
+      return b.id !== rawTarget && normalizeSafetyEmail(b.blockedEmail) !== cleanTargetEmail;
+    });
+    await env.DESK_KV.put('safety:user_blocks', JSON.stringify(next));
+  }
+}
+
+async function loadAllPlatformBans(env: DeskWorkerEnv): Promise<PlatformBanRecord[]> {
+  if (env.DESK_DB && (await ensureSafetyTables(env))) {
+    try {
+      const rows = await env.DESK_DB.prepare(
+        `SELECT id, banned_email, banned_sub, reason, banned_by_email, ticket_id, created_at
+         FROM platform_bans ORDER BY created_at DESC LIMIT 2000`
+      ).all<{
+        id: string;
+        banned_email: string;
+        banned_sub: string | null;
+        reason: string;
+        banned_by_email: string;
+        ticket_id: string | null;
+        created_at: string;
+      }>();
+      return (rows.results || []).map((r) => ({
+        id: r.id,
+        bannedEmail: r.banned_email,
+        bannedSub: r.banned_sub || undefined,
+        reason: r.reason,
+        bannedByEmail: r.banned_by_email,
+        ticketId: r.ticket_id || undefined,
+        createdAt: r.created_at,
+      }));
+    } catch {
+      // fall back to KV
+    }
+  }
+  if (env.DESK_KV) {
+    try {
+      const raw = await env.DESK_KV.get('safety:platform_bans', 'text');
+      if (typeof raw === 'string' && raw) {
+        const parsed = JSON.parse(raw) as PlatformBanRecord[];
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {
+      // ignore
+    }
+  }
+  return [];
+}
+
+async function upsertPlatformBan(env: DeskWorkerEnv, record: PlatformBanRecord): Promise<void> {
+  if (env.DESK_DB && (await ensureSafetyTables(env))) {
+    try {
+      await env.DESK_DB.prepare(
+        `INSERT INTO platform_bans (id, banned_email, banned_sub, reason, banned_by_email, ticket_id, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(banned_email) DO UPDATE SET
+           banned_sub = COALESCE(excluded.banned_sub, platform_bans.banned_sub),
+           reason = excluded.reason,
+           banned_by_email = excluded.banned_by_email,
+           ticket_id = COALESCE(excluded.ticket_id, platform_bans.ticket_id),
+           created_at = excluded.created_at`
+      )
+        .bind(
+          record.id,
+          normalizeSafetyEmail(record.bannedEmail),
+          record.bannedSub || null,
+          record.reason,
+          record.bannedByEmail,
+          record.ticketId || null,
+          record.createdAt
+        )
+        .run();
+      return;
+    } catch {
+      // fall through to KV
+    }
+  }
+  if (env.DESK_KV) {
+    const existing = await loadAllPlatformBans(env);
+    const cleanEmail = normalizeSafetyEmail(record.bannedEmail);
+    const next = [
+      record,
+      ...existing.filter((b) => normalizeSafetyEmail(b.bannedEmail) !== cleanEmail),
+    ].slice(0, 2000);
+    await env.DESK_KV.put('safety:platform_bans', JSON.stringify(next));
+  }
+}
+
+async function deletePlatformBan(env: DeskWorkerEnv, rawTarget: string): Promise<void> {
+  const cleanEmail = normalizeSafetyEmail(rawTarget);
+  if (env.DESK_DB && (await ensureSafetyTables(env))) {
+    try {
+      await env.DESK_DB.prepare(
+        `DELETE FROM platform_bans WHERE id = ? OR banned_email = ?`
+      )
+        .bind(rawTarget, cleanEmail)
+        .run();
+      return;
+    } catch {
+      // fall through to KV
+    }
+  }
+  if (env.DESK_KV) {
+    const existing = await loadAllPlatformBans(env);
+    const next = existing.filter(
+      (b) => b.id !== rawTarget && normalizeSafetyEmail(b.bannedEmail) !== cleanEmail
+    );
+    await env.DESK_KV.put('safety:platform_bans', JSON.stringify(next));
+  }
+}
+
+async function getActiveBanForWorkerUser(
+  env: DeskWorkerEnv,
+  user: VerifiedDeskUser
+): Promise<PlatformBanRecord | null> {
+  const trustedEmail = getTrustedAuthEmail(user);
+  if (isOwnerSsoEmail(trustedEmail, env.ADMIN_OWNER_EMAIL)) return null;
+  const bans = await loadAllPlatformBans(env);
+  return findActivePlatformBan({ sub: user.sub, email: trustedEmail || user.email }, bans);
 }
 
 async function offloadBase64AssetToR2(
@@ -1782,14 +2088,21 @@ export default {
     if (pathname === '/api/auth/me' && request.method === 'GET') {
       const { user } = await verifyAuth0Bearer(request, env);
       if (!user) {
-        return jsonRes({ authenticated: false, isOwner: false });
+        return jsonRes({ authenticated: false, isOwner: false, banned: null });
       }
+      const activeBan = await getActiveBanForWorkerUser(env, user);
       return jsonRes({
         authenticated: true,
         isOwner: isOwnerSsoEmail(getTrustedAuthEmail(user), env.ADMIN_OWNER_EMAIL),
         sub: user.sub,
         email: user.email || '',
         name: user.name || '',
+        banned: activeBan
+          ? {
+              reason: activeBan.reason,
+              createdAt: activeBan.createdAt,
+            }
+          : null,
       });
     }
 
@@ -1905,6 +2218,10 @@ export default {
       const auth = await verifyAuth0Bearer(request, env);
       const user = auth.user;
       if (!auth.authenticated || !user) return buildWorkerUnauthorizedResponse(auth);
+      const activeBan = await getActiveBanForWorkerUser(env, user);
+      if (activeBan) {
+        return jsonRes({ error: `Akun Anda dibatasi oleh tim moderasi VZ Desk: ${activeBan.reason}` }, 403);
+      }
       let body: Partial<SharedBucket>;
       try {
         body = (await request.json()) as Partial<SharedBucket>;
@@ -1913,6 +2230,21 @@ export default {
       }
       const name = typeof body.name === 'string' ? body.name.trim().slice(0, 80) : '';
       if (!name) return jsonRes({ error: 'Nama Ember Bersama wajib diisi.' }, 400);
+      const memberEmails = Array.isArray(body.memberEmails)
+        ? body.memberEmails
+            .filter((e): e is string => typeof e === 'string' && isValidEmailFormat(e))
+            .map((e) => normalizeSsoEmail(e))
+            .slice(0, 100)
+        : [];
+      const senderEmail = getTrustedAuthEmail(user) || user.email || '';
+      const allBlocks = await loadAllUserBlocks(env);
+      const blockingRecipients = findRecipientsWhoBlockedSender(memberEmails, senderEmail, allBlocks);
+      if (blockingRecipients.length > 0) {
+        return jsonRes(
+          { error: `Tidak dapat mengundang ${blockingRecipients.join(', ')} karena akun tersebut memblokir Anda.` },
+          403
+        );
+      }
       const now = new Date().toISOString();
       const bucket: SharedBucket = {
         id: `bkt-${randomHex(5)}`,
@@ -1924,13 +2256,8 @@ export default {
             : '#2563eb',
         ownerSub: user.sub,
         ownerName: user.name || user.email || 'Pengguna SSO',
-        ownerEmail: getTrustedAuthEmail(user) || user.email || '',
-        memberEmails: Array.isArray(body.memberEmails)
-          ? body.memberEmails
-              .filter((e): e is string => typeof e === 'string' && isValidEmailFormat(e))
-              .map((e) => normalizeSsoEmail(e))
-              .slice(0, 100)
-          : [],
+        ownerEmail: senderEmail,
+        memberEmails,
         memberGroupIds: Array.isArray(body.memberGroupIds)
           ? body.memberGroupIds.filter((g): g is string => typeof g === 'string' && ID_PATTERN.test(g)).slice(0, 30)
           : [],
@@ -1959,11 +2286,39 @@ export default {
         return jsonRes({ error: 'Hanya pemilik Ember Bersama yang dapat mengubah atau menghapusnya.' }, 403);
       }
       if (request.method === 'PUT') {
+        const activeBan = await getActiveBanForWorkerUser(env, user);
+        if (activeBan) {
+          return jsonRes({ error: `Akun Anda dibatasi oleh tim moderasi VZ Desk: ${activeBan.reason}` }, 403);
+        }
         let body: Partial<SharedBucket>;
         try {
           body = (await request.json()) as Partial<SharedBucket>;
         } catch {
           return jsonRes({ error: 'Payload tidak valid.' }, 400);
+        }
+        const nextMemberEmails = Array.isArray(body.memberEmails)
+          ? body.memberEmails
+              .filter((e): e is string => typeof e === 'string' && isValidEmailFormat(e))
+              .map((e) => normalizeSsoEmail(e))
+              .slice(0, 100)
+          : existing.memberEmails;
+        const prevSet = new Set(existing.memberEmails.map((e) => normalizeSafetyEmail(e)));
+        const newlyAdded = nextMemberEmails.filter((e) => !prevSet.has(normalizeSafetyEmail(e)));
+        if (newlyAdded.length > 0) {
+          const allBlocks = await loadAllUserBlocks(env);
+          const blockingRecipients = findRecipientsWhoBlockedSender(
+            newlyAdded,
+            trustedEmail || user.email,
+            allBlocks
+          );
+          if (blockingRecipients.length > 0) {
+            return jsonRes(
+              {
+                error: `Tidak dapat mengundang ${blockingRecipients.join(', ')} karena akun tersebut memblokir Anda.`,
+              },
+              403
+            );
+          }
         }
         const updated: SharedBucket = {
           ...existing,
@@ -1972,12 +2327,7 @@ export default {
             typeof body.description === 'string' ? body.description.trim().slice(0, 240) : existing.description,
           color:
             typeof body.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(body.color) ? body.color : existing.color,
-          memberEmails: Array.isArray(body.memberEmails)
-            ? body.memberEmails
-                .filter((e): e is string => typeof e === 'string' && isValidEmailFormat(e))
-                .map((e) => normalizeSsoEmail(e))
-                .slice(0, 100)
-            : existing.memberEmails,
+          memberEmails: nextMemberEmails,
           memberGroupIds: Array.isArray(body.memberGroupIds)
             ? body.memberGroupIds.filter((g): g is string => typeof g === 'string' && ID_PATTERN.test(g)).slice(0, 30)
             : existing.memberGroupIds,
@@ -2053,6 +2403,12 @@ export default {
 
         return false;
       });
+      const callerBlocks = await loadUserBlocksForCaller(env, user);
+      list = filterDocumentsForBlocker(
+        list,
+        { sub: user.sub, email: trustedEmail },
+        buildBlockedEmailSet(callerBlocks)
+      );
       if (typeFilter && isValidDocType(typeFilter)) {
         list = list.filter((d) => d.type === typeFilter);
       }
@@ -2081,6 +2437,10 @@ export default {
       const user = auth.user;
       if (!auth.authenticated || !user) {
         return buildWorkerUnauthorizedResponse(auth);
+      }
+      const activeBan = await getActiveBanForWorkerUser(env, user);
+      if (activeBan) {
+        return jsonRes({ error: `Akun Anda dibatasi oleh tim moderasi VZ Desk: ${activeBan.reason}` }, 403);
       }
 
       const parsedBody = await readBoundedJson<Record<string, unknown>>(request, 3_000_000);
@@ -2327,14 +2687,30 @@ export default {
 
       // PUT /api/documents/:id
       if (!subAction && request.method === 'PUT') {
+        const activeBan = await getActiveBanForWorkerUser(env, user);
+        if (activeBan) {
+          return jsonRes({ error: `Akun Anda dibatasi oleh tim moderasi VZ Desk: ${activeBan.reason}` }, 403);
+        }
         const existing = await loadDocumentById(env, docId);
         if (!existing) return jsonRes({ error: 'Document not found.' }, 404);
-        const [allDocs, buckets] = await Promise.all([
+        const [allDocs, buckets, allBlocks] = await Promise.all([
           loadAllDocuments(env, { summaryOnly: true }),
           loadAllSharedBuckets(env),
+          loadAllUserBlocks(env),
         ]);
         if (!canUserWriteDoc(existing, user, allDocs, env, buckets)) {
           return jsonRes({ error: 'Forbidden — insufficient permission to edit this document.' }, 403);
+        }
+        const callerTrustedEmail = getTrustedAuthEmail(user);
+        if (
+          !isDocStrictlyOwnedByUser(existing, user) &&
+          !isOwnerSsoEmail(callerTrustedEmail, env.ADMIN_OWNER_EMAIL) &&
+          hasUserBlockedCaller(existing.ownerEmail, callerTrustedEmail || user.email, allBlocks)
+        ) {
+          return jsonRes(
+            { error: 'Akses ditolak — pemilik dokumen ini telah memblokir akun Anda.' },
+            403
+          );
         }
 
         const parsedBody = await readBoundedJson<
@@ -2650,6 +3026,10 @@ export default {
 
       // PUT /api/documents/:id/sharing (owner or delegated VZ Chat channel sharer)
       if (subAction === 'sharing' && request.method === 'PUT') {
+        const activeBan = await getActiveBanForWorkerUser(env, user);
+        if (activeBan) {
+          return jsonRes({ error: `Akun Anda dibatasi oleh tim moderasi VZ Desk: ${activeBan.reason}` }, 403);
+        }
         const existing = await loadDocumentById(env, docId);
         if (!existing) return jsonRes({ error: 'Document not found.' }, 404);
         const [allDocsForShare, bucketsForShare] = await Promise.all([
@@ -2708,6 +3088,29 @@ export default {
                   canShareChannel: Boolean(g.canShareChannel),
                 }))
             : existing.sharing.allowedEmails;
+
+          const existingAllowedSet = new Set(
+            existing.sharing.allowedEmails.map((g) => normalizeSafetyEmail(g.email))
+          );
+          const newlyAddedEmails = allowedEmails
+            .map((g) => g.email)
+            .filter((e) => !existingAllowedSet.has(normalizeSafetyEmail(e)));
+          if (newlyAddedEmails.length > 0) {
+            const allBlocks = await loadAllUserBlocks(env);
+            const blockingRecipients = findRecipientsWhoBlockedSender(
+              newlyAddedEmails,
+              getTrustedAuthEmail(user) || user.email,
+              allBlocks
+            );
+            if (blockingRecipients.length > 0) {
+              return jsonRes(
+                {
+                  error: `Tidak dapat membagikan dokumen ke ${blockingRecipients.join(', ')} karena akun tersebut memblokir Anda.`,
+                },
+                403
+              );
+            }
+          }
 
           const allowedGroupIds = Array.isArray(body.allowedGroupIds)
             ? body.allowedGroupIds
@@ -2833,7 +3236,13 @@ export default {
     if (pathname === '/api/public/ugc' && request.method === 'GET') {
       const all = await loadAllDocuments(env);
       const published = all
-        .filter((d) => !d.deletedAt && d.sharing.visibility === 'published' && d.sharing.publish?.slug)
+        .filter(
+          (d) =>
+            !d.deletedAt &&
+            !isDocumentTakenDown(d) &&
+            d.sharing.visibility === 'published' &&
+            d.sharing.publish?.slug
+        )
         .sort((a, b) =>
           (b.sharing.publish?.publishedAt || b.updatedAt).localeCompare(
             a.sharing.publish?.publishedAt || a.updatedAt
@@ -2861,6 +3270,17 @@ export default {
       const found = slug ? await loadPublishedDocBySlug(env, slug) : null;
       if (!found || !found.sharing.publish) {
         return jsonRes({ error: 'Published UGC document not found on view.vz.gay.' }, 404);
+      }
+      if (isDocumentTakenDown(found)) {
+        return jsonRes(
+          {
+            takenDown: true,
+            reason: found.moderation?.reason || 'Publikasi ini telah diturunkan oleh tim moderasi VZ Desk.',
+            error: 'Publikasi ini telah diturunkan oleh tim moderasi VZ Desk.',
+          },
+          410,
+          { 'X-Robots-Tag': 'noindex, nofollow' }
+        );
       }
 
       found.sharing.publish.viewCount = (found.sharing.publish.viewCount || 0) + 1;
@@ -2896,6 +3316,17 @@ export default {
       if (!subAction && request.method === 'GET') {
         const roomFound = await loadUnlistedDocByToken(env, token);
         if (roomFound) {
+          if (isDocumentTakenDown(roomFound)) {
+            return jsonRes(
+              {
+                takenDown: true,
+                reason: roomFound.moderation?.reason || 'Tautan ini telah diturunkan oleh tim moderasi VZ Desk.',
+                error: 'Tautan ini telah diturunkan oleh tim moderasi VZ Desk.',
+              },
+              410,
+              noIndexHeaders
+            );
+          }
           const unlistedRole = resolveUnlistedRole(roomFound.sharing);
           return jsonRes(
             {
@@ -2917,6 +3348,17 @@ export default {
         for (const d of allChatDocs) {
           const chMatch = findChannelByShareToken(d, token);
           if (chMatch) {
+            if (isDocumentTakenDown(d)) {
+              return jsonRes(
+                {
+                  takenDown: true,
+                  reason: d.moderation?.reason || 'Tautan ini telah diturunkan oleh tim moderasi VZ Desk.',
+                  error: 'Tautan ini telah diturunkan oleh tim moderasi VZ Desk.',
+                },
+                410,
+                noIndexHeaders
+              );
+            }
             const tokenAccess = resolveChatAccessForCaller(d, {
               isOwner: false,
               channelShareToken: token,
@@ -2957,6 +3399,38 @@ export default {
         const found = await loadUnlistedDocByToken(env, token);
         if (!found) {
           return jsonRes({ error: 'Unlisted share link not found or revoked.' }, 404, noIndexHeaders);
+        }
+        if (isDocumentTakenDown(found)) {
+          return jsonRes(
+            { error: 'Tautan ini telah diturunkan oleh tim moderasi VZ Desk.' },
+            410,
+            noIndexHeaders
+          );
+        }
+        const cmtAuth = await verifyAuth0Bearer(request, env);
+        if (cmtAuth.authenticated && cmtAuth.user) {
+          const activeBan = await getActiveBanForWorkerUser(env, cmtAuth.user);
+          if (activeBan) {
+            return jsonRes(
+              { error: `Akun Anda dibatasi oleh tim moderasi VZ Desk: ${activeBan.reason}` },
+              403,
+              noIndexHeaders
+            );
+          }
+          const allBlocks = await loadAllUserBlocks(env);
+          if (
+            hasUserBlockedCaller(
+              found.ownerEmail,
+              getTrustedAuthEmail(cmtAuth.user) || cmtAuth.user.email,
+              allBlocks
+            )
+          ) {
+            return jsonRes(
+              { error: 'Pemilik dokumen ini telah memblokir akun Anda.' },
+              403,
+              noIndexHeaders
+            );
+          }
         }
         const unlistedRole = resolveUnlistedRole(found.sharing);
         if (unlistedRole !== 'commenter' && unlistedRole !== 'editor') {
@@ -3062,6 +3536,38 @@ export default {
             404,
             noIndexHeaders
           );
+        }
+        if (isDocumentTakenDown(targetDoc)) {
+          return jsonRes(
+            { error: 'Tautan ini telah diturunkan oleh tim moderasi VZ Desk.' },
+            410,
+            noIndexHeaders
+          );
+        }
+        const chatAuth = await verifyAuth0Bearer(request, env);
+        if (chatAuth.authenticated && chatAuth.user) {
+          const activeBan = await getActiveBanForWorkerUser(env, chatAuth.user);
+          if (activeBan) {
+            return jsonRes(
+              { error: `Akun Anda dibatasi oleh tim moderasi VZ Desk: ${activeBan.reason}` },
+              403,
+              noIndexHeaders
+            );
+          }
+          const allBlocks = await loadAllUserBlocks(env);
+          if (
+            hasUserBlockedCaller(
+              targetDoc.ownerEmail,
+              getTrustedAuthEmail(chatAuth.user) || chatAuth.user.email,
+              allBlocks
+            )
+          ) {
+            return jsonRes(
+              { error: 'Pemilik ruang obrolan ini telah memblokir akun Anda.' },
+              403,
+              noIndexHeaders
+            );
+          }
         }
 
         const requestedChannelId =
@@ -3170,6 +3676,13 @@ export default {
         if (!targetDoc) {
           return jsonRes({ error: 'Unlisted share link not found or revoked.' }, 404, noIndexHeaders);
         }
+        if (isDocumentTakenDown(targetDoc)) {
+          return jsonRes(
+            { error: 'Tautan ini telah diturunkan oleh tim moderasi VZ Desk.' },
+            410,
+            noIndexHeaders
+          );
+        }
 
         const parsed = await readBoundedJson<
           { patch?: Record<string, unknown>; guestName?: string } & Record<string, unknown>
@@ -3178,6 +3691,30 @@ export default {
 
         const auth = await verifyAuth0Bearer(request, env);
         const isAuthenticatedSso = Boolean(auth.authenticated && auth.user);
+        if (isAuthenticatedSso && auth.user) {
+          const activeBan = await getActiveBanForWorkerUser(env, auth.user);
+          if (activeBan) {
+            return jsonRes(
+              { error: `Akun Anda dibatasi oleh tim moderasi VZ Desk: ${activeBan.reason}` },
+              403,
+              noIndexHeaders
+            );
+          }
+          const allBlocks = await loadAllUserBlocks(env);
+          if (
+            hasUserBlockedCaller(
+              targetDoc.ownerEmail,
+              getTrustedAuthEmail(auth.user) || auth.user.email,
+              allBlocks
+            )
+          ) {
+            return jsonRes(
+              { error: 'Pemilik dokumen ini telah memblokir akun Anda.' },
+              403,
+              noIndexHeaders
+            );
+          }
+        }
         const cleanGuestName = sanitizeGuestDisplayName(parsed.data.guestName);
 
         if (!isAuthenticatedSso && !cleanGuestName) {
@@ -4183,6 +4720,10 @@ export default {
       if (!auth.authenticated || !auth.user) {
         return buildWorkerUnauthorizedResponse(auth, 'Auth0 SSO token required to upload workspace assets.');
       }
+      const activeBan = await getActiveBanForWorkerUser(env, auth.user);
+      if (activeBan) {
+        return jsonRes({ error: `Akun Anda dibatasi oleh tim moderasi VZ Desk: ${activeBan.reason}` }, 403);
+      }
       if (!env.DESK_R2) {
         return jsonRes({ error: 'Bucket R2 DESK_R2 (vz-desk-assets) belum aktif pada Worker.' }, 503);
       }
@@ -5163,6 +5704,316 @@ export default {
         200,
         { 'X-Robots-Tag': 'noindex, nofollow, noarchive' }
       );
+    }
+
+    // 7a. Personal Safety Block List (Authenticated Auth0 SSO)
+    if (pathname === '/api/safety/blocks' && request.method === 'GET') {
+      const auth = await verifyAuth0Bearer(request, env);
+      const user = auth.user;
+      if (!auth.authenticated || !user) {
+        return buildWorkerUnauthorizedResponse(auth);
+      }
+      const blocks = await loadUserBlocksForCaller(env, user);
+      blocks.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+      return jsonRes({ blocks }, 200, {
+        'Cache-Control': 'private, no-store, no-cache, must-revalidate',
+        Vary: 'Authorization, Origin',
+      });
+    }
+
+    if (pathname === '/api/safety/blocks' && request.method === 'POST') {
+      const auth = await verifyAuth0Bearer(request, env);
+      const user = auth.user;
+      if (!auth.authenticated || !user) {
+        return buildWorkerUnauthorizedResponse(auth);
+      }
+      const allowedRate = await checkEdgeRateLimit(env, 'safety-blk', user.sub, 30, 10 * 60);
+      if (!allowedRate) {
+        return jsonRes({ error: 'Terlalu banyak aksi pemblokiran dalam waktu singkat.' }, 429);
+      }
+      const parsed = await readBoundedJson<{
+        blockedEmail?: unknown;
+        blockedName?: unknown;
+        reason?: unknown;
+      }>(request, 8_000);
+      if (!parsed.ok) return jsonRes({ error: parsed.error }, parsed.status);
+
+      const blockerEmail = normalizeSafetyEmail(getTrustedAuthEmail(user) || user.email);
+      const validated = validateUserBlockRequest({
+        blockerEmail,
+        blockedEmail: parsed.data.blockedEmail,
+        blockedName: parsed.data.blockedName,
+        reason: parsed.data.reason,
+      });
+      if (!validated.ok) return jsonRes({ error: validated.error }, 400);
+
+      const existingBlocks = await loadUserBlocksForCaller(env, user);
+      const alreadyExists = existingBlocks.find(
+        (b) => normalizeSafetyEmail(b.blockedEmail) === validated.blockedEmail
+      );
+      if (!alreadyExists && existingBlocks.length >= MAX_BLOCKED_USERS_PER_ACCOUNT) {
+        return jsonRes(
+          { error: `Maksimal ${MAX_BLOCKED_USERS_PER_ACCOUNT} akun dapat diblokir per akun pengguna.` },
+          400
+        );
+      }
+
+      const record: UserBlockRecord = {
+        id: alreadyExists?.id || `blk_${randomHex(6)}`,
+        blockerSub: user.sub,
+        blockerEmail: blockerEmail || user.email || '',
+        blockedEmail: validated.blockedEmail,
+        blockedName: validated.blockedName || alreadyExists?.blockedName,
+        reason: validated.reason ?? alreadyExists?.reason,
+        createdAt: alreadyExists?.createdAt || new Date().toISOString(),
+      };
+      await upsertUserBlock(env, record);
+      return jsonRes({ block: record }, 201);
+    }
+
+    const safetyBlockDeleteMatch = pathname.match(/^\/api\/safety\/blocks\/(.+)$/);
+    if (safetyBlockDeleteMatch && request.method === 'DELETE') {
+      const auth = await verifyAuth0Bearer(request, env);
+      const user = auth.user;
+      if (!auth.authenticated || !user) {
+        return buildWorkerUnauthorizedResponse(auth);
+      }
+      const rawTarget = decodeURIComponent(safetyBlockDeleteMatch[1] || '').trim();
+      await deleteUserBlock(env, user, rawTarget);
+      return jsonRes({ unblocked: true, target: rawTarget });
+    }
+
+    // 7a-admin. Owner-Only Moderation Enforcement (Takedown / Delete Comment / Delete Chat Message / Global Ban)
+    if (pathname === '/api/admin/moderation/takedown' && request.method === 'POST') {
+      const auth = await verifyAuth0Bearer(request, env);
+      const user = auth.user;
+      if (!auth.authenticated || !user) {
+        return buildWorkerUnauthorizedResponse(auth, 'Auth0 SSO sign-in required.', {
+          'X-Robots-Tag': 'noindex, nofollow, noarchive',
+        });
+      }
+      const ownerEmail = getTrustedAuthEmail(user);
+      if (!isOwnerSsoEmail(ownerEmail, env.ADMIN_OWNER_EMAIL)) {
+        return jsonRes({ error: 'Forbidden — Owner SSO access required.' }, 403, {
+          'X-Robots-Tag': 'noindex, nofollow, noarchive',
+        });
+      }
+      const parsed = await readBoundedJson<{
+        action?: AbuseModerationAction;
+        docId?: string;
+        itemId?: string;
+        reason?: string;
+        ticketId?: string;
+      }>(request, 16_000);
+      if (!parsed.ok) return jsonRes({ error: parsed.error }, parsed.status);
+
+      const { action, itemId, reason, ticketId } = parsed.data;
+      const docId = typeof parsed.data.docId === 'string' ? parsed.data.docId.trim() : '';
+      if (!ID_PATTERN.test(docId)) {
+        return jsonRes({ error: 'ID dokumen tidak valid.' }, 400);
+      }
+      const existing = await loadDocumentById(env, docId);
+      if (!existing) {
+        return jsonRes({ error: 'Dokumen tidak ditemukan.' }, 404);
+      }
+      const cleanReason =
+        sanitizeSafetyReason(reason, 240) ||
+        'Konten melanggar ketentuan layanan atau kebijakan keamanan VZ Desk.';
+      const nowIso = new Date().toISOString();
+      const cleanTicketId =
+        typeof ticketId === 'string' && TICKET_ID_PATTERN.test(ticketId.trim().toUpperCase())
+          ? ticketId.trim().toUpperCase()
+          : undefined;
+
+      let updated: DeskDocument;
+      if (action === 'takedown_document') {
+        updated = {
+          ...existing,
+          moderation: {
+            status: 'taken_down',
+            reason: cleanReason,
+            takenDownAt: nowIso,
+            takenDownBy: ownerEmail || user.email || 'owner',
+            ticketId: cleanTicketId,
+          },
+          version: existing.version + 1,
+          updatedAt: nowIso,
+        };
+      } else if (action === 'restore_document') {
+        updated = {
+          ...existing,
+          moderation: undefined,
+          version: existing.version + 1,
+          updatedAt: nowIso,
+        };
+      } else if (action === 'delete_comment') {
+        const cleanItemId = typeof itemId === 'string' ? itemId.trim() : '';
+        if (!cleanItemId) return jsonRes({ error: 'ID komentar (itemId) wajib diisi.' }, 400);
+        updated = {
+          ...existing,
+          publicComments: (existing.publicComments || []).filter((c) => c.id !== cleanItemId),
+          version: existing.version + 1,
+          updatedAt: nowIso,
+        };
+      } else if (action === 'delete_chat_message') {
+        const cleanItemId = typeof itemId === 'string' ? itemId.trim() : '';
+        if (!cleanItemId || !existing.chatData) {
+          return jsonRes(
+            { error: 'ID pesan chat (itemId) tidak valid atau dokumen bukan VZ Chat.' },
+            400
+          );
+        }
+        updated = {
+          ...existing,
+          chatData: {
+            channels: existing.chatData.channels.map((ch) => ({
+              ...ch,
+              messages: ch.messages.filter((m) => m.id !== cleanItemId),
+            })),
+          },
+          version: existing.version + 1,
+          updatedAt: nowIso,
+        };
+      } else {
+        return jsonRes({ error: 'Aksi moderasi tidak dikenal.' }, 400);
+      }
+
+      const saved = await saveDocument(env, updated);
+      await syncDocumentToRoom(env, saved);
+
+      if (cleanTicketId && env.DESK_KV) {
+        try {
+          const raw = await env.DESK_KV.get(`abuse:${cleanTicketId}`, 'text');
+          if (typeof raw === 'string' && raw) {
+            const ticket = JSON.parse(raw) as AbuseReportRecord;
+            ticket.moderationAction = action;
+            ticket.resolvedAt = nowIso;
+            ticket.resolvedBy = ownerEmail || user.email || 'owner';
+            await env.DESK_KV.put(`abuse:${cleanTicketId}`, JSON.stringify(ticket), {
+              expirationTtl: 60 * 60 * 24 * 90,
+            });
+          }
+        } catch {
+          // Non-fatal ticket annotation error
+        }
+      }
+
+      return jsonRes(
+        { ok: true, action, docId: saved.id, moderation: saved.moderation || null },
+        200,
+        { 'X-Robots-Tag': 'noindex, nofollow, noarchive' }
+      );
+    }
+
+    if (pathname === '/api/admin/moderation/bans' && request.method === 'GET') {
+      const auth = await verifyAuth0Bearer(request, env);
+      const user = auth.user;
+      if (!auth.authenticated || !user) {
+        return buildWorkerUnauthorizedResponse(auth, 'Auth0 SSO sign-in required.', {
+          'X-Robots-Tag': 'noindex, nofollow, noarchive',
+        });
+      }
+      if (!isOwnerSsoEmail(getTrustedAuthEmail(user), env.ADMIN_OWNER_EMAIL)) {
+        return jsonRes({ error: 'Forbidden — Owner SSO access required.' }, 403, {
+          'X-Robots-Tag': 'noindex, nofollow, noarchive',
+        });
+      }
+      const bans = await loadAllPlatformBans(env);
+      return jsonRes({ bans }, 200, { 'X-Robots-Tag': 'noindex, nofollow, noarchive' });
+    }
+
+    if (pathname === '/api/admin/moderation/bans' && request.method === 'POST') {
+      const auth = await verifyAuth0Bearer(request, env);
+      const user = auth.user;
+      if (!auth.authenticated || !user) {
+        return buildWorkerUnauthorizedResponse(auth, 'Auth0 SSO sign-in required.', {
+          'X-Robots-Tag': 'noindex, nofollow, noarchive',
+        });
+      }
+      const ownerEmail = getTrustedAuthEmail(user);
+      if (!isOwnerSsoEmail(ownerEmail, env.ADMIN_OWNER_EMAIL)) {
+        return jsonRes({ error: 'Forbidden — Owner SSO access required.' }, 403, {
+          'X-Robots-Tag': 'noindex, nofollow, noarchive',
+        });
+      }
+      const parsed = await readBoundedJson<{
+        bannedEmail?: unknown;
+        bannedSub?: unknown;
+        reason?: unknown;
+        ticketId?: unknown;
+      }>(request, 8_000);
+      if (!parsed.ok) return jsonRes({ error: parsed.error }, parsed.status);
+
+      const bannedEmail = normalizeSafetyEmail(parsed.data.bannedEmail);
+      if (!bannedEmail || !isValidEmailFormat(bannedEmail)) {
+        return jsonRes({ error: 'Alamat email SSO yang akan dibanned tidak valid.' }, 400);
+      }
+      if (isOwnerSsoEmail(bannedEmail, env.ADMIN_OWNER_EMAIL)) {
+        return jsonRes({ error: 'Akun Pemilik (Owner) tidak dapat dibanned.' }, 400);
+      }
+      const reason =
+        sanitizeSafetyReason(parsed.data.reason, 240) ||
+        'Pelanggaran kebijakan keamanan & penyalahgunaan VZ Desk.';
+      const nowIso = new Date().toISOString();
+      const cleanTicketId =
+        typeof parsed.data.ticketId === 'string' &&
+        TICKET_ID_PATTERN.test(parsed.data.ticketId.trim().toUpperCase())
+          ? parsed.data.ticketId.trim().toUpperCase()
+          : undefined;
+
+      const record: PlatformBanRecord = {
+        id: `ban_${randomHex(6)}`,
+        bannedEmail,
+        bannedSub:
+          typeof parsed.data.bannedSub === 'string' && parsed.data.bannedSub.trim()
+            ? parsed.data.bannedSub.trim().slice(0, 120)
+            : undefined,
+        reason,
+        bannedByEmail: ownerEmail || user.email || 'owner',
+        ticketId: cleanTicketId,
+        createdAt: nowIso,
+      };
+      await upsertPlatformBan(env, record);
+
+      if (cleanTicketId && env.DESK_KV) {
+        try {
+          const raw = await env.DESK_KV.get(`abuse:${cleanTicketId}`, 'text');
+          if (typeof raw === 'string' && raw) {
+            const ticket = JSON.parse(raw) as AbuseReportRecord;
+            ticket.moderationAction = 'global_ban';
+            ticket.resolvedAt = nowIso;
+            ticket.resolvedBy = ownerEmail || user.email || 'owner';
+            await env.DESK_KV.put(`abuse:${cleanTicketId}`, JSON.stringify(ticket), {
+              expirationTtl: 60 * 60 * 24 * 90,
+            });
+          }
+        } catch {
+          // Non-fatal
+        }
+      }
+
+      return jsonRes({ ban: record }, 201, { 'X-Robots-Tag': 'noindex, nofollow, noarchive' });
+    }
+
+    const adminBanDeleteMatch = pathname.match(/^\/api\/admin\/moderation\/bans\/(.+)$/);
+    if (adminBanDeleteMatch && request.method === 'DELETE') {
+      const auth = await verifyAuth0Bearer(request, env);
+      const user = auth.user;
+      if (!auth.authenticated || !user) {
+        return buildWorkerUnauthorizedResponse(auth, 'Auth0 SSO sign-in required.', {
+          'X-Robots-Tag': 'noindex, nofollow, noarchive',
+        });
+      }
+      if (!isOwnerSsoEmail(getTrustedAuthEmail(user), env.ADMIN_OWNER_EMAIL)) {
+        return jsonRes({ error: 'Forbidden — Owner SSO access required.' }, 403, {
+          'X-Robots-Tag': 'noindex, nofollow, noarchive',
+        });
+      }
+      const rawTarget = decodeURIComponent(adminBanDeleteMatch[1] || '').trim();
+      await deletePlatformBan(env, rawTarget);
+      return jsonRes({ unbanned: true, target: rawTarget }, 200, {
+        'X-Robots-Tag': 'noindex, nofollow, noarchive',
+      });
     }
 
     // 7b. User Bug Reports & Support Intake (same DESK_KV + Brevo backend as Abuse, displayed side-by-side in Owner Moderation Panel)

@@ -104,7 +104,20 @@ import {
   sanitizeGuestDisplayName,
   sanitizeUnlistedEditorPatch,
 } from './src/utils/unlistedCollabPolicy';
+import {
+  buildBlockedEmailSet,
+  filterDocumentsForBlocker,
+  findActivePlatformBan,
+  findRecipientsWhoBlockedSender,
+  hasUserBlockedCaller,
+  isDocumentTakenDown,
+  MAX_BLOCKED_USERS_PER_ACCOUNT,
+  normalizeSafetyEmail,
+  sanitizeSafetyReason,
+  validateUserBlockRequest,
+} from './src/utils/safetyPolicy';
 import type {
+  AbuseModerationAction,
   AbuseReportRecord,
   Auth0PublicConfig,
   BugReportRecord,
@@ -118,10 +131,12 @@ import type {
   EcosystemShortlink,
   EcosystemSyncResponse,
   FormResponseRecord,
+  PlatformBanRecord,
   SharedBucket,
   SharePolicy,
   ShareRole,
   ShareVisibility,
+  UserBlockRecord,
   UserCustomFont,
   WorkspaceAssetItem,
 } from './src/types/desk';
@@ -147,6 +162,8 @@ const LINKS_CACHE_FILE = path.join(DATA_DIR, 'ecosystem-links.store');
 const ABUSE_REPORTS_FILE = path.join(DATA_DIR, 'abuse-reports.store');
 const BUG_REPORTS_FILE = path.join(DATA_DIR, 'bug-reports.store');
 const SHARED_BUCKETS_FILE = path.join(DATA_DIR, 'shared-buckets.store');
+const USER_BLOCKS_FILE = path.join(DATA_DIR, 'user-blocks.store');
+const PLATFORM_BANS_FILE = path.join(DATA_DIR, 'platform-bans.store');
 const VAULT_BACKUPS_FILE = path.join(DATA_DIR, 'vault-backups.store');
 const WORKSPACE_ASSETS_META_FILE = path.join(DATA_DIR, 'workspace-assets.store');
 const WORKSPACE_FONTS_META_FILE = path.join(DATA_DIR, 'workspace-fonts.store');
@@ -445,6 +462,48 @@ function saveSharedBuckets(buckets: SharedBucket[]): void {
   }
 }
 
+function loadUserBlocks(): UserBlockRecord[] {
+  try {
+    if (fs.existsSync(USER_BLOCKS_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(USER_BLOCKS_FILE, 'utf8')) as UserBlockRecord[];
+      if (Array.isArray(parsed)) return parsed.slice(0, 5000);
+    }
+  } catch {
+    // ignore
+  }
+  return [];
+}
+
+function saveUserBlocks(blocks: UserBlockRecord[]): void {
+  try {
+    if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
+    fs.writeFileSync(USER_BLOCKS_FILE, JSON.stringify(blocks.slice(0, 5000), null, 2), 'utf8');
+  } catch {
+    // ignore
+  }
+}
+
+function loadPlatformBans(): PlatformBanRecord[] {
+  try {
+    if (fs.existsSync(PLATFORM_BANS_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(PLATFORM_BANS_FILE, 'utf8')) as PlatformBanRecord[];
+      if (Array.isArray(parsed)) return parsed.slice(0, 2000);
+    }
+  } catch {
+    // ignore
+  }
+  return [];
+}
+
+function savePlatformBans(bans: PlatformBanRecord[]): void {
+  try {
+    if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
+    fs.writeFileSync(PLATFORM_BANS_FILE, JSON.stringify(bans.slice(0, 2000), null, 2), 'utf8');
+  } catch {
+    // ignore
+  }
+}
+
 const documentsStore = loadDocumentsFromStore();
 const r2AssetsStore = loadStoredR2Assets();
 const r2FontsStore = loadStoredR2Fonts();
@@ -456,8 +515,25 @@ let localVaultBackupsStore: StoredCloudAnfBackup[] = loadVaultBackups();
 const abuseReportsStore = loadAbuseReports();
 const bugReportsStore = loadBugReports();
 let sharedBucketsStore = loadSharedBuckets();
+let userBlocksStore: UserBlockRecord[] = loadUserBlocks();
+let platformBansStore: PlatformBanRecord[] = loadPlatformBans();
 const abuseRateWindow = new Map<string, number[]>();
 const formRateWindow = new Map<string, number[]>();
+
+function getActiveBanForCaller(caller: { sub?: string; email?: string; emailVerified?: boolean }): PlatformBanRecord | null {
+  const trustedEmail = caller.emailVerified === false ? undefined : caller.email;
+  if (isOwnerSsoEmail(trustedEmail, process.env.ADMIN_OWNER_EMAIL)) return null;
+  return findActivePlatformBan({ sub: caller.sub, email: trustedEmail || caller.email }, platformBansStore);
+}
+
+function getBlocksForCaller(caller: { sub?: string; email?: string; emailVerified?: boolean }): UserBlockRecord[] {
+  const cleanEmail = normalizeSafetyEmail(caller.emailVerified === false ? undefined : caller.email);
+  return userBlocksStore.filter(
+    (b) =>
+      (Boolean(caller.sub) && b.blockerSub === caller.sub) ||
+      (Boolean(cleanEmail) && normalizeSafetyEmail(b.blockerEmail) === cleanEmail)
+  );
+}
 
 async function offloadBase64AssetLocal(
   ownerSub: string,
@@ -1216,15 +1292,22 @@ async function startServer() {
   app.get('/api/auth/me', async (req, res) => {
     const caller = await resolveCallerFromRequest(req);
     if (caller.provider !== 'auth0' || !caller.sub) {
-      res.json({ authenticated: false, isOwner: false });
+      res.json({ authenticated: false, isOwner: false, banned: null });
       return;
     }
+    const activeBan = getActiveBanForCaller(caller);
     res.json({
       authenticated: true,
       isOwner: isOwnerSsoEmail(getTrustedCallerEmail(caller), process.env.ADMIN_OWNER_EMAIL),
       sub: caller.sub,
       email: caller.email || '',
       name: caller.name || '',
+      banned: activeBan
+        ? {
+            reason: activeBan.reason,
+            createdAt: activeBan.createdAt,
+          }
+        : null,
     });
   });
 
@@ -1330,10 +1413,29 @@ async function startServer() {
       res.status(401).json({ error: 'Auth0 SSO sign-in required.' });
       return;
     }
+    const activeBan = getActiveBanForCaller(caller);
+    if (activeBan) {
+      res.status(403).json({ error: `Akun Anda dibatasi oleh tim moderasi VZ Desk: ${activeBan.reason}` });
+      return;
+    }
     const body = (req.body || {}) as Partial<SharedBucket>;
     const name = typeof body.name === 'string' ? body.name.trim().slice(0, 80) : '';
     if (!name) {
       res.status(400).json({ error: 'Nama Ember Bersama wajib diisi.' });
+      return;
+    }
+    const memberEmails = Array.isArray(body.memberEmails)
+      ? body.memberEmails
+          .filter((e): e is string => typeof e === 'string' && isValidEmailFormat(e))
+          .map((e) => normalizeSsoEmail(e))
+          .slice(0, 100)
+      : [];
+    const senderEmail = getTrustedCallerEmail(caller) || caller.email || '';
+    const blockingRecipients = findRecipientsWhoBlockedSender(memberEmails, senderEmail, userBlocksStore);
+    if (blockingRecipients.length > 0) {
+      res.status(403).json({
+        error: `Tidak dapat mengundang ${blockingRecipients.join(', ')} karena akun tersebut memblokir Anda.`,
+      });
       return;
     }
     const now = new Date().toISOString();
@@ -1347,13 +1449,8 @@ async function startServer() {
           : '#2563eb',
       ownerSub: caller.sub,
       ownerName: caller.name || caller.email || 'Pengguna SSO',
-      ownerEmail: getTrustedCallerEmail(caller) || caller.email || '',
-      memberEmails: Array.isArray(body.memberEmails)
-        ? body.memberEmails
-            .filter((e): e is string => typeof e === 'string' && isValidEmailFormat(e))
-            .map((e) => normalizeSsoEmail(e))
-            .slice(0, 100)
-        : [],
+      ownerEmail: senderEmail,
+      memberEmails,
       memberGroupIds: Array.isArray(body.memberGroupIds)
         ? body.memberGroupIds.filter((g): g is string => typeof g === 'string' && ID_PATTERN.test(g)).slice(0, 30)
         : [],
@@ -1371,6 +1468,11 @@ async function startServer() {
       res.status(401).json({ error: 'Auth0 SSO sign-in required.' });
       return;
     }
+    const activeBan = getActiveBanForCaller(caller);
+    if (activeBan) {
+      res.status(403).json({ error: `Akun Anda dibatasi oleh tim moderasi VZ Desk: ${activeBan.reason}` });
+      return;
+    }
     const existing = sharedBucketsStore.find((b) => b.id === req.params.id);
     if (!existing) {
       res.status(404).json({ error: 'Ember Bersama tidak ditemukan.' });
@@ -1386,17 +1488,31 @@ async function startServer() {
       return;
     }
     const body = (req.body || {}) as Partial<SharedBucket>;
+    const nextMemberEmails = Array.isArray(body.memberEmails)
+      ? body.memberEmails
+          .filter((e): e is string => typeof e === 'string' && isValidEmailFormat(e))
+          .map((e) => normalizeSsoEmail(e))
+          .slice(0, 100)
+      : existing.memberEmails;
+    const prevSet = new Set(existing.memberEmails.map((e) => normalizeSafetyEmail(e)));
+    const newlyAddedMembers = nextMemberEmails.filter((e) => !prevSet.has(normalizeSafetyEmail(e)));
+    const blockingRecipients = findRecipientsWhoBlockedSender(
+      newlyAddedMembers,
+      trustedEmail || caller.email,
+      userBlocksStore
+    );
+    if (blockingRecipients.length > 0) {
+      res.status(403).json({
+        error: `Tidak dapat mengundang ${blockingRecipients.join(', ')} karena akun tersebut memblokir Anda.`,
+      });
+      return;
+    }
     const updated: SharedBucket = {
       ...existing,
       name: typeof body.name === 'string' && body.name.trim() ? body.name.trim().slice(0, 80) : existing.name,
       description: typeof body.description === 'string' ? body.description.trim().slice(0, 240) : existing.description,
       color: typeof body.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(body.color) ? body.color : existing.color,
-      memberEmails: Array.isArray(body.memberEmails)
-        ? body.memberEmails
-            .filter((e): e is string => typeof e === 'string' && isValidEmailFormat(e))
-            .map((e) => normalizeSsoEmail(e))
-            .slice(0, 100)
-        : existing.memberEmails,
+      memberEmails: nextMemberEmails,
       memberGroupIds: Array.isArray(body.memberGroupIds)
         ? body.memberGroupIds.filter((g): g is string => typeof g === 'string' && ID_PATTERN.test(g)).slice(0, 30)
         : existing.memberGroupIds,
@@ -1503,6 +1619,12 @@ async function startServer() {
 
       return false;
     });
+    const callerBlockedSet = buildBlockedEmailSet(getBlocksForCaller(caller));
+    list = filterDocumentsForBlocker(
+      list,
+      { sub: caller.sub, email: trustedEmail },
+      callerBlockedSet
+    );
     if (typeFilter && isValidDocType(typeFilter)) {
       list = list.filter((d) => d.type === typeFilter);
     }
@@ -1571,6 +1693,11 @@ async function startServer() {
     const caller = await resolveCallerFromRequest(req);
     if (caller.provider !== 'auth0' || !caller.sub) {
       res.status(401).json({ error: 'Auth0 SSO sign-in required.' });
+      return;
+    }
+    const activeBan = getActiveBanForCaller(caller);
+    if (activeBan) {
+      res.status(403).json({ error: `Akun Anda dibatasi oleh tim moderasi VZ Desk: ${activeBan.reason}` });
       return;
     }
     const body = req.body as Record<string, unknown>;
@@ -1669,6 +1796,11 @@ async function startServer() {
       res.status(401).json({ error: 'Auth0 SSO sign-in required.' });
       return;
     }
+    const activeBan = getActiveBanForCaller(caller);
+    if (activeBan) {
+      res.status(403).json({ error: `Akun Anda dibatasi oleh tim moderasi VZ Desk: ${activeBan.reason}` });
+      return;
+    }
     const existing = documentsStore.get(id);
     if (!existing) {
       res.status(404).json({ error: 'Document not found.' });
@@ -1677,6 +1809,17 @@ async function startServer() {
 
     if (!canCallerWriteDoc(existing, caller)) {
       res.status(403).json({ error: 'Forbidden — insufficient permission to edit this document.' });
+      return;
+    }
+    const callerTrustedEmail = getTrustedCallerEmail(caller);
+    if (
+      !isDocStrictlyOwnedByCaller(existing, caller) &&
+      !isOwnerSsoEmail(callerTrustedEmail, process.env.ADMIN_OWNER_EMAIL) &&
+      hasUserBlockedCaller(existing.ownerEmail, callerTrustedEmail || caller.email, userBlocksStore)
+    ) {
+      res.status(403).json({
+        error: 'Akses ditolak — pemilik dokumen ini telah memblokir akun Anda.',
+      });
       return;
     }
     const body = (req.body || {}) as Partial<DeskDocument> & {
@@ -1854,6 +1997,11 @@ async function startServer() {
       res.status(401).json({ error: 'Auth0 SSO sign-in required.' });
       return;
     }
+    const activeBan = getActiveBanForCaller(caller);
+    if (activeBan) {
+      res.status(403).json({ error: `Akun Anda dibatasi oleh tim moderasi VZ Desk: ${activeBan.reason}` });
+      return;
+    }
     const existing = documentsStore.get(id);
     if (!existing) {
       res.status(404).json({ error: 'Document not found.' });
@@ -1905,6 +2053,24 @@ async function startServer() {
               canShareChannel: Boolean(g.canShareChannel),
             }))
         : existing.sharing.allowedEmails;
+
+      const existingAllowedSet = new Set(
+        existing.sharing.allowedEmails.map((g) => normalizeSafetyEmail(g.email))
+      );
+      const newlyAddedEmails = allowedEmails
+        .map((g) => g.email)
+        .filter((e) => !existingAllowedSet.has(normalizeSafetyEmail(e)));
+      const blockingRecipients = findRecipientsWhoBlockedSender(
+        newlyAddedEmails,
+        getTrustedCallerEmail(caller) || caller.email,
+        userBlocksStore
+      );
+      if (blockingRecipients.length > 0) {
+        res.status(403).json({
+          error: `Tidak dapat membagikan dokumen ke ${blockingRecipients.join(', ')} karena akun tersebut memblokir Anda.`,
+        });
+        return;
+      }
 
       const allowedGroupIds = Array.isArray(body.allowedGroupIds)
         ? body.allowedGroupIds
@@ -2200,6 +2366,7 @@ async function startServer() {
         (d) =>
           !d.deletedAt &&
           !isExpiredRecycleBinItem(d) &&
+          !isDocumentTakenDown(d) &&
           d.sharing.visibility === 'published' &&
           d.sharing.publish?.slug
       )
@@ -2231,6 +2398,15 @@ async function startServer() {
     );
     if (!found || !found.sharing.publish) {
       res.status(404).json({ error: 'Published UGC document not found on view.vz.gay.' });
+      return;
+    }
+    if (isDocumentTakenDown(found)) {
+      res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+      res.status(410).json({
+        takenDown: true,
+        reason: found.moderation?.reason || 'Publikasi ini telah diturunkan oleh tim moderasi VZ Desk.',
+        error: 'Publikasi ini telah diturunkan oleh tim moderasi VZ Desk.',
+      });
       return;
     }
 
@@ -2266,6 +2442,14 @@ async function startServer() {
       (d) => d.sharing.visibility === 'unlisted' && d.sharing.unlistedToken === token
     );
     if (roomFound) {
+      if (isDocumentTakenDown(roomFound)) {
+        res.status(410).json({
+          takenDown: true,
+          reason: roomFound.moderation?.reason || 'Tautan ini telah diturunkan oleh tim moderasi VZ Desk.',
+          error: 'Tautan ini telah diturunkan oleh tim moderasi VZ Desk.',
+        });
+        return;
+      }
       const unlistedRole = resolveUnlistedRole(roomFound.sharing);
       res.json({
         document: sanitizeDocumentForPublic(roomFound),
@@ -2280,6 +2464,14 @@ async function startServer() {
     for (const d of activeDocs) {
       const chMatch = findChannelByShareToken(d, token);
       if (chMatch) {
+        if (isDocumentTakenDown(d)) {
+          res.status(410).json({
+            takenDown: true,
+            reason: d.moderation?.reason || 'Tautan ini telah diturunkan oleh tim moderasi VZ Desk.',
+            error: 'Tautan ini telah diturunkan oleh tim moderasi VZ Desk.',
+          });
+          return;
+        }
         const tokenAccess = resolveChatAccessForCaller(d, {
           isOwner: false,
           channelShareToken: token,
@@ -2328,6 +2520,22 @@ async function startServer() {
     if (!found) {
       res.status(404).json({ error: 'Unlisted share link not found or revoked.' });
       return;
+    }
+    if (isDocumentTakenDown(found)) {
+      res.status(410).json({ error: 'Tautan ini telah diturunkan oleh tim moderasi VZ Desk.' });
+      return;
+    }
+    const caller = await resolveCallerFromRequest(req);
+    if (caller.provider === 'auth0' && caller.sub) {
+      const activeBan = getActiveBanForCaller(caller);
+      if (activeBan) {
+        res.status(403).json({ error: `Akun Anda dibatasi oleh tim moderasi VZ Desk: ${activeBan.reason}` });
+        return;
+      }
+      if (hasUserBlockedCaller(found.ownerEmail, getTrustedCallerEmail(caller) || caller.email, userBlocksStore)) {
+        res.status(403).json({ error: 'Pemilik dokumen ini telah memblokir akun Anda.' });
+        return;
+      }
     }
     const unlistedRole = resolveUnlistedRole(found.sharing);
     if (unlistedRole !== 'commenter' && unlistedRole !== 'editor') {
@@ -2430,6 +2638,28 @@ async function startServer() {
     if (!targetDoc || !targetDoc.chatData) {
       res.status(404).json({ error: 'Tautan obrolan tidak ditemukan atau sudah dicabut.' });
       return;
+    }
+    if (isDocumentTakenDown(targetDoc)) {
+      res.status(410).json({ error: 'Tautan ini telah diturunkan oleh tim moderasi VZ Desk.' });
+      return;
+    }
+    const chatCaller = await resolveCallerFromRequest(req);
+    if (chatCaller.provider === 'auth0' && chatCaller.sub) {
+      const activeBan = getActiveBanForCaller(chatCaller);
+      if (activeBan) {
+        res.status(403).json({ error: `Akun Anda dibatasi oleh tim moderasi VZ Desk: ${activeBan.reason}` });
+        return;
+      }
+      if (
+        hasUserBlockedCaller(
+          targetDoc.ownerEmail,
+          getTrustedCallerEmail(chatCaller) || chatCaller.email,
+          userBlocksStore
+        )
+      ) {
+        res.status(403).json({ error: 'Pemilik ruang obrolan ini telah memblokir akun Anda.' });
+        return;
+      }
     }
 
     const requestedChannelId =
@@ -2537,9 +2767,30 @@ async function startServer() {
       res.status(404).json({ error: 'Unlisted share link not found or revoked.' });
       return;
     }
+    if (isDocumentTakenDown(targetDoc)) {
+      res.status(410).json({ error: 'Tautan ini telah diturunkan oleh tim moderasi VZ Desk.' });
+      return;
+    }
 
     const caller = await resolveCallerFromRequest(req);
     const isAuthenticatedSso = Boolean(caller.provider === 'auth0' && caller.sub);
+    if (isAuthenticatedSso) {
+      const activeBan = getActiveBanForCaller(caller);
+      if (activeBan) {
+        res.status(403).json({ error: `Akun Anda dibatasi oleh tim moderasi VZ Desk: ${activeBan.reason}` });
+        return;
+      }
+      if (
+        hasUserBlockedCaller(
+          targetDoc.ownerEmail,
+          getTrustedCallerEmail(caller) || caller.email,
+          userBlocksStore
+        )
+      ) {
+        res.status(403).json({ error: 'Pemilik dokumen ini telah memblokir akun Anda.' });
+        return;
+      }
+    }
     const body = (req.body || {}) as {
       patch?: Record<string, unknown>;
       guestName?: string;
@@ -3285,6 +3536,321 @@ async function startServer() {
     res.json({ deleted: true, ticketId });
   });
 
+  // Personal Safety Block List (Authenticated Auth0 SSO)
+  app.get('/api/safety/blocks', authGuard, async (req, res) => {
+    const caller = await resolveCallerFromRequest(req);
+    if (caller.provider !== 'auth0' || !caller.sub) {
+      res.status(401).json({ error: 'Auth0 SSO sign-in required.' });
+      return;
+    }
+    res.setHeader('Cache-Control', 'private, no-store, no-cache, must-revalidate');
+    res.setHeader('Vary', 'Authorization');
+    const blocks = getBlocksForCaller(caller).sort((a, b) =>
+      b.createdAt.localeCompare(a.createdAt)
+    );
+    res.json({ blocks });
+  });
+
+  app.post('/api/safety/blocks', authGuard, async (req, res) => {
+    const caller = await resolveCallerFromRequest(req);
+    if (caller.provider !== 'auth0' || !caller.sub) {
+      res.status(401).json({ error: 'Auth0 SSO sign-in required.' });
+      return;
+    }
+    const rateKey = `blk:${caller.sub}`;
+    const nowMs = Date.now();
+    const recent = (formRateWindow.get(rateKey) || []).filter((ts) => nowMs - ts < 10 * 60 * 1000);
+    if (recent.length >= 30) {
+      res.status(429).json({ error: 'Terlalu banyak aksi pemblokiran dalam waktu singkat.' });
+      return;
+    }
+    formRateWindow.set(rateKey, [...recent, nowMs]);
+
+    const body = (req.body || {}) as {
+      blockedEmail?: unknown;
+      blockedName?: unknown;
+      reason?: unknown;
+    };
+    const blockerEmail = normalizeSafetyEmail(getTrustedCallerEmail(caller) || caller.email);
+    const validated = validateUserBlockRequest({
+      blockerEmail,
+      blockedEmail: body.blockedEmail,
+      blockedName: body.blockedName,
+      reason: body.reason,
+    });
+    if (!validated.ok) {
+      res.status(400).json({ error: validated.error });
+      return;
+    }
+
+    const existingBlocks = getBlocksForCaller(caller);
+    const alreadyExists = existingBlocks.find(
+      (b) => normalizeSafetyEmail(b.blockedEmail) === validated.blockedEmail
+    );
+    if (!alreadyExists && existingBlocks.length >= MAX_BLOCKED_USERS_PER_ACCOUNT) {
+      res.status(400).json({
+        error: `Maksimal ${MAX_BLOCKED_USERS_PER_ACCOUNT} akun dapat diblokir per akun pengguna.`,
+      });
+      return;
+    }
+
+    const record: UserBlockRecord = {
+      id: alreadyExists?.id || `blk_${crypto.randomBytes(6).toString('hex')}`,
+      blockerSub: caller.sub,
+      blockerEmail: blockerEmail || caller.email || '',
+      blockedEmail: validated.blockedEmail,
+      blockedName: validated.blockedName || alreadyExists?.blockedName,
+      reason: validated.reason ?? alreadyExists?.reason,
+      createdAt: alreadyExists?.createdAt || new Date().toISOString(),
+    };
+
+    userBlocksStore = [
+      record,
+      ...userBlocksStore.filter(
+        (b) =>
+          !(
+            (b.blockerSub === caller.sub ||
+              (blockerEmail && normalizeSafetyEmail(b.blockerEmail) === blockerEmail)) &&
+            normalizeSafetyEmail(b.blockedEmail) === validated.blockedEmail
+          )
+      ),
+    ];
+    saveUserBlocks(userBlocksStore);
+    res.status(201).json({ block: record });
+  });
+
+  app.delete('/api/safety/blocks/:target', authGuard, async (req, res) => {
+    const caller = await resolveCallerFromRequest(req);
+    if (caller.provider !== 'auth0' || !caller.sub) {
+      res.status(401).json({ error: 'Auth0 SSO sign-in required.' });
+      return;
+    }
+    const rawTarget = String(req.params.target || '').trim();
+    const cleanEmailTarget = normalizeSafetyEmail(rawTarget);
+    const blockerEmail = normalizeSafetyEmail(getTrustedCallerEmail(caller) || caller.email);
+
+    const before = userBlocksStore.length;
+    userBlocksStore = userBlocksStore.filter((b) => {
+      const isMine =
+        b.blockerSub === caller.sub ||
+        (Boolean(blockerEmail) && normalizeSafetyEmail(b.blockerEmail) === blockerEmail);
+      if (!isMine) return true;
+      return b.id !== rawTarget && normalizeSafetyEmail(b.blockedEmail) !== cleanEmailTarget;
+    });
+    if (userBlocksStore.length !== before) {
+      saveUserBlocks(userBlocksStore);
+    }
+    res.json({ unblocked: true, target: rawTarget });
+  });
+
+  // Owner-Only Moderation Enforcement (Takedown Document / Delete Comment / Delete Chat Message / Global Ban)
+  app.post('/api/admin/moderation/takedown', authGuard, async (req, res) => {
+    const caller = await resolveCallerFromRequest(req);
+    if (caller.provider !== 'auth0' || !caller.sub) {
+      res.status(401).json({ error: 'Auth0 SSO sign-in required.' });
+      return;
+    }
+    const ownerEmail = getTrustedCallerEmail(caller);
+    if (!isOwnerSsoEmail(ownerEmail, process.env.ADMIN_OWNER_EMAIL)) {
+      res.status(403).json({ error: 'Forbidden — Owner SSO access required.' });
+      return;
+    }
+    const body = (req.body || {}) as {
+      action?: AbuseModerationAction;
+      docId?: string;
+      itemId?: string;
+      reason?: string;
+      ticketId?: string;
+    };
+    const action = body.action;
+    const docId = typeof body.docId === 'string' ? body.docId.trim() : '';
+    if (!ID_PATTERN.test(docId)) {
+      res.status(400).json({ error: 'ID dokumen tidak valid.' });
+      return;
+    }
+    const existing = documentsStore.get(docId);
+    if (!existing) {
+      res.status(404).json({ error: 'Dokumen tidak ditemukan.' });
+      return;
+    }
+    const cleanReason =
+      sanitizeSafetyReason(body.reason, 240) ||
+      'Konten melanggar ketentuan layanan atau kebijakan keamanan VZ Desk.';
+    const nowIso = new Date().toISOString();
+    const cleanTicketId =
+      typeof body.ticketId === 'string' && TICKET_ID_PATTERN.test(body.ticketId.trim().toUpperCase())
+        ? body.ticketId.trim().toUpperCase()
+        : undefined;
+
+    let updated: DeskDocument;
+    if (action === 'takedown_document') {
+      updated = {
+        ...existing,
+        moderation: {
+          status: 'taken_down',
+          reason: cleanReason,
+          takenDownAt: nowIso,
+          takenDownBy: ownerEmail || caller.email || 'owner',
+          ticketId: cleanTicketId,
+        },
+        version: existing.version + 1,
+        updatedAt: nowIso,
+      };
+    } else if (action === 'restore_document') {
+      updated = {
+        ...existing,
+        moderation: undefined,
+        version: existing.version + 1,
+        updatedAt: nowIso,
+      };
+    } else if (action === 'delete_comment') {
+      const itemId = typeof body.itemId === 'string' ? body.itemId.trim() : '';
+      if (!itemId) {
+        res.status(400).json({ error: 'ID komentar (itemId) wajib diisi.' });
+        return;
+      }
+      updated = {
+        ...existing,
+        publicComments: (existing.publicComments || []).filter((c) => c.id !== itemId),
+        version: existing.version + 1,
+        updatedAt: nowIso,
+      };
+    } else if (action === 'delete_chat_message') {
+      const itemId = typeof body.itemId === 'string' ? body.itemId.trim() : '';
+      if (!itemId || !existing.chatData) {
+        res.status(400).json({ error: 'ID pesan chat (itemId) tidak valid atau dokumen bukan VZ Chat.' });
+        return;
+      }
+      updated = {
+        ...existing,
+        chatData: {
+          channels: existing.chatData.channels.map((ch) => ({
+            ...ch,
+            messages: ch.messages.filter((m) => m.id !== itemId),
+          })),
+        },
+        version: existing.version + 1,
+        updatedAt: nowIso,
+      };
+    } else {
+      res.status(400).json({ error: 'Aksi moderasi tidak dikenal.' });
+      return;
+    }
+
+    const saved = await saveDocumentTieredLocal(updated);
+    broadcastDocSyncToRoom(saved.id, saved);
+
+    if (cleanTicketId) {
+      const ticket = abuseReportsStore.find((r) => r.ticketId === cleanTicketId);
+      if (ticket) {
+        ticket.moderationAction = action;
+        ticket.resolvedAt = nowIso;
+        ticket.resolvedBy = ownerEmail || caller.email || 'owner';
+        saveAbuseReports(abuseReportsStore);
+      }
+    }
+
+    res.json({ ok: true, action, docId: saved.id, moderation: saved.moderation || null });
+  });
+
+  app.get('/api/admin/moderation/bans', authGuard, async (req, res) => {
+    const caller = await resolveCallerFromRequest(req);
+    if (caller.provider !== 'auth0' || !caller.sub) {
+      res.status(401).json({ error: 'Auth0 SSO sign-in required.' });
+      return;
+    }
+    if (!isOwnerSsoEmail(getTrustedCallerEmail(caller), process.env.ADMIN_OWNER_EMAIL)) {
+      res.status(403).json({ error: 'Forbidden — Owner SSO access required.' });
+      return;
+    }
+    res.json({ bans: platformBansStore });
+  });
+
+  app.post('/api/admin/moderation/bans', authGuard, async (req, res) => {
+    const caller = await resolveCallerFromRequest(req);
+    if (caller.provider !== 'auth0' || !caller.sub) {
+      res.status(401).json({ error: 'Auth0 SSO sign-in required.' });
+      return;
+    }
+    const ownerEmail = getTrustedCallerEmail(caller);
+    if (!isOwnerSsoEmail(ownerEmail, process.env.ADMIN_OWNER_EMAIL)) {
+      res.status(403).json({ error: 'Forbidden — Owner SSO access required.' });
+      return;
+    }
+    const body = (req.body || {}) as {
+      bannedEmail?: unknown;
+      bannedSub?: unknown;
+      reason?: unknown;
+      ticketId?: unknown;
+    };
+    const bannedEmail = normalizeSafetyEmail(body.bannedEmail);
+    if (!bannedEmail || !isValidEmailFormat(bannedEmail)) {
+      res.status(400).json({ error: 'Alamat email SSO yang akan dibanned tidak valid.' });
+      return;
+    }
+    if (isOwnerSsoEmail(bannedEmail, process.env.ADMIN_OWNER_EMAIL)) {
+      res.status(400).json({ error: 'Akun Pemilik (Owner) tidak dapat dibanned.' });
+      return;
+    }
+    const reason =
+      sanitizeSafetyReason(body.reason, 240) || 'Pelanggaran kebijakan keamanan & penyalahgunaan VZ Desk.';
+    const nowIso = new Date().toISOString();
+    const cleanTicketId =
+      typeof body.ticketId === 'string' && TICKET_ID_PATTERN.test(body.ticketId.trim().toUpperCase())
+        ? body.ticketId.trim().toUpperCase()
+        : undefined;
+
+    const record: PlatformBanRecord = {
+      id: `ban_${crypto.randomBytes(6).toString('hex')}`,
+      bannedEmail,
+      bannedSub: typeof body.bannedSub === 'string' && body.bannedSub.trim() ? body.bannedSub.trim().slice(0, 120) : undefined,
+      reason,
+      bannedByEmail: ownerEmail || caller.email || 'owner',
+      ticketId: cleanTicketId,
+      createdAt: nowIso,
+    };
+
+    platformBansStore = [
+      record,
+      ...platformBansStore.filter((b) => normalizeSafetyEmail(b.bannedEmail) !== bannedEmail),
+    ];
+    savePlatformBans(platformBansStore);
+
+    if (cleanTicketId) {
+      const ticket = abuseReportsStore.find((r) => r.ticketId === cleanTicketId);
+      if (ticket) {
+        ticket.moderationAction = 'global_ban';
+        ticket.resolvedAt = nowIso;
+        ticket.resolvedBy = ownerEmail || caller.email || 'owner';
+        saveAbuseReports(abuseReportsStore);
+      }
+    }
+
+    res.status(201).json({ ban: record });
+  });
+
+  app.delete('/api/admin/moderation/bans/:target', authGuard, async (req, res) => {
+    const caller = await resolveCallerFromRequest(req);
+    if (caller.provider !== 'auth0' || !caller.sub) {
+      res.status(401).json({ error: 'Auth0 SSO sign-in required.' });
+      return;
+    }
+    if (!isOwnerSsoEmail(getTrustedCallerEmail(caller), process.env.ADMIN_OWNER_EMAIL)) {
+      res.status(403).json({ error: 'Forbidden — Owner SSO access required.' });
+      return;
+    }
+    const rawTarget = String(req.params.target || '').trim();
+    const cleanEmailTarget = normalizeSafetyEmail(rawTarget);
+    const before = platformBansStore.length;
+    platformBansStore = platformBansStore.filter(
+      (b) => b.id !== rawTarget && normalizeSafetyEmail(b.bannedEmail) !== cleanEmailTarget
+    );
+    if (platformBansStore.length !== before) {
+      savePlatformBans(platformBansStore);
+    }
+    res.json({ unbanned: true, target: rawTarget });
+  });
+
   // User Bug Reports & Support Intake (displayed side-by-side with Abuse Reports in Owner Moderation Panel)
   app.post('/api/support/bug-report', async (req, res) => {
     const ipKey = `bug:${(req.ip || req.socket.remoteAddress || 'unknown').slice(0, 64)}`;
@@ -3397,6 +3963,11 @@ async function startServer() {
 
   app.post('/api/assets', authGuard, express.json({ limit: '8mb' }), async (req, res) => {
     const caller = await resolveCallerFromRequest(req);
+    const activeBan = getActiveBanForCaller(caller);
+    if (activeBan) {
+      res.status(403).json({ error: `Akun Anda dibatasi oleh tim moderasi VZ Desk: ${activeBan.reason}` });
+      return;
+    }
     const callerSub = caller.sub || caller.email || 'local-dev-user';
     const payload = (req.body || {}) as {
       fileName?: string;

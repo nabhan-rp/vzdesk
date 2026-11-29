@@ -7,8 +7,10 @@ import {
   Copy,
   Download,
   Edit3,
+  Eye,
   FileArchive,
   FileText,
+  Flag,
   FolderArchive,
   Globe,
   Hash,
@@ -22,6 +24,7 @@ import {
   Search,
   Send,
   Share2,
+  ShieldBan,
   ShieldCheck,
   Trash2,
   Upload,
@@ -53,6 +56,7 @@ import {
   buildSingleGroupVzPackage,
   parseBulkGroupEmails,
 } from '../../utils/commChannelAccess';
+import { isEmailBlocked } from '../../utils/safetyPolicy';
 import { PrintExportButtons } from '../PrintExportButtons';
 import { TemplatesModal } from '../TemplatesModal';
 import type { PrintExportOptions } from '../../utils/pdfPrintEngine';
@@ -65,8 +69,11 @@ export function ChatEditor({
   lang,
   user,
   collaborators = [],
+  blockedEmailSet,
   onChangeChat,
   onOpenChatShare,
+  onReportChatMessage,
+  onBlockUser,
   onOpenPrintPreview,
   onNotify,
 }: {
@@ -74,8 +81,19 @@ export function ChatEditor({
   lang: Language;
   user: AuthUser;
   collaborators?: CollaboratorPresence[];
+  blockedEmailSet?: Set<string>;
   onChangeChat: (data: ChatData) => void;
   onOpenChatShare?: (scope: 'room' | 'channel', channelId?: string) => void;
+  onReportChatMessage?: (info: {
+    doc: DeskDocument;
+    channelId: string;
+    channelName: string;
+    messageId: string;
+    senderName: string;
+    senderEmail: string;
+    text: string;
+  }) => void;
+  onBlockUser?: (target: { email: string; name?: string }) => void;
   onOpenPrintPreview?: (doc: DeskDocument, overrides?: Partial<PrintExportOptions>) => void;
   onNotify?: (msg: string) => void;
 }) {
@@ -88,6 +106,7 @@ export function ChatEditor({
   const [draft, setDraft] = useState('');
   const [newChannelName, setNewChannelName] = useState('');
   const [templatesModalOpen, setTemplatesModalOpen] = useState(false);
+  const [revealedBlockedMsgIds, setRevealedBlockedMsgIds] = useState<Record<string, boolean>>({});
 
   const activeChannel = data.channels.find((c) => c.id === activeChId) ?? data.channels[0] ?? null;
 
@@ -392,25 +411,119 @@ export function ChatEditor({
                     : `No messages in ${activeChannel.name} yet. Start the conversation.`}
                 </div>
               ) : (
-                activeChannel.messages.map((m) => (
-                  <div key={m.id} className="space-y-1">
-                    <div className="flex flex-wrap items-center gap-2 text-xs">
-                      <span className="font-semibold text-slate-900 dark:text-white">
-                        {m.senderName}
-                      </span>
-                      <span className="font-mono text-[11px] text-slate-400">{m.senderEmail}</span>
-                      <span className="font-mono text-[11px] text-slate-400 tabular-nums">
-                        {new Date(m.sentAt).toLocaleTimeString([], {
-                          hour: '2-digit',
-                          minute: '2-digit',
-                        })}
-                      </span>
+                activeChannel.messages.map((m) => {
+                  const senderLower = (m.senderEmail || '').trim().toLowerCase();
+                  const callerLower = (user.email || '').trim().toLowerCase();
+                  const isOwnMsg = Boolean(callerLower) && senderLower === callerLower;
+                  const isSenderBlocked =
+                    !isOwnMsg && isEmailBlocked(senderLower, blockedEmailSet);
+                  const isRevealed = Boolean(revealedBlockedMsgIds[m.id]);
+                  const canBlockSender =
+                    Boolean(onBlockUser) &&
+                    !isOwnMsg &&
+                    !isSenderBlocked &&
+                    isValidEmailFormat(senderLower) &&
+                    !senderLower.endsWith('@vz.local');
+
+                  if (isSenderBlocked && !isRevealed) {
+                    return (
+                      <div
+                        key={m.id}
+                        data-testid={`chat-blocked-msg-${m.id}`}
+                        className="px-3 py-2 rounded-lg bg-slate-50 dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400"
+                      >
+                        <span className="inline-flex items-center gap-1.5">
+                          <ShieldBan className="w-3.5 h-3.5 text-rose-500 shrink-0" />
+                          <span>
+                            {isId
+                              ? 'Pesan dari akun terblokir disembunyikan'
+                              : 'Message from a blocked account hidden'}
+                          </span>
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setRevealedBlockedMsgIds((prev) => ({ ...prev, [m.id]: true }))
+                          }
+                          className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+                        >
+                          <Eye className="w-3 h-3" />
+                          <span>{isId ? 'Tampilkan sementara' : 'Reveal temporarily'}</span>
+                        </button>
+                      </div>
+                    );
+                  }
+
+                  return (
+                    <div key={m.id} className="group space-y-1">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-semibold text-slate-900 dark:text-white">
+                            {m.senderName}
+                          </span>
+                          <span className="font-mono text-[11px] text-slate-400">
+                            {m.senderEmail}
+                          </span>
+                          <span className="font-mono text-[11px] text-slate-400 tabular-nums">
+                            {new Date(m.sentAt).toLocaleTimeString([], {
+                              hour: '2-digit',
+                              minute: '2-digit',
+                            })}
+                          </span>
+                          {isSenderBlocked && (
+                            <span className="font-mono text-[10px] text-rose-600 dark:text-rose-400">
+                              · {isId ? 'Diblokir' : 'Blocked'}
+                            </span>
+                          )}
+                        </div>
+
+                        {!isOwnMsg && (onReportChatMessage || canBlockSender) && (
+                          <div className="flex items-center gap-1.5 opacity-80 sm:opacity-0 sm:group-hover:opacity-100 focus-within:opacity-100 transition-opacity no-print">
+                            {onReportChatMessage && (
+                              <button
+                                type="button"
+                                data-testid={`report-chat-msg-${m.id}`}
+                                onClick={() =>
+                                  onReportChatMessage({
+                                    doc,
+                                    channelId: activeChannel.id,
+                                    channelName: activeChannel.name,
+                                    messageId: m.id,
+                                    senderName: m.senderName,
+                                    senderEmail: m.senderEmail,
+                                    text: m.text,
+                                  })
+                                }
+                                title={isId ? 'Laporkan pesan ini' : 'Report this message'}
+                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] text-slate-500 hover:text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-500/10 cursor-pointer"
+                              >
+                                <Flag className="w-3 h-3" />
+                                <span>{isId ? 'Laporkan' : 'Report'}</span>
+                              </button>
+                            )}
+                            {canBlockSender && onBlockUser && (
+                              <button
+                                type="button"
+                                data-testid={`block-chat-sender-${m.id}`}
+                                onClick={() =>
+                                  onBlockUser({ email: m.senderEmail, name: m.senderName })
+                                }
+                                title={isId ? 'Blokir pengirim' : 'Block sender'}
+                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] text-slate-500 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-500/10 cursor-pointer"
+                              >
+                                <ShieldBan className="w-3 h-3" />
+                                <span>{isId ? 'Blokir' : 'Block'}</span>
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                      <p className="text-sm text-slate-700 dark:text-slate-200 leading-relaxed whitespace-pre-wrap">
+                        {m.text}
+                      </p>
                     </div>
-                    <p className="text-sm text-slate-700 dark:text-slate-200 leading-relaxed whitespace-pre-wrap">
-                      {m.text}
-                    </p>
-                  </div>
-                ))
+                  );
+                })
               )}
             </div>
 
@@ -1452,13 +1565,17 @@ function formatGenderLabel(g: ContactGender | undefined, lang: Language): string
 export function ContactsEditor({
   doc,
   lang,
+  blockedEmailSet,
   onChangeContacts,
+  onBlockUser,
   onOpenPrintPreview,
   onNotify,
 }: {
   doc: DeskDocument;
   lang: Language;
+  blockedEmailSet?: Set<string>;
   onChangeContacts: (data: ContactsData) => void;
+  onBlockUser?: (target: { email: string; name?: string }) => void;
   onOpenPrintPreview?: (doc: DeskDocument, overrides?: Partial<PrintExportOptions>) => void;
   onNotify?: (msg: string) => void;
 }) {
@@ -2140,42 +2257,63 @@ export function ContactsEditor({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-[#1E232D]">
-              {filteredContacts.map((c) => (
-                <tr key={c.id} className="hover:bg-slate-50/70 dark:hover:bg-[#161A23]/60">
-                  <td className="py-2.5 px-4">
-                    <div className="font-semibold text-slate-900 dark:text-white">{c.name}</div>
-                    <div className="text-[11px] text-slate-500">{c.role}</div>
-                  </td>
-                  <td className="py-2.5 px-3 font-mono text-blue-600 dark:text-blue-400">
-                    {c.ssoEmail || '—'}
-                  </td>
-                  <td className="py-2.5 px-3 font-mono text-slate-500">{c.imyMail || '—'}</td>
-                  <td className="py-2.5 px-3 text-slate-600 dark:text-slate-300">{c.org}</td>
-                  <td className="py-2.5 px-3 text-right whitespace-nowrap">
-                    <button
-                      type="button"
-                      onClick={() => startEditContact(c)}
-                      aria-label={`Edit ${c.name}`}
-                      className="p-1 text-slate-400 hover:text-blue-600 cursor-pointer mr-1"
-                    >
-                      <Edit3 className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onChangeContacts({
-                          ...data,
-                          contacts: data.contacts.filter((x) => x.id !== c.id),
-                        })
-                      }
-                      aria-label={`Delete ${c.name}`}
-                      className="p-1 text-slate-400 hover:text-rose-600 cursor-pointer"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  </td>
-                </tr>
-              ))}
+              {filteredContacts.map((c) => {
+                const contactBlocked = isEmailBlocked(c.ssoEmail, blockedEmailSet);
+                return (
+                  <tr key={c.id} className="hover:bg-slate-50/70 dark:hover:bg-[#161A23]/60">
+                    <td className="py-2.5 px-4">
+                      <div className="font-semibold text-slate-900 dark:text-white flex items-center gap-1.5">
+                        <span>{c.name}</span>
+                        {contactBlocked && (
+                          <span className="font-mono text-[10px] text-rose-600 dark:text-rose-400">
+                            · {isId ? 'Diblokir' : 'Blocked'}
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[11px] text-slate-500">{c.role}</div>
+                    </td>
+                    <td className="py-2.5 px-3 font-mono text-blue-600 dark:text-blue-400">
+                      {c.ssoEmail || '—'}
+                    </td>
+                    <td className="py-2.5 px-3 font-mono text-slate-500">{c.imyMail || '—'}</td>
+                    <td className="py-2.5 px-3 text-slate-600 dark:text-slate-300">{c.org}</td>
+                    <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                      {onBlockUser && isValidEmailFormat(c.ssoEmail) && !contactBlocked && (
+                        <button
+                          type="button"
+                          onClick={() => onBlockUser({ email: c.ssoEmail, name: c.name })}
+                          aria-label={isId ? `Blokir ${c.name}` : `Block ${c.name}`}
+                          title={isId ? 'Blokir akun SSO ini' : 'Block this SSO account'}
+                          className="p-1 text-slate-400 hover:text-rose-600 cursor-pointer mr-1"
+                        >
+                          <ShieldBan className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => startEditContact(c)}
+                        aria-label={`Edit ${c.name}`}
+                        className="p-1 text-slate-400 hover:text-blue-600 cursor-pointer mr-1"
+                      >
+                        <Edit3 className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onChangeContacts({
+                            ...data,
+                            contacts: data.contacts.filter((x) => x.id !== c.id),
+                          })
+                        }
+                        aria-label={`Delete ${c.name}`}
+                        className="p-1 text-slate-400 hover:text-rose-600 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>
@@ -2220,6 +2358,24 @@ export function ContactsEditor({
                     </div>
                   </div>
                   <div className="flex items-center gap-1 shrink-0 no-print">
+                    {isEmailBlocked(c.ssoEmail, blockedEmailSet) ? (
+                      <span className="font-mono text-[10px] text-rose-600 dark:text-rose-400 mr-1">
+                        {isId ? 'Diblokir' : 'Blocked'}
+                      </span>
+                    ) : (
+                      onBlockUser &&
+                      isValidEmailFormat(c.ssoEmail) && (
+                        <button
+                          type="button"
+                          onClick={() => onBlockUser({ email: c.ssoEmail, name: c.name })}
+                          aria-label={isId ? `Blokir ${c.name}` : `Block ${c.name}`}
+                          title={isId ? 'Blokir akun SSO ini' : 'Block this SSO account'}
+                          className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-500/10 cursor-pointer"
+                        >
+                          <ShieldBan className="w-3.5 h-3.5" />
+                        </button>
+                      )
+                    )}
                     <button
                       type="button"
                       onClick={() => startEditContact(c)}

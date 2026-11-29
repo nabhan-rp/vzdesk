@@ -140,3 +140,36 @@ CREATE TABLE IF NOT EXISTS workspace_r2_objects (
 CREATE INDEX IF NOT EXISTS idx_r2_objects_owner_kind
   ON workspace_r2_objects (owner_sub, kind, updated_at DESC);
 
+-- Personal per-account SSO user block list (full enforcement: hide shared docs, filter chat, reject new shares)
+CREATE TABLE IF NOT EXISTS user_blocks (
+  id TEXT PRIMARY KEY,
+  blocker_sub TEXT NOT NULL,
+  blocker_email TEXT NOT NULL,
+  blocked_email TEXT NOT NULL,
+  blocked_name TEXT,
+  reason TEXT,
+  created_at TEXT NOT NULL,
+  UNIQUE (blocker_sub, blocked_email)
+);
+
+CREATE INDEX IF NOT EXISTS idx_user_blocks_blocker
+  ON user_blocks (blocker_sub, created_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_user_blocks_target_email
+  ON user_blocks (blocked_email, blocker_email);
+
+-- Owner-managed global platform bans (enforced across all write/share/publish/chat routes)
+CREATE TABLE IF NOT EXISTS platform_bans (
+  id TEXT PRIMARY KEY,
+  banned_email TEXT NOT NULL UNIQUE,
+  banned_sub TEXT,
+  reason TEXT NOT NULL,
+  related_ticket_id TEXT,
+  banned_by_email TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_platform_bans_email
+  ON platform_bans (banned_email);
+
+

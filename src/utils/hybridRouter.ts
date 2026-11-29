@@ -559,6 +559,49 @@ export function validateAbuseReportPayload(
     return { ok: false, error: 'Uraian laporan harus antara 15 hingga 2000 karakter.' };
   }
 
+  const VALID_TARGET_TYPES = new Set([
+    'document',
+    'chat_message',
+    'public_comment',
+    'user',
+    'general',
+  ]);
+  const rawTargetType = typeof body.targetType === 'string' ? body.targetType.trim() : '';
+  const targetType = VALID_TARGET_TYPES.has(rawTargetType)
+    ? (rawTargetType as AbuseReportPayload['targetType'])
+    : undefined;
+
+  const rawTargetDocId = typeof body.targetDocId === 'string' ? body.targetDocId.trim() : '';
+  const targetDocId =
+    rawTargetDocId && /^[a-zA-Z0-9_-]{3,80}$/.test(rawTargetDocId) ? rawTargetDocId : undefined;
+
+  const rawTargetDocTitle =
+    typeof body.targetDocTitle === 'string'
+      ? body.targetDocTitle.replace(/[\u0000-\u001f\u007f]/g, '').trim()
+      : '';
+  const targetDocTitle = rawTargetDocTitle ? rawTargetDocTitle.slice(0, 140) : undefined;
+
+  const rawTargetItemId = typeof body.targetItemId === 'string' ? body.targetItemId.trim() : '';
+  const targetItemId =
+    rawTargetItemId && /^[a-zA-Z0-9_-]{3,80}$/.test(rawTargetItemId) ? rawTargetItemId : undefined;
+
+  const rawTargetSnippet =
+    typeof body.targetSnippet === 'string'
+      ? body.targetSnippet.replace(/[\u0000-\u001f\u007f]/g, ' ').trim()
+      : '';
+  const targetSnippet = rawTargetSnippet ? rawTargetSnippet.slice(0, 320) : undefined;
+
+  const rawReportedEmail =
+    typeof body.reportedEmail === 'string' ? normalizeSsoEmail(body.reportedEmail) : '';
+  const reportedEmail =
+    rawReportedEmail && isValidEmailFormat(rawReportedEmail) ? rawReportedEmail : undefined;
+
+  const rawReportedName =
+    typeof body.reportedName === 'string'
+      ? body.reportedName.replace(/[\u0000-\u001f\u007f]/g, '').trim()
+      : '';
+  const reportedName = rawReportedName ? rawReportedName.slice(0, 80) : undefined;
+
   const rawTargetUrl = typeof body.targetUrl === 'string' ? body.targetUrl.trim() : '';
   let targetUrl: string | undefined;
   if (rawTargetUrl) {
@@ -574,7 +617,11 @@ export function validateAbuseReportPayload(
     } catch {
       return { ok: false, error: 'Format URL target tidak valid (sertakan https://).' };
     }
-  } else if (category === 'gay_rights' || category === 'li_phishing_spam' || category === 'dmca_copyright') {
+  } else if (
+    !targetDocId &&
+    !reportedEmail &&
+    (category === 'gay_rights' || category === 'li_phishing_spam' || category === 'dmca_copyright')
+  ) {
     return { ok: false, error: 'URL target wajib dicantumkan untuk kategori pelanggaran ini.' };
   }
 
@@ -589,6 +636,13 @@ export function validateAbuseReportPayload(
       reporterName,
       reporterEmail,
       details,
+      ...(targetType ? { targetType } : {}),
+      ...(targetDocId ? { targetDocId } : {}),
+      ...(targetDocTitle ? { targetDocTitle } : {}),
+      ...(targetItemId ? { targetItemId } : {}),
+      ...(targetSnippet ? { targetSnippet } : {}),
+      ...(reportedEmail ? { reportedEmail } : {}),
+      ...(reportedName ? { reportedName } : {}),
     },
   };
 }

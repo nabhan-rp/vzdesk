@@ -72,6 +72,17 @@ export interface UniversalDocumentEditorProps {
   onOpenDocument?: (targetDoc: DeskDocument) => void;
   onNavigateToChat?: () => void;
   onNotify?: (message: string) => void;
+  blockedEmailSet?: Set<string>;
+  onReportChatMessage?: (info: {
+    doc: DeskDocument;
+    channelId: string;
+    channelName: string;
+    messageId: string;
+    senderName: string;
+    senderEmail: string;
+    text: string;
+  }) => void;
+  onBlockUser?: (target: { email: string; name?: string }) => void;
 }
 
 export function UniversalDocumentEditor({
@@ -95,6 +106,9 @@ export function UniversalDocumentEditor({
   onOpenDocument,
   onNavigateToChat,
   onNotify,
+  blockedEmailSet,
+  onReportChatMessage,
+  onBlockUser,
 }: UniversalDocumentEditorProps) {
   const safeDocuments = documents && documents.length > 0 ? documents : [doc];
   const safePublishedDocs = publishedDocs ?? [];
@@ -302,6 +316,7 @@ export function UniversalDocumentEditor({
           lang={lang}
           user={user}
           collaborators={collaborators}
+          blockedEmailSet={blockedEmailSet}
           onChangeChat={(chatData: ChatData) => onPatchDocument({ chatData })}
           onOpenChatShare={
             onOpenChatShare ??
@@ -312,6 +327,8 @@ export function UniversalDocumentEditor({
                   : 'Advanced sharing settings are managed by the owner in desk.vz.gay.'
               ))
           }
+          onReportChatMessage={onReportChatMessage}
+          onBlockUser={onBlockUser}
           onOpenPrintPreview={fallbackPrint}
           onNotify={onNotify}
         />
@@ -350,9 +367,11 @@ export function UniversalDocumentEditor({
         <ContactsEditor
           doc={doc}
           lang={lang}
+          blockedEmailSet={blockedEmailSet}
           onChangeContacts={(contactsData: ContactsData) =>
             onPatchDocument({ contactsData })
           }
+          onBlockUser={onBlockUser}
           onOpenPrintPreview={fallbackPrint}
           onNotify={onNotify}
         />

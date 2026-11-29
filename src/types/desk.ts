@@ -65,23 +65,77 @@ export type AbuseReportCategory =
   | 'uu_pdp_privacy'
   | 'other';
 
+export type AbuseReportTargetType =
+  | 'document'
+  | 'chat_message'
+  | 'public_comment'
+  | 'user'
+  | 'general';
+
+export type AbuseModerationAction =
+  | 'takedown_document'
+  | 'restore_document'
+  | 'delete_comment'
+  | 'delete_chat_message'
+  | 'global_ban'
+  | 'dismissed';
+
 export interface AbuseReportPayload {
   category: AbuseReportCategory;
   targetUrl?: string;
   reporterName?: string;
   reporterEmail: string;
   details: string;
+  // Contextual inline reporting fields (shared docs, view.vz.gay, VZ Chat, guest comments, users)
+  targetType?: AbuseReportTargetType;
+  targetDocId?: string;
+  targetDocTitle?: string;
+  targetItemId?: string;
+  targetSnippet?: string;
+  reportedEmail?: string;
+  reportedName?: string;
 }
 
 export interface AbuseReportRecord extends AbuseReportPayload {
   ticketId: string;
   receivedAt: string;
   escalationEmail: string;
+  moderationAction?: AbuseModerationAction;
+  resolvedAt?: string;
+  resolvedBy?: string;
   emailDelivery?: {
     configured: boolean;
     moderationSent: boolean;
     receiptSent: boolean;
   };
+}
+
+export interface UserBlockRecord {
+  id: string;
+  blockerSub: string;
+  blockerEmail: string;
+  blockedEmail: string;
+  blockedName?: string;
+  reason?: string;
+  createdAt: string;
+}
+
+export interface PlatformBanRecord {
+  id: string;
+  bannedEmail: string;
+  bannedSub?: string;
+  reason: string;
+  ticketId?: string;
+  bannedByEmail: string;
+  createdAt: string;
+}
+
+export interface DocumentModerationMeta {
+  status: 'taken_down';
+  reason: string;
+  ticketId?: string;
+  takenDownAt: string;
+  takenDownBy: string;
 }
 
 export type BugReportCategory =
@@ -947,6 +1001,7 @@ export interface DeskDocument {
   storageMeta?: DocumentStorageMeta;
   payloadHydrated?: boolean;
   isLocalReadOnlyPreview?: boolean;
+  moderation?: DocumentModerationMeta;
   sharing: SharePolicy;
   publicComments?: DocumentPublicComment[];
   activityLog?: DocumentActivityEntry[];

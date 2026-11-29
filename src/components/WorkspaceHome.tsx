@@ -8,6 +8,7 @@ import {
   Copy,
   EyeOff,
   FileUp,
+  Flag,
   Folder,
   FolderPlus,
   FolderTree,
@@ -22,6 +23,7 @@ import {
   Plus,
   Search,
   Share2,
+  ShieldBan,
   Star,
   Trash2,
   Type,
@@ -51,6 +53,7 @@ import {
   convertOfficeOrLibreFileToVzDesk,
   OFFICE_AUTO_CONVERT_ACCEPT,
 } from '../utils/officeConverter';
+import { isEmailBlocked } from '../utils/safetyPolicy';
 import { evaluateSharePermissionsMatrix } from '../utils/securityPolicy';
 import { computeUserStorageSummary, formatBytesHuman } from '../utils/storageMeter';
 import { getVzFileInputAcceptString } from '../utils/vzFileEcosystem';
@@ -88,6 +91,9 @@ interface WorkspaceHomeProps {
   onSwitchHost: (hostname: string) => void;
   onOpenRecycleBin?: () => void;
   onImportVzFiles?: (files: FileList | File[]) => void;
+  blockedEmailSet?: Set<string>;
+  onReportDocument?: (doc: DeskDocument) => void;
+  onBlockUser?: (target: { email: string; name?: string }) => void;
   searchInputRef?: RefObject<HTMLInputElement | null>;
 }
 
@@ -130,6 +136,9 @@ export function WorkspaceHome({
   onSwitchHost,
   onOpenRecycleBin,
   onImportVzFiles,
+  blockedEmailSet,
+  onReportDocument,
+  onBlockUser,
   searchInputRef,
 }: WorkspaceHomeProps) {
   const t = DESK_COPY[lang];
@@ -208,10 +217,16 @@ export function WorkspaceHome({
   const userEmailLower = (user?.email || '').trim().toLowerCase();
 
   const normalizedQuery = searchQuery.trim().toLowerCase();
-  const visibleDocs = useMemo(() => {
-    return documents.filter((doc) => {
+  const { visibleDocs, hiddenBlockedCount } = useMemo(() => {
+    let hiddenCount = 0;
+    const filtered = documents.filter((doc) => {
+      const ownerEmail = (doc.ownerEmail || '').trim().toLowerCase();
+      const isMineDoc = Boolean(userEmailLower) && ownerEmail === userEmailLower;
+      if (!isMineDoc && blockedEmailSet && blockedEmailSet.size > 0 && isEmailBlocked(ownerEmail, blockedEmailSet)) {
+        hiddenCount += 1;
+        return false;
+      }
       if (mode === 'shared_with_me') {
-        const ownerEmail = (doc.ownerEmail || '').trim().toLowerCase();
         if (!ownerEmail || ownerEmail === userEmailLower) return false;
       }
       if (effectiveFilter === 'starred' && !doc.starred) return false;
@@ -228,7 +243,8 @@ export function WorkspaceHome({
       }`.toLowerCase();
       return hay.includes(normalizedQuery);
     });
-  }, [documents, mode, userEmailLower, effectiveFilter, normalizedQuery, t.docTypes]);
+    return { visibleDocs: filtered, hiddenBlockedCount: hiddenCount };
+  }, [documents, mode, userEmailLower, blockedEmailSet, effectiveFilter, normalizedQuery, t.docTypes]);
 
   const allFolderNames = useMemo(() => {
     const set = new Set<string>(customFolders);
@@ -472,6 +488,39 @@ export function WorkspaceHome({
                     <Link2 className="w-3.5 h-3.5" />
                   </button>
                 )}
+                {onReportDocument && (
+                  <button
+                    type="button"
+                    data-testid={`report-doc-btn-${doc.id}`}
+                    onClick={() => onReportDocument(doc)}
+                    aria-label={lang === 'id' ? `Laporkan ${doc.title}` : `Report ${doc.title}`}
+                    title={lang === 'id' ? 'Laporkan berkas ini' : 'Report this file'}
+                    className="p-1.5 rounded-md text-slate-400 hover:text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-500/10 cursor-pointer"
+                  >
+                    <Flag className="w-3.5 h-3.5" />
+                  </button>
+                )}
+                {onBlockUser &&
+                  doc.ownerEmail &&
+                  doc.ownerEmail.includes('@') &&
+                  doc.ownerEmail.toLowerCase() !== 'published@vz.gay' && (
+                    <button
+                      type="button"
+                      data-testid={`block-owner-btn-${doc.id}`}
+                      onClick={() =>
+                        onBlockUser({ email: doc.ownerEmail, name: doc.ownerName })
+                      }
+                      aria-label={
+                        lang === 'id'
+                          ? `Blokir pemilik ${doc.ownerEmail}`
+                          : `Block owner ${doc.ownerEmail}`
+                      }
+                      title={lang === 'id' ? 'Blokir pemilik berkas' : 'Block file owner'}
+                      className="p-1.5 rounded-md text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-500/10 cursor-pointer"
+                    >
+                      <ShieldBan className="w-3.5 h-3.5" />
+                    </button>
+                  )}
               </>
             ) : (
               <>
@@ -507,6 +556,38 @@ export function WorkspaceHome({
                 >
                   <Copy className="w-3.5 h-3.5" />
                 </button>
+                {!isMine && onReportDocument && (
+                  <button
+                    type="button"
+                    onClick={() => onReportDocument(doc)}
+                    aria-label={lang === 'id' ? `Laporkan ${doc.title}` : `Report ${doc.title}`}
+                    title={lang === 'id' ? 'Laporkan berkas' : 'Report file'}
+                    className="p-1.5 rounded-md text-slate-400 hover:text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-500/10 cursor-pointer"
+                  >
+                    <Flag className="w-3.5 h-3.5" />
+                  </button>
+                )}
+                {!isMine &&
+                  onBlockUser &&
+                  doc.ownerEmail &&
+                  doc.ownerEmail.includes('@') &&
+                  doc.ownerEmail.toLowerCase() !== 'published@vz.gay' && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onBlockUser({ email: doc.ownerEmail, name: doc.ownerName })
+                      }
+                      aria-label={
+                        lang === 'id'
+                          ? `Blokir ${doc.ownerEmail}`
+                          : `Block ${doc.ownerEmail}`
+                      }
+                      title={lang === 'id' ? 'Blokir pemilik' : 'Block owner'}
+                      className="p-1.5 rounded-md text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-500/10 cursor-pointer"
+                    >
+                      <ShieldBan className="w-3.5 h-3.5" />
+                    </button>
+                  )}
                 <button
                   type="button"
                   data-testid={`delete-doc-btn-${doc.id}`}
@@ -922,7 +1003,11 @@ export function WorkspaceHome({
           </div>
 
           <span className="text-xs text-slate-500 dark:text-slate-400 font-mono">
-            {lang === 'id'
+            {hiddenBlockedCount > 0
+              ? lang === 'id'
+                ? `${hiddenBlockedCount} berkas dari akun diblokir disembunyikan`
+                : `${hiddenBlockedCount} file(s) from blocked accounts hidden`
+              : lang === 'id'
               ? 'File Manager Serverless · Deduplikasi SHA-256 · Recycle Bin 14 Hari'
               : 'Serverless File Manager · SHA-256 Deduplication · 14-Day Recycle Bin'}
           </span>

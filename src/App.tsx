@@ -4,6 +4,7 @@ import { AiThinkPanel } from './components/AiThinkPanel';
 import { AnfVaultView } from './components/AnfVaultView';
 import { Auth0Gate } from './components/Auth0Gate';
 import { Auth0Modal } from './components/Auth0Modal';
+import { BlockConfirmModal, type BlockUserTarget } from './components/BlockConfirmModal';
 import { BrandFooter } from './components/BrandFooter';
 import { BugReportModal } from './components/BugReportModal';
 import { ChangelogView } from './components/ChangelogView';
@@ -23,6 +24,7 @@ import { OfflineIndicator } from './components/PWAInstallControl';
 import { PrintPreviewModal } from './components/PrintPreviewModal';
 import { PublicViewerPage } from './components/PublicViewerPage';
 import { RecycleBinView } from './components/RecycleBinView';
+import { ReportContentModal, type ReportContentTarget } from './components/ReportContentModal';
 import { SharePublishModal } from './components/SharePublishModal';
 import { SharedBucketsView } from './components/SharedBucketsView';
 import { ShortcutsModal } from './components/ShortcutsModal';
@@ -46,6 +48,7 @@ import { useAuthSession } from './hooks/useAuthSession';
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
 import { useLanguage } from './hooks/useLanguage';
 import { useRealtimeRoom } from './hooks/useRealtimeRoom';
+import { useSafetyBlocks } from './hooks/useSafetyBlocks';
 import { useTheme } from './hooks/useTheme';
 import type {
   CitationItem,
@@ -152,6 +155,18 @@ export default function App() {
     signOut,
   } = useAuthSession();
   const anfVault = useAnfVault();
+  const {
+    blockedUsers,
+    blockedEmailSet,
+    loading: blocksLoading,
+    blockUser,
+    unblockUser,
+  } = useSafetyBlocks({
+    user,
+    auth0Authenticated,
+    bearerToken,
+    getAuth0AccessToken,
+  });
 
   const [hostContext, setHostContext] = useState<HostContext>(() => readCurrentHostContext());
   const [documents, setDocuments] = useState<DeskDocument[]>([]);
@@ -414,6 +429,11 @@ export default function App() {
   );
 
   const [isOwner, setIsOwner] = useState(false);
+  const [accountBanned, setAccountBanned] = useState<{ reason: string; bannedAt?: string } | null>(
+    null
+  );
+  const [reportModalTarget, setReportModalTarget] = useState<ReportContentTarget | null>(null);
+  const [blockModalTarget, setBlockModalTarget] = useState<BlockUserTarget | null>(null);
   const [actionToast, setActionToast] = useState<string | null>(null);
   const [printPreviewRequest, setPrintPreviewRequest] = useState<{
     doc: DeskDocument;
@@ -480,11 +500,12 @@ export default function App() {
     }, message.length > 70 ? 5500 : 3800);
   }, []);
 
-  // Resolve server-authoritative owner flag via /api/auth/me (zero owner email data in client bundle)
+  // Resolve server-authoritative owner & ban status via /api/auth/me (zero owner email data in client bundle)
   useEffect(() => {
     let active = true;
     if (!auth0Authenticated) {
       setIsOwner(false);
+      setAccountBanned(null);
       return;
     }
     const resolveMe = async () => {
@@ -495,10 +516,26 @@ export default function App() {
           headers: { Authorization: `Bearer ${token}` },
         });
         if (!res.ok || !active) return;
-        const data = (await res.json()) as { isOwner?: boolean };
-        if (active) setIsOwner(Boolean(data.isOwner));
+        const data = (await res.json()) as {
+          isOwner?: boolean;
+          banned?: { reason?: string; bannedAt?: string } | null;
+        };
+        if (active) {
+          setIsOwner(Boolean(data.isOwner));
+          setAccountBanned(
+            data.banned
+              ? {
+                  reason: data.banned.reason || 'Pelanggaran Ketentuan Layanan VZ Desk',
+                  bannedAt: data.banned.bannedAt,
+                }
+              : null
+          );
+        }
       } catch {
-        if (active) setIsOwner(false);
+        if (active) {
+          setIsOwner(false);
+          setAccountBanned(null);
+        }
       }
     };
     void resolveMe();
@@ -2798,28 +2835,56 @@ export default function App() {
     activeView !== 'moderation'
   ) {
     return (
-      <PublicViewerPage
-        hostContext={hostContext}
-        lang={lang}
-        authUser={user}
-        bearerToken={bearerToken}
-        getAuth0AccessToken={getAuth0AccessToken}
-        onLoginWithAuth0={loginWithAuth0}
-        onExitToDesk={exitPublicViewerToDesk}
-        onOpenDocInDesk={(docId) => {
-          exitPublicViewerToDesk();
-          const found = documents.find((d) => d.id === docId);
-          if (found) {
-            void handleOpenDocument(found);
-          } else {
-            setActiveDocId(docId);
-            setActiveView('editor');
-          }
-        }}
-        onSwitchUgcSlug={(slug, asAlias) => navigateToUgcPreview(slug, asAlias)}
-        onOpenLegal={navigateToLegal}
-        onOpenChangelog={navigateToChangelog}
-      />
+      <>
+        <PublicViewerPage
+          hostContext={hostContext}
+          lang={lang}
+          authUser={user}
+          bearerToken={bearerToken}
+          getAuth0AccessToken={getAuth0AccessToken}
+          onLoginWithAuth0={loginWithAuth0}
+          onExitToDesk={exitPublicViewerToDesk}
+          onOpenDocInDesk={(docId) => {
+            exitPublicViewerToDesk();
+            const found = documents.find((d) => d.id === docId);
+            if (found) {
+              void handleOpenDocument(found);
+            } else {
+              setActiveDocId(docId);
+              setActiveView('editor');
+            }
+          }}
+          onSwitchUgcSlug={(slug, asAlias) => navigateToUgcPreview(slug, asAlias)}
+          onOpenLegal={navigateToLegal}
+          onOpenChangelog={navigateToChangelog}
+          onReportContent={(target) => setReportModalTarget(target)}
+        />
+        <ReportContentModal
+          isOpen={Boolean(reportModalTarget)}
+          lang={lang}
+          target={reportModalTarget}
+          authUser={user}
+          bearerToken={bearerToken}
+          getAuth0AccessToken={getAuth0AccessToken}
+          canAlsoBlock={Boolean(auth0Authenticated && user)}
+          onBlockUser={async (email, opts) => {
+            await blockUser(email, opts);
+            void fetchDocuments();
+          }}
+          onReported={(report, blockedAlso) => {
+            showActionToast(
+              lang === 'id'
+                ? blockedAlso
+                  ? `Laporan ${report.ticketId} terkirim dan akun telah diblokir.`
+                  : `Laporan ${report.ticketId} berhasil dikirim ke tim moderasi.`
+                : blockedAlso
+                ? `Report ${report.ticketId} sent and account blocked.`
+                : `Report ${report.ticketId} submitted to moderation.`
+            );
+          }}
+          onClose={() => setReportModalTarget(null)}
+        />
+      </>
     );
   }
 
@@ -2966,6 +3031,29 @@ export default function App() {
         />
 
         <main className="flex-1 min-w-0 max-w-full overflow-x-hidden">
+          {accountBanned && (
+            <div
+              role="alert"
+              data-testid="global-account-banned-banner"
+              className="no-print px-4 sm:px-6 py-3 bg-rose-50 dark:bg-rose-950/50 border-b border-rose-200 dark:border-rose-500/40 text-xs text-rose-800 dark:text-rose-200 flex flex-wrap items-center justify-between gap-2"
+            >
+              <div>
+                <strong className="font-semibold">
+                  {lang === 'id'
+                    ? 'Akun Anda sedang dibatasi oleh Moderasi VZ Desk.'
+                    : 'Your account is restricted by VZ Desk Moderation.'}
+                </strong>{' '}
+                <span>{accountBanned.reason}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => navigateToLegal('abuse')}
+                className="font-semibold underline cursor-pointer shrink-0"
+              >
+                {lang === 'id' ? 'Ajukan Banding' : 'Submit Appeal'}
+              </button>
+            </div>
+          )}
           {(activeView === 'home' || activeView === 'shared_with_me') &&
             (activeView === 'home' && homeFilter === 'chat' ? (
               <ChatRoomLobbyView
@@ -3022,6 +3110,23 @@ export default function App() {
                   setActiveView('trash');
                 }}
                 onImportVzFiles={(files) => void handleImportVzEcosystemFiles(files)}
+                blockedEmailSet={blockedEmailSet}
+                onReportDocument={(targetDoc) =>
+                  setReportModalTarget({
+                    targetType: 'document',
+                    targetUrl:
+                      typeof window !== 'undefined' ? window.location.href : '',
+                    targetDocId: targetDoc.id,
+                    targetDocTitle: targetDoc.title,
+                    reportedEmail:
+                      targetDoc.ownerEmail &&
+                      targetDoc.ownerEmail.toLowerCase() !== 'published@vz.gay'
+                        ? targetDoc.ownerEmail
+                        : undefined,
+                    reportedName: targetDoc.ownerName,
+                  })
+                }
+                onBlockUser={(target) => setBlockModalTarget(target)}
                 searchInputRef={homeSearchInputRef}
               />
             ))}
@@ -3284,6 +3389,24 @@ export default function App() {
                   setActiveView('home');
                 }}
                 onNotify={showActionToast}
+                blockedEmailSet={blockedEmailSet}
+                onReportChatMessage={(info) =>
+                  setReportModalTarget({
+                    targetType: 'chat_message',
+                    targetUrl:
+                      typeof window !== 'undefined' ? window.location.href : '',
+                    targetDocId: info.doc.id,
+                    targetDocTitle: `${info.doc.title} (${info.channelName})`,
+                    targetItemId: info.messageId,
+                    targetSnippet: info.text.slice(0, 200),
+                    reportedEmail:
+                      info.senderEmail && !info.senderEmail.endsWith('@vz.local')
+                        ? info.senderEmail
+                        : undefined,
+                    reportedName: info.senderName,
+                  })
+                }
+                onBlockUser={(target) => setBlockModalTarget(target)}
               />
             </div>
               )}
@@ -3535,10 +3658,78 @@ export default function App() {
         authLoading={authLoading}
         auth0Error={auth0Error}
         auth0Config={auth0Config}
+        blockedUsers={blockedUsers}
+        blocksLoading={blocksLoading}
+        onBlockUser={async (email, opts) => {
+          const rec = await blockUser(email, {
+            blockedName: opts?.name,
+            reason: opts?.reason,
+          });
+          void fetchDocuments();
+          showActionToast(
+            lang === 'id'
+              ? `Berhasil memblokir penuh akun ${email}.`
+              : `Successfully blocked ${email}.`
+          );
+          return rec;
+        }}
+        onUnblockUser={async (emailOrId) => {
+          await unblockUser(emailOrId);
+          void fetchDocuments();
+          showActionToast(
+            lang === 'id'
+              ? `Berhasil membuka blokir ${emailOrId}.`
+              : `Successfully unblocked ${emailOrId}.`
+          );
+        }}
         onClose={() => setAuthModalOpen(false)}
         onLoginWithAuth0={loginWithAuth0}
         onSignupWithAuth0={signupWithAuth0}
         onSignOut={signOut}
+      />
+
+      <ReportContentModal
+        isOpen={Boolean(reportModalTarget)}
+        lang={lang}
+        target={reportModalTarget}
+        authUser={user}
+        bearerToken={bearerToken}
+        getAuth0AccessToken={getAuth0AccessToken}
+        canAlsoBlock={Boolean(auth0Authenticated && user)}
+        onBlockUser={async (email, opts) => {
+          const rec = await blockUser(email, opts);
+          void fetchDocuments();
+          return rec;
+        }}
+        onReported={(report, blockedAlso) => {
+          showActionToast(
+            lang === 'id'
+              ? blockedAlso
+                ? `Berhasil mengirim laporan ${report.ticketId} dan memblokir akun.`
+                : `Berhasil mengirim laporan ${report.ticketId} ke kotak moderasi.`
+              : blockedAlso
+              ? `Report ${report.ticketId} sent and account blocked.`
+              : `Report ${report.ticketId} sent to moderation inbox.`
+          );
+        }}
+        onClose={() => setReportModalTarget(null)}
+      />
+
+      <BlockConfirmModal
+        isOpen={Boolean(blockModalTarget)}
+        lang={lang}
+        target={blockModalTarget}
+        onConfirmBlock={async (email, opts) => {
+          const rec = await blockUser(email, opts);
+          void fetchDocuments();
+          showActionToast(
+            lang === 'id'
+              ? `Berhasil memblokir penuh akun ${email}.`
+              : `Blocked ${email} across your workspace.`
+          );
+          return rec;
+        }}
+        onClose={() => setBlockModalTarget(null)}
       />
       <OfflineIndicator lang={lang} />
       {vzDragActive && (
