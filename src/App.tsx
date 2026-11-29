@@ -31,6 +31,11 @@ import { TemplatesModal } from './components/TemplatesModal';
 import { TopBar } from './components/TopBar';
 import { UgcDirectoryView } from './components/UgcDirectoryView';
 import { VaultModal } from './components/VaultModal';
+import {
+  VzImportResolutionModal,
+  type VzImportActionChoice,
+  type VzPendingImportRequest,
+} from './components/VzImportResolutionModal';
 import { WorkspaceHome } from './components/WorkspaceHome';
 import {
   ChatEditor,
@@ -104,11 +109,16 @@ import {
 } from './utils/autosaveGuard';
 import {
   getVzFileInputAcceptString,
-  hydrateEmbeddedAssetsToLocalWorkspace,
+  hydrateRestoredAssetsForLocalReadOnlyPreview,
   isSupportedVzEcosystemFileName,
-  parseVzEcosystemFile,
+  resolveVzPackageAgainstWorkspace,
+  rewriteAssetReferencesInDocPatch,
+  setVzEcosystemAuthTokenProvider,
+  uploadRestoredPackageAssetsToR2,
+  type ParsedVzEcosystemFile,
   type VzCloudShortcutEnvelope,
 } from './utils/vzFileEcosystem';
+import { parseVzEcosystemFileInBackground } from './utils/vzPackageRunner';
 import {
   buildFormattedBibliographyMarkdown,
   createDefaultDocRichSettings,
@@ -130,6 +140,7 @@ import {
   ALL_DESK_DOC_TYPES,
   buildLegalOrChangelogPath,
   CITE_SUBDOMAIN_HOST,
+  createDefaultSharePolicy,
   DESK_HUB_HOST,
   isAdminDeployPath,
   parseLegalOrChangelogPath,
@@ -357,6 +368,7 @@ export default function App() {
         : bearerToken || (await getAuth0AccessToken()) || null;
     setWorkspaceAssetAuthTokenProvider(tokenProvider);
     setCustomFontAuthTokenProvider(tokenProvider);
+    setVzEcosystemAuthTokenProvider(() => tokenProvider(false));
     if (auth0Authenticated && user) {
       void syncWorkspaceAssetsFromServer();
       void syncCustomFontsFromServer();
@@ -364,6 +376,7 @@ export default function App() {
     return () => {
       setWorkspaceAssetAuthTokenProvider(null);
       setCustomFontAuthTokenProvider(null);
+      setVzEcosystemAuthTokenProvider(null);
     };
   }, [activeUserScope, auth0Authenticated, bearerToken, getAuth0AccessToken, user]);
 
@@ -382,10 +395,21 @@ export default function App() {
     });
   }, [customFoldersStorageKey]);
 
-  const activeDoc = useMemo(
-    () => documents.find((d) => d.id === activeDocId) ?? null,
-    [documents, activeDocId]
-  );
+  const [hydratingDocId, setHydratingDocId] = useState<string | null>(null);
+  const [localReadOnlyState, setLocalReadOnlyState] = useState<{
+    doc: DeskDocument;
+    fileName: string;
+    parsed: Extract<ParsedVzEcosystemFile, { kind: 'package' | 'legacy_v1' }>;
+  } | null>(null);
+  const [pendingVzImport, setPendingVzImport] = useState<VzPendingImportRequest | null>(null);
+  const [vzImportBusy, setVzImportBusy] = useState(false);
+
+  const activeDoc = useMemo(() => {
+    if (localReadOnlyState && activeDocId === localReadOnlyState.doc.id) {
+      return localReadOnlyState.doc;
+    }
+    return documents.find((d) => d.id === activeDocId) ?? null;
+  }, [documents, activeDocId, localReadOnlyState]);
 
   const shareModalDoc = useMemo(
     () => documents.find((d) => d.id === shareDocId) ?? null,
@@ -926,6 +950,93 @@ export default function App() {
     };
   }, [flushDocumentSave]);
 
+  const offlineDocsCacheKey = useMemo(
+    () => `vz_desk_offline_docs_cache_v1:${activeUserScope}`,
+    [activeUserScope]
+  );
+
+  const persistOfflineDocSnapshot = useCallback(
+    (doc: DeskDocument) => {
+      if (doc.isLocalReadOnlyPreview || activeUserScope === 'anon') return;
+      try {
+        const serialized = JSON.stringify(doc);
+        if (serialized.length <= 450_000) {
+          window.localStorage.setItem(
+            `vz_desk_offline_doc_v1:${activeUserScope}:${doc.id}`,
+            serialized
+          );
+        }
+      } catch {
+        // Quota full or private mode — non-fatal
+      }
+    },
+    [activeUserScope]
+  );
+
+  // Lazy-hydrates a summary document (`payloadHydrated === false`) from `/api/documents/:id`
+  // with seamless offline fallback to per-doc local cache & local drafts.
+  const ensureDocumentHydrated = useCallback(
+    async (doc: DeskDocument): Promise<DeskDocument> => {
+      if (doc.isLocalReadOnlyPreview || doc.payloadHydrated !== false) {
+        return doc;
+      }
+      setHydratingDocId(doc.id);
+      try {
+        const token = bearerToken || (await getAuth0AccessToken());
+        const headers: Record<string, string> = {};
+        if (token) headers.Authorization = `Bearer ${token}`;
+        const res = await fetch(`/api/documents/${encodeURIComponent(doc.id)}`, {
+          headers,
+          cache: 'no-store',
+        });
+        if (res.ok) {
+          const data = (await res.json()) as { document?: DeskDocument };
+          if (data.document) {
+            let fullDoc: DeskDocument = { ...data.document, payloadHydrated: true };
+            // Preserve any newer offline local draft on top of hydrated server doc
+            try {
+              const rawDraft = window.localStorage.getItem(
+                serializeDraftKey(doc.id, activeUserScope)
+              );
+              if (rawDraft) {
+                const parsed = JSON.parse(rawDraft) as LocalDraftPayload;
+                if (isDraftNewerThanDoc(parsed, fullDoc)) {
+                  fullDoc = { ...fullDoc, ...parsed.patch, updatedAt: parsed.savedAt };
+                }
+              }
+            } catch {
+              // ignore draft parse error
+            }
+            persistOfflineDocSnapshot(fullDoc);
+            setDocuments((prev) => prev.map((d) => (d.id === fullDoc.id ? fullDoc : d)));
+            return fullDoc;
+          }
+        }
+      } catch {
+        // Network error / offline -> fall through to local offline cache
+      } finally {
+        setHydratingDocId((curr) => (curr === doc.id ? null : curr));
+      }
+
+      // Offline fallback: read last hydrated snapshot for this doc from localStorage
+      try {
+        const cachedRaw = window.localStorage.getItem(
+          `vz_desk_offline_doc_v1:${activeUserScope}:${doc.id}`
+        );
+        if (cachedRaw) {
+          const cachedDoc = JSON.parse(cachedRaw) as DeskDocument;
+          const hydratedCached: DeskDocument = { ...cachedDoc, payloadHydrated: true };
+          setDocuments((prev) => prev.map((d) => (d.id === doc.id ? hydratedCached : d)));
+          return hydratedCached;
+        }
+      } catch {
+        // ignore
+      }
+      return doc;
+    },
+    [activeUserScope, bearerToken, getAuth0AccessToken, persistOfflineDocSnapshot]
+  );
+
   // Load workspace documents (active + 14-day Recycle Bin) and Shared Buckets after Auth0 SSO
   const fetchDocuments = useCallback(async () => {
     if (!auth0Authenticated || activeUserScope === 'anon') {
@@ -943,7 +1054,7 @@ export default function App() {
       const headers: Record<string, string> = {};
       if (token) headers.Authorization = `Bearer ${token}`;
       const [docsRes, bucketsRes] = await Promise.all([
-        fetch('/api/documents?includeTrash=true', { headers, cache: 'no-store' }),
+        fetch('/api/documents?includeTrash=true&summary=1', { headers, cache: 'no-store' }),
         fetch('/api/buckets', { headers, cache: 'no-store' }).catch(() => null),
       ]);
       if (prevUserScopeRef.current !== requestScope) return;
@@ -993,6 +1104,18 @@ export default function App() {
 
       setDocuments(activeList);
       setTrashedDocuments(trashList);
+      try {
+        const cachePayload = JSON.stringify({
+          savedAt: new Date().toISOString(),
+          active: activeList.slice(0, 120),
+          trash: trashList.slice(0, 40),
+        });
+        if (cachePayload.length <= 1_800_000) {
+          window.localStorage.setItem(offlineDocsCacheKey, cachePayload);
+        }
+      } catch {
+        // Quota full — ignore
+      }
       if (data.activeCollaborators) {
         setActiveCollaborators(data.activeCollaborators);
       }
@@ -1000,13 +1123,28 @@ export default function App() {
         void flushDocumentSave(recId);
       }
     } catch {
-      // Keep current state
+      // Offline mode stability: restore per-user cached workspace snapshot cleanly when network is unavailable
+      try {
+        const rawCache = window.localStorage.getItem(offlineDocsCacheKey);
+        if (rawCache && prevUserScopeRef.current === requestScope) {
+          const parsedCache = JSON.parse(rawCache) as {
+            active?: DeskDocument[];
+            trash?: DeskDocument[];
+          };
+          if (Array.isArray(parsedCache.active) && parsedCache.active.length > 0) {
+            setDocuments(parsedCache.active);
+            setTrashedDocuments(Array.isArray(parsedCache.trash) ? parsedCache.trash : []);
+          }
+        }
+      } catch {
+        // Keep current state
+      }
     } finally {
       if (prevUserScopeRef.current === requestScope) {
         setLoading(false);
       }
     }
-  }, [activeUserScope, auth0Authenticated, bearerToken, clearDraftFromLocalStorage, flushDocumentSave, getAuth0AccessToken]);
+  }, [activeUserScope, auth0Authenticated, bearerToken, clearDraftFromLocalStorage, flushDocumentSave, getAuth0AccessToken, offlineDocsCacheKey]);
 
   useEffect(() => {
     void fetchDocuments();
@@ -1126,9 +1264,13 @@ export default function App() {
 
   const { status: realtimeStatus, collaborators, clientId, sendPresence } =
     useRealtimeRoom({
-      docId: activeView === 'editor' && hostContext.mode !== 'ugc' && hostContext.mode !== 'unlisted'
-        ? activeDocId
-        : null,
+      docId:
+        activeView === 'editor' &&
+        hostContext.mode !== 'ugc' &&
+        hostContext.mode !== 'unlisted' &&
+        !activeDoc?.isLocalReadOnlyPreview
+          ? activeDocId
+          : null,
       user,
       bearerToken,
       getAuth0AccessToken,
@@ -1147,6 +1289,15 @@ export default function App() {
       const docId = activeDocId;
       const nowMs = Date.now();
       const nowIso = new Date(nowMs).toISOString();
+
+      if (localReadOnlyState && docId === localReadOnlyState.doc.id) {
+        showActionToast(
+          lang === 'id'
+            ? 'Mode Baca Saja Lokal aktif — perubahan diblokir agar berkas asli tidak berubah.'
+            : 'Local Read-Only Mode active — edits are locked to protect the original file.'
+        );
+        return;
+      }
 
       if (!options?.skipHistory) {
         const currentSnapshot = documentsRef.current.find((d) => d.id === docId);
@@ -1198,7 +1349,7 @@ export default function App() {
       }, 650);
       saveTimersRef.current.set(docId, timerId);
     },
-    [activeDocId, flushDocumentSave, persistDraftToLocalStorage]
+    [activeDocId, flushDocumentSave, lang, localReadOnlyState, persistDraftToLocalStorage, showActionToast]
   );
 
   const handleUndo = useCallback(() => {
@@ -1456,28 +1607,215 @@ export default function App() {
     [clearSpecialPathIfNeeded, handleCreateDocument]
   );
 
-  const handleOpenDocument = useCallback((doc: DeskDocument) => {
-    if (activeDocId && activeDocId !== doc.id && pendingPatchesRef.current.has(activeDocId)) {
-      void flushDocumentSave(activeDocId);
-    }
-    setActiveDocId(doc.id);
-    setActiveView('editor');
-  }, [activeDocId, flushDocumentSave]);
+  const handleOpenDocument = useCallback(
+    (doc: DeskDocument) => {
+      if (activeDocId && activeDocId !== doc.id && pendingPatchesRef.current.has(activeDocId)) {
+        void flushDocumentSave(activeDocId);
+      }
+      setLocalReadOnlyState(null);
+      setActiveDocId(doc.id);
+      setActiveView('editor');
+      if (doc.payloadHydrated === false) {
+        void ensureDocumentHydrated(doc);
+      }
+    },
+    [activeDocId, ensureDocumentHydrated, flushDocumentSave]
+  );
 
-  // Unified importer for 17 native .vz* ZIP v2 files, .vzdesk cloud shortcuts, and legacy .vzdoc.json
+  const openVzPackageInLocalReadOnlyMode = useCallback(
+    (
+      parsed: Extract<ParsedVzEcosystemFile, { kind: 'package' | 'legacy_v1' }>,
+      fileName: string
+    ) => {
+      const assets = parsed.kind === 'package' ? parsed.restoredAssets : [];
+      const { patch: previewPatch } = hydrateRestoredAssetsForLocalReadOnlyPreview(
+        assets,
+        parsed.restoredDoc.patch
+      );
+      const nowIso = new Date().toISOString();
+      const previewId = `local-ro-${Date.now()}`;
+      const localDoc: DeskDocument = {
+        id: previewId,
+        type: parsed.restoredDoc.type,
+        title: parsed.restoredDoc.title || fileName,
+        folder: 'Mode Baca Saja Lokal',
+        starred: false,
+        version: parsed.kind === 'package' ? parsed.manifest.version || 1 : 1,
+        ownerName:
+          (parsed.kind === 'package' && parsed.manifest.ownerName) ||
+          user?.name ||
+          'Berkas Lokal',
+        ownerEmail: (parsed.kind === 'package' && parsed.manifest.ownerEmail) || '',
+        createdAt: (parsed.kind === 'package' && parsed.manifest.createdAt) || nowIso,
+        updatedAt: (parsed.kind === 'package' && parsed.manifest.updatedAt) || nowIso,
+        sharing: createDefaultSharePolicy('local_readonly_preview'),
+        ...previewPatch,
+        payloadHydrated: true,
+        isLocalReadOnlyPreview: true,
+      };
+      clearSpecialPathIfNeeded();
+      setLocalReadOnlyState({ doc: localDoc, fileName, parsed });
+      setActiveDocId(previewId);
+      setActiveView('editor');
+      showActionToast(
+        lang === 'id'
+          ? `Dibuka dalam Mode Baca Saja Lokal (${parsed.format.extension}) — tidak diunggah ke akun SSO.`
+          : `Opened in Local Read-Only Mode (${parsed.format.extension}) — not uploaded to your SSO account.`
+      );
+    },
+    [clearSpecialPathIfNeeded, lang, showActionToast, user?.name]
+  );
+
+  const uploadAndOpenVzPackage = useCallback(
+    async (
+      parsed: Extract<ParsedVzEcosystemFile, { kind: 'package' | 'legacy_v1' }>,
+      options?: { updateTargetDoc?: DeskDocument }
+    ) => {
+      const token = bearerToken || (await getAuth0AccessToken());
+      let finalPatch = parsed.restoredDoc.patch;
+      let r2Uploaded = 0;
+      let r2Deduped = 0;
+
+      if (parsed.kind === 'package' && parsed.restoredAssets.length > 0) {
+        const assetRes = await uploadRestoredPackageAssetsToR2(parsed.restoredAssets, {
+          bearerToken: token || undefined,
+          ownerEmail: user?.email || 'local@vz.gay',
+        });
+        r2Uploaded = assetRes.uploadedCount;
+        r2Deduped = assetRes.deduplicatedCount;
+        finalPatch = rewriteAssetReferencesInDocPatch(finalPatch, assetRes.refMap);
+      }
+
+      clearSpecialPathIfNeeded();
+      setLocalReadOnlyState(null);
+
+      if (options?.updateTargetDoc) {
+        const target = options.updateTargetDoc;
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        if (token) headers.Authorization = `Bearer ${token}`;
+        const putRes = await fetch(`/api/documents/${encodeURIComponent(target.id)}`, {
+          method: 'PUT',
+          headers,
+          body: JSON.stringify({
+            title: parsed.restoredDoc.title || target.title,
+            ...finalPatch,
+          }),
+        });
+        if (!putRes.ok) {
+          throw new Error(
+            lang === 'id'
+              ? 'Gagal memperbarui berkas yang sudah ada.'
+              : 'Failed to update existing document.'
+          );
+        }
+        const putData = (await putRes.json()) as { document?: DeskDocument };
+        if (putData.document) {
+          setDocuments((prev) =>
+            prev.map((d) => (d.id === putData.document!.id ? { ...putData.document!, payloadHydrated: true } : d))
+          );
+          handleOpenDocument({ ...putData.document, payloadHydrated: true });
+        } else {
+          handleOpenDocument(target);
+        }
+      } else {
+        await handleCreateDocument(parsed.restoredDoc.type, parsed.restoredDoc.title, {
+          folder: parsed.restoredDoc.folder || 'Impor VZ Desk',
+          ...finalPatch,
+        });
+      }
+
+      const assetSuffix =
+        r2Uploaded > 0 || r2Deduped > 0
+          ? lang === 'id'
+            ? ` · ${r2Uploaded + r2Deduped} aset tersinkron ke R2`
+            : ` · ${r2Uploaded + r2Deduped} assets synced to R2`
+          : '';
+      showActionToast(
+        lang === 'id'
+          ? `Berhasil membuka & menyimpan ${parsed.restoredDoc.title} (${parsed.format.extension}) ✓ SHA-256 terverifikasi${assetSuffix}.`
+          : `Opened & saved ${parsed.restoredDoc.title} (${parsed.format.extension}) ✓ SHA-256 verified${assetSuffix}.`
+      );
+    },
+    [
+      bearerToken,
+      clearSpecialPathIfNeeded,
+      getAuth0AccessToken,
+      handleCreateDocument,
+      handleOpenDocument,
+      lang,
+      showActionToast,
+      user?.email,
+    ]
+  );
+
+  const handleResolveVzImportChoice = useCallback(
+    async (choice: VzImportActionChoice) => {
+      if (!pendingVzImport) return;
+      const req = pendingVzImport;
+      setVzImportBusy(true);
+      try {
+        if (choice === 'open_existing' && req.resolution.matchedDoc) {
+          setPendingVzImport(null);
+          clearSpecialPathIfNeeded();
+          handleOpenDocument(req.resolution.matchedDoc);
+          showActionToast(
+            lang === 'id'
+              ? `Membuka "${req.resolution.matchedDoc.title}" langsung dari akun (0 duplikat).`
+              : `Opened "${req.resolution.matchedDoc.title}" directly from workspace (0 duplicate).`
+          );
+          return;
+        }
+        if (choice === 'open_local_readonly') {
+          setPendingVzImport(null);
+          openVzPackageInLocalReadOnlyMode(req.parsed, req.fileName);
+          return;
+        }
+        if (choice === 'update_existing' && req.resolution.matchedDoc) {
+          await uploadAndOpenVzPackage(req.parsed, { updateTargetDoc: req.resolution.matchedDoc });
+          setPendingVzImport(null);
+          return;
+        }
+        if (choice === 'upload_as_new') {
+          await uploadAndOpenVzPackage(req.parsed);
+          setPendingVzImport(null);
+        }
+      } catch (err) {
+        showActionToast(
+          err instanceof Error
+            ? err.message
+            : lang === 'id'
+            ? 'Gagal memproses berkas .vz*.'
+            : 'Failed to process .vz* file.'
+        );
+      } finally {
+        setVzImportBusy(false);
+      }
+    },
+    [
+      clearSpecialPathIfNeeded,
+      handleOpenDocument,
+      lang,
+      openVzPackageInLocalReadOnlyMode,
+      pendingVzImport,
+      showActionToast,
+      uploadAndOpenVzPackage,
+    ]
+  );
+
+  // Unified smart importer for 17 native .vz* ZIP v2 files, .vzdesk cloud shortcuts, and legacy .vzdoc.json
+  // Uses background Web Worker decompression, hash+structure deduplication, R2 asset upload, & Local Read-Only Mode.
   const handleImportVzEcosystemFiles = useCallback(
     async (fileList: FileList | File[]) => {
       const files = Array.from(fileList || []);
       if (files.length === 0) return;
 
-      let importedCount = 0;
-      let restoredAssetTotal = 0;
-      let lastImportedLabel = '';
+      const currentlyOffline =
+        isOffline || (typeof navigator !== 'undefined' && navigator.onLine === false);
 
       for (const file of files) {
         try {
           const buf = await file.arrayBuffer();
-          const parsed = await parseVzEcosystemFile(new Uint8Array(buf), file.name);
+          const parsed = await parseVzEcosystemFileInBackground(new Uint8Array(buf), file.name);
 
           if (parsed.kind === 'shortcut') {
             const { shortcut } = parsed;
@@ -1501,20 +1839,42 @@ export default function App() {
             continue;
           }
 
-          if (parsed.kind === 'package') {
-            restoredAssetTotal += hydrateEmbeddedAssetsToLocalWorkspace(
-              parsed.restoredAssets,
-              user?.email || 'local@vz.gay'
-            );
+          // When offline, immediately open in Local Read-Only Mode without failing on upload!
+          if (currentlyOffline) {
+            openVzPackageInLocalReadOnlyMode(parsed, file.name);
+            continue;
           }
 
-          clearSpecialPathIfNeeded();
-          await handleCreateDocument(parsed.restoredDoc.type, parsed.restoredDoc.title, {
-            folder: parsed.restoredDoc.folder || 'Impor VZ Desk',
-            ...parsed.restoredDoc.patch,
+          // Verify hash + structure + ownership/permissions against workspace to prevent duplicates
+          const resolution = await resolveVzPackageAgainstWorkspace(
+            parsed,
+            documentsRef.current,
+            user ? { sub: user.sub, email: user.email, name: user.name } : null
+          );
+
+          // Owned or Shared-with-Edit & identical hash -> open existing document directly (0 duplicate, 0 upload!)
+          if (
+            (resolution.kind === 'owned_exact' || resolution.kind === 'shared_edit_exact') &&
+            resolution.matchedDoc
+          ) {
+            clearSpecialPathIfNeeded();
+            handleOpenDocument(resolution.matchedDoc);
+            showActionToast(
+              lang === 'id'
+                ? `Berkas "${resolution.matchedDoc.title}" sudah ada di akun Anda — dibuka langsung tanpa duplikat atau unggah ulang.`
+                : `"${resolution.matchedDoc.title}" already exists in your workspace — opened directly with zero duplicate.`
+            );
+            continue;
+          }
+
+          // Shared View-Only, Modified Owned/Shared, or External New -> let user pick (including Local Read-Only No-Upload!)
+          setPendingVzImport({
+            fileName: file.name,
+            parsed,
+            resolution,
+            isOffline: currentlyOffline,
           });
-          importedCount += 1;
-          lastImportedLabel = `${parsed.restoredDoc.title} (${parsed.format.extension})`;
+          break;
         } catch (err) {
           showActionToast(
             err instanceof Error
@@ -1523,32 +1883,15 @@ export default function App() {
           );
         }
       }
-
-      if (importedCount > 0) {
-        const assetSuffix =
-          restoredAssetTotal > 0
-            ? lang === 'id'
-              ? ` · ${restoredAssetTotal} aset dipulihkan`
-              : ` · ${restoredAssetTotal} assets restored`
-            : '';
-        showActionToast(
-          importedCount === 1
-            ? lang === 'id'
-              ? `Berhasil membuka ${lastImportedLabel} ✓ SHA-256 terverifikasi${assetSuffix}.`
-              : `Opened ${lastImportedLabel} ✓ SHA-256 verified${assetSuffix}.`
-            : lang === 'id'
-            ? `Berhasil mengimpor ${importedCount} berkas VZ Desk${assetSuffix}.`
-            : `Imported ${importedCount} VZ Desk files${assetSuffix}.`
-        );
-      }
     },
     [
       clearSpecialPathIfNeeded,
-      handleCreateDocument,
       handleOpenDocument,
+      isOffline,
       lang,
+      openVzPackageInLocalReadOnlyMode,
       showActionToast,
-      user?.email,
+      user,
     ]
   );
 
@@ -1761,26 +2104,27 @@ export default function App() {
   };
 
   const handleDuplicateDocument = async (doc: DeskDocument) => {
-    await handleCreateDocument(doc.type, `${doc.title} (Copy)`, {
-      folder: doc.folder,
-      docContent: doc.docContent,
-      sheetData: doc.sheetData,
-      presentationData: doc.presentationData,
-      flowchartData: doc.flowchartData,
-      formData: doc.formData,
-      diaryData: doc.diaryData,
-      pressData: doc.pressData,
-      drawData: doc.drawData,
-      craftData: doc.craftData,
-      designData: doc.designData,
-      motionData: doc.motionData,
-      mathData: doc.mathData,
-      ekonometricsData: doc.ekonometricsData,
-      metricsData: doc.metricsData,
-      chatData: doc.chatData,
-      groupsData: doc.groupsData,
-      contactsData: doc.contactsData,
-      docSettings: doc.docSettings,
+    const source = doc.payloadHydrated === false ? await ensureDocumentHydrated(doc) : doc;
+    await handleCreateDocument(source.type, `${source.title} (Copy)`, {
+      folder: source.folder,
+      docContent: source.docContent,
+      sheetData: source.sheetData,
+      presentationData: source.presentationData,
+      flowchartData: source.flowchartData,
+      formData: source.formData,
+      diaryData: source.diaryData,
+      pressData: source.pressData,
+      drawData: source.drawData,
+      craftData: source.craftData,
+      designData: source.designData,
+      motionData: source.motionData,
+      mathData: source.mathData,
+      ekonometricsData: source.ekonometricsData,
+      metricsData: source.metricsData,
+      chatData: source.chatData,
+      groupsData: source.groupsData,
+      contactsData: source.contactsData,
+      docSettings: source.docSettings,
     });
   };
 
@@ -2792,6 +3136,50 @@ export default function App() {
           )}
 
           {activeView === 'editor' && activeDoc && (
+            <>
+              {activeDoc.isLocalReadOnlyPreview && localReadOnlyState && (
+                <div
+                  data-testid="vz-local-readonly-banner"
+                  className="no-print sticky top-0 z-20 flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 bg-emerald-50 dark:bg-emerald-950/60 border-b border-emerald-200 dark:border-emerald-800/80 text-xs"
+                >
+                  <div className="flex items-center gap-2 text-emerald-900 dark:text-emerald-200 font-medium">
+                    <span className="inline-block w-2 h-2 rounded-full bg-emerald-500 shrink-0" />
+                    <span>
+                      {lang === 'id'
+                        ? 'Mode Baca Saja Lokal · Tidak diunggah ke akun SSO · Terlindung dari perubahan tidak sengaja'
+                        : 'Local Read-Only Mode · Not uploaded to SSO account · Protected against accidental edits'}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    {!isOffline && (
+                      <button
+                        type="button"
+                        disabled={vzImportBusy}
+                        onClick={() => void uploadAndOpenVzPackage(localReadOnlyState.parsed)}
+                        className="px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold transition-colors cursor-pointer"
+                      >
+                        {lang === 'id' ? 'Unggah & Edit di Akun Saya' : 'Upload & Edit in My Account'}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setLocalReadOnlyState(null);
+                        setActiveDocId(null);
+                        setActiveView('home');
+                      }}
+                      className="px-2.5 py-1 rounded-lg border border-emerald-300 dark:border-emerald-700 text-emerald-900 dark:text-emerald-200 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 font-medium cursor-pointer"
+                    >
+                      {lang === 'id' ? 'Tutup' : 'Close'}
+                    </button>
+                  </div>
+                </div>
+              )}
+              {hydratingDocId === activeDoc.id && activeDoc.payloadHydrated === false ? (
+                <div className="flex items-center justify-center py-24 text-sm text-slate-500 dark:text-slate-400">
+                  {lang === 'id' ? 'Memuat isi dokumen penuh...' : 'Loading full document content...'}
+                </div>
+              ) : (
             <div style={canvasZoom !== 100 ? { zoom: canvasZoom / 100 } : undefined}>
               {activeDoc.type === 'docs' && (
                 <DocsEditor
@@ -2989,6 +3377,8 @@ export default function App() {
                   <EditorTextStatusBar doc={activeDoc} lang={lang} />
                 )}
             </div>
+              )}
+            </>
           )}
         </main>
 
@@ -3185,6 +3575,14 @@ export default function App() {
             ? 'vault'
             : 'hub'
         }
+      />
+
+      <VzImportResolutionModal
+        lang={lang}
+        request={pendingVzImport}
+        busy={vzImportBusy}
+        onSelect={(choice) => void handleResolveVzImportChoice(choice)}
+        onClose={() => !vzImportBusy && setPendingVzImport(null)}
       />
 
       <Auth0Modal

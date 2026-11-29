@@ -88,12 +88,30 @@ CREATE TABLE IF NOT EXISTS document_revisions (
   author_sub TEXT NOT NULL,
   author_name TEXT NOT NULL,
   snapshot_json TEXT NOT NULL,
+  r2_object_key TEXT,
+  encoding TEXT NOT NULL DEFAULT 'json',
   created_at TEXT NOT NULL,
   FOREIGN KEY (document_id) REFERENCES documents (id) ON DELETE CASCADE
 );
 
 CREATE INDEX IF NOT EXISTS idx_revisions_doc_version
   ON document_revisions (document_id, version DESC);
+
+-- Tier 2 hot active-edit compressed chunks for documents >180 KB (keeps rows well below D1 1 MB limit & 0 R2 Class A ops during autosave)
+CREATE TABLE IF NOT EXISTS document_payload_chunks (
+  document_id TEXT NOT NULL,
+  chunk_index INTEGER NOT NULL,
+  total_chunks INTEGER NOT NULL,
+  encoding TEXT NOT NULL DEFAULT 'gzip+base64',
+  sha256 TEXT NOT NULL,
+  chunk_data TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (document_id, chunk_index),
+  FOREIGN KEY (document_id) REFERENCES documents (id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_payload_chunks_doc
+  ON document_payload_chunks (document_id, chunk_index ASC);
 
 CREATE TABLE IF NOT EXISTS form_responses (
   id TEXT PRIMARY KEY,

@@ -66,21 +66,42 @@ export function isStarterWorkspaceSeed(doc: Pick<DeskDocument, 'ownerEmail' | 'o
 }
 
 /**
- * Computes exact UTF-8 byte footprint of a DeskDocument payload as persisted in Cloudflare D1 (`payload_json`).
+ * Computes exact UTF-8 byte footprint of a DeskDocument payload as persisted in Cloudflare D1/R2.
+ * Respects server-computed `storageMeta.rawBytes` when the document is a lazy-loaded summary stub.
  */
 export function computeDocumentByteSize(doc: DeskDocument): number {
+  if (
+    doc.payloadHydrated === false &&
+    doc.storageMeta &&
+    typeof doc.storageMeta.rawBytes === 'number' &&
+    doc.storageMeta.rawBytes > 0
+  ) {
+    return doc.storageMeta.rawBytes;
+  }
   try {
     const serialized = JSON.stringify(doc);
-    if (typeof TextEncoder !== 'undefined') {
-      return new TextEncoder().encode(serialized).byteLength;
+    const liveBytes =
+      typeof TextEncoder !== 'undefined'
+        ? new TextEncoder().encode(serialized).byteLength
+        : serialized.length;
+    if (
+      doc.storageMeta &&
+      typeof doc.storageMeta.rawBytes === 'number' &&
+      doc.storageMeta.rawBytes > liveBytes &&
+      doc.payloadHydrated === false
+    ) {
+      return doc.storageMeta.rawBytes;
     }
-    return serialized.length;
+    return liveBytes;
   } catch {
-    return 0;
+    return doc.storageMeta?.rawBytes || 0;
   }
 }
 
 export function detectEmbeddedMediaInDoc(doc: DeskDocument): boolean {
+  if (doc.storageMeta && (doc.storageMeta.embeddedMediaCount || 0) > 0) {
+    return true;
+  }
   if (doc.docContent && /data:image\/[a-zA-Z0-9.+-]+;base64,/i.test(doc.docContent)) {
     return true;
   }

@@ -836,6 +836,23 @@ export interface DocRichSettings {
   mailMerge?: DocMailMergeConfig;
 }
 
+export type DocumentStorageTier = 'd1_inline' | 'd1_chunked' | 'r2_offload';
+
+export interface DocumentStorageMeta {
+  tier: DocumentStorageTier;
+  rawBytes: number;
+  storedBytes: number;
+  compressed: boolean;
+  chunkCount?: number;
+  r2Key?: string;
+  sha256?: string;
+  canonicalPayloadSha256?: string;
+  lastActiveEditAt?: string;
+  offloadedAt?: string;
+  totalFormResponses?: number;
+  embeddedMediaCount?: number;
+}
+
 export interface DeskDocument {
   id: string;
   type: DeskDocType;
@@ -854,6 +871,9 @@ export interface DeskDocument {
   isShortcutToDocId?: string;
   shortcutSourceOwner?: string;
   commEncrypted?: boolean;
+  storageMeta?: DocumentStorageMeta;
+  payloadHydrated?: boolean;
+  isLocalReadOnlyPreview?: boolean;
   sharing: SharePolicy;
   activityLog?: DocumentActivityEntry[];
   // Content payloads (one active per doc type)

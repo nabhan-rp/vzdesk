@@ -15,8 +15,13 @@ import type {
   WorkspaceAssetItem,
 } from '../types/desk';
 import { downloadBlobFile } from './download';
-import { APP_SUBDOMAIN_MAP, UGC_CANONICAL_HOST } from './hybridRouter';
+import { APP_SUBDOMAIN_MAP, normalizeSsoEmail, UGC_CANONICAL_HOST } from './hybridRouter';
 import {
+  bytesToBase64,
+  computeCanonicalDocPayloadSha256,
+} from './storageTiering';
+import {
+  detectAndValidateImageBinary,
   loadAllWorkspaceAssetsRaw,
   loadWorkspaceAssets,
   saveAllWorkspaceAssetsRaw,
@@ -371,10 +376,14 @@ export interface VzPackageManifest {
   extension: string;
   mimeType: string;
   subdomain: string;
+  sourceDocId?: string;
+  ownerName?: string;
+  ownerEmail?: string;
   title: string;
   folder: string;
   version: number;
   contentSha256: string;
+  canonicalPayloadSha256?: string;
   createdAt: string;
   updatedAt: string;
   exportedAt: string;
@@ -425,6 +434,7 @@ export type ParsedVzEcosystemFile =
       restoredDoc: VzRestoredDocumentPayload;
       restoredAssets: VzRestoredEmbeddedAsset[];
       checksumVerified: boolean;
+      canonicalPayloadSha256: string;
     }
   | {
       kind: 'shortcut';
@@ -435,6 +445,7 @@ export type ParsedVzEcosystemFile =
       kind: 'legacy_v1';
       format: VzFileFormatSpec;
       restoredDoc: VzRestoredDocumentPayload;
+      canonicalPayloadSha256: string;
     };
 
 export function extractDeskDocumentPayload(doc: DeskDocument): Partial<DeskDocument> {
@@ -533,7 +544,7 @@ function binaryToDataUrl(bytes: Uint8Array, mimeType: string): string {
 
 function collectReferencedAssetPaths(serializedContentJson: string): string[] {
   const found = new Set<string>();
-  const re = /\/api\/assets\/file\/([A-Za-z0-9._-]+)/g;
+  const re = /(?:\/api\/assets\/file\/([A-Za-z0-9._-]+)|\/assets\/([A-Za-z0-9._-]+))/g;
   let match: RegExpExecArray | null;
   while ((match = re.exec(serializedContentJson)) !== null) {
     found.add(match[0]);
@@ -543,7 +554,8 @@ function collectReferencedAssetPaths(serializedContentJson: string): string[] {
 
 async function resolveAssetsForPackage(
   serializedContentJson: string,
-  extraAssets?: WorkspaceAssetItem[]
+  extraAssets?: WorkspaceAssetItem[],
+  bearerToken?: string
 ): Promise<Array<{ entry: VzEmbeddedAssetManifestEntry; bytes: Uint8Array }>> {
   const refs = collectReferencedAssetPaths(serializedContentJson);
   if (refs.length === 0) return [];
@@ -563,23 +575,31 @@ async function resolveAssetsForPackage(
   const usedNames = new Set<string>();
 
   for (const ref of refs) {
-    const rawFileName = ref.replace(/^\/api\/assets\/file\//, '').replace(/[^A-Za-z0-9._-]/g, '_');
+    const rawFileName = ref
+      .replace(/^\/api\/assets\/file\//, '')
+      .replace(/^\/assets\//, '')
+      .replace(/[^A-Za-z0-9._-]/g, '_');
     if (!rawFileName) continue;
 
     let bytes: Uint8Array | null = null;
     let mimeType = 'application/octet-stream';
     let assetPath = `/assets/${rawFileName}`;
+    let fetchUrl = ref.startsWith('/api/assets/file/') ? ref : '';
 
     // 1. Check local cached asset inventory first
     const matchedLocal = localAssets.find(
       (a) =>
         a.remoteUrl === ref ||
+        a.virtualPath === ref ||
         a.fileName === rawFileName ||
         a.virtualPath === `/assets/${rawFileName}`
     );
     if (matchedLocal) {
       assetPath = matchedLocal.virtualPath || assetPath;
       mimeType = matchedLocal.mimeType || mimeType;
+      if (!fetchUrl && matchedLocal.remoteUrl) {
+        fetchUrl = matchedLocal.remoteUrl;
+      }
       if (matchedLocal.dataUrl) {
         const decoded = dataUrlToBinary(matchedLocal.dataUrl);
         if (decoded) {
@@ -589,10 +609,12 @@ async function resolveAssetsForPackage(
       }
     }
 
-    // 2. Fallback to live same-origin fetch from R2 proxy endpoint in browser
-    if (!bytes && typeof window !== 'undefined' && typeof fetch === 'function') {
+    // 2. Fallback to live same-origin fetch from R2 proxy endpoint in browser/worker
+    if (!bytes && fetchUrl && typeof fetch === 'function') {
       try {
-        const res = await fetch(ref);
+        const headers: Record<string, string> = {};
+        if (bearerToken) headers.Authorization = `Bearer ${bearerToken}`;
+        const res = await fetch(fetchUrl, { headers });
         if (res.ok) {
           const buf = await res.arrayBuffer();
           bytes = new Uint8Array(buf);
@@ -640,7 +662,11 @@ async function resolveAssetsForPackage(
  */
 export async function buildVzNativePackage(
   doc: DeskDocument,
-  options?: { extraAssets?: WorkspaceAssetItem[]; skipAssetEmbedding?: boolean }
+  options?: {
+    extraAssets?: WorkspaceAssetItem[];
+    skipAssetEmbedding?: boolean;
+    bearerToken?: string;
+  }
 ): Promise<{
   bytes: Uint8Array;
   fileName: string;
@@ -661,10 +687,14 @@ export async function buildVzNativePackage(
   const contentJson = JSON.stringify(contentObject, null, 2);
   const contentBytes = new TextEncoder().encode(contentJson);
   const contentSha256 = await computeSha256Hex(contentBytes);
+  const canonicalPayloadSha256 = await computeCanonicalDocPayloadSha256({
+    type: doc.type,
+    payload,
+  });
 
   const embedded = options?.skipAssetEmbedding
     ? []
-    : await resolveAssetsForPackage(contentJson, options?.extraAssets);
+    : await resolveAssetsForPackage(contentJson, options?.extraAssets, options?.bearerToken);
 
   const now = new Date().toISOString();
   const manifest: VzPackageManifest = {
@@ -675,10 +705,14 @@ export async function buildVzNativePackage(
     extension: format.extension,
     mimeType: format.mimeType,
     subdomain: format.subdomain,
+    ...(doc.id ? { sourceDocId: doc.id } : {}),
+    ...(doc.ownerName ? { ownerName: doc.ownerName } : {}),
+    ...(doc.ownerEmail ? { ownerEmail: doc.ownerEmail } : {}),
     title: doc.title,
     folder: doc.folder || 'Workspace',
     version: doc.version || 1,
     contentSha256,
+    canonicalPayloadSha256,
     createdAt: doc.createdAt || now,
     updatedAt: doc.updatedAt || now,
     exportedAt: now,
@@ -881,18 +915,29 @@ export async function parseVzEcosystemFile(
       }
     }
 
+    const restoredPatch =
+      parsedContent.payload && typeof parsedContent.payload === 'object' ? parsedContent.payload : {};
+    const canonicalPayloadSha256 = await computeCanonicalDocPayloadSha256({
+      type: docType,
+      payload: restoredPatch,
+    });
+
     return {
       kind: 'package',
       format,
-      manifest,
+      manifest: {
+        ...manifest,
+        canonicalPayloadSha256: manifest.canonicalPayloadSha256 || canonicalPayloadSha256,
+      },
       restoredDoc: {
         type: docType,
         title: parsedContent.title || manifest.title || fallbackFileName || format.appName.en,
         folder: parsedContent.folder || manifest.folder || 'Impor VZ Desk',
-        patch: parsedContent.payload && typeof parsedContent.payload === 'object' ? parsedContent.payload : {},
+        patch: restoredPatch,
       },
       restoredAssets,
       checksumVerified: Boolean(manifest.contentSha256 && actualSha256 === manifest.contentSha256),
+      canonicalPayloadSha256,
     };
   }
 
@@ -963,6 +1008,11 @@ export async function parseVzEcosystemFile(
   ) {
     const docType = parsed.type as DeskDocType;
     const format = getVzFileFormat(docType);
+    const patch = parsed.payload as Partial<DeskDocument>;
+    const canonicalPayloadSha256 = await computeCanonicalDocPayloadSha256({
+      type: docType,
+      payload: patch,
+    });
     return {
       kind: 'legacy_v1',
       format,
@@ -970,8 +1020,9 @@ export async function parseVzEcosystemFile(
         type: docType,
         title: String(parsed.title || fallbackFileName || format.appName.en),
         folder: typeof parsed.folder === 'string' ? parsed.folder : 'Impor VZ Desk',
-        patch: parsed.payload as Partial<DeskDocument>,
+        patch,
       },
+      canonicalPayloadSha256,
     };
   }
 
@@ -1041,13 +1092,44 @@ export function hydrateEmbeddedAssetsToLocalWorkspace(
   }
 }
 
+let vzEcosystemAuthTokenProvider: (() => Promise<string | null>) | null = null;
+
+export function setVzEcosystemAuthTokenProvider(
+  provider: (() => Promise<string | null>) | null
+): void {
+  vzEcosystemAuthTokenProvider = provider;
+}
+
 export async function downloadDeskNativePackage(doc: DeskDocument): Promise<{
   fileName: string;
   extension: string;
   byteSize: number;
   embeddedAssetCount: number;
 }> {
-  const pkg = await buildVzNativePackage(doc);
+  let targetDoc = doc;
+  const bearerToken = vzEcosystemAuthTokenProvider
+    ? (await vzEcosystemAuthTokenProvider().catch(() => null)) || undefined
+    : undefined;
+
+  // Guard against exporting a lazy-loaded summary stub from Beranda / VZ Data
+  if (targetDoc.payloadHydrated === false && targetDoc.id && typeof fetch === 'function') {
+    try {
+      const headers: Record<string, string> = {};
+      if (bearerToken) headers.Authorization = `Bearer ${bearerToken}`;
+      const res = await fetch(`/api/documents/${encodeURIComponent(targetDoc.id)}`, {
+        headers,
+        cache: 'no-store',
+      });
+      if (res.ok) {
+        const data = (await res.json()) as { document?: DeskDocument };
+        if (data.document) targetDoc = data.document;
+      }
+    } catch {
+      // Proceed with available data if offline
+    }
+  }
+
+  const pkg = await buildVzNativePackage(targetDoc, { bearerToken });
   downloadBlobFile(pkg.fileName, pkg.bytes, pkg.format.mimeType);
   return {
     fileName: pkg.fileName,
@@ -1099,4 +1181,349 @@ export function formatExtensionCatalogBadge(docType: DeskDocType, _lang?: Langua
 export function getAllSuiteFormatsCount(): number {
   // Sanity helper tying VZ_FILE_FORMATS directly to VZ_DESK_SUITE_APPS
   return Math.min(VZ_FILE_FORMATS.length, VZ_DESK_SUITE_APPS.length);
+}
+
+// ============================================================================
+// SMART .vz* EXECUTION: MULTI-APP URL REWRITING, AUTOMATIC R2 ASSET UPLOAD,
+// HASH+STRUCTURE ANTI-DUPLICATE RESOLUTION & LOCAL READ-ONLY ZERO-UPLOAD MODE
+// ============================================================================
+
+function replaceRefsInText(text: string, refMap: Record<string, string>): string {
+  let out = text;
+  for (const [oldRef, newRef] of Object.entries(refMap)) {
+    if (oldRef && newRef && oldRef !== newRef && out.includes(oldRef)) {
+      out = out.split(oldRef).join(newRef);
+    }
+  }
+  return out;
+}
+
+function replaceExactOrEmbeddedRef(url: string | undefined, refMap: Record<string, string>): string | undefined {
+  if (!url) return url;
+  if (refMap[url]) return refMap[url];
+  return replaceRefsInText(url, refMap);
+}
+
+/**
+ * Rewrites embedded asset URLs/virtualPaths across all 17 VZ Desk app payloads
+ * (Docs, Design, Press, Forms, Presentations, Diary) after uploading to R2 or creating
+ * ephemeral in-memory previews for Local Read-Only Mode.
+ */
+export function rewriteAssetReferencesInDocPatch(
+  patch: Partial<DeskDocument>,
+  refMap: Record<string, string>
+): Partial<DeskDocument> {
+  if (!patch || Object.keys(refMap).length === 0) return patch;
+  const next: Partial<DeskDocument> = { ...patch };
+
+  if (typeof next.docContent === 'string') {
+    next.docContent = replaceRefsInText(next.docContent, refMap);
+  }
+  if (next.presentationData?.markdown) {
+    next.presentationData = {
+      ...next.presentationData,
+      markdown: replaceRefsInText(next.presentationData.markdown, refMap),
+    };
+  }
+  if (next.diaryData?.entries?.length) {
+    next.diaryData = {
+      ...next.diaryData,
+      entries: next.diaryData.entries.map((entry) => ({
+        ...entry,
+        body: replaceRefsInText(entry.body || '', refMap),
+      })),
+    };
+  }
+  if (next.designData?.layers?.length) {
+    next.designData = {
+      ...next.designData,
+      layers: next.designData.layers.map((layer) =>
+        layer.imageUrl
+          ? { ...layer, imageUrl: replaceExactOrEmbeddedRef(layer.imageUrl, refMap) }
+          : layer
+      ),
+    };
+  }
+  if (next.pressData?.sections?.length) {
+    next.pressData = {
+      ...next.pressData,
+      sections: next.pressData.sections.map((sec) => ({
+        ...sec,
+        imageUrl: replaceExactOrEmbeddedRef(sec.imageUrl, refMap),
+        body: replaceRefsInText(sec.body || '', refMap),
+      })),
+    };
+  }
+  if (next.formData) {
+    next.formData = {
+      ...next.formData,
+      fields: (next.formData.fields || []).map((field) =>
+        field.imageUrl
+          ? { ...field, imageUrl: replaceExactOrEmbeddedRef(field.imageUrl, refMap) }
+          : field
+      ),
+      theme: next.formData.theme?.bannerImageUrl
+        ? {
+            ...next.formData.theme,
+            bannerImageUrl: replaceExactOrEmbeddedRef(next.formData.theme.bannerImageUrl, refMap),
+          }
+        : next.formData.theme,
+    };
+  }
+  return next;
+}
+
+/**
+ * Automatically uploads every valid image binary from a `.vz*` package's `assets/*` folder
+ * into Cloudflare R2 via `/api/assets` (with SHA-256 deduplication and magic-byte verification),
+ * returning a `refMap` to rewrite document references cleanly to the user's R2 URLs.
+ */
+export async function uploadRestoredPackageAssetsToR2(
+  assets: VzRestoredEmbeddedAsset[],
+  options?: {
+    bearerToken?: string;
+    fetchImpl?: typeof fetch;
+    ownerEmail?: string;
+  }
+): Promise<{
+  uploadedCount: number;
+  deduplicatedCount: number;
+  r2Count: number;
+  localFallbackCount: number;
+  refMap: Record<string, string>;
+}> {
+  const refMap: Record<string, string> = {};
+  if (!assets.length) {
+    return { uploadedCount: 0, deduplicatedCount: 0, r2Count: 0, localFallbackCount: 0, refMap };
+  }
+
+  const doFetch = options?.fetchImpl || (typeof fetch === 'function' ? fetch : undefined);
+  let uploadedCount = 0;
+  let deduplicatedCount = 0;
+  let r2Count = 0;
+  let localFallbackCount = 0;
+  const fallbackAssets: VzRestoredEmbeddedAsset[] = [];
+
+  for (const asset of assets) {
+    const check = detectAndValidateImageBinary(asset.fileName, asset.mimeType, asset.bytes);
+    if (!check.valid) continue;
+
+    let uploadedUrl: string | null = null;
+    if (doFetch) {
+      try {
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        if (options?.bearerToken) {
+          headers.Authorization = `Bearer ${options.bearerToken}`;
+        }
+        const res = await doFetch('/api/assets', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            fileName: asset.fileName,
+            mimeType: check.mimeType || asset.mimeType,
+            base64: bytesToBase64(asset.bytes),
+            originalSha256: asset.sha256,
+            originalSizeBytes: asset.bytes.byteLength,
+          }),
+        });
+        if (res.ok) {
+          const data = (await res.json()) as {
+            status?: string;
+            item?: WorkspaceAssetItem;
+            r2Stored?: boolean;
+          };
+          if (data.item?.remoteUrl) {
+            uploadedUrl = data.item.remoteUrl;
+            r2Count += 1;
+            if (data.status === 'reused_identical_hash' || data.status === 'restored_from_trash') {
+              deduplicatedCount += 1;
+            } else {
+              uploadedCount += 1;
+            }
+          }
+        }
+      } catch {
+        // Offline or network error -> fall back below
+      }
+    }
+
+    if (uploadedUrl) {
+      if (asset.originalRef) refMap[asset.originalRef] = uploadedUrl;
+      if (asset.assetPath) refMap[asset.assetPath] = uploadedUrl;
+    } else {
+      fallbackAssets.push(asset);
+      const dataUrl = binaryToDataUrl(asset.bytes, check.mimeType || asset.mimeType);
+      if (asset.originalRef) refMap[asset.originalRef] = dataUrl;
+      if (asset.assetPath) refMap[asset.assetPath] = dataUrl;
+      localFallbackCount += 1;
+    }
+  }
+
+  if (fallbackAssets.length > 0) {
+    hydrateEmbeddedAssetsToLocalWorkspace(fallbackAssets, options?.ownerEmail);
+  }
+
+  return { uploadedCount, deduplicatedCount, r2Count, localFallbackCount, refMap };
+}
+
+/**
+ * Hydrates embedded assets from a `.vz*` package strictly in memory (ephemeral Data URLs)
+ * for Local Read-Only Mode — ZERO R2 upload, ZERO localStorage write, ZERO SSO account quota used.
+ */
+export function hydrateRestoredAssetsForLocalReadOnlyPreview(
+  assets: VzRestoredEmbeddedAsset[],
+  patch: Partial<DeskDocument>
+): { patch: Partial<DeskDocument>; previewAssetCount: number } {
+  if (!assets.length) return { patch, previewAssetCount: 0 };
+  const refMap: Record<string, string> = {};
+  let previewAssetCount = 0;
+  for (const asset of assets) {
+    const check = detectAndValidateImageBinary(asset.fileName, asset.mimeType, asset.bytes);
+    if (!check.valid) continue;
+    const dataUrl = binaryToDataUrl(asset.bytes, check.mimeType || asset.mimeType);
+    if (asset.originalRef) refMap[asset.originalRef] = dataUrl;
+    if (asset.assetPath) refMap[asset.assetPath] = dataUrl;
+    previewAssetCount += 1;
+  }
+  return {
+    patch: rewriteAssetReferencesInDocPatch(patch, refMap),
+    previewAssetCount,
+  };
+}
+
+export type VzWorkspaceMatchKind =
+  | 'owned_exact'
+  | 'owned_modified'
+  | 'shared_edit_exact'
+  | 'shared_edit_modified'
+  | 'shared_view_only'
+  | 'external_new';
+
+export interface VzWorkspaceMatchResolution {
+  kind: VzWorkspaceMatchKind;
+  matchedDoc?: DeskDocument;
+  senderName?: string;
+  senderEmail?: string;
+  hashMatches: boolean;
+  idMatches: boolean;
+}
+
+/**
+ * Verifies a parsed `.vz*` package against the user's current workspace (Owned + Shared-with-Me)
+ * using both `sourceDocId` AND deterministic `canonicalPayloadSha256` + structural type matching
+ * to prevent duplicate uploads and offer smart View-Only / Read-Only / Copy choices.
+ */
+export async function resolveVzPackageAgainstWorkspace(
+  parsed: Extract<ParsedVzEcosystemFile, { kind: 'package' | 'legacy_v1' }>,
+  workspaceDocs: DeskDocument[],
+  currentUser?: { sub?: string; email?: string; name?: string } | null
+): Promise<VzWorkspaceMatchResolution> {
+  const sourceDocId = parsed.kind === 'package' ? parsed.manifest.sourceDocId : undefined;
+  const manifestOwnerName = parsed.kind === 'package' ? parsed.manifest.ownerName : undefined;
+  const manifestOwnerEmail = parsed.kind === 'package' ? parsed.manifest.ownerEmail : undefined;
+  const targetType = parsed.restoredDoc.type;
+  const targetHash = parsed.canonicalPayloadSha256;
+
+  const callerSub = (currentUser?.sub || '').trim();
+  const callerEmail = normalizeSsoEmail(currentUser?.email || '');
+
+  const activeDocs = workspaceDocs.filter((d) => !d.deletedAt && d.type === targetType);
+
+  const getDocCanonicalHash = async (doc: DeskDocument): Promise<string | null> => {
+    if (doc.storageMeta?.canonicalPayloadSha256) {
+      return doc.storageMeta.canonicalPayloadSha256;
+    }
+    if (doc.payloadHydrated === false) {
+      return null;
+    }
+    return computeCanonicalDocPayloadSha256({ type: doc.type, payload: doc });
+  };
+
+  // 1. Primary lookup by `sourceDocId`
+  let matchedDoc: DeskDocument | undefined = sourceDocId
+    ? activeDocs.find((d) => d.id === sourceDocId)
+    : undefined;
+  let idMatches = Boolean(matchedDoc);
+  let hashMatches = false;
+
+  if (matchedDoc) {
+    const existingHash = await getDocCanonicalHash(matchedDoc);
+    if (existingHash) {
+      hashMatches = existingHash === targetHash;
+    } else if (
+      parsed.kind === 'package' &&
+      matchedDoc.version === parsed.manifest.version &&
+      matchedDoc.updatedAt === parsed.manifest.updatedAt
+    ) {
+      hashMatches = true;
+    }
+  } else {
+    // 2. Fallback structural + hash lookup across workspace docs of the same appType
+    for (const candidate of activeDocs) {
+      const candidateHash = await getDocCanonicalHash(candidate);
+      if (candidateHash && candidateHash === targetHash) {
+        matchedDoc = candidate;
+        hashMatches = true;
+        break;
+      }
+    }
+  }
+
+  if (!matchedDoc) {
+    return {
+      kind: 'external_new',
+      senderName: manifestOwnerName,
+      senderEmail: manifestOwnerEmail,
+      hashMatches: false,
+      idMatches: false,
+    };
+  }
+
+  const docOwnerEmail = normalizeSsoEmail(matchedDoc.ownerEmail || '');
+  const isOwned =
+    Boolean(callerSub && matchedDoc.ownerSub && matchedDoc.ownerSub === callerSub) ||
+    Boolean(callerEmail && docOwnerEmail && docOwnerEmail === callerEmail);
+
+  const senderName = matchedDoc.ownerName || manifestOwnerName;
+  const senderEmail = matchedDoc.ownerEmail || manifestOwnerEmail;
+
+  if (isOwned) {
+    return {
+      kind: hashMatches ? 'owned_exact' : 'owned_modified',
+      matchedDoc,
+      senderName,
+      senderEmail,
+      hashMatches,
+      idMatches,
+    };
+  }
+
+  // Check shared permission level for Shared-with-Me documents
+  const emailGrant = callerEmail
+    ? matchedDoc.sharing?.allowedEmails?.find((g) => normalizeSsoEmail(g.email) === callerEmail)
+    : undefined;
+  const canEditShared =
+    emailGrant?.role === 'editor' ||
+    Boolean(matchedDoc.sharedBucketId) ||
+    (matchedDoc.sharing?.visibility === 'unlisted' && Boolean(matchedDoc.sharing.unlistedCanEdit));
+
+  if (canEditShared) {
+    return {
+      kind: hashMatches ? 'shared_edit_exact' : 'shared_edit_modified',
+      matchedDoc,
+      senderName,
+      senderEmail,
+      hashMatches,
+      idMatches,
+    };
+  }
+
+  return {
+    kind: 'shared_view_only',
+    matchedDoc,
+    senderName,
+    senderEmail,
+    hashMatches,
+    idMatches,
+  };
 }

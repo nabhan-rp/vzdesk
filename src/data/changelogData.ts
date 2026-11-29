@@ -19,9 +19,39 @@ export interface RoadmapItem {
   detail: Record<Language, string>;
 }
 
-export const CURRENT_DEV_VERSION = 'v0.8.0-dev';
+export const CURRENT_DEV_VERSION = 'v0.8.5-dev';
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
+  {
+    version: 'v0.8.5-dev',
+    date: '2026-11-29',
+    stage: 'under_development',
+    category: 'legal_infra',
+    title: {
+      id: 'Penyimpanan Hibrida 3 Tingkat (D1 Inline, D1 Chunks Gzip & R2), Eksekusi .vz* Web Worker Anti-Duplikat & Mode Baca Saja Lokal',
+      en: '3-Tier Hybrid Storage Engine (D1 Inline, Gzipped D1 Chunks & R2), Anti-Duplicate Web Worker .vz* Execution & Local Read-Only Mode',
+    },
+    summary: {
+      id: 'Optimasi menyeluruh backend penyimpanan untuk seluruh 17 aplikasi agar dokumen berukuran raksasa tetap cepat tanpa menyentuh batas baris 1 MB D1 sekaligus hemat operasi R2, disertai pemrosesan paket .vz* di latar belakang (Web Worker), deteksi anti-duplikat berbasis hash & hak akses, Mode Baca Saja Lokal tanpa unggah ke akun SSO, serta peningkatan stabilitas cache offline.',
+      en: 'End-to-end backend storage optimization across all 17 apps so massive documents stay fast without hitting the 1 MB D1 row cap while minimizing R2 Class A writes, paired with background Web Worker .vz* processing, hash & permission-aware anti-duplicate opening, zero-upload Local Read-Only mode, and stronger per-account offline caching.',
+    },
+    changes: {
+      id: [
+        'Arsitektur Penyimpanan Hibrida 3 Tingkat (D1 + Gzip + R2): Dokumen kecil (<= 180 KB) tetap disimpan di D1 inline berlatensi rendah; dokumen sedang hingga besar otomatis dikompresi gzip dan dipecah ke tabel D1 Chunks saat aktif diedit (0 operasi tulis Class A R2 selama autosave); lalu dipadatkan satu kali ke Cloudflare R2 secara otomatis di latar belakang setelah idle >= 10 menit atau langsung ke R2 bila payload terkompresi melampaui 1 MB.',
+        'Lazy-Loading Daftar Beranda & Optimasi Payload 17 Aplikasi: Daftar Berkas Beranda dan VZ Data kini memuat ringkasan metadata ringan (lazy-load) dengan kalkulasi meteran kuota 250 MB yang tetap akurat dan menghidrasi isi penuh hanya saat berkas dibuka. Dilengkapi proteksi anti-Base64 bengkak yang otomatis mengekstrak gambar tertanam > 24 KB ke R2 (VZ Design, Docs, Press, Forms, Presentations, Diary), penyederhanaan titik goresan vektor Ramer-Douglas-Peucker pada VZ Draw, pemisahan respons masif VZ Forms (> 50 ke tabel D1 & > 500 ke arsip R2), serta arsip bertingkat untuk riwayat revisi lama.',
+        'Enkripsi AES-256-GCM Pra-Kompresi untuk Komunikasi & Tim: Seluruh dokumen VZ Chat, VZ Groups, dan VZ Contacts selalu dienkripsi AES-256-GCM terlebih dahulu sebelum dikompresi gzip, dipecah ke D1 Chunks, atau dipindahkan ke R2, dengan verifikasi integritas SHA-256 penuh saat rehidrasi.',
+        'Eksekusi .vz* Berbasis Web Worker, Anti-Duplikat Cerdas & Unggah Aset R2 Otomatis: Kompresi dan dekompresi paket .vz* seluruh 17 aplikasi kini berjalan di latar belakang via Web Worker agar antarmuka tidak membeku. Saat membuka berkas .vz* milik sendiri maupun berkas Dibagikan ke Saya dengan akses Edit, sistem memverifikasi hash dan struktur isi untuk langsung membuka dokumen cloud yang sudah ada tanpa membuat duplikat; untuk akses View-Only atau berkas eksternal, tersedia dialog pilihan cerdas serta unggah otomatis folder assets/ ke R2 lengkap dengan penulisan ulang tautan media.',
+        'Mode Baca Saja Lokal (Tanpa Unggah ke Akun SSO) & Stabilitas Mode Offline: Setiap berkas .vz* (baik milik sendiri maupun orang lain) kini dapat dibuka dalam Mode Baca Saja Lokal tanpa memakan kuota akun SSO dan terkunci dari perubahan tidak sengaja, dengan tombol satu klik untuk mengunggah & mengedit saat online. Dilengkapi peningkatan cache ruang kerja dan snapshot dokumen offline per akun SSO agar berkas tetap aman dibuka dan disinkronkan ulang saat koneksi kembali.',
+      ],
+      en: [
+        '3-Tier Hybrid Storage Engine (D1 + Gzip + R2): Small documents (<= 180 KB) stay inline in D1 for instant latency; medium-to-large documents are automatically gzip-compressed and sliced into D1 Chunks during active editing (0 R2 Class A writes during autosave); then compacted once into Cloudflare R2 in the background after >= 10 minutes idle or offloaded directly when compressed payloads exceed 1 MB.',
+        'Workspace Lazy-Loading & 17-App Payload Hygiene: Home and VZ Data listings now load lightweight metadata summaries while preserving exact 250 MB storage quota calculations, hydrating full payloads on demand. Includes an anti-Base64 bloat guard offloading oversized embedded images (> 24 KB) to R2 across Design, Docs, Press, Forms, Presentations, and Diary, Ramer-Douglas-Peucker vector stroke simplification in VZ Draw, tiered storage for large VZ Forms response volumes (> 50 in D1, > 500 archived in R2), and automatic R2 tiering for older or large revision snapshots.',
+        'Pre-Compression AES-256-GCM Encryption for Comms & Teams: VZ Chat, VZ Groups, and VZ Contacts payloads are strictly encrypted with AES-256-GCM before gzip compression, D1 chunking, or R2 offload, paired with full SHA-256 integrity verification on rehydration.',
+        'Background Web Worker .vz* Execution, Smart Anti-Duplicate & Auto R2 Asset Upload: Packing and unpacking .vz* files across all 17 apps now runs off the main thread in a Web Worker. Opening your own .vz* files or Shared-with-Me files with Edit access verifies payload hash and structure to open the existing cloud document directly without creating duplicates; View-Only shared files and external packages present a smart resolution dialog and automatically upload bundled assets/ to R2 with multi-app URL rewriting.',
+        'Local Read-Only Mode (Zero-Upload) & Offline Stability: Any .vz* file (own or external) can now be opened in Local Read-Only Mode without uploading to your SSO account quota and with edit protection enabled—plus a one-click option to upload and edit when online. Strengthened per-account offline workspace and document snapshot caching for reliable offline reading and draft recovery.',
+      ],
+    },
+  },
   {
     version: 'v0.8.0-dev',
     date: '2026-11-28',

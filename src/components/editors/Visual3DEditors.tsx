@@ -25,6 +25,7 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import { getTemplatesForDocType } from '../../data/templatesGallery';
+import { simplifyDrawPointsRDP } from '../../utils/storageTiering';
 import type {
   CraftData,
   CraftFreeformPath,
@@ -411,6 +412,21 @@ export function DrawEditor({
   };
 
   const handleCanvasPointerUp = () => {
+    if (drawingPathId) {
+      const finishedId = drawingPathId;
+      const targetShape = data.shapes.find((s) => s.id === finishedId);
+      if (targetShape && targetShape.kind === 'path' && targetShape.points && targetShape.points.length > 12) {
+        const simplified = simplifyDrawPointsRDP(targetShape.points, 1.25);
+        if (simplified.length < targetShape.points.length) {
+          onChangeDraw({
+            ...data,
+            shapes: data.shapes.map((s) =>
+              s.id === finishedId ? { ...s, points: simplified } : s
+            ),
+          });
+        }
+      }
+    }
     setDrawingPathId(null);
     setDragging(null);
   };

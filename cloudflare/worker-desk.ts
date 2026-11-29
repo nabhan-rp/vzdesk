@@ -95,6 +95,24 @@ import {
   MAX_CUSTOM_FONTS_PER_USER,
   validateCustomFontFile,
 } from '../src/utils/customFonts';
+import {
+  buildDocumentSummaryForList,
+  buildFormResponsesArchiveR2Key,
+  buildIdleR2CompactionFromChunks,
+  extractOversizedBase64Assets,
+  FORM_RESPONSES_R2_ARCHIVE_THRESHOLD,
+  gzipCompressUtf8,
+  gzipDecompressToUtf8,
+  isTieredStorageStub,
+  mergeHydratedFormResponses,
+  prepareDocumentForTieredStorage,
+  prepareRevisionForTieredStorage,
+  rehydrateDocumentFromTieredStorage,
+  shouldFlushChunkedDocToR2,
+  trimFormResponsesForInlineDoc,
+  type DocumentPayloadChunkRow,
+  type StoredDocumentStubEnvelope,
+} from '../src/utils/storageTiering';
 import type {
   AbuseReportRecord,
   BugReportRecord,
@@ -301,6 +319,144 @@ async function ensureWorkspaceR2Table(env: DeskWorkerEnv): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+let tieredStorageTablesEnsured = false;
+
+async function ensureTieredStorageTables(env: DeskWorkerEnv): Promise<boolean> {
+  if (!env.DESK_DB) return false;
+  if (tieredStorageTablesEnsured) return true;
+  try {
+    await env.DESK_DB.prepare(
+      `CREATE TABLE IF NOT EXISTS document_payload_chunks (
+        document_id TEXT NOT NULL,
+        chunk_index INTEGER NOT NULL,
+        total_chunks INTEGER NOT NULL,
+        encoding TEXT NOT NULL DEFAULT 'gzip+base64',
+        sha256 TEXT NOT NULL,
+        chunk_data TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (document_id, chunk_index)
+      )`
+    ).run();
+    await env.DESK_DB.prepare(
+      `CREATE INDEX IF NOT EXISTS idx_doc_chunks_updated
+        ON document_payload_chunks (updated_at DESC)`
+    ).run();
+    // Ensure r2_object_key & encoding columns exist on legacy document_revisions tables
+    await env.DESK_DB.prepare(`ALTER TABLE document_revisions ADD COLUMN r2_object_key TEXT`)
+      .run()
+      .catch(() => {});
+    await env.DESK_DB.prepare(
+      `ALTER TABLE document_revisions ADD COLUMN encoding TEXT NOT NULL DEFAULT 'json'`
+    )
+      .run()
+      .catch(() => {});
+    tieredStorageTablesEnsured = true;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function offloadBase64AssetToR2(
+  env: DeskWorkerEnv,
+  ownerSub: string,
+  input: {
+    bytes: Uint8Array;
+    mimeType: string;
+    suggestedExt: string;
+    docId: string;
+  }
+): Promise<string | null> {
+  if (!env.DESK_R2) return null;
+  const suggestedFileName = `embedded_${input.docId.slice(0, 12)}.${input.suggestedExt || 'png'}`;
+  const check = detectAndValidateImageBinary(suggestedFileName, input.mimeType, input.bytes);
+  if (!check.valid || !check.format || !check.mimeType) return null;
+
+  const sha256 = await sha256HexBytes(input.bytes);
+  const effectiveOwner = ownerSub || 'auth0|workspace';
+  const ownerHash = (await sha256Hex(effectiveOwner)).slice(0, 16);
+  const d1Ready = await ensureWorkspaceR2Table(env);
+
+  // Deduplicate by SHA-256 against owner's existing R2 assets
+  if (env.DESK_DB && d1Ready) {
+    try {
+      const existingRows = await env.DESK_DB.prepare(
+        `SELECT payload_json FROM workspace_r2_objects WHERE kind = 'asset' AND owner_sub = ? LIMIT 120`
+      )
+        .bind(effectiveOwner)
+        .all<{ payload_json: string }>();
+      for (const row of existingRows.results) {
+        try {
+          const item = JSON.parse(row.payload_json) as WorkspaceAssetItem;
+          if (!item.trashedAt && (item.sha256 === sha256 || item.originalSha256 === sha256)) {
+            return item.remoteUrl || `/api/assets/file/${item.id}`;
+          }
+        } catch {
+          // ignore malformed
+        }
+      }
+    } catch {
+      // continue to upload
+    }
+  }
+
+  const assetId = `ast_${sha256.slice(0, 12)}_${randomHex(8)}`;
+  const ext = assetExtForFormat(check.format);
+  const r2Key = `users/${ownerHash}/assets/${assetId}.${ext}`;
+  const remoteUrl = `/api/assets/file/${assetId}`;
+
+  try {
+    await env.DESK_R2.put(r2Key, input.bytes, {
+      httpMetadata: {
+        contentType: check.mimeType,
+        cacheControl: 'public, max-age=31536000, immutable',
+      },
+      customMetadata: {
+        ownerSub: effectiveOwner,
+        sha256,
+        sourceDocId: input.docId,
+      },
+    });
+  } catch {
+    return null;
+  }
+
+  const nowIso = new Date().toISOString();
+  const cleanName = sanitizeAssetFileName(suggestedFileName);
+  const entry: WorkspaceAssetItem = {
+    id: assetId,
+    fileName: cleanName,
+    virtualPath: `/assets/${assetId.slice(0, 14)}_${cleanName}`,
+    mimeType: check.mimeType,
+    format: check.format,
+    sizeBytes: input.bytes.byteLength,
+    sha256,
+    dataUrl: '',
+    r2Key,
+    remoteUrl,
+    storageBackend: 'r2',
+    uploadedAt: nowIso,
+  };
+
+  if (env.DESK_DB && d1Ready) {
+    await env.DESK_DB.prepare(
+      `INSERT INTO workspace_r2_objects (
+        id, kind, owner_sub, r2_key, payload_json, created_at, updated_at
+      ) VALUES (?, 'asset', ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET payload_json = excluded.payload_json, updated_at = excluded.updated_at`
+    )
+      .bind(entry.id, effectiveOwner, r2Key, JSON.stringify(entry), nowIso, nowIso)
+      .run()
+      .catch(() => {});
+  }
+  if (env.DESK_KV) {
+    await env.DESK_KV.put(`r2asset:${entry.id}`, JSON.stringify(entry)).catch(() => {});
+    await env.DESK_KV.put(`r2asset_idx:${ownerHash}:${entry.id}`, JSON.stringify(entry)).catch(() => {});
+  }
+
+  return remoteUrl;
 }
 
 const EDGE_RATE_LIMIT_MEM = new Map<string, number[]>();
@@ -560,7 +716,84 @@ async function verifyAuth0Bearer(
 // Fallback: SQLite-backed Durable Object (`DESK_ROOMS`) when `DESK_DB` is not yet bound
 // ============================================================================
 
-async function upsertDocInD1(db: D1Database, doc: DeskDocument): Promise<void> {
+async function loadChunksForDoc(
+  env: DeskWorkerEnv,
+  docId: string
+): Promise<DocumentPayloadChunkRow[]> {
+  if (!env.DESK_DB) return [];
+  await ensureTieredStorageTables(env);
+  const res = await env.DESK_DB.prepare(
+    `SELECT document_id, chunk_index, total_chunks, encoding, sha256, chunk_data, updated_at
+     FROM document_payload_chunks
+     WHERE document_id = ?
+     ORDER BY chunk_index ASC`
+  )
+    .bind(docId)
+    .all<DocumentPayloadChunkRow>();
+  return res.results || [];
+}
+
+async function loadR2Bytes(env: DeskWorkerEnv, r2Key: string): Promise<Uint8Array | null> {
+  if (!env.DESK_R2) return null;
+  const obj = await env.DESK_R2.get(r2Key);
+  if (!obj) return null;
+  const buf = await obj.arrayBuffer();
+  return new Uint8Array(buf);
+}
+
+async function hydrateFullFormResponses(env: DeskWorkerEnv, doc: DeskDocument): Promise<DeskDocument> {
+  if (doc.type !== 'forms' || !doc.formData) return doc;
+  const tableRecords: FormResponseRecord[] = [];
+  if (env.DESK_DB) {
+    try {
+      const rows = await env.DESK_DB.prepare(
+        `SELECT id, respondent, values_json, submitted_at
+         FROM form_responses
+         WHERE document_id = ?
+         ORDER BY submitted_at DESC
+         LIMIT 2000`
+      )
+        .bind(doc.id)
+        .all<{ id: string; respondent: string; values_json: string; submitted_at: string }>();
+      for (const r of rows.results || []) {
+        try {
+          tableRecords.push({
+            id: r.id,
+            respondent: r.respondent,
+            values: JSON.parse(r.values_json) as Record<string, string>,
+            submittedAt: r.submitted_at,
+          });
+        } catch {
+          // skip malformed
+        }
+      }
+    } catch {
+      // optional table
+    }
+  }
+  if (env.DESK_R2) {
+    try {
+      const archiveBytes = await loadR2Bytes(env, buildFormResponsesArchiveR2Key(doc.id));
+      if (archiveBytes) {
+        const archiveJson = await gzipDecompressToUtf8(archiveBytes);
+        const archived = JSON.parse(archiveJson) as FormResponseRecord[];
+        if (Array.isArray(archived)) {
+          tableRecords.push(...archived);
+        }
+      }
+    } catch {
+      // no archive or non-fatal
+    }
+  }
+  return tableRecords.length > 0 ? mergeHydratedFormResponses(doc, tableRecords) : doc;
+}
+
+async function upsertDocInD1(
+  db: D1Database,
+  doc: DeskDocument,
+  serializedPayloadJson?: string,
+  r2ObjectKey?: string | null
+): Promise<void> {
   const hydrated: DeskDocument = {
     ...doc,
     activityLog: ensureInitialActivityLog(doc),
@@ -571,8 +804,8 @@ async function upsertDocInD1(db: D1Database, doc: DeskDocument): Promise<void> {
         id, type, title, folder, starred, version,
         owner_sub, owner_name, owner_email,
         visibility, unlisted_token, unlisted_can_edit,
-        payload_json, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        payload_json, r2_object_key, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
         type = excluded.type,
         title = excluded.title,
@@ -586,6 +819,7 @@ async function upsertDocInD1(db: D1Database, doc: DeskDocument): Promise<void> {
         unlisted_token = excluded.unlisted_token,
         unlisted_can_edit = excluded.unlisted_can_edit,
         payload_json = excluded.payload_json,
+        r2_object_key = excluded.r2_object_key,
         updated_at = excluded.updated_at`
     )
     .bind(
@@ -601,7 +835,8 @@ async function upsertDocInD1(db: D1Database, doc: DeskDocument): Promise<void> {
       hydrated.sharing.visibility,
       hydrated.sharing.unlistedToken || null,
       hydrated.sharing.unlistedCanEdit ? 1 : 0,
-      JSON.stringify(hydrated),
+      serializedPayloadJson ?? JSON.stringify(hydrated),
+      r2ObjectKey ?? null,
       hydrated.createdAt,
       hydrated.updatedAt
     )
@@ -672,6 +907,69 @@ async function purgeR2AssetsForDoc(env: DeskWorkerEnv, docId: string): Promise<v
     }
   } catch {
     // Non-fatal R2 cleanup
+  }
+}
+
+let lastIdleFlushCheckMs = 0;
+
+/**
+ * Opportunistic background Tier 2 (`d1_chunked`) -> Tier 3 (`r2_offload`) compaction.
+ * Runs via `ctx.waitUntil(...)` at most once per 60s per isolate and compacts up to 5
+ * documents that have been idle >= 10 minutes into a single R2 gzipped object (1× Class A write),
+ * then deletes their temporary D1 chunks to reclaim D1 space.
+ */
+async function flushIdleChunkedDocumentsToR2(env: DeskWorkerEnv): Promise<number> {
+  if (!env.DESK_DB || !env.DESK_R2) return 0;
+  const nowMs = Date.now();
+  if (nowMs - lastIdleFlushCheckMs < 60_000) return 0;
+  lastIdleFlushCheckMs = nowMs;
+
+  try {
+    await ensureTieredStorageTables(env);
+    const candidates = await env.DESK_DB.prepare(
+      `SELECT id, payload_json
+       FROM documents
+       WHERE payload_json LIKE '%"tier":"d1_chunked"%'
+       ORDER BY updated_at ASC
+       LIMIT 5`
+    ).all<{ id: string; payload_json: string }>();
+
+    let flushed = 0;
+    for (const row of candidates.results || []) {
+      try {
+        const parsed = JSON.parse(row.payload_json) as StoredDocumentStubEnvelope;
+        if (!isTieredStorageStub(parsed) || !shouldFlushChunkedDocToR2(parsed, nowMs)) {
+          continue;
+        }
+        const chunks = await loadChunksForDoc(env, parsed.id);
+        if (!chunks.length) continue;
+        const compacted = await buildIdleR2CompactionFromChunks(parsed, chunks, new Date(nowMs).toISOString());
+        await env.DESK_R2.put(compacted.r2Key, compacted.r2Bytes, {
+          httpMetadata: {
+            contentType: 'application/gzip',
+          },
+          customMetadata: {
+            documentId: parsed.id,
+            tier: 'r2_offload',
+            sha256: compacted.updatedMeta.sha256 || '',
+          },
+        });
+        await env.DESK_DB.prepare(
+          `UPDATE documents SET payload_json = ?, r2_object_key = ? WHERE id = ?`
+        )
+          .bind(compacted.updatedStubJson, compacted.r2Key, parsed.id)
+          .run();
+        await env.DESK_DB.prepare(`DELETE FROM document_payload_chunks WHERE document_id = ?`)
+          .bind(parsed.id)
+          .run();
+        flushed += 1;
+      } catch {
+        // Leave chunks intact if compaction fails so no data is ever lost
+      }
+    }
+    return flushed;
+  } catch {
+    return 0;
   }
 }
 
@@ -763,9 +1061,15 @@ async function deleteSharedBucketById(env: DeskWorkerEnv, id: string): Promise<v
   }
 }
 
-async function loadAllDocuments(env: DeskWorkerEnv): Promise<DeskDocument[]> {
+async function loadAllDocuments(
+  env: DeskWorkerEnv,
+  options?: { summaryOnly?: boolean }
+): Promise<DeskDocument[]> {
+  const summaryOnly = Boolean(options?.summaryOnly);
   const commSecret = resolveCommEncryptionSecret(env);
-  let rawDocs: DeskDocument[] = [];
+  const rawPayloads: string[] = [];
+  let doDocs: DeskDocument[] = [];
+
   if (env.DESK_DB) {
     try {
       await ensureD1Seeded(env.DESK_DB);
@@ -773,39 +1077,78 @@ async function loadAllDocuments(env: DeskWorkerEnv): Promise<DeskDocument[]> {
         `SELECT payload_json FROM documents WHERE type NOT IN ('anf_cloud_backup', 'shared_bucket') ORDER BY updated_at DESC LIMIT 500`
       ).all<{ payload_json: string }>();
       for (const r of rows.results) {
-        try {
-          const parsed = JSON.parse(r.payload_json) as DeskDocument;
-          rawDocs.push({ ...parsed, activityLog: ensureInitialActivityLog(parsed) });
-        } catch {
-          // skip malformed
-        }
+        if (r.payload_json) rawPayloads.push(r.payload_json);
       }
     } catch {
       // Fall through to DO fallback if D1 tables aren't migrated yet
     }
   }
 
-  if (rawDocs.length === 0 && !env.DESK_DB) {
+  if (rawPayloads.length === 0 && !env.DESK_DB) {
     const stub = getFallbackStoreStub(env);
     if (stub) {
       const res = await stub.fetch('https://desk-internal/__store/documents');
       if (res.ok) {
         const data = (await res.json()) as { documents?: DeskDocument[] };
-        rawDocs = (data.documents || []).map((d) => ({ ...d, activityLog: ensureInitialActivityLog(d) }));
+        doDocs = (data.documents || []).map((d) => ({ ...d, activityLog: ensureInitialActivityLog(d) }));
       }
     }
   }
 
-  // Auto-purge expired (>14 days) Recycle Bin items & decrypt at-rest comm docs transparently
   const nowMs = Date.now();
   const activeOrTrash: DeskDocument[] = [];
-  for (const d of rawDocs) {
+  const loaders = {
+    commSecret,
+    loadChunks: (docId: string) => loadChunksForDoc(env, docId),
+    loadR2Object: (r2Key: string) => loadR2Bytes(env, r2Key),
+  };
+
+  for (const rawJson of rawPayloads) {
+    try {
+      const parsed = JSON.parse(rawJson) as DeskDocument | StoredDocumentStubEnvelope;
+      if (isExpiredRecycleBinItem(parsed as DeskDocument, nowMs)) {
+        void deleteDocumentById(env, parsed.id);
+        continue;
+      }
+
+      if (summaryOnly) {
+        // Hydrate `groups` docs even in summary mode so owner-scoped group ACL resolution always works
+        if (isTieredStorageStub(parsed)) {
+          if (parsed.type === 'groups') {
+            const hydratedGroup = await rehydrateDocumentFromTieredStorage(rawJson, loaders);
+            activeOrTrash.push(hydratedGroup);
+          } else {
+            activeOrTrash.push(buildDocumentSummaryForList(parsed));
+          }
+        } else {
+          const decrypted = await unprotectCommDocumentFromStorage(parsed, commSecret);
+          const withLog: DeskDocument = { ...decrypted, activityLog: ensureInitialActivityLog(decrypted) };
+          activeOrTrash.push(
+            withLog.type === 'groups' ? { ...withLog, payloadHydrated: true } : buildDocumentSummaryForList(withLog)
+          );
+        }
+      } else {
+        const fullDoc = await rehydrateDocumentFromTieredStorage(rawJson, loaders);
+        activeOrTrash.push({ ...fullDoc, activityLog: ensureInitialActivityLog(fullDoc) });
+      }
+    } catch {
+      // skip malformed
+    }
+  }
+
+  for (const d of doDocs) {
     if (isExpiredRecycleBinItem(d, nowMs)) {
       void deleteDocumentById(env, d.id);
       continue;
     }
-    activeOrTrash.push(await unprotectCommDocumentFromStorage(d, commSecret));
+    const decrypted = await unprotectCommDocumentFromStorage(d, commSecret);
+    activeOrTrash.push(
+      summaryOnly && decrypted.type !== 'groups'
+        ? buildDocumentSummaryForList(decrypted)
+        : { ...decrypted, payloadHydrated: true }
+    );
   }
+
   return activeOrTrash;
 }
 
@@ -820,9 +1163,13 @@ async function loadDocumentById(env: DeskWorkerEnv, id: string): Promise<DeskDoc
       )
         .bind(id)
         .first<{ payload_json: string }>();
-      if (row) {
-        const parsed = JSON.parse(row.payload_json) as DeskDocument;
-        found = { ...parsed, activityLog: ensureInitialActivityLog(parsed) };
+      if (row?.payload_json) {
+        const rehydrated = await rehydrateDocumentFromTieredStorage(row.payload_json, {
+          commSecret,
+          loadChunks: (docId) => loadChunksForDoc(env, docId),
+          loadR2Object: (r2Key) => loadR2Bytes(env, r2Key),
+        });
+        found = { ...rehydrated, activityLog: ensureInitialActivityLog(rehydrated) };
       }
     } catch {
       // Fall through if schema not applied
@@ -835,9 +1182,10 @@ async function loadDocumentById(env: DeskWorkerEnv, id: string): Promise<DeskDoc
       const res = await stub.fetch(`https://desk-internal/__store/documents/${encodeURIComponent(id)}`);
       if (res.ok) {
         const data = (await res.json()) as { document?: DeskDocument };
-        found = data.document
-          ? { ...data.document, activityLog: ensureInitialActivityLog(data.document) }
-          : null;
+        if (data.document) {
+          const decrypted = await unprotectCommDocumentFromStorage(data.document, commSecret);
+          found = { ...decrypted, activityLog: ensureInitialActivityLog(decrypted), payloadHydrated: true };
+        }
       }
     }
   }
@@ -847,34 +1195,145 @@ async function loadDocumentById(env: DeskWorkerEnv, id: string): Promise<DeskDoc
     void deleteDocumentById(env, found.id);
     return null;
   }
-  return unprotectCommDocumentFromStorage(found, commSecret);
+
+  // Hydrate full form responses from `form_responses` table + R2 archive if inline list was trimmed
+  if (
+    found.type === 'forms' &&
+    found.formData &&
+    ((found.storageMeta?.totalFormResponses ?? 0) > (found.formData.responses?.length ?? 0))
+  ) {
+    found = await hydrateFullFormResponses(env, found);
+  }
+
+  return found;
 }
 
 async function saveDocument(env: DeskWorkerEnv, doc: DeskDocument): Promise<DeskDocument> {
-  const hydrated: DeskDocument = {
+  let workingDoc: DeskDocument = {
     ...doc,
     activityLog: ensureInitialActivityLog(doc),
   };
+
+  // 1. Anti-Base64 Bloat Guard: extract oversized inline data:image/* (>24 KB) to R2 `/assets`
+  if (env.DESK_R2) {
+    const ownerSub = workingDoc.ownerSub || 'auth0|workspace';
+    const extracted = await extractOversizedBase64Assets(workingDoc, (assetInput) =>
+      offloadBase64AssetToR2(env, ownerSub, assetInput)
+    );
+    workingDoc = extracted.doc;
+  }
+
+  // 2. Massive VZ Forms Responses Tiering: cap inline mirror to latest 50, persist overflow in D1 + R2 archive (>500)
+  let fullFormResponsesForCaller: FormResponseRecord[] | null = null;
+  let totalFormResponses: number | undefined;
+  if (workingDoc.type === 'forms' && workingDoc.formData && Array.isArray(workingDoc.formData.responses)) {
+    const trimmed = trimFormResponsesForInlineDoc(workingDoc);
+    totalFormResponses = trimmed.totalResponses;
+    if (trimmed.overflowResponses.length > 0) {
+      fullFormResponsesForCaller = workingDoc.formData.responses;
+      if (env.DESK_DB) {
+        for (const r of trimmed.overflowResponses.slice(0, 200)) {
+          await env.DESK_DB.prepare(
+            `INSERT OR IGNORE INTO form_responses (id, document_id, respondent, values_json, submitted_at)
+             VALUES (?, ?, ?, ?, ?)`
+          )
+            .bind(r.id, workingDoc.id, r.respondent, JSON.stringify(r.values), r.submittedAt)
+            .run()
+            .catch(() => {});
+        }
+      }
+      if (env.DESK_R2 && trimmed.totalResponses > FORM_RESPONSES_R2_ARCHIVE_THRESHOLD) {
+        const archiveBytes = await gzipCompressUtf8(JSON.stringify(workingDoc.formData.responses));
+        await env.DESK_R2.put(buildFormResponsesArchiveR2Key(workingDoc.id), archiveBytes, {
+          httpMetadata: { contentType: 'application/gzip' },
+          customMetadata: { documentId: workingDoc.id, count: String(trimmed.totalResponses) },
+        }).catch(() => {});
+      }
+      workingDoc = trimmed.doc;
+    }
+  }
+
+  // 3. Prepare 3-Tier Hybrid Write Plan (AES-256-GCM before gzip -> Tier 1 D1 Inline / Tier 2 D1 Chunks / Tier 3 R2)
   const commSecret = resolveCommEncryptionSecret(env);
-  const protectedForStorage = await protectCommDocumentForStorage(hydrated, commSecret);
+  const plan = await prepareDocumentForTieredStorage(workingDoc, {
+    commSecret,
+    hasR2: Boolean(env.DESK_R2),
+    totalFormResponses,
+  });
 
   if (env.DESK_DB) {
     try {
-      await upsertDocInD1(env.DESK_DB, protectedForStorage);
-      return hydrated;
+      await ensureTieredStorageTables(env);
+
+      // Write Tier 3 R2 object first so D1 stub never points to a missing R2 object
+      if (plan.tier === 'r2_offload' && plan.r2ObjectKey && plan.r2Bytes && env.DESK_R2) {
+        await env.DESK_R2.put(plan.r2ObjectKey, plan.r2Bytes, {
+          httpMetadata: { contentType: 'application/gzip' },
+          customMetadata: {
+            documentId: workingDoc.id,
+            tier: 'r2_offload',
+            sha256: plan.storageMeta.sha256 || '',
+          },
+        });
+      }
+
+      // Write Tier 2 chunks cleanly before pointing D1 stub at them
+      if (plan.tier === 'd1_chunked' && plan.chunks.length > 0) {
+        await env.DESK_DB.prepare(`DELETE FROM document_payload_chunks WHERE document_id = ?`)
+          .bind(workingDoc.id)
+          .run();
+        for (const chunk of plan.chunks) {
+          await env.DESK_DB.prepare(
+            `INSERT INTO document_payload_chunks (
+              document_id, chunk_index, total_chunks, encoding, sha256, chunk_data, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)`
+          )
+            .bind(
+              chunk.document_id,
+              chunk.chunk_index,
+              chunk.total_chunks,
+              chunk.encoding,
+              chunk.sha256,
+              chunk.chunk_data,
+              chunk.updated_at
+            )
+            .run();
+        }
+      }
+
+      await upsertDocInD1(env.DESK_DB, workingDoc, plan.d1PayloadJson, plan.r2ObjectKey);
+
+      if (plan.shouldClearChunks) {
+        await env.DESK_DB.prepare(`DELETE FROM document_payload_chunks WHERE document_id = ?`)
+          .bind(workingDoc.id)
+          .run()
+          .catch(() => {});
+      }
+
+      if (fullFormResponsesForCaller && plan.cleanDoc.formData) {
+        return {
+          ...plan.cleanDoc,
+          formData: {
+            ...plan.cleanDoc.formData,
+            responses: fullFormResponsesForCaller,
+          },
+        };
+      }
+      return plan.cleanDoc;
     } catch {
       // Fall through to DO fallback if D1 schema not yet applied
     }
   }
 
+  const protectedFallback = await protectCommDocumentForStorage(workingDoc, commSecret);
   const stub = getFallbackStoreStub(env);
   if (stub) {
-    await stub.fetch(`https://desk-internal/__store/documents/${encodeURIComponent(hydrated.id)}`, {
+    await stub.fetch(`https://desk-internal/__store/documents/${encodeURIComponent(workingDoc.id)}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(protectedForStorage),
+      body: JSON.stringify(protectedFallback),
     });
-    return hydrated;
+    return plan.cleanDoc;
   }
 
   throw new Error('Storage service temporarily unavailable.');
@@ -895,6 +1354,8 @@ async function deleteDocumentById(env: DeskWorkerEnv, id: string): Promise<boole
         .bind(id)
         .first<{ id: string }>();
       if (!existing) return false;
+      await env.DESK_DB.prepare(`DELETE FROM document_payload_chunks WHERE document_id = ?`).bind(id).run().catch(() => {});
+      await env.DESK_DB.prepare(`DELETE FROM document_revisions WHERE document_id = ?`).bind(id).run().catch(() => {});
       await env.DESK_DB.prepare(`DELETE FROM document_publications WHERE document_id = ?`).bind(id).run().catch(() => {});
       await env.DESK_DB.prepare(`DELETE FROM form_responses WHERE document_id = ?`).bind(id).run().catch(() => {});
       await env.DESK_DB.prepare(`DELETE FROM documents WHERE id = ?`).bind(id).run();
@@ -930,10 +1391,14 @@ async function loadPublishedDocBySlug(env: DeskWorkerEnv, slug: string): Promise
       )
         .bind(slug)
         .first<{ payload_json: string }>();
-      if (row) {
-        const parsed = JSON.parse(row.payload_json) as DeskDocument;
-        if (parsed.deletedAt || isExpiredRecycleBinItem(parsed)) return null;
-        return unprotectCommDocumentFromStorage(parsed, commSecret);
+      if (row?.payload_json) {
+        const rehydrated = await rehydrateDocumentFromTieredStorage(row.payload_json, {
+          commSecret,
+          loadChunks: (docId) => loadChunksForDoc(env, docId),
+          loadR2Object: (r2Key) => loadR2Bytes(env, r2Key),
+        });
+        if (rehydrated.deletedAt || isExpiredRecycleBinItem(rehydrated)) return null;
+        return rehydrated;
       }
       return null;
     } catch {
@@ -959,10 +1424,14 @@ async function loadUnlistedDocByToken(env: DeskWorkerEnv, token: string): Promis
       )
         .bind(token)
         .first<{ payload_json: string }>();
-      if (row) {
-        const parsed = JSON.parse(row.payload_json) as DeskDocument;
-        if (parsed.deletedAt || isExpiredRecycleBinItem(parsed)) return null;
-        return unprotectCommDocumentFromStorage(parsed, commSecret);
+      if (row?.payload_json) {
+        const rehydrated = await rehydrateDocumentFromTieredStorage(row.payload_json, {
+          commSecret,
+          loadChunks: (docId) => loadChunksForDoc(env, docId),
+          loadR2Object: (r2Key) => loadR2Bytes(env, r2Key),
+        });
+        if (rehydrated.deletedAt || isExpiredRecycleBinItem(rehydrated)) return null;
+        return rehydrated;
       }
       return null;
     } catch {
@@ -1098,12 +1567,21 @@ function canUserWriteDoc(
 }
 
 export default {
-  async fetch(request: Request, env: DeskWorkerEnv): Promise<Response> {
+  async fetch(
+    request: Request,
+    env: DeskWorkerEnv,
+    ctx?: { waitUntil(promise: Promise<unknown>): void }
+  ): Promise<Response> {
     const url = new URL(request.url);
     const hostname = resolveEffectiveRequestHostname(url.hostname, request.headers);
     const effectiveOrigin = `${url.protocol}//${hostname}${url.port ? `:${url.port}` : ''}`;
     const pathname = url.pathname;
     const isHttps = url.protocol === 'https:';
+
+    // Opportunistic idle Tier 2 (D1 Chunks) -> Tier 3 (R2) compaction in background (0ms latency impact)
+    if (ctx && env.DESK_DB && env.DESK_R2 && pathname.startsWith('/api/')) {
+      ctx.waitUntil(flushIdleChunkedDocumentsToR2(env));
+    }
 
     // 1. WebSocket Collaboration & VZ Chat Upgrade -> Durable Object DeskRoomDO (authenticated via single-use ticket)
     if (pathname === '/ws' && request.headers.get('upgrade')?.toLowerCase() === 'websocket') {
@@ -1140,7 +1618,7 @@ export default {
     }
 
     if (pathname === '/sitemap.xml') {
-      const allDocs = await loadAllDocuments(env);
+      const allDocs = await loadAllDocuments(env, { summaryOnly: true });
       const published = allDocs.filter((d) => d.sharing.visibility === 'published' && d.sharing.publish?.slug);
       return new Response(buildSitemapXml(published), {
         headers: { 'Content-Type': 'application/xml; charset=utf-8', 'Cache-Control': 'public, max-age=300' },
@@ -1426,8 +1904,12 @@ export default {
       const q = (url.searchParams.get('q') || '').trim().toLowerCase();
       const starredOnly = url.searchParams.get('starred') === 'true';
       const includeTrash = url.searchParams.get('includeTrash') === 'true';
+      const summaryOnly = url.searchParams.get('summary') !== '0';
 
-      const [allDocs, buckets] = await Promise.all([loadAllDocuments(env), loadAllSharedBuckets(env)]);
+      const [allDocs, buckets] = await Promise.all([
+        loadAllDocuments(env, { summaryOnly }),
+        loadAllSharedBuckets(env),
+      ]);
       const trustedEmail = getTrustedAuthEmail(user);
       const normalizedCallerEmail = normalizeSsoEmail(trustedEmail || '');
       let list = allDocs.filter((d) => {
@@ -1720,7 +2202,10 @@ export default {
       if (!subAction && request.method === 'GET') {
         const doc = await loadDocumentById(env, docId);
         if (!doc) return jsonRes({ error: 'Document not found.' }, 404);
-        const [allDocs, buckets] = await Promise.all([loadAllDocuments(env), loadAllSharedBuckets(env)]);
+        const [allDocs, buckets] = await Promise.all([
+          loadAllDocuments(env, { summaryOnly: true }),
+          loadAllSharedBuckets(env),
+        ]);
         if (!canUserReadDoc(doc, user, allDocs, env, buckets)) {
           return jsonRes({ error: 'Forbidden — SSO email not granted access.' }, 403);
         }
@@ -1740,7 +2225,10 @@ export default {
       if (!subAction && request.method === 'PUT') {
         const existing = await loadDocumentById(env, docId);
         if (!existing) return jsonRes({ error: 'Document not found.' }, 404);
-        const [allDocs, buckets] = await Promise.all([loadAllDocuments(env), loadAllSharedBuckets(env)]);
+        const [allDocs, buckets] = await Promise.all([
+          loadAllDocuments(env, { summaryOnly: true }),
+          loadAllSharedBuckets(env),
+        ]);
         if (!canUserWriteDoc(existing, user, allDocs, env, buckets)) {
           return jsonRes({ error: 'Forbidden — insufficient permission to edit this document.' }, 403);
         }
@@ -1995,6 +2483,50 @@ export default {
         };
 
         const saved = await saveDocument(env, updated);
+        // Persist tiered revision snapshot (5 newest small revisions hot in D1, older or >128 KB gzipped in R2)
+        if (env.DESK_DB) {
+          try {
+            await ensureTieredStorageTables(env);
+            const cntRow = await env.DESK_DB.prepare(
+              `SELECT COUNT(*) AS cnt FROM document_revisions WHERE document_id = ?`
+            )
+              .bind(docId)
+              .first<{ cnt: number }>();
+            const revId = `rev_${randomHex(8)}`;
+            const revPlan = await prepareRevisionForTieredStorage({
+              revId,
+              docId,
+              snapshotDoc: saved,
+              commSecret: resolveCommEncryptionSecret(env),
+              existingRevisionCount: Number(cntRow?.cnt ?? 0),
+              hasR2: Boolean(env.DESK_R2),
+            });
+            if (revPlan.r2ObjectKey && revPlan.r2Bytes && env.DESK_R2) {
+              await env.DESK_R2.put(revPlan.r2ObjectKey, revPlan.r2Bytes, {
+                httpMetadata: { contentType: 'application/gzip' },
+                customMetadata: { documentId: docId, revId, version: String(saved.version) },
+              });
+            }
+            await env.DESK_DB.prepare(
+              `INSERT INTO document_revisions (
+                id, document_id, version, author_name, snapshot_json, r2_object_key, encoding, created_at
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+            )
+              .bind(
+                revId,
+                docId,
+                saved.version,
+                normalizedActor.actorName,
+                revPlan.snapshotJson,
+                revPlan.r2ObjectKey,
+                revPlan.encoding,
+                nowIso
+              )
+              .run();
+          } catch {
+            // Optional secondary revision table
+          }
+        }
         await syncDocumentToRoom(env, saved);
         return jsonRes({ document: sanitizeDocumentForCaller(saved, user, allDocs, env, buckets) }, 201);
       }

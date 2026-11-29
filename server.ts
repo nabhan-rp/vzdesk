@@ -83,6 +83,13 @@ import {
   MAX_CUSTOM_FONTS_PER_USER,
   validateCustomFontFile,
 } from './src/utils/customFonts';
+import {
+  buildDocumentSummaryForList,
+  extractOversizedBase64Assets,
+  prepareDocumentForTieredStorage,
+  prepareRevisionForTieredStorage,
+  type DocumentPayloadChunkRow,
+} from './src/utils/storageTiering';
 import type {
   AbuseReportRecord,
   Auth0PublicConfig,
@@ -424,6 +431,11 @@ function saveSharedBuckets(buckets: SharedBucket[]): void {
 }
 
 const documentsStore = loadDocumentsFromStore();
+const r2AssetsStore = loadStoredR2Assets();
+const r2FontsStore = loadStoredR2Fonts();
+const localDocChunksStore = new Map<string, DocumentPayloadChunkRow[]>();
+const localDocR2BlobsStore = new Map<string, Uint8Array>();
+const localDocRevisionsStore = new Map<string, Array<{ id: string; version: number; encoding: string; r2ObjectKey: string | null; createdAt: string }>>();
 let localShortlinksStore: OwnedShortlinkRecord[] = loadLocalShortlinks();
 let localVaultBackupsStore: StoredCloudAnfBackup[] = loadVaultBackups();
 const abuseReportsStore = loadAbuseReports();
@@ -431,6 +443,89 @@ const bugReportsStore = loadBugReports();
 let sharedBucketsStore = loadSharedBuckets();
 const abuseRateWindow = new Map<string, number[]>();
 const formRateWindow = new Map<string, number[]>();
+
+async function offloadBase64AssetLocal(
+  ownerSub: string,
+  input: {
+    bytes: Uint8Array;
+    mimeType: string;
+    suggestedExt: string;
+    docId: string;
+  }
+): Promise<string | null> {
+  const suggestedFileName = `embedded_${input.docId.slice(0, 12)}.${input.suggestedExt || 'png'}`;
+  const check = detectAndValidateImageBinary(suggestedFileName, input.mimeType, input.bytes);
+  if (!check.valid || !check.format || !check.mimeType) return null;
+
+  const sha256 = crypto.createHash('sha256').update(input.bytes).digest('hex');
+  const effectiveOwner = ownerSub || 'local-dev-user';
+  const existing = r2AssetsStore.find(
+    (a) =>
+      a.ownerSub === effectiveOwner &&
+      !a.trashedAt &&
+      (a.sha256 === sha256 || a.originalSha256 === sha256)
+  );
+  if (existing) {
+    return existing.remoteUrl || `/api/assets/file/${existing.id}`;
+  }
+
+  const cleanFileName = sanitizeAssetFileName(suggestedFileName);
+  const activeOwned = r2AssetsStore.filter((a) => a.ownerSub === effectiveOwner && !a.trashedAt);
+  const pathResolution = resolveUniqueAssetVirtualPath(cleanFileName, sha256, activeOwned);
+  const ownerHash = crypto.createHash('sha256').update(effectiveOwner).digest('hex').slice(0, 16);
+  const assetId = `ast_${sha256.slice(0, 12)}_${crypto.randomBytes(8).toString('hex')}`;
+  const ext = check.format === 'jpeg' ? 'jpg' : check.format;
+  const localFileName = `${assetId}.${ext}`;
+  const r2Key = `users/${ownerHash}/assets/${localFileName}`;
+  const diskPath = resolveConfinedPath(R2_ASSETS_DIR, localFileName);
+  if (!diskPath) return null;
+  if (!fs.existsSync(R2_ASSETS_DIR)) fs.mkdirSync(R2_ASSETS_DIR, { recursive: true });
+  fs.writeFileSync(diskPath, input.bytes);
+
+  const entry: StoredR2Asset = {
+    id: assetId,
+    ownerSub: effectiveOwner,
+    localFileName,
+    fileName: pathResolution.finalFileName,
+    virtualPath: pathResolution.virtualPath,
+    mimeType: check.mimeType,
+    format: check.format,
+    sizeBytes: input.bytes.byteLength,
+    sha256,
+    dataUrl: '',
+    r2Key,
+    remoteUrl: `/api/assets/file/${assetId}`,
+    storageBackend: 'r2',
+    uploadedAt: new Date().toISOString(),
+  };
+  r2AssetsStore.unshift(entry);
+  saveStoredR2Assets(r2AssetsStore);
+  return entry.remoteUrl || `/api/assets/file/${assetId}`;
+}
+
+async function saveDocumentTieredLocal(doc: DeskDocument): Promise<DeskDocument> {
+  const ownerSub = doc.ownerSub || 'local-dev-user';
+  const extracted = await extractOversizedBase64Assets(doc, (assetInput) =>
+    offloadBase64AssetLocal(ownerSub, assetInput)
+  );
+  const plan = await prepareDocumentForTieredStorage(extracted.doc, {
+    commSecret: resolveServerCommSecret() || 'vz-desk-local-dev-comm-key',
+    hasR2: true,
+    totalFormResponses:
+      extracted.doc.type === 'forms' ? extracted.doc.formData?.responses?.length : undefined,
+  });
+  if (plan.tier === 'd1_chunked' && plan.chunks.length > 0) {
+    localDocChunksStore.set(doc.id, plan.chunks);
+  } else if (plan.shouldClearChunks) {
+    localDocChunksStore.delete(doc.id);
+  }
+  if (plan.tier === 'r2_offload' && plan.r2ObjectKey && plan.r2Bytes) {
+    localDocR2BlobsStore.set(plan.r2ObjectKey, plan.r2Bytes);
+  }
+  documentsStore.set(plan.cleanDoc.id, plan.cleanDoc);
+  persistDocumentsToStore(documentsStore);
+  return plan.cleanDoc;
+}
 
 interface PendingWsTicket {
   docId: string;
@@ -1299,9 +1394,16 @@ async function startServer() {
       );
     }
 
+    const summaryOnly = req.query.summary !== '0';
     list.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
     res.json({
-      documents: list.map((d) => sanitizeDocumentForCaller(d, caller)),
+      documents: list.map((d) => {
+        const sanitized = sanitizeDocumentForCaller(d, caller);
+        if (summaryOnly && sanitized.type !== 'groups') {
+          return buildDocumentSummaryForList(sanitized);
+        }
+        return { ...sanitized, payloadHydrated: true };
+      }),
       activeCollaborators: Object.fromEntries(
         list.map((d) => [d.id, getRoomCollaborators(d.id).length])
       ),
@@ -1334,7 +1436,7 @@ async function startServer() {
       groupMemberEmails: collectOwnerScopedGroupMemberEmails(doc, Array.from(documentsStore.values())),
     });
     res.json({
-      document: sanitizeDocumentForCaller(doc, caller),
+      document: { ...sanitizeDocumentForCaller(doc, caller), payloadHydrated: true },
       access,
       collaborators: getRoomCollaborators(id),
     });
@@ -1427,9 +1529,8 @@ async function startServer() {
       },
     ];
 
-    documentsStore.set(merged.id, merged);
-    persistDocumentsToStore(documentsStore);
-    res.status(201).json({ document: merged });
+    const saved = await saveDocumentTieredLocal(merged);
+    res.status(201).json({ document: saved });
   });
 
   app.put('/api/documents/:id', authGuard, async (req, res) => {
@@ -1500,17 +1601,16 @@ async function startServer() {
           sharedBucketId: nextSharedBucketId,
         }
       : updatedBase;
-    documentsStore.set(id, updated);
-    persistDocumentsToStore(documentsStore);
+    const saved = await saveDocumentTieredLocal(updated);
 
     broadcastDocSyncToRoom(
       id,
-      updated,
+      saved,
       typeof body.clientId === 'string' ? body.clientId : '__rest__',
       typeof body.clientId === 'string' ? body.clientId : undefined
     );
 
-    res.json({ document: sanitizeDocumentForCaller(updated, caller) });
+    res.json({ document: sanitizeDocumentForCaller(saved, caller) });
   });
 
   // Explicit Save Snapshot endpoint (triggered via Ctrl/Cmd+S or Activity Log sidebar)
@@ -1578,11 +1678,31 @@ async function startServer() {
       activityLog: nextLog,
     };
 
-    documentsStore.set(id, updated);
-    persistDocumentsToStore(documentsStore);
-    broadcastDocSyncToRoom(id, updated);
+    const saved = await saveDocumentTieredLocal(updated);
+    const existingRevs = localDocRevisionsStore.get(id) || [];
+    const revId = `rev_${crypto.randomBytes(8).toString('hex')}`;
+    const revPlan = await prepareRevisionForTieredStorage({
+      revId,
+      docId: id,
+      snapshotDoc: saved,
+      commSecret: resolveServerCommSecret() || 'vz-desk-local-dev-comm-key',
+      existingRevisionCount: existingRevs.length,
+      hasR2: true,
+    });
+    if (revPlan.r2ObjectKey && revPlan.r2Bytes) {
+      localDocR2BlobsStore.set(revPlan.r2ObjectKey, revPlan.r2Bytes);
+    }
+    existingRevs.unshift({
+      id: revId,
+      version: saved.version,
+      encoding: revPlan.encoding,
+      r2ObjectKey: revPlan.r2ObjectKey,
+      createdAt: nowIso,
+    });
+    localDocRevisionsStore.set(id, existingRevs.slice(0, 50));
+    broadcastDocSyncToRoom(id, saved);
 
-    res.status(201).json({ document: sanitizeDocumentForCaller(updated, caller) });
+    res.status(201).json({ document: sanitizeDocumentForCaller(saved, caller) });
   });
 
   // 4-Tier Sharing & UGC Publishing Policy endpoint
@@ -1756,6 +1876,11 @@ async function startServer() {
     const permanent = req.query.permanent === 'true' || Boolean(existing.deletedAt);
     if (permanent) {
       documentsStore.delete(id);
+      localDocChunksStore.delete(id);
+      localDocRevisionsStore.delete(id);
+      for (const k of Array.from(localDocR2BlobsStore.keys())) {
+        if (k.startsWith(`docs/${id}/`)) localDocR2BlobsStore.delete(k);
+      }
       persistDocumentsToStore(documentsStore);
       broadcastToRoom(id, { type: 'doc:deleted', docId: id });
       res.json({ deleted: true, permanent: true, id });
@@ -2621,8 +2746,7 @@ async function startServer() {
   });
 
   // Cloudflare R2 Mirror Routes (Workspace Assets `/api/assets` & Custom Fonts `/api/fonts`)
-  const r2AssetsStore = loadStoredR2Assets();
-  const r2FontsStore = loadStoredR2Fonts();
+  // (r2AssetsStore & r2FontsStore initialized at module scope so document routes can offload oversized Base64 assets)
 
   app.get('/api/assets/file/:id', (req, res) => {
     const assetId = String(req.params.id || '').trim();
