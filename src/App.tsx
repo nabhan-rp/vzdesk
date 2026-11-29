@@ -253,6 +253,7 @@ export default function App() {
   const lastHistoryPushAtRef = useRef<Record<string, number>>({});
   const undoStackRef = useRef<Record<string, DeskDocument[]>>({});
   const redoStackRef = useRef<Record<string, DeskDocument[]>>({});
+  const [historyRevision, setHistoryRevision] = useState(0);
   const documentsRef = useRef<DeskDocument[]>([]);
   const pendingPatchesRef = useRef<Map<string, Partial<DeskDocument>>>(new Map());
   const inFlightSaveRef = useRef<Set<string>>(new Set());
@@ -394,14 +395,41 @@ export default function App() {
     []
   );
 
-  // Unify Ctrl+P / Cmd+P keyboard shortcut with the Cetak button (opens isolated PrintPreviewModal instead of raw browser page dump)
+  // Unify Ctrl+P (Print) and Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z (Undo/Redo) across the active editor
+  const handleUndoRef = useRef<() => void>(() => {});
+  const handleRedoRef = useRef<() => void>(() => {});
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'p') {
+      const mod = e.ctrlKey || e.metaKey;
+      if (!mod || e.altKey) return;
+      const key = e.key.toLowerCase();
+
+      if (!e.shiftKey && key === 'p') {
         if (activeView === 'editor' && activeDoc) {
           e.preventDefault();
           e.stopPropagation();
           handleOpenPrintPreview(activeDoc);
+        }
+        return;
+      }
+
+      if (activeView === 'editor' && activeDoc && (key === 'z' || key === 'y')) {
+        // Keep browser-native undo inside plain single-line <input> fields (Find/Replace, Header/Footer, modal inputs)
+        const target = e.target as HTMLElement | null;
+        if (target && (target.tagName === 'INPUT' || target.tagName === 'SELECT')) {
+          return;
+        }
+        const isRedo = key === 'y' || (key === 'z' && e.shiftKey);
+        const isUndo = key === 'z' && !e.shiftKey;
+        if (isUndo) {
+          e.preventDefault();
+          e.stopPropagation();
+          handleUndoRef.current();
+        } else if (isRedo) {
+          e.preventDefault();
+          e.stopPropagation();
+          handleRedoRef.current();
         }
       }
     };
@@ -1102,7 +1130,7 @@ export default function App() {
 
   // Optimistic local edit + cursor-safe serialized autosave + per-document Undo/Redo history
   const patchActiveDocument = useCallback(
-    (patch: Partial<DeskDocument>, options?: { skipHistory?: boolean }) => {
+    (patch: Partial<DeskDocument>, options?: { skipHistory?: boolean; forceHistory?: boolean }) => {
       if (!activeDocId) return;
       const docId = activeDocId;
       const nowMs = Date.now();
@@ -1111,9 +1139,21 @@ export default function App() {
       if (!options?.skipHistory) {
         const currentSnapshot = documentsRef.current.find((d) => d.id === docId);
         const lastPush = lastHistoryPushAtRef.current[docId] || 0;
-        if (currentSnapshot && nowMs - lastPush > 750) {
+        const prevContent = currentSnapshot?.docContent || '';
+        const nextContent = typeof patch.docContent === 'string' ? patch.docContent : prevContent;
+        const isStructuralChange =
+          Boolean(options?.forceHistory) ||
+          Boolean(patch.docSettings) ||
+          Math.abs(nextContent.length - prevContent.length) >= 16 ||
+          (nextContent.match(/!\[/g)?.length || 0) !== (prevContent.match(/!\[/g)?.length || 0);
+        const changed =
+          typeof patch.docContent !== 'string' ||
+          patch.docContent !== prevContent ||
+          Boolean(patch.docSettings) ||
+          Boolean(patch.title && patch.title !== currentSnapshot?.title);
+        if (currentSnapshot && changed && (isStructuralChange || nowMs - lastPush > 350)) {
           const stack = undoStackRef.current[docId] || [];
-          undoStackRef.current[docId] = [...stack.slice(-29), currentSnapshot];
+          undoStackRef.current[docId] = [...stack.slice(-49), currentSnapshot];
           redoStackRef.current[docId] = [];
           lastHistoryPushAtRef.current[docId] = nowMs;
           setHistoryTick((t) => t + 1);
@@ -1158,9 +1198,10 @@ export default function App() {
     const current = documentsRef.current.find((d) => d.id === activeDocId);
     if (current) {
       const rStack = redoStackRef.current[activeDocId] || [];
-      redoStackRef.current[activeDocId] = [...rStack.slice(-29), current];
+      redoStackRef.current[activeDocId] = [...rStack.slice(-49), current];
     }
     setHistoryTick((t) => t + 1);
+    setHistoryRevision((r) => r + 1);
     patchActiveDocument(
       {
         title: previous.title,
@@ -1196,9 +1237,10 @@ export default function App() {
     const current = documentsRef.current.find((d) => d.id === activeDocId);
     if (current) {
       const uStack = undoStackRef.current[activeDocId] || [];
-      undoStackRef.current[activeDocId] = [...uStack.slice(-29), current];
+      undoStackRef.current[activeDocId] = [...uStack.slice(-49), current];
     }
     setHistoryTick((t) => t + 1);
+    setHistoryRevision((r) => r + 1);
     patchActiveDocument(
       {
         title: nextSnap.title,
@@ -1224,6 +1266,9 @@ export default function App() {
       { skipHistory: true }
     );
   }, [activeDocId, patchActiveDocument]);
+
+  handleUndoRef.current = handleUndo;
+  handleRedoRef.current = handleRedo;
 
   const canUndo = useMemo(
     () => Boolean(activeDocId && (undoStackRef.current[activeDocId]?.length || 0) > 0),
@@ -2560,6 +2605,7 @@ export default function App() {
                   doc={activeDoc}
                   lang={lang}
                   contacts={documents.flatMap((d) => d.contactsData?.contacts || [])}
+                  historyRevision={historyRevision}
                   onChangeContent={(docContent) => patchActiveDocument({ docContent })}
                   onChangeDocSettings={(docSettings) => patchActiveDocument({ docSettings })}
                   onPatchDocument={patchActiveDocument}

@@ -29,6 +29,13 @@ import {
 } from './quantEngine';
 import { colIndexToLetter, evaluateSheet, formatCellRef } from './sheetEngine';
 
+export interface ResolvedPdfImage {
+  dataUrl: string;
+  format: 'JPEG' | 'PNG';
+  width: number;
+  height: number;
+}
+
 export interface PrintExportOptions {
   paperSize: DocPaperSize;
   customWidthMm?: number;
@@ -44,6 +51,7 @@ export interface PrintExportOptions {
   activeDiaryEntryId?: string;
   includeFormResponses: boolean;
   visualSnapshotDataUrl?: string;
+  resolvedImages?: Record<string, ResolvedPdfImage>;
 }
 
 function toRomanLower(num: number): string {
@@ -162,7 +170,10 @@ export function escapeHtmlStrict(value: string): string {
 export function isSafePrintImageUri(uri?: string): boolean {
   if (!uri || typeof uri !== 'string') return false;
   const trimmed = uri.trim();
-  if (/^data:image\/(png|jpeg|jpg|webp|gif);base64,[a-zA-Z0-9+/=]+$/i.test(trimmed)) {
+  if (/^data:image\/(png|jpeg|jpg|webp|avif|jxl|gif|svg\+xml);base64,[a-zA-Z0-9+/=\s]+$/i.test(trimmed)) {
+    return true;
+  }
+  if (/^\/api\/assets\/file\/[A-Za-z0-9._-]+$/i.test(trimmed)) {
     return true;
   }
   try {
@@ -173,8 +184,199 @@ export function isSafePrintImageUri(uri?: string): boolean {
   }
 }
 
+const MARKDOWN_IMAGE_RE = /!\[([^\]]*)\]\(([^)\s]+)\)/g;
+
+export function extractMarkdownImageTokens(
+  markdown: string
+): Array<{ alt: string; src: string; raw: string }> {
+  const results: Array<{ alt: string; src: string; raw: string }> = [];
+  const text = String(markdown ?? '');
+  let m: RegExpExecArray | null;
+  const re = new RegExp(MARKDOWN_IMAGE_RE.source, 'g');
+  while ((m = re.exec(text)) !== null) {
+    const src = (m[2] || '').trim();
+    if (src) {
+      results.push({ alt: (m[1] || '').trim(), src, raw: m[0] });
+    }
+  }
+  return results;
+}
+
+export function collectDocumentImageSources(doc: DeskDocument): string[] {
+  const seen = new Set<string>();
+  const scan = (md?: string) => {
+    if (!md) return;
+    for (const tok of extractMarkdownImageTokens(md)) {
+      if (isSafePrintImageUri(tok.src)) {
+        seen.add(tok.src);
+      }
+    }
+  };
+  if (doc.docContent) scan(doc.docContent);
+  if (doc.diaryData?.entries) {
+    for (const entry of doc.diaryData.entries) scan(entry.body);
+  }
+  if (doc.presentationData?.markdown) {
+    scan(doc.presentationData.markdown);
+  }
+  if (doc.pressData) {
+    scan(doc.pressData.leadSummary);
+    for (const sec of doc.pressData.sections || []) {
+      scan(sec.body);
+    }
+  }
+  return Array.from(seen);
+}
+
+export async function rasterizeImageSourceForPdf(
+  src: string
+): Promise<ResolvedPdfImage | null> {
+  const trimmed = (src || '').trim();
+  if (!isSafePrintImageUri(trimmed)) return null;
+
+  const isDirectJpeg = /^data:image\/jpe?g;base64,/i.test(trimmed);
+  const isDirectPng = /^data:image\/png;base64,/i.test(trimmed);
+
+  // Node / SSR fallback for unit tests and non-DOM contexts
+  if (typeof window === 'undefined' || typeof document === 'undefined') {
+    if (isDirectJpeg || isDirectPng) {
+      return {
+        dataUrl: trimmed.replace(/\s+/g, ''),
+        format: isDirectJpeg ? 'JPEG' : 'PNG',
+        width: 1200,
+        height: 675,
+      };
+    }
+    return null;
+  }
+
+  let objectUrlToRevoke: string | null = null;
+  try {
+    let loadUrl = trimmed;
+    if (trimmed.startsWith('/api/assets/file/')) {
+      const resp = await fetch(trimmed, { credentials: 'include' });
+      if (!resp.ok) return null;
+      const blob = await resp.blob();
+      objectUrlToRevoke = URL.createObjectURL(blob);
+      loadUrl = objectUrlToRevoke;
+    } else if (trimmed.startsWith('data:image/')) {
+      loadUrl = trimmed.replace(/\s+/g, '');
+    }
+
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const image = new Image();
+      if (!loadUrl.startsWith('data:') && !loadUrl.startsWith('blob:')) {
+        image.crossOrigin = 'anonymous';
+      }
+      image.onload = () => resolve(image);
+      image.onerror = () => reject(new Error('Failed to decode PDF image'));
+      image.src = loadUrl;
+    });
+
+    const natW = Math.max(1, img.naturalWidth || img.width || 800);
+    const natH = Math.max(1, img.naturalHeight || img.height || 450);
+    const maxDim = 1600;
+    const scale = Math.min(1, maxDim / Math.max(natW, natH));
+    const targetW = Math.max(1, Math.round(natW * scale));
+    const targetH = Math.max(1, Math.round(natH * scale));
+
+    const canvas = document.createElement('canvas');
+    canvas.width = targetW;
+    canvas.height = targetH;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      if (isDirectJpeg || isDirectPng) {
+        return {
+          dataUrl: loadUrl,
+          format: isDirectJpeg ? 'JPEG' : 'PNG',
+          width: natW,
+          height: natH,
+        };
+      }
+      return null;
+    }
+
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, targetW, targetH);
+    ctx.drawImage(img, 0, 0, targetW, targetH);
+    const jpegUrl = canvas.toDataURL('image/jpeg', 0.9);
+    if (jpegUrl && jpegUrl.startsWith('data:image/jpeg;base64,')) {
+      return {
+        dataUrl: jpegUrl,
+        format: 'JPEG',
+        width: targetW,
+        height: targetH,
+      };
+    }
+
+    const pngUrl = canvas.toDataURL('image/png');
+    if (pngUrl && pngUrl.startsWith('data:image/png;base64,')) {
+      return {
+        dataUrl: pngUrl,
+        format: 'PNG',
+        width: targetW,
+        height: targetH,
+      };
+    }
+    return null;
+  } catch {
+    if (isDirectJpeg || isDirectPng) {
+      return {
+        dataUrl: trimmed.replace(/\s+/g, ''),
+        format: isDirectJpeg ? 'JPEG' : 'PNG',
+        width: 1200,
+        height: 675,
+      };
+    }
+    return null;
+  } finally {
+    if (objectUrlToRevoke) {
+      try {
+        URL.revokeObjectURL(objectUrlToRevoke);
+      } catch {
+        // ignore
+      }
+    }
+  }
+}
+
+export async function resolveDocumentPdfImages(
+  doc: DeskDocument
+): Promise<Record<string, ResolvedPdfImage>> {
+  const sources = collectDocumentImageSources(doc);
+  const resolved: Record<string, ResolvedPdfImage> = {};
+  await Promise.all(
+    sources.map(async (src) => {
+      const img = await rasterizeImageSourceForPdf(src);
+      if (img) {
+        resolved[src] = img;
+      }
+    })
+  );
+  return resolved;
+}
+
+function lookupDirectPdfImage(
+  src: string,
+  resolvedImages?: Record<string, ResolvedPdfImage>
+): ResolvedPdfImage | null {
+  const trimmed = (src || '').trim();
+  if (resolvedImages && resolvedImages[trimmed]) {
+    return resolvedImages[trimmed];
+  }
+  if (/^data:image\/jpe?g;base64,/i.test(trimmed)) {
+    return { dataUrl: trimmed.replace(/\s+/g, ''), format: 'JPEG', width: 1200, height: 675 };
+  }
+  if (/^data:image\/png;base64,/i.test(trimmed)) {
+    return { dataUrl: trimmed.replace(/\s+/g, ''), format: 'PNG', width: 1200, height: 675 };
+  }
+  return null;
+}
+
 export function stripMarkdownInline(text: string): string {
   return String(text ?? '')
+    .replace(/\u200B/g, '')
+    .replace(/<!--[\s\S]*?-->/g, '')
     .replace(/!\[([^\]]*)\]\([^)]+\)/g, (_, alt: string) => (alt ? `[Gambar: ${alt}]` : '[Gambar]'))
     .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
     .replace(/<u>([\s\S]+?)<\/u>/gi, '$1')
@@ -534,23 +736,38 @@ class MultiPagePdfWriter {
     this.y += 4;
   }
 
-  embedImageCentered(dataUrl: string, maxHeightMm?: number): void {
-    if (!isSafePrintImageUri(dataUrl) || !dataUrl.startsWith('data:image/')) return;
-    const fmt = dataUrl.startsWith('data:image/jpeg') || dataUrl.startsWith('data:image/jpg')
-      ? 'JPEG'
-      : 'PNG';
-    const availableH = Math.min(maxHeightMm ?? 125, this.bottomLimit - this.y - 6);
-    const boxH = availableH > 40 ? availableH : 110;
-    if (availableH <= 40) {
+  embedImageCentered(
+    dataUrl: string,
+    maxHeightMm?: number,
+    meta?: { width?: number; height?: number; caption?: string; format?: 'JPEG' | 'PNG' }
+  ): boolean {
+    if (!isSafePrintImageUri(dataUrl) || !dataUrl.startsWith('data:image/')) return false;
+    const fmt =
+      meta?.format ||
+      (dataUrl.startsWith('data:image/jpeg') || dataUrl.startsWith('data:image/jpg')
+        ? 'JPEG'
+        : 'PNG');
+    const captionH = meta?.caption?.trim() ? 6 : 0;
+    const maxCapH = Math.min(maxHeightMm ?? 125, this.pageH - this.margin * 2 - 22);
+    const availableH = Math.min(maxCapH, this.bottomLimit - this.y - captionH - 6);
+    if (availableH < 36) {
       this.newPage();
     }
+    const boxH = Math.min(maxCapH, Math.max(40, this.bottomLimit - this.y - captionH - 6));
     const boxW = this.contentW;
-    // Assume 16:9 default aspect unless taller box fits cleanly
+    const aspect =
+      meta?.width && meta?.height && meta.width > 0 && meta.height > 0
+        ? meta.height / meta.width
+        : 9 / 16;
     let drawW = boxW;
-    let drawH = drawW * (9 / 16);
+    let drawH = drawW * aspect;
     if (drawH > boxH) {
       drawH = boxH;
-      drawW = drawH * (16 / 9);
+      drawW = drawH / aspect;
+    }
+    if (drawW > boxW) {
+      drawW = boxW;
+      drawH = drawW * aspect;
     }
     const x = this.margin + (this.contentW - drawW) / 2;
     try {
@@ -558,9 +775,22 @@ class MultiPagePdfWriter {
       this.pdf.setLineWidth(0.25);
       this.pdf.addImage(dataUrl, fmt, x, this.y, drawW, drawH, undefined, 'FAST');
       this.pdf.rect(x, this.y, drawW, drawH, 'S');
-      this.y += drawH + 5;
+      this.y += drawH + 3.5;
+      if (meta?.caption?.trim()) {
+        this.pdf.setFont(this.fontFamily, 'italic');
+        this.pdf.setFontSize(8.5);
+        this.pdf.setTextColor(100, 116, 139);
+        const capLines = this.pdf.splitTextToSize(meta.caption.trim(), this.contentW) as string[];
+        for (const cl of capLines.slice(0, 2)) {
+          this.ensureSpace(4.2);
+          this.pdf.text(cl, this.pageW / 2, this.y, { align: 'center' });
+          this.y += 4.2;
+        }
+      }
+      this.y += 2;
+      return true;
     } catch {
-      // Ignore unsupported image format cleanly
+      return false;
     }
   }
 
@@ -635,7 +865,85 @@ function resolveDocPrintNumberPosition(
   return `${band}-${align}` as DocPageNumberPosition;
 }
 
-function renderMarkdownBlocksToPdf(writer: MultiPagePdfWriter, markdown: string): void {
+function renderParagraphWithEmbeddedImages(
+  writer: MultiPagePdfWriter,
+  rawText: string,
+  resolvedImages?: Record<string, ResolvedPdfImage>
+): void {
+  const trimmed = String(rawText ?? '').trim();
+  if (!trimmed) return;
+
+  // Explicit pagebreak HTML comment triggers a real page break in binary PDF
+  if (/^<!--\s*pagebreak\s*-->$/i.test(trimmed)) {
+    writer.newPage();
+    return;
+  }
+  // Skip internal VZ TOC markers
+  if (/^<!--\s*\/?vz-toc(?::[a-z]+)?\s*-->$/i.test(trimmed)) {
+    return;
+  }
+
+  const re = new RegExp(MARKDOWN_IMAGE_RE.source, 'g');
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+  let foundImage = false;
+
+  while ((match = re.exec(trimmed)) !== null) {
+    foundImage = true;
+    const before = trimmed.slice(lastIndex, match.index).trim();
+    if (before) {
+      const cleanBefore = stripMarkdownInline(before);
+      if (cleanBefore) {
+        writer.writeParagraph(cleanBefore, { fontSize: 10.5, spacingAfterMm: 2.5 });
+      }
+    }
+
+    const alt = (match[1] || '').trim();
+    const src = (match[2] || '').trim();
+    const imgInfo = lookupDirectPdfImage(src, resolvedImages);
+    let embedded = false;
+    if (imgInfo) {
+      embedded = writer.embedImageCentered(imgInfo.dataUrl, 125, {
+        width: imgInfo.width,
+        height: imgInfo.height,
+        caption: alt,
+        format: imgInfo.format,
+      });
+    }
+    if (!embedded) {
+      writer.writeParagraph(alt ? `[Gambar: ${alt}]` : '[Gambar]', {
+        fontSize: 9.5,
+        italic: true,
+        color: [100, 116, 139],
+        spacingAfterMm: 2.5,
+      });
+    }
+
+    lastIndex = re.lastIndex;
+  }
+
+  if (!foundImage) {
+    const clean = stripMarkdownInline(trimmed);
+    if (clean) {
+      writer.writeParagraph(clean, { fontSize: 10.5, spacingAfterMm: 3 });
+    }
+    return;
+  }
+
+  const tail = trimmed.slice(lastIndex).trim();
+  if (tail) {
+    const cleanTail = stripMarkdownInline(tail);
+    if (cleanTail) {
+      writer.writeParagraph(cleanTail, { fontSize: 10.5, spacingAfterMm: 3 });
+    }
+  }
+}
+
+function renderMarkdownBlocksToPdf(
+  writer: MultiPagePdfWriter,
+  markdown: string,
+  resolvedImages?: Record<string, ResolvedPdfImage>
+): void {
   const blocks = parseMarkdownBlocks(markdown || '');
   if (blocks.length === 0) {
     writer.writeParagraph('(Dokumen belum berisi teks.)', {
@@ -659,10 +967,7 @@ function renderMarkdownBlocksToPdf(writer: MultiPagePdfWriter, markdown: string)
         break;
       }
       case 'paragraph': {
-        writer.writeParagraph(stripMarkdownInline(block.text), {
-          fontSize: 10.5,
-          spacingAfterMm: 3,
-        });
+        renderParagraphWithEmbeddedImages(writer, block.text, resolvedImages);
         break;
       }
       case 'ul': {
@@ -824,16 +1129,61 @@ function buildPresentationsPdf(
         }
         cursorY += 4;
       } else if (block.type === 'paragraph') {
-        pdf.setFont('helvetica', 'normal');
-        pdf.setFontSize(13.5);
-        pdf.setTextColor(...themeColors.body);
-        const lines = pdf.splitTextToSize(stripMarkdownInline(block.text), contentW) as string[];
-        for (const ln of lines) {
-          if (cursorY > maxY) break;
-          pdf.text(ln, 18, cursorY);
-          cursorY += 6.5;
+        const imgTokens = extractMarkdownImageTokens(block.text);
+        if (imgTokens.length > 0) {
+          for (const tok of imgTokens) {
+            const imgInfo = lookupDirectPdfImage(tok.src, options.resolvedImages);
+            const availH = Math.max(20, maxY - cursorY - 6);
+            if (imgInfo && availH >= 24) {
+              const aspect = imgInfo.height / Math.max(1, imgInfo.width);
+              let drawW = Math.min(contentW * 0.72, 180);
+              let drawH = drawW * aspect;
+              if (drawH > availH) {
+                drawH = availH;
+                drawW = drawH / aspect;
+              }
+              const drawX = (slideW - drawW) / 2;
+              try {
+                pdf.addImage(imgInfo.dataUrl, imgInfo.format, drawX, cursorY, drawW, drawH, undefined, 'FAST');
+                cursorY += drawH + 4;
+                continue;
+              } catch {
+                // fallback to caption below
+              }
+            }
+            pdf.setFont('helvetica', 'italic');
+            pdf.setFontSize(11);
+            pdf.setTextColor(...themeColors.muted);
+            pdf.text(tok.alt ? `[Gambar: ${tok.alt}]` : '[Gambar]', 18, cursorY);
+            cursorY += 6;
+          }
+          const strippedRemainder = stripMarkdownInline(
+            block.text.replace(new RegExp(MARKDOWN_IMAGE_RE.source, 'g'), '')
+          );
+          if (strippedRemainder) {
+            pdf.setFont('helvetica', 'normal');
+            pdf.setFontSize(13.5);
+            pdf.setTextColor(...themeColors.body);
+            const lines = pdf.splitTextToSize(strippedRemainder, contentW) as string[];
+            for (const ln of lines) {
+              if (cursorY > maxY) break;
+              pdf.text(ln, 18, cursorY);
+              cursorY += 6.5;
+            }
+            cursorY += 3;
+          }
+        } else {
+          pdf.setFont('helvetica', 'normal');
+          pdf.setFontSize(13.5);
+          pdf.setTextColor(...themeColors.body);
+          const lines = pdf.splitTextToSize(stripMarkdownInline(block.text), contentW) as string[];
+          for (const ln of lines) {
+            if (cursorY > maxY) break;
+            pdf.text(ln, 18, cursorY);
+            cursorY += 6.5;
+          }
+          cursorY += 3;
         }
-        cursorY += 3;
       } else if (block.type === 'ul' || block.type === 'ol') {
         pdf.setFont('helvetica', 'normal');
         pdf.setFontSize(13);
@@ -1026,7 +1376,7 @@ export function buildDocumentPdfBytes(
           lang
         )}`;
       }
-      renderMarkdownBlocksToPdf(writer, fullMd);
+      renderMarkdownBlocksToPdf(writer, fullMd, options.resolvedImages);
       break;
     }
 
@@ -1161,7 +1511,7 @@ export function buildDocumentPdfBytes(
           color: [100, 116, 139],
           spacingAfterMm: 2.5,
         });
-        renderMarkdownBlocksToPdf(writer, entry.body || '');
+        renderMarkdownBlocksToPdf(writer, entry.body || '', options.resolvedImages);
       });
       break;
     }
@@ -1199,7 +1549,7 @@ export function buildDocumentPdfBytes(
           });
         }
         writer.writeParagraph(sec.heading, { fontSize: 12.5, bold: true, spacingAfterMm: 1.8 });
-        writer.writeParagraph(sec.body, { fontSize: 10.2, spacingAfterMm: 4 });
+        renderMarkdownBlocksToPdf(writer, sec.body || '', options.resolvedImages);
       }
       break;
     }
@@ -1518,6 +1868,11 @@ export async function downloadDocumentAsPdf(
     if (needsVisual) {
       options.visualSnapshotDataUrl = await captureVisualElementAsDataUrl(doc, captureRoot);
     }
+  }
+
+  // Pre-resolve and rasterize all Markdown/R2 images (WebP/AVIF/JXL/PNG/JPEG) into native PDF images
+  if (!options.resolvedImages) {
+    options.resolvedImages = await resolveDocumentPdfImages(doc);
   }
 
   const result = buildDocumentPdfBytes(doc, options, lang);

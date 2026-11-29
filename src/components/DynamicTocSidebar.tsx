@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { ChevronRight, ListTree, Search, X } from 'lucide-react';
+import { ChevronRight, FilePlus2, ListTree, RefreshCw, Search, X } from 'lucide-react';
 import type { Language } from '../types/desk';
 import type { TocHeadingItem } from '../utils/tocAndMetricsEngine';
 
@@ -10,6 +10,9 @@ interface DynamicTocSidebarProps {
   activeHeadingId?: string | null;
   onSelectHeading: (item: TocHeadingItem) => void;
   onClose: () => void;
+  hasAutoToc?: boolean;
+  onInsertAutoToc?: () => void;
+  onInsertManualToc?: () => void;
 }
 
 export function DynamicTocSidebar({
@@ -19,6 +22,9 @@ export function DynamicTocSidebar({
   activeHeadingId,
   onSelectHeading,
   onClose,
+  hasAutoToc = false,
+  onInsertAutoToc,
+  onInsertManualToc,
 }: DynamicTocSidebarProps) {
   const [filterQuery, setFilterQuery] = useState('');
 
@@ -156,6 +162,44 @@ export function DynamicTocSidebar({
           })
         )}
       </div>
+
+      {/* Insert TOC into Document Page Controls (VZ Docs) */}
+      {editorType === 'docs' && (onInsertAutoToc || onInsertManualToc) && (
+        <div className="p-2.5 border-t border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] space-y-1.5">
+          {onInsertAutoToc && (
+            <button
+              type="button"
+              data-testid="toc-sidebar-insert-auto-btn"
+              onClick={onInsertAutoToc}
+              className="w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-semibold cursor-pointer transition-colors"
+            >
+              <RefreshCw className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">
+                {hasAutoToc
+                  ? lang === 'id'
+                    ? 'Perbarui Daftar Isi Otomatis'
+                    : 'Update Auto TOC on Page'
+                  : lang === 'id'
+                  ? 'Sisipkan Daftar Isi Otomatis'
+                  : 'Insert Auto TOC to Page'}
+              </span>
+            </button>
+          )}
+          {onInsertManualToc && (
+            <button
+              type="button"
+              data-testid="toc-sidebar-insert-manual-btn"
+              onClick={onInsertManualToc}
+              className="w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-slate-50 dark:bg-[#1C202B] hover:border-blue-500 text-slate-700 dark:text-slate-200 text-[11px] font-medium cursor-pointer transition-colors"
+            >
+              <FilePlus2 className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">
+                {lang === 'id' ? 'Sisipkan Daftar Isi Manual' : 'Insert Manual TOC'}
+              </span>
+            </button>
+          )}
+        </div>
+      )}
     </aside>
   );
 }

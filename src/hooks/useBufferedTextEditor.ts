@@ -5,6 +5,7 @@ interface BufferedEditorOptions {
   externalValue: string;
   onCommit: (nextValue: string) => void;
   debounceMs?: number;
+  forceSyncVersion?: number;
 }
 
 /**
@@ -19,12 +20,14 @@ export function useBufferedTextEditor({
   externalValue,
   onCommit,
   debounceMs = 180,
+  forceSyncVersion = 0,
 }: BufferedEditorOptions) {
   const [localValue, setLocalValue] = useState<string>(externalValue);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const isDirtyRef = useRef<boolean>(false);
   const lastCommittedRef = useRef<string>(externalValue);
   const lastDocIdRef = useRef<string>(docId);
+  const lastForceSyncRef = useRef<number>(forceSyncVersion);
   const selectionRef = useRef<{ start: number; end: number; scrollTop: number } | null>(null);
   const timerRef = useRef<number | null>(null);
   const onCommitRef = useRef(onCommit);
@@ -60,6 +63,20 @@ export function useBufferedTextEditor({
       setLocalValue(externalValue);
     }
   }, [docId, externalValue]);
+
+  // Force-accept Undo/Redo restores immediately even if a debounce timer was pending
+  useEffect(() => {
+    if (lastForceSyncRef.current !== forceSyncVersion) {
+      lastForceSyncRef.current = forceSyncVersion;
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+      isDirtyRef.current = false;
+      lastCommittedRef.current = externalValue;
+      setLocalValue(externalValue);
+    }
+  }, [forceSyncVersion, externalValue]);
 
   // Accept remote/external updates ONLY when they differ from our last commit AND user isn't mid-stroke
   useEffect(() => {

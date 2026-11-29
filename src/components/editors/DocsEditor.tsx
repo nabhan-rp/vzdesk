@@ -7,21 +7,25 @@ import {
   Download,
   Eye,
   FileCode2,
+  FilePlus2,
   FileSpreadsheet,
   FileText,
   Hash,
   Heading1,
   Heading2,
   Image as ImageIcon,
+  Info,
   Italic,
   LayoutTemplate,
   List,
   ListTree,
   Lock,
   Mail,
+  PanelTop,
   PenLine,
   Plus,
   Quote,
+  RefreshCw,
   Replace,
   Search,
   Sigma,
@@ -96,7 +100,10 @@ import { EmojiSymbolPicker } from '../EmojiSymbolPicker';
 import { PrintExportButtons } from '../PrintExportButtons';
 import { TemplatesModal } from '../TemplatesModal';
 import {
+  buildManualTocMarkdown,
+  hasAutoTocBlock,
   parseMarkdownTocHeadings,
+  upsertAutoTocInMarkdown,
   type TocHeadingItem,
 } from '../../utils/tocAndMetricsEngine';
 import { addWorkspaceAssetFile, getWorkspaceAssetUrl } from '../../utils/workspaceAssets';
@@ -105,6 +112,7 @@ interface DocsEditorProps {
   doc: DeskDocument;
   lang: Language;
   contacts?: ContactEntry[];
+  historyRevision?: number;
   onChangeContent: (content: string) => void;
   onChangeDocSettings?: (docSettings: DocRichSettings) => void;
   onPatchDocument?: (patch: Partial<DeskDocument>) => void;
@@ -118,6 +126,7 @@ export function DocsEditor({
   doc,
   lang,
   contacts = [],
+  historyRevision = 0,
   onChangeContent,
   onChangeDocSettings,
   onPatchDocument,
@@ -155,10 +164,12 @@ export function DocsEditor({
     docId: doc.id,
     externalValue: externalContent,
     onCommit: onChangeContent,
-    debounceMs: 160,
+    debounceMs: 140,
+    forceSyncVersion: historyRevision,
   });
 
   const docProfile: DocProfileMode = pageLayout.docProfile || 'flexi';
+  const isFixedMd = docProfile === 'fixed_md';
   const editorMode: DocEditorMode =
     docProfile === 'fixed_complex'
       ? 'clean'
@@ -184,19 +195,30 @@ export function DocsEditor({
   const [autoTagNotice, setAutoTagNotice] = useState<string | null>(null);
   const [customFonts, setCustomFonts] = useState<UserCustomFont[]>(() => loadUserCustomFonts());
   const cleanEditableRef = useRef<HTMLDivElement | null>(null);
+  const headerInputRef = useRef<HTMLInputElement | null>(null);
   const [cleanHydrateTick, setCleanHydrateTick] = useState(0);
+  const [cleanHasDomContent, setCleanHasDomContent] = useState<boolean>(() => Boolean(externalContent.trim()));
+  const [editingHeaderInline, setEditingHeaderInline] = useState(false);
+  const [editingFooterInline, setEditingFooterInline] = useState(false);
   const isCleanLocalInputRef = useRef(false);
   const lastCleanDomMarkdownRef = useRef<string | null>(null);
   const lastHydratedContextRef = useRef<string>('');
 
-  // Hydrate Clean Paper rendered surface ONLY on doc switch, mode switch into clean, or explicit programmatic edits.
-  // Never overwrite innerHTML while the user is actively typing or when buffered autosave echoes back local edits (fixes 0.5s cursor jump).
+  // Keep Ribbon tab valid if user switches into Fixed Simplified (.md) while on hidden tabs
+  useEffect(() => {
+    if (isFixedMd && (activeRibbonTab === 'layout' || activeRibbonTab === 'mailings')) {
+      setActiveRibbonTab('home');
+    }
+  }, [isFixedMd, activeRibbonTab]);
+
+  // Hydrate Clean Paper rendered surface on doc switch, mode switch, explicit programmatic edit, OR Undo/Redo (historyRevision).
+  // Never overwrite innerHTML while the user is actively typing locally.
   useEffect(() => {
     if (editorMode !== 'clean') return;
     const el = cleanEditableRef.current;
     if (!el) return;
 
-    const contextKey = `${doc.id}:${editorMode}:${docProfile}:${autoMarkdownTagging}:${cleanHydrateTick}`;
+    const contextKey = `${doc.id}:${editorMode}:${docProfile}:${autoMarkdownTagging}:${cleanHydrateTick}:${historyRevision}`;
     const isContextSwitch = lastHydratedContextRef.current !== contextKey;
 
     if (!isContextSwitch) {
@@ -225,7 +247,8 @@ export function DocsEditor({
     if (el.innerHTML !== html) {
       el.innerHTML = html;
     }
-  }, [doc.id, editorMode, docProfile, autoMarkdownTagging, cleanHydrateTick, content]);
+    setCleanHasDomContent(Boolean(normalizedSource.trim() || el.querySelector('img, figure, table, hr')));
+  }, [doc.id, editorMode, docProfile, autoMarkdownTagging, cleanHydrateTick, historyRevision, content]);
 
   useEffect(() => {
     const syncFonts = () => setCustomFonts(loadUserCustomFonts());
@@ -398,11 +421,41 @@ export function DocsEditor({
   };
 
   const handleCleanPaperAutoMarkdownKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (typeof window === 'undefined') return;
+    const sel = window.getSelection();
+    const rootEditor = cleanEditableRef.current;
+
+    // Escape trap if cursor ever lands inside a <figure> or <figcaption>: Enter creates a clean normal <p> below
+    if (e.key === 'Enter' && sel && sel.rangeCount > 0 && rootEditor) {
+      const anchorEl =
+        sel.anchorNode?.nodeType === Node.ELEMENT_NODE
+          ? (sel.anchorNode as HTMLElement)
+          : sel.anchorNode?.parentElement;
+      const fig = anchorEl?.closest('figure');
+      if (fig && rootEditor.contains(fig)) {
+        e.preventDefault();
+        const nextP = document.createElement('p');
+        nextP.appendChild(document.createElement('br'));
+        fig.insertAdjacentElement('afterend', nextP);
+        const range = document.createRange();
+        range.selectNodeContents(nextP);
+        range.collapse(true);
+        sel.removeAllRanges();
+        sel.addRange(range);
+        isCleanLocalInputRef.current = true;
+        const md = cleanDomElementToMarkdown(rootEditor, {
+          preserveLiteralParagraphPrefixes: !autoMarkdownTagging,
+        });
+        lastCleanDomMarkdownRef.current = md;
+        setCleanHasDomContent(Boolean(md.trim() || rootEditor.querySelector('img, figure')));
+        handleBufferedChange(md);
+        return;
+      }
+    }
+
     if (!autoMarkdownTagging) return;
     if (e.key !== ' ' && e.key !== 'Enter') return;
-    if (typeof window === 'undefined') return;
 
-    const sel = window.getSelection();
     if (!sel || !sel.rangeCount || !sel.isCollapsed) return;
     const anchorNode = sel.anchorNode;
     if (!anchorNode || anchorNode.nodeType !== Node.TEXT_NODE) return;
@@ -649,8 +702,281 @@ export function DocsEditor({
   const words = useMemo(() => countWords(content), [content]);
   const chars = useMemo(() => countCharacters(content), [content]);
 
+  const syncCleanDomNow = (commitImmediately = true) => {
+    const root = cleanEditableRef.current;
+    if (!root) return '';
+    isCleanLocalInputRef.current = true;
+    const md = cleanDomElementToMarkdown(root, {
+      preserveLiteralParagraphPrefixes: !autoMarkdownTagging,
+    });
+    lastCleanDomMarkdownRef.current = md;
+    setCleanHasDomContent(
+      Boolean(
+        md.trim() ||
+          (root.textContent || '').replace(/\u200B/g, '').trim() ||
+          root.querySelector('img, figure, table, hr')
+      )
+    );
+    if (commitImmediately) {
+      applyProgrammaticEdit(md);
+    } else {
+      handleBufferedChange(md);
+    }
+    return md;
+  };
+
+  const applyCleanInlineOrBlockFormat = (
+    kind:
+      | 'h1'
+      | 'h2'
+      | 'bold'
+      | 'italic'
+      | 'underline'
+      | 'strike'
+      | 'doubleStrike'
+      | 'ul'
+      | 'blockquote'
+      | 'code'
+      | 'highlight'
+      | 'color'
+      | 'fontSize',
+    arg?: string | number
+  ): boolean => {
+    const root = cleanEditableRef.current;
+    if (!root || typeof window === 'undefined') return false;
+    root.focus();
+
+    const sel = window.getSelection();
+    const hasSelectionInside = Boolean(
+      sel &&
+        sel.rangeCount > 0 &&
+        root.contains(sel.getRangeAt(0).commonAncestorContainer)
+    );
+
+    const wrapRangeWithElement = (tagName: string, attrs: Record<string, string>, fallbackText: string) => {
+      if (!sel) return;
+      let range: Range;
+      if (hasSelectionInside && sel.rangeCount > 0) {
+        range = sel.getRangeAt(0);
+      } else {
+        range = document.createRange();
+        range.selectNodeContents(root);
+        range.collapse(false);
+        sel.removeAllRanges();
+        sel.addRange(range);
+      }
+      const el = document.createElement(tagName);
+      Object.entries(attrs).forEach(([k, v]) => el.setAttribute(k, v));
+      if (!range.collapsed) {
+        const extracted = range.extractContents();
+        // Avoid wrapping figures inside inline formatting tags
+        if (extracted.querySelector('figure')) {
+          range.insertNode(extracted);
+          return;
+        }
+        el.appendChild(extracted);
+      } else {
+        el.textContent = fallbackText;
+      }
+      range.insertNode(el);
+      const after = document.createRange();
+      after.setStartAfter(el);
+      after.collapse(true);
+      sel.removeAllRanges();
+      sel.addRange(after);
+    };
+
+    if (kind === 'bold') {
+      if (hasSelectionInside && sel && !sel.isCollapsed) {
+        document.execCommand('bold');
+      } else {
+        wrapRangeWithElement('strong', {}, lang === 'id' ? 'teks tebal' : 'bold text');
+      }
+      syncCleanDomNow(true);
+      return true;
+    }
+    if (kind === 'italic') {
+      if (hasSelectionInside && sel && !sel.isCollapsed) {
+        document.execCommand('italic');
+      } else {
+        wrapRangeWithElement('em', {}, lang === 'id' ? 'teks miring' : 'italic text');
+      }
+      syncCleanDomNow(true);
+      return true;
+    }
+    if (kind === 'underline') {
+      if (hasSelectionInside && sel && !sel.isCollapsed) {
+        document.execCommand('underline');
+      } else {
+        wrapRangeWithElement('u', {}, lang === 'id' ? 'garis bawah' : 'underlined');
+      }
+      syncCleanDomNow(true);
+      return true;
+    }
+    if (kind === 'strike') {
+      if (hasSelectionInside && sel && !sel.isCollapsed) {
+        document.execCommand('strikeThrough');
+      } else {
+        wrapRangeWithElement('del', {}, lang === 'id' ? 'coret' : 'strikethrough');
+      }
+      syncCleanDomNow(true);
+      return true;
+    }
+    if (kind === 'doubleStrike') {
+      wrapRangeWithElement(
+        'span',
+        { 'data-vz-double-strike': 'true', style: 'text-decoration:line-through double' },
+        lang === 'id' ? 'coret ganda' : 'double strike'
+      );
+      syncCleanDomNow(true);
+      return true;
+    }
+    if (kind === 'code') {
+      wrapRangeWithElement('code', {}, lang === 'id' ? 'kode' : 'code');
+      syncCleanDomNow(true);
+      return true;
+    }
+    if (kind === 'highlight') {
+      const safeHex = typeof arg === 'string' && /^#[0-9a-fA-F]{3,8}$/.test(arg) ? arg : '#fef08a';
+      wrapRangeWithElement(
+        'mark',
+        { 'data-vz-highlight': safeHex, style: `background:${safeHex};padding:0 3px;border-radius:3px` },
+        lang === 'id' ? 'sorotan' : 'highlight'
+      );
+      syncCleanDomNow(true);
+      return true;
+    }
+    if (kind === 'color') {
+      const safeHex = typeof arg === 'string' && /^#[0-9a-fA-F]{3,8}$/.test(arg) ? arg : '#0f172a';
+      if (hasSelectionInside && sel && !sel.isCollapsed) {
+        wrapRangeWithElement('span', { 'data-vz-color': safeHex, style: `color:${safeHex}` }, '');
+        syncCleanDomNow(true);
+        return true;
+      }
+      return false;
+    }
+    if (kind === 'fontSize') {
+      const pt = Math.max(8, Math.min(72, Number(arg) || 12));
+      if (hasSelectionInside && sel && !sel.isCollapsed) {
+        wrapRangeWithElement('span', { 'data-vz-fontsize': String(pt), style: `font-size:${pt}pt` }, '');
+        syncCleanDomNow(true);
+        return true;
+      }
+      return false;
+    }
+    if (kind === 'ul') {
+      if (hasSelectionInside) {
+        document.execCommand('insertUnorderedList');
+      } else {
+        const ul = document.createElement('ul');
+        const li = document.createElement('li');
+        li.textContent = lang === 'id' ? 'Butir daftar' : 'List item';
+        ul.appendChild(li);
+        root.appendChild(ul);
+      }
+      syncCleanDomNow(true);
+      return true;
+    }
+    if (kind === 'h1' || kind === 'h2' || kind === 'blockquote') {
+      const fallbackText =
+        kind === 'h1'
+          ? lang === 'id'
+            ? 'Judul Utama'
+            : 'Main Heading'
+          : kind === 'h2'
+          ? lang === 'id'
+            ? 'Subjudul'
+            : 'Subheading'
+          : lang === 'id'
+          ? 'Kutipan penting'
+          : 'Important quote';
+      const selectedStr = hasSelectionInside && sel ? sel.toString().trim() : '';
+      const blockEl = document.createElement(kind);
+      blockEl.textContent = selectedStr || fallbackText;
+      if (hasSelectionInside && sel && sel.rangeCount > 0) {
+        const range = sel.getRangeAt(0);
+        const anchorBlock = (
+          range.startContainer.nodeType === Node.ELEMENT_NODE
+            ? (range.startContainer as HTMLElement)
+            : range.startContainer.parentElement
+        )?.closest('p, div, h1, h2, h3, h4, blockquote');
+        if (anchorBlock && anchorBlock !== root && root.contains(anchorBlock) && !anchorBlock.querySelector('figure')) {
+          anchorBlock.replaceWith(blockEl);
+        } else {
+          root.appendChild(blockEl);
+        }
+      } else {
+        root.appendChild(blockEl);
+      }
+      const nextP = document.createElement('p');
+      nextP.appendChild(document.createElement('br'));
+      blockEl.insertAdjacentElement('afterend', nextP);
+      if (sel) {
+        const nextRange = document.createRange();
+        nextRange.selectNodeContents(blockEl);
+        nextRange.collapse(false);
+        sel.removeAllRanges();
+        sel.addRange(nextRange);
+      }
+      syncCleanDomNow(true);
+      return true;
+    }
+    return false;
+  };
+
   const insertSnippet = (prefix: string, suffix = '', fallback = 'Teks') => {
+    const isBlockSnippet =
+      prefix.startsWith('\n') ||
+      prefix.startsWith('#') ||
+      prefix.startsWith('> ') ||
+      prefix.startsWith('- ') ||
+      prefix.includes('<!-- pagebreak -->') ||
+      prefix.includes('[^1]:') ||
+      prefix.includes('| :---');
+
     if (editorMode === 'clean') {
+      // Map common inline/block formatting calls directly to in-place DOM formatting so images & selection are NEVER wiped
+      if (prefix === '**' && suffix === '**') {
+        applyCleanInlineOrBlockFormat('bold');
+        return;
+      }
+      if (prefix === '*' && suffix === '*') {
+        applyCleanInlineOrBlockFormat('italic');
+        return;
+      }
+      if (prefix === '<u>' && suffix === '</u>') {
+        applyCleanInlineOrBlockFormat('underline');
+        return;
+      }
+      if (prefix === '~~' && suffix === '~~') {
+        applyCleanInlineOrBlockFormat('strike');
+        return;
+      }
+      if (prefix.includes('line-through double')) {
+        applyCleanInlineOrBlockFormat('doubleStrike');
+        return;
+      }
+      if (prefix === '`' && suffix === '`') {
+        applyCleanInlineOrBlockFormat('code');
+        return;
+      }
+      if (prefix === '# ' && !suffix) {
+        applyCleanInlineOrBlockFormat('h1');
+        return;
+      }
+      if (prefix === '## ' && !suffix) {
+        applyCleanInlineOrBlockFormat('h2');
+        return;
+      }
+      if (prefix === '- ' && !suffix) {
+        applyCleanInlineOrBlockFormat('ul');
+        return;
+      }
+      if (prefix === '> ' && !suffix) {
+        applyCleanInlineOrBlockFormat('blockquote');
+        return;
+      }
+
       const sel = typeof window !== 'undefined' ? window.getSelection() : null;
       const selectedText = sel && sel.toString().trim() ? sel.toString().trim() : fallback;
       let liveBase = content;
@@ -663,8 +989,9 @@ export function DocsEditor({
         }
       }
       const base = liveBase.trimEnd();
+      const snippetBody = `${prefix}${selectedText}${suffix}`.trim();
       const sep = base ? '\n\n' : '';
-      const next = `${base}${sep}${prefix}${selectedText}${suffix}`;
+      const next = `${base}${sep}${snippetBody}\n\n`;
       isCleanLocalInputRef.current = false;
       const normalizedNext = autoMarkdownTagging ? stripMarkdownLiteralGuards(next) : next;
       lastCleanDomMarkdownRef.current = normalizedNext;
@@ -672,22 +999,84 @@ export function DocsEditor({
         cleanEditableRef.current.innerHTML = normalizedNext.trim()
           ? markdownToSafeHtml(normalizedNext)
           : '';
+        setCleanHasDomContent(Boolean(normalizedNext.trim()));
       }
       applyProgrammaticEdit(next);
       setCleanHydrateTick((n) => n + 1);
       return;
     }
+
     const el = textareaRef.current;
     if (!el) {
-      applyProgrammaticEdit(`${content}\n${prefix}${fallback}${suffix}`);
+      const base = content.trimEnd();
+      const sep = base ? (isBlockSnippet ? '\n\n' : ' ') : '';
+      applyProgrammaticEdit(`${base}${sep}${prefix}${fallback}${suffix}`);
       return;
     }
     const start = el.selectionStart;
     const end = el.selectionEnd;
     const selected = content.slice(start, end) || fallback;
-    const next = `${content.slice(0, start)}${prefix}${selected}${suffix}${content.slice(end)}`;
-    const cursor = start + prefix.length + selected.length + suffix.length;
+    if (isBlockSnippet) {
+      const before = content.slice(0, start).trimEnd();
+      const after = content.slice(end).trimStart();
+      const cleanSnippet = `${prefix}${selected}${suffix}`.trim();
+      const lead = before ? '\n\n' : '';
+      const trail = after ? '\n\n' : '\n';
+      const next = `${before}${lead}${cleanSnippet}${trail}${after}`;
+      const cursor = before.length + lead.length + cleanSnippet.length;
+      applyProgrammaticEdit(next, cursor);
+      return;
+    }
+    const beforeRaw = content.slice(0, start);
+    const afterRaw = content.slice(end);
+    const needsLeadingSpace =
+      beforeRaw.length > 0 && !/[\s(\[{]$/.test(beforeRaw) && !prefix.startsWith(' ');
+    const leadSpace = needsLeadingSpace ? ' ' : '';
+    const next = `${beforeRaw}${leadSpace}${prefix}${selected}${suffix}${afterRaw}`;
+    const cursor = start + leadSpace.length + prefix.length + selected.length + suffix.length;
     applyProgrammaticEdit(next, cursor);
+  };
+
+  const handleInsertAutoToc = () => {
+    let liveBase = content;
+    if (editorMode === 'clean' && cleanEditableRef.current) {
+      const domMd = cleanDomElementToMarkdown(cleanEditableRef.current, {
+        preserveLiteralParagraphPrefixes: !autoMarkdownTagging,
+      });
+      if (domMd.trim() || !content.trim()) {
+        liveBase = domMd;
+      }
+    }
+    const next = upsertAutoTocInMarkdown(liveBase, lang);
+    if (editorMode === 'clean' && cleanEditableRef.current) {
+      isCleanLocalInputRef.current = false;
+      const normalized = autoMarkdownTagging ? stripMarkdownLiteralGuards(next) : next;
+      lastCleanDomMarkdownRef.current = normalized;
+      cleanEditableRef.current.innerHTML = markdownToSafeHtml(normalized);
+      setCleanHasDomContent(true);
+      setCleanHydrateTick((n) => n + 1);
+    }
+    applyProgrammaticEdit(next);
+    const notice = hasAutoTocBlock(liveBase)
+      ? lang === 'id'
+        ? 'Daftar Isi Otomatis diperbarui'
+        : 'Automatic TOC updated'
+      : lang === 'id'
+      ? 'Daftar Isi Otomatis disisipkan ke halaman'
+      : 'Automatic TOC inserted into page';
+    setAutoTagNotice(notice);
+    setTimeout(() => setAutoTagNotice((prev) => (prev === notice ? null : prev)), 2200);
+  };
+
+  const handleInsertManualToc = () => {
+    const manualBlock = buildManualTocMarkdown(lang);
+    insertSnippet(`\n${manualBlock}\n`, '', '');
+    const notice =
+      lang === 'id'
+        ? 'Templat Daftar Isi Manual disisipkan (dapat diedit bebas)'
+        : 'Editable Manual TOC template inserted';
+    setAutoTagNotice(notice);
+    setTimeout(() => setAutoTagNotice((prev) => (prev === notice ? null : prev)), 2200);
   };
 
   const insertImageMarkdownBlock = (imageMarkdown: string) => {
@@ -709,6 +1098,28 @@ export function DocsEditor({
       lastCleanDomMarkdownRef.current = normalizedNext;
       if (cleanEditableRef.current) {
         cleanEditableRef.current.innerHTML = markdownToSafeHtml(normalizedNext);
+        setCleanHasDomContent(true);
+        // Move cursor cleanly into the fresh editable <p> right below the inserted <figure>
+        requestAnimationFrame(() => {
+          const root = cleanEditableRef.current;
+          if (!root) return;
+          let lastChild = root.lastElementChild as HTMLElement | null;
+          if (!lastChild || lastChild.tagName !== 'P') {
+            const p = document.createElement('p');
+            p.appendChild(document.createElement('br'));
+            root.appendChild(p);
+            lastChild = p;
+          }
+          root.focus();
+          const sel = window.getSelection();
+          if (sel) {
+            const range = document.createRange();
+            range.selectNodeContents(lastChild);
+            range.collapse(true);
+            sel.removeAllRanges();
+            sel.addRange(range);
+          }
+        });
       }
       applyProgrammaticEdit(next);
       setCleanHydrateTick((n) => n + 1);
@@ -858,27 +1269,30 @@ export function DocsEditor({
         <div className="flex flex-wrap items-center gap-1">
           {(
             [
-              { id: 'home', idLabel: 'Beranda', enLabel: 'Home' },
-              { id: 'insert', idLabel: 'Sisipkan', enLabel: 'Insert' },
-              { id: 'layout', idLabel: 'Tata Letak', enLabel: 'Page Layout' },
-              { id: 'references', idLabel: 'Referensi', enLabel: 'References' },
-              { id: 'mailings', idLabel: 'Surat Massal', enLabel: 'Mailings' },
-              { id: 'export', idLabel: 'Ekspor & Cetak', enLabel: 'Export & Print' },
+              { id: 'home', idLabel: 'Beranda', enLabel: 'Home', hideInFixedMd: false },
+              { id: 'insert', idLabel: 'Sisipkan', enLabel: 'Insert', hideInFixedMd: false },
+              { id: 'layout', idLabel: 'Tata Letak', enLabel: 'Page Layout', hideInFixedMd: true },
+              { id: 'references', idLabel: 'Referensi', enLabel: 'References', hideInFixedMd: false },
+              { id: 'mailings', idLabel: 'Surat Massal', enLabel: 'Mailings', hideInFixedMd: true },
+              { id: 'export', idLabel: 'Ekspor & Cetak', enLabel: 'Export & Print', hideInFixedMd: false },
             ] as const
-          ).map((tabItem) => (
-            <button
-              key={tabItem.id}
-              type="button"
-              onClick={() => setActiveRibbonTab(tabItem.id)}
-              className={`px-3 py-1.5 text-xs font-semibold rounded-t-lg border-b-2 transition-colors whitespace-nowrap cursor-pointer ${
-                activeRibbonTab === tabItem.id
-                  ? 'border-blue-600 text-blue-600 dark:text-blue-400 bg-blue-50/40 dark:bg-blue-500/10'
-                  : 'border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-              }`}
-            >
-              {lang === 'id' ? tabItem.idLabel : tabItem.enLabel}
-            </button>
-          ))}
+          )
+            .filter((tabItem) => !(isFixedMd && tabItem.hideInFixedMd))
+            .map((tabItem) => (
+              <button
+                key={tabItem.id}
+                type="button"
+                data-testid={`docs-ribbon-tab-${tabItem.id}`}
+                onClick={() => setActiveRibbonTab(tabItem.id)}
+                className={`px-3 py-1.5 text-xs font-semibold rounded-t-lg border-b-2 transition-colors whitespace-nowrap cursor-pointer ${
+                  activeRibbonTab === tabItem.id
+                    ? 'border-blue-600 text-blue-600 dark:text-blue-400 bg-blue-50/40 dark:bg-blue-500/10'
+                    : 'border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                }`}
+              >
+                {lang === 'id' ? tabItem.idLabel : tabItem.enLabel}
+              </button>
+            ))}
         </div>
 
         <div className="flex flex-wrap items-center gap-2 pb-1.5 shrink-0">
@@ -1087,7 +1501,7 @@ export function DocsEditor({
           )}
 
           <PrintExportButtons
-            doc={doc}
+            doc={{ ...doc, docContent: content }}
             lang={lang}
             onOpenPrintPreview={onOpenPrintPreview}
           />
@@ -1097,146 +1511,187 @@ export function DocsEditor({
       {/* Active Ribbon Tab Controls */}
       <div className="px-3 sm:px-6 py-2 bg-[#FAFAFA] dark:bg-[#0E1117] border-b border-slate-200 dark:border-[#232732] text-xs no-print">
         {activeRibbonTab === 'home' && (
-          <div className="flex flex-wrap items-center gap-1.5">
-            {/* Font Family (Built-in + Shared Custom Fonts) */}
-            <select
-              aria-label="Jenis Font"
-              value={pageLayout.fontFamily || 'sans'}
-              onChange={(e) => updatePageLayout({ fontFamily: e.target.value })}
-              className="px-2 py-1 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] text-xs max-w-[140px]"
-            >
-              <optgroup label="Font Bawaan">
-                {BUILTIN_DESK_FONTS.map((f) => (
-                  <option key={f.id} value={f.id}>
-                    {f.label}
-                  </option>
-                ))}
-              </optgroup>
-              {customFonts.length > 0 && (
-                <optgroup label="Font Kustom Saya">
-                  {customFonts.map((f) => (
-                    <option key={f.id} value={f.familyName}>
-                      {f.familyName} (.{f.format})
-                    </option>
-                  ))}
-                </optgroup>
+          <div className="space-y-2">
+            {isFixedMd && (
+              <div
+                data-testid="docs-fixed-md-profile-banner"
+                className="flex items-center gap-2 px-2.5 py-1 rounded-lg bg-indigo-50/80 dark:bg-indigo-950/40 border border-indigo-200/80 dark:border-indigo-800/60 text-[11px] text-indigo-800 dark:text-indigo-200"
+              >
+                <Info className="w-3.5 h-3.5 shrink-0 text-indigo-600 dark:text-indigo-400" />
+                <span>
+                  {lang === 'id'
+                    ? 'Profil Fixed Simplified (.md) aktif — fitur tata letak & gaya non-Markdown (font, warna, garis bawah, coret ganda, sampul, surat massal) disembunyikan agar sintaks .md tetap bersih.'
+                    : 'Fixed Simplified (.md) profile active — non-Markdown styling & layout controls are hidden to keep pure .md clean.'}
+                </span>
+              </div>
+            )}
+            <div className="flex flex-wrap items-center gap-1.5">
+              {!isFixedMd && (
+                <>
+                  {/* Font Family (Built-in + Shared Custom Fonts) */}
+                  <select
+                    aria-label="Jenis Font"
+                    value={pageLayout.fontFamily || 'sans'}
+                    onChange={(e) => updatePageLayout({ fontFamily: e.target.value })}
+                    className="px-2 py-1 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] text-xs max-w-[140px]"
+                  >
+                    <optgroup label="Font Bawaan">
+                      {BUILTIN_DESK_FONTS.map((f) => (
+                        <option key={f.id} value={f.id}>
+                          {f.label}
+                        </option>
+                      ))}
+                    </optgroup>
+                    {customFonts.length > 0 && (
+                      <optgroup label="Font Kustom Saya">
+                        {customFonts.map((f) => (
+                          <option key={f.id} value={f.familyName}>
+                            {f.familyName} (.{f.format})
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
+                  </select>
+
+                  <button
+                    type="button"
+                    data-testid="docs-open-fonts-manager-btn"
+                    onClick={() => {
+                      setAssetsFontsInitialTab('fonts');
+                      setAssetsFontsModalOpen(true);
+                    }}
+                    title={
+                      lang === 'id'
+                        ? 'Kelola & Jelajahi Koleksi Font Kustom (/fonts) serta Aset (/assets)'
+                        : 'Browse & Manage Custom Fonts (/fonts) and Assets (/assets)'
+                    }
+                    className="px-2 py-1 rounded-lg border border-indigo-200 dark:border-indigo-800/70 bg-indigo-50/70 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 text-[11px] font-semibold hover:bg-indigo-100 whitespace-nowrap cursor-pointer"
+                  >
+                    {lang === 'id' ? '+ Font / Aset' : '+ Fonts / Assets'}
+                  </button>
+
+                  {/* Font Size (applies to selected text in Clean Paper, or document base size) */}
+                  <select
+                    aria-label="Ukuran Font"
+                    value={activeFontSizePt}
+                    onChange={(e) => {
+                      const nextPt = Number(e.target.value);
+                      if (editorMode === 'clean' && applyCleanInlineOrBlockFormat('fontSize', nextPt)) {
+                        return;
+                      }
+                      updatePageLayout({ fontSizePt: nextPt });
+                    }}
+                    className="px-2 py-1 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] text-xs font-mono"
+                  >
+                    {[10, 11, 12, 13, 14, 16, 18, 20, 24, 28, 36].map((pt) => (
+                      <option key={pt} value={pt}>
+                        {pt}pt
+                      </option>
+                    ))}
+                  </select>
+
+                  <div className="h-4 w-px bg-slate-200 dark:bg-[#232732] mx-0.5" />
+                </>
               )}
-            </select>
 
-            <button
-              type="button"
-              data-testid="docs-open-fonts-manager-btn"
-              onClick={() => {
-                setAssetsFontsInitialTab('fonts');
-                setAssetsFontsModalOpen(true);
-              }}
-              title={
-                lang === 'id'
-                  ? 'Kelola & Jelajahi Koleksi Font Kustom (/fonts) serta Aset (/assets)'
-                  : 'Browse & Manage Custom Fonts (/fonts) and Assets (/assets)'
-              }
-              className="px-2 py-1 rounded-lg border border-indigo-200 dark:border-indigo-800/70 bg-indigo-50/70 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 text-[11px] font-semibold hover:bg-indigo-100 whitespace-nowrap cursor-pointer"
-            >
-              {lang === 'id' ? '+ Font / Aset' : '+ Fonts / Assets'}
-            </button>
+              <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => insertSnippet('# ', '', 'Judul Utama')} title="Heading 1" className="p-1.5 rounded-md text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-[#1C202B] cursor-pointer"><Heading1 className="w-3.5 h-3.5" /></button>
+              <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => insertSnippet('## ', '', 'Subjudul')} title="Heading 2" className="p-1.5 rounded-md text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-[#1C202B] cursor-pointer"><Heading2 className="w-3.5 h-3.5" /></button>
+              <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => insertSnippet('**', '**', 'teks tebal')} title="Tebal (Bold)" className="p-1.5 rounded-md text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-[#1C202B] cursor-pointer"><Bold className="w-3.5 h-3.5" /></button>
+              <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => insertSnippet('*', '*', 'teks miring')} title="Miring (Italic)" className="p-1.5 rounded-md text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-[#1C202B] cursor-pointer"><Italic className="w-3.5 h-3.5" /></button>
+              {!isFixedMd && (
+                <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => insertSnippet('<u>', '</u>', 'garis bawah')} title="Garis Bawah (Underline)" className="p-1.5 rounded-md text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-[#1C202B] cursor-pointer"><Underline className="w-3.5 h-3.5" /></button>
+              )}
+              <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => insertSnippet('~~', '~~', 'coret')} title="Coret (Strikethrough)" className="p-1.5 rounded-md text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-[#1C202B] cursor-pointer"><Strikethrough className="w-3.5 h-3.5" /></button>
+              {!isFixedMd && (
+                <button
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => insertSnippet('<span style="text-decoration:line-through double">', '</span>', 'coret ganda')}
+                  title={lang === 'id' ? 'Coret Ganda (Double Strikethrough)' : 'Double Strikethrough'}
+                  className="px-1.5 py-1 rounded-md text-[11px] font-mono font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-[#1C202B] cursor-pointer line-through decoration-double"
+                >
+                  S═
+                </button>
+              )}
+              <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => insertSnippet('- ', '', 'Butir daftar')} title="Daftar Poin" className="p-1.5 rounded-md text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-[#1C202B] cursor-pointer"><List className="w-3.5 h-3.5" /></button>
+              <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => insertSnippet('> ', '', 'Kutipan penting')} title="Kutipan" className="p-1.5 rounded-md text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-[#1C202B] cursor-pointer"><Quote className="w-3.5 h-3.5" /></button>
+              <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => insertSnippet('`', '`', 'kode')} title="Kode Inline" className="p-1.5 rounded-md text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-[#1C202B] cursor-pointer"><Code className="w-3.5 h-3.5" /></button>
 
-            {/* Font Size */}
-            <select
-              aria-label="Ukuran Font"
-              value={activeFontSizePt}
-              onChange={(e) => updatePageLayout({ fontSizePt: Number(e.target.value) })}
-              className="px-2 py-1 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] text-xs font-mono"
-            >
-              {[10, 11, 12, 13, 14, 16, 18, 20, 24, 28, 36].map((pt) => (
-                <option key={pt} value={pt}>
-                  {pt}pt
-                </option>
-              ))}
-            </select>
+              {!isFixedMd && (
+                <>
+                  <div className="h-4 w-px bg-slate-200 dark:bg-[#232732] mx-0.5" />
 
-            <div className="h-4 w-px bg-slate-200 dark:bg-[#232732] mx-0.5" />
+                  {/* Text Color & Highlight Color (HEX/RGB/CMYK + Eyedropper) */}
+                  <ColorPickerPopover
+                    label={lang === 'id' ? 'Teks' : 'Text'}
+                    value={pageLayout.textColor || '#0f172a'}
+                    onChange={(color) => {
+                      if (editorMode === 'clean' && applyCleanInlineOrBlockFormat('color', color)) {
+                        return;
+                      }
+                      updatePageLayout({ textColor: color });
+                    }}
+                    compact
+                  />
+                  <ColorPickerPopover
+                    label={lang === 'id' ? 'Sorot' : 'Highlight'}
+                    value={pageLayout.highlightColor || '#fef08a'}
+                    onChange={(color) => {
+                      updatePageLayout({ highlightColor: color });
+                      if (editorMode === 'clean') {
+                        applyCleanInlineOrBlockFormat('highlight', color);
+                      } else {
+                        insertSnippet(`<mark style="background:${color};padding:0 3px;border-radius:3px">`, '</mark>', 'sorotan');
+                      }
+                    }}
+                    compact
+                  />
+                </>
+              )}
 
-            <button type="button" onClick={() => insertSnippet('# ', '', 'Judul Utama')} title="Heading 1" className="p-1.5 rounded-md text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-[#1C202B] cursor-pointer"><Heading1 className="w-3.5 h-3.5" /></button>
-            <button type="button" onClick={() => insertSnippet('## ', '', 'Subjudul')} title="Heading 2" className="p-1.5 rounded-md text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-[#1C202B] cursor-pointer"><Heading2 className="w-3.5 h-3.5" /></button>
-            <button type="button" onClick={() => insertSnippet('**', '**', 'teks tebal')} title="Tebal (Bold)" className="p-1.5 rounded-md text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-[#1C202B] cursor-pointer"><Bold className="w-3.5 h-3.5" /></button>
-            <button type="button" onClick={() => insertSnippet('*', '*', 'teks miring')} title="Miring (Italic)" className="p-1.5 rounded-md text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-[#1C202B] cursor-pointer"><Italic className="w-3.5 h-3.5" /></button>
-            <button type="button" onClick={() => insertSnippet('<u>', '</u>', 'garis bawah')} title="Garis Bawah (Underline)" className="p-1.5 rounded-md text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-[#1C202B] cursor-pointer"><Underline className="w-3.5 h-3.5" /></button>
-            <button type="button" onClick={() => insertSnippet('~~', '~~', 'coret')} title="Coret (Strikethrough)" className="p-1.5 rounded-md text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-[#1C202B] cursor-pointer"><Strikethrough className="w-3.5 h-3.5" /></button>
-            <button
-              type="button"
-              onClick={() => insertSnippet('<span style="text-decoration:line-through double">', '</span>', 'coret ganda')}
-              title={lang === 'id' ? 'Coret Ganda (Double Strikethrough)' : 'Double Strikethrough'}
-              className="px-1.5 py-1 rounded-md text-[11px] font-mono font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-[#1C202B] cursor-pointer line-through decoration-double"
-            >
-              S═
-            </button>
-            <button type="button" onClick={() => insertSnippet('- ', '', 'Butir daftar')} title="Daftar Poin" className="p-1.5 rounded-md text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-[#1C202B] cursor-pointer"><List className="w-3.5 h-3.5" /></button>
-            <button type="button" onClick={() => insertSnippet('> ', '', 'Kutipan penting')} title="Kutipan" className="p-1.5 rounded-md text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-[#1C202B] cursor-pointer"><Quote className="w-3.5 h-3.5" /></button>
-            <button type="button" onClick={() => insertSnippet('`', '`', 'kode')} title="Kode Inline" className="p-1.5 rounded-md text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-[#1C202B] cursor-pointer"><Code className="w-3.5 h-3.5" /></button>
+              <div className="h-4 w-px bg-slate-200 dark:bg-[#232732] mx-0.5" />
 
-            <div className="h-4 w-px bg-slate-200 dark:bg-[#232732] mx-0.5" />
-
-            {/* Text Color & Highlight Color (HEX/RGB/CMYK + Eyedropper) */}
-            <ColorPickerPopover
-              label={lang === 'id' ? 'Teks' : 'Text'}
-              value={pageLayout.textColor || '#0f172a'}
-              onChange={(color) => {
-                updatePageLayout({ textColor: color });
-              }}
-              compact
-            />
-            <ColorPickerPopover
-              label={lang === 'id' ? 'Sorot' : 'Highlight'}
-              value={pageLayout.highlightColor || '#fef08a'}
-              onChange={(color) => {
-                updatePageLayout({ highlightColor: color });
-                insertSnippet(`<mark style="background:${color};padding:0 3px;border-radius:3px">`, '</mark>', 'sorotan');
-              }}
-              compact
-            />
-
-            <div className="h-4 w-px bg-slate-200 dark:bg-[#232732] mx-0.5" />
-
-            <button
-              type="button"
-              data-testid="docs-toggle-toc-btn"
-              onClick={() => setShowOutline((v) => !v)}
-              aria-pressed={showOutline}
-              title={lang === 'id' ? 'Daftar Isi Dinamis (TOC)' : 'Dynamic Table of Contents (TOC)'}
-              className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium cursor-pointer ${
-                showOutline
-                  ? 'bg-blue-100 dark:bg-blue-500/20 text-blue-700 dark:text-blue-300'
-                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-[#1C202B]'
-              }`}
-            >
-              <ListTree className="w-3.5 h-3.5" />
-              <span>{lang === 'id' ? 'Daftar Isi (TOC)' : 'TOC'}</span>
-              <span className="font-mono text-[10px] tabular-nums opacity-75">
-                ({headingsOutline.length})
-              </span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowFindReplace((v) => !v)}
-              title={lang === 'id' ? 'Cari & Ganti' : 'Find & Replace'}
-              className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium cursor-pointer ${
-                showFindReplace
-                  ? 'bg-blue-100 dark:bg-blue-500/20 text-blue-700 dark:text-blue-300'
-                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-[#1C202B]'
-              }`}
-            >
-              <Replace className="w-3.5 h-3.5" />
-              <span>{lang === 'id' ? 'Cari & Ganti' : 'Find'}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setTemplatesModalOpen(true)}
-              data-testid="open-templates-modal-btn"
-              className="ml-auto inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium cursor-pointer whitespace-nowrap"
-            >
-              <LayoutTemplate className="w-3.5 h-3.5" />
-              <span>{lang === 'id' ? 'Galeri Template' : 'Templates'}</span>
-            </button>
+              <button
+                type="button"
+                data-testid="docs-toggle-toc-btn"
+                onClick={() => setShowOutline((v) => !v)}
+                aria-pressed={showOutline}
+                title={lang === 'id' ? 'Daftar Isi Dinamis (TOC)' : 'Dynamic Table of Contents (TOC)'}
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium cursor-pointer ${
+                  showOutline
+                    ? 'bg-blue-100 dark:bg-blue-500/20 text-blue-700 dark:text-blue-300'
+                    : 'text-slate-600 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-[#1C202B]'
+                }`}
+              >
+                <ListTree className="w-3.5 h-3.5" />
+                <span>{lang === 'id' ? 'Daftar Isi (TOC)' : 'TOC'}</span>
+                <span className="font-mono text-[10px] tabular-nums opacity-75">
+                  ({headingsOutline.length})
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowFindReplace((v) => !v)}
+                title={lang === 'id' ? 'Cari & Ganti' : 'Find & Replace'}
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium cursor-pointer ${
+                  showFindReplace
+                    ? 'bg-blue-100 dark:bg-blue-500/20 text-blue-700 dark:text-blue-300'
+                    : 'text-slate-600 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-[#1C202B]'
+                }`}
+              >
+                <Replace className="w-3.5 h-3.5" />
+                <span>{lang === 'id' ? 'Cari & Ganti' : 'Find'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setTemplatesModalOpen(true)}
+                data-testid="open-templates-modal-btn"
+                className="ml-auto inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium cursor-pointer whitespace-nowrap"
+              >
+                <LayoutTemplate className="w-3.5 h-3.5" />
+                <span>{lang === 'id' ? 'Galeri Template' : 'Templates'}</span>
+              </button>
+            </div>
           </div>
         )}
 
@@ -1280,13 +1735,30 @@ export function DocsEditor({
               >
                 fn¹ {lang === 'id' ? 'Catatan Kaki' : 'Footnote'}
               </button>
-              <button
-                type="button"
-                onClick={() => insertSnippet('\n\n<!-- pagebreak -->\n\n', '', '')}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] hover:border-blue-500 cursor-pointer"
-              >
-                + Page Break
-              </button>
+              {!isFixedMd && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => insertSnippet('\n\n<!-- pagebreak -->\n\n', '', '')}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] hover:border-blue-500 cursor-pointer"
+                  >
+                    + Page Break
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="docs-insert-header-footer-btn"
+                    onClick={() => {
+                      setActiveRibbonTab('layout');
+                      setEditingHeaderInline(true);
+                      setTimeout(() => headerInputRef.current?.focus(), 60);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-blue-200 dark:border-blue-500/30 bg-blue-50/70 dark:bg-blue-500/10 text-blue-700 dark:text-blue-300 hover:bg-blue-100 cursor-pointer font-medium"
+                  >
+                    <PanelTop className="w-3.5 h-3.5" />
+                    <span>{lang === 'id' ? 'Header & Footer' : 'Header & Footer'}</span>
+                  </button>
+                </>
+              )}
               <EmojiSymbolPicker
                 initialTab="emoji"
                 buttonLabel="Emoji"
@@ -1342,8 +1814,21 @@ export function DocsEditor({
                 </span>
               </button>
               {mediaCompressionBadge && (
-                <span className="font-mono text-[11px] px-2 py-0.5 rounded bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
-                  ✓ {mediaCompressionBadge}
+                <span
+                  data-testid="docs-compression-badge"
+                  className="inline-flex items-center gap-1.5 font-mono text-[11px] pl-2 pr-1 py-0.5 rounded bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-200/80 dark:border-emerald-500/30"
+                >
+                  <span>✓ {mediaCompressionBadge}</span>
+                  <button
+                    type="button"
+                    data-testid="docs-dismiss-compression-badge-btn"
+                    onClick={() => setMediaCompressionBadge(null)}
+                    aria-label={lang === 'id' ? 'Tutup notifikasi kompresi' : 'Dismiss compression notice'}
+                    title={lang === 'id' ? 'Tutup' : 'Dismiss'}
+                    className="p-0.5 rounded hover:bg-emerald-200/70 dark:hover:bg-emerald-500/30 text-emerald-700 dark:text-emerald-200 cursor-pointer"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
                 </span>
               )}
               {mediaError && <span className="text-rose-600">{mediaError}</span>}
@@ -1501,23 +1986,28 @@ export function DocsEditor({
               </div>
 
               <div>
-                <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
                   {lang === 'id' ? 'Header, Footer & Judul Ekspor' : 'Header, Footer & Export Title'}
                 </label>
-                <div className="flex gap-1.5">
+                <div className="flex flex-wrap gap-1.5">
                   <input
+                    ref={headerInputRef}
                     type="text"
+                    aria-label={lang === 'id' ? 'Teks Header Halaman' : 'Page Header Text'}
+                    data-testid="docs-header-text-input"
                     value={pageLayout.headerText}
                     onChange={(e) => updatePageLayout({ headerText: e.target.value })}
-                    placeholder="Header..."
-                    className="flex-1 min-w-0 px-2 py-1.5 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732]"
+                    placeholder={lang === 'id' ? 'Teks Header...' : 'Header text...'}
+                    className="flex-1 min-w-[110px] px-2 py-1.5 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] focus:outline-none focus:ring-2 focus:ring-blue-500/30"
                   />
                   <input
                     type="text"
+                    aria-label={lang === 'id' ? 'Teks Footer Halaman' : 'Page Footer Text'}
+                    data-testid="docs-footer-text-input"
                     value={pageLayout.footerText}
                     onChange={(e) => updatePageLayout({ footerText: e.target.value })}
-                    placeholder="Footer..."
-                    className="flex-1 min-w-0 px-2 py-1.5 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732]"
+                    placeholder={lang === 'id' ? 'Teks Footer...' : 'Footer text...'}
+                    className="flex-1 min-w-[110px] px-2 py-1.5 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] focus:outline-none focus:ring-2 focus:ring-blue-500/30"
                   />
                   <select
                     aria-label={lang === 'id' ? 'Posisi Judul saat Ekspor/Cetak' : 'Export Title Placement'}
@@ -1583,47 +2073,98 @@ export function DocsEditor({
         )}
 
         {activeRibbonTab === 'references' && (
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-2">
+          <div className="space-y-2.5">
+            {/* Table of Contents (Insert Auto / Manual into Page + Toggle Live TOC Viewer) */}
+            <div className="flex flex-wrap items-center gap-2 pb-2 border-b border-slate-200/80 dark:border-[#232732]">
+              <span className="font-semibold text-slate-800 dark:text-slate-200">
+                {lang === 'id' ? 'Daftar Isi Halaman:' : 'Page Table of Contents:'}
+              </span>
               <button
                 type="button"
-                onClick={() => setCitationModalOpen(true)}
-                data-testid="open-citation-modal-btn"
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold cursor-pointer"
+                data-testid="docs-insert-auto-toc-btn"
+                onClick={handleInsertAutoToc}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold cursor-pointer"
               >
-                <BookOpen className="w-3.5 h-3.5" />
+                <RefreshCw className="w-3.5 h-3.5" />
                 <span>
-                  {lang === 'id'
-                    ? `Buka Manajer Sitasi VZ Cite / Mendeley (${citations.items.length})`
-                    : `Open VZ Cite / Mendeley Manager (${citations.items.length})`}
+                  {hasAutoTocBlock(content)
+                    ? lang === 'id'
+                      ? 'Perbarui Daftar Isi Otomatis'
+                      : 'Update Auto TOC'
+                    : lang === 'id'
+                    ? 'Sisipkan Daftar Isi Otomatis (H1–H4)'
+                    : 'Insert Automatic TOC (H1–H4)'}
                 </span>
               </button>
               <button
                 type="button"
-                onClick={() =>
-                  insertSnippet('\\cite{', '}', citations.items[0]?.bibtexKey || 'yuwana2026')
-                }
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] font-mono hover:border-blue-500 cursor-pointer"
+                data-testid="docs-insert-manual-toc-btn"
+                onClick={handleInsertManualToc}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] hover:border-blue-500 text-slate-800 dark:text-slate-200 font-medium cursor-pointer"
               >
-                + Sisipkan \cite{'{key}'}
+                <FilePlus2 className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                <span>{lang === 'id' ? 'Sisipkan Daftar Isi Manual' : 'Insert Manual TOC'}</span>
               </button>
-              <label className="inline-flex items-center gap-1.5 text-slate-600 dark:text-slate-300 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={citations.autoAppendBibliography}
-                  onChange={(e) =>
-                    updateSettings({
-                      citations: { ...citations, autoAppendBibliography: e.target.checked },
-                    })
-                  }
-                  className="rounded border-slate-300 text-blue-600"
-                />
-                <span>{lang === 'id' ? 'Lampirkan Daftar Pustaka Otomatis' : 'Auto-append Bibliography'}</span>
-              </label>
+              <button
+                type="button"
+                onClick={() => setShowOutline((v) => !v)}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] hover:border-blue-500 text-slate-700 dark:text-slate-300 cursor-pointer"
+              >
+                <ListTree className="w-3.5 h-3.5" />
+                <span>
+                  {showOutline
+                    ? lang === 'id'
+                      ? 'Tutup Panel Navigasi TOC'
+                      : 'Hide TOC Sidebar'
+                    : lang === 'id'
+                    ? `Buka Panel Navigasi TOC (${headingsOutline.length})`
+                    : `Open TOC Sidebar (${headingsOutline.length})`}
+                </span>
+              </button>
             </div>
-            <span className="font-mono text-[11px] text-slate-500">
-              cite.vz.gay · Gaya aktif: {citations.style.toUpperCase()}
-            </span>
+
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setCitationModalOpen(true)}
+                  data-testid="open-citation-modal-btn"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold cursor-pointer"
+                >
+                  <BookOpen className="w-3.5 h-3.5" />
+                  <span>
+                    {lang === 'id'
+                      ? `Buka Manajer Sitasi VZ Cite / Mendeley (${citations.items.length})`
+                      : `Open VZ Cite / Mendeley Manager (${citations.items.length})`}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    insertSnippet('\\cite{', '}', citations.items[0]?.bibtexKey || 'yuwana2026')
+                  }
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] font-mono hover:border-blue-500 cursor-pointer"
+                >
+                  + Sisipkan \cite{'{key}'}
+                </button>
+                <label className="inline-flex items-center gap-1.5 text-slate-600 dark:text-slate-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={citations.autoAppendBibliography}
+                    onChange={(e) =>
+                      updateSettings({
+                        citations: { ...citations, autoAppendBibliography: e.target.checked },
+                      })
+                    }
+                    className="rounded border-slate-300 text-blue-600"
+                  />
+                  <span>{lang === 'id' ? 'Lampirkan Daftar Pustaka Otomatis' : 'Auto-append Bibliography'}</span>
+                </label>
+              </div>
+              <span className="font-mono text-[11px] text-slate-500">
+                cite.vz.gay · Gaya aktif: {citations.style.toUpperCase()}
+              </span>
+            </div>
           </div>
         )}
 
@@ -1733,30 +2274,34 @@ export function DocsEditor({
         {activeRibbonTab === 'export' && (
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => downloadOdt(doc.title, content, settings)}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50/70 dark:bg-emerald-500/10 text-xs font-medium text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 cursor-pointer"
-              >
-                <FileSpreadsheet className="w-3.5 h-3.5" />
-                <span>LibreOffice (.odt)</span>
-              </button>
-              <button
-                type="button"
-                onClick={handleExportWordDoc}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-blue-200 dark:border-blue-500/30 bg-blue-50/70 dark:bg-blue-500/10 text-xs font-medium text-blue-700 dark:text-blue-300 hover:bg-blue-100 cursor-pointer"
-              >
-                <FileText className="w-3.5 h-3.5" />
-                <span>MS Word (.doc)</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => downloadRtf(doc.title, content, settings)}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-xs font-medium hover:bg-slate-100 cursor-pointer"
-              >
-                <FileCode2 className="w-3.5 h-3.5" />
-                <span>Rich Text (.rtf)</span>
-              </button>
+              {!isFixedMd && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => downloadOdt(doc.title, content, settings)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50/70 dark:bg-emerald-500/10 text-xs font-medium text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 cursor-pointer"
+                  >
+                    <FileSpreadsheet className="w-3.5 h-3.5" />
+                    <span>LibreOffice (.odt)</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleExportWordDoc}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-blue-200 dark:border-blue-500/30 bg-blue-50/70 dark:bg-blue-500/10 text-xs font-medium text-blue-700 dark:text-blue-300 hover:bg-blue-100 cursor-pointer"
+                  >
+                    <FileText className="w-3.5 h-3.5" />
+                    <span>MS Word (.doc)</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => downloadRtf(doc.title, content, settings)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-xs font-medium hover:bg-slate-100 cursor-pointer"
+                  >
+                    <FileCode2 className="w-3.5 h-3.5" />
+                    <span>Rich Text (.rtf)</span>
+                  </button>
+                </>
+              )}
               <button
                 type="button"
                 disabled={complexity.isComplexLockMd}
@@ -1770,7 +2315,7 @@ export function DocsEditor({
                 className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs font-medium ${
                   complexity.isComplexLockMd
                     ? 'border-amber-300 bg-amber-50/70 text-amber-800 opacity-75 cursor-not-allowed'
-                    : 'border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] hover:bg-slate-100 cursor-pointer'
+                    : 'border-emerald-300 dark:border-emerald-500/40 bg-emerald-50/80 dark:bg-emerald-500/15 text-emerald-800 dark:text-emerald-200 hover:bg-emerald-100 cursor-pointer'
                 }`}
               >
                 {complexity.isComplexLockMd ? <Lock className="w-3.5 h-3.5 text-amber-600" /> : <Download className="w-3.5 h-3.5" />}
@@ -1841,6 +2386,9 @@ export function DocsEditor({
             activeHeadingId={activeTocId}
             onSelectHeading={jumpToTocHeading}
             onClose={() => setShowOutline(false)}
+            hasAutoToc={hasAutoTocBlock(content)}
+            onInsertAutoToc={handleInsertAutoToc}
+            onInsertManualToc={handleInsertManualToc}
           />
         )}
 
@@ -1856,31 +2404,52 @@ export function DocsEditor({
               }}
               className={`relative ${paperMaxWidthClass} mx-auto min-h-[760px] rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] ${marginPaddingClass} flex flex-col justify-between shadow-xs`}
             >
-              {(pageLayout.headerText.trim() ||
-                pageLayout.printTitlePlacement === 'header' ||
-                pageLayout.pageNumberPosition.startsWith('top-')) && (
-                <header className="pb-2.5 mb-3 border-b border-slate-200 dark:border-[#232732] grid grid-cols-3 items-center gap-2 text-[11px] font-mono text-slate-500">
-                  <div className="truncate text-left">
-                    {pageLayout.pageNumberPosition === 'top-left' ? (
+              {/* Interactive Header Zone (always discoverable & clickable on Clean Paper) */}
+              {!isFixedMd && (
+                <header
+                  data-testid="docs-clean-header-zone"
+                  onClick={() => setEditingHeaderInline(true)}
+                  className={`pb-2.5 mb-3 border-b transition-colors grid grid-cols-3 items-center gap-2 text-[11px] font-mono ${
+                    editingHeaderInline ||
+                    pageLayout.headerText.trim() ||
+                    pageLayout.printTitlePlacement === 'header' ||
+                    pageLayout.pageNumberPosition.startsWith('top-')
+                      ? 'border-slate-200 dark:border-[#232732] text-slate-500'
+                      : 'border-dashed border-transparent hover:border-slate-200 dark:hover:border-[#232732] text-slate-400/70 hover:text-slate-500 cursor-text no-print'
+                  }`}
+                >
+                  <div className="truncate text-left col-span-2">
+                    {editingHeaderInline ? (
+                      <input
+                        type="text"
+                        autoFocus
+                        value={pageLayout.headerText}
+                        onChange={(e) => updatePageLayout({ headerText: e.target.value })}
+                        onBlur={() => setEditingHeaderInline(false)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === 'Escape') setEditingHeaderInline(false);
+                        }}
+                        placeholder={lang === 'id' ? 'Ketik teks Header halaman...' : 'Type page Header...'}
+                        className="w-full px-1.5 py-0.5 rounded bg-slate-50 dark:bg-[#0E1117] border border-blue-400 text-slate-700 dark:text-slate-200 text-[11px] font-mono focus:outline-none"
+                      />
+                    ) : pageLayout.pageNumberPosition === 'top-left' ? (
                       <span data-testid="page-number-badge-1" className="font-semibold text-slate-700 dark:text-slate-200">
                         {formatPageNumberLabel(1, Math.max(1, pages.length))}
                       </span>
                     ) : (
                       <span>
                         {pageLayout.headerText.trim() ||
-                          (pageLayout.printTitlePlacement === 'header' ? doc.title : '')}
-                      </span>
-                    )}
-                  </div>
-                  <div className="truncate text-center">
-                    {pageLayout.pageNumberPosition === 'top-center' && (
-                      <span data-testid="page-number-badge-1" className="font-semibold text-slate-700 dark:text-slate-200">
-                        {formatPageNumberLabel(1, Math.max(1, pages.length))}
+                          (pageLayout.printTitlePlacement === 'header'
+                            ? doc.title
+                            : lang === 'id'
+                            ? 'Header (klik untuk mengisi)'
+                            : 'Header (click to edit)')}
                       </span>
                     )}
                   </div>
                   <div className="truncate text-right">
-                    {pageLayout.pageNumberPosition === 'top-right' ? (
+                    {pageLayout.pageNumberPosition === 'top-right' ||
+                    pageLayout.pageNumberPosition === 'top-center' ? (
                       <span data-testid="page-number-badge-1" className="font-semibold text-slate-700 dark:text-slate-200">
                         {formatPageNumberLabel(1, Math.max(1, pages.length))}
                       </span>
@@ -1903,9 +2472,10 @@ export function DocsEditor({
                     {autoTagNotice}
                   </div>
                 )}
-                {!content.trim() && (
+                {!content.trim() && !cleanHasDomContent && (
                   <div
                     aria-hidden="true"
+                    data-testid="docs-clean-paper-placeholder"
                     className="pointer-events-none absolute top-0 left-0 text-slate-400 dark:text-slate-500 select-none"
                   >
                     {autoMarkdownTagging
@@ -1928,9 +2498,13 @@ export function DocsEditor({
                   onKeyDown={handleCleanPaperAutoMarkdownKeyDown}
                   onInput={(e) => {
                     isCleanLocalInputRef.current = true;
-                    const md = cleanDomElementToMarkdown(e.currentTarget, {
+                    const target = e.currentTarget;
+                    const md = cleanDomElementToMarkdown(target, {
                       preserveLiteralParagraphPrefixes: !autoMarkdownTagging,
                     });
+                    const rawText = (target.textContent || '').replace(/\u200B/g, '').trim();
+                    const hasMedia = Boolean(target.querySelector('img, figure, table, hr'));
+                    setCleanHasDomContent(Boolean(md.trim() || rawText || hasMedia));
                     lastCleanDomMarkdownRef.current = md;
                     handleBufferedChange(md);
                   }}
@@ -1943,31 +2517,52 @@ export function DocsEditor({
                 />
               </div>
 
-              {(pageLayout.footerText.trim() ||
-                (pageLayout.printTitlePlacement ?? 'footer') === 'footer' ||
-                pageLayout.pageNumberPosition.startsWith('bottom-')) && (
-                <footer className="pt-2.5 mt-3 border-t border-slate-200 dark:border-[#232732] grid grid-cols-3 items-center gap-2 text-[11px] font-mono text-slate-500">
-                  <div className="truncate text-left">
-                    {pageLayout.pageNumberPosition === 'bottom-left' ? (
+              {/* Interactive Footer Zone (always discoverable & clickable on Clean Paper) */}
+              {!isFixedMd && (
+                <footer
+                  data-testid="docs-clean-footer-zone"
+                  onClick={() => setEditingFooterInline(true)}
+                  className={`pt-2.5 mt-3 border-t transition-colors grid grid-cols-3 items-center gap-2 text-[11px] font-mono ${
+                    editingFooterInline ||
+                    pageLayout.footerText.trim() ||
+                    (pageLayout.printTitlePlacement ?? 'footer') === 'footer' ||
+                    pageLayout.pageNumberPosition.startsWith('bottom-')
+                      ? 'border-slate-200 dark:border-[#232732] text-slate-500'
+                      : 'border-dashed border-transparent hover:border-slate-200 dark:hover:border-[#232732] text-slate-400/70 hover:text-slate-500 cursor-text no-print'
+                  }`}
+                >
+                  <div className="truncate text-left col-span-2">
+                    {editingFooterInline ? (
+                      <input
+                        type="text"
+                        autoFocus
+                        value={pageLayout.footerText}
+                        onChange={(e) => updatePageLayout({ footerText: e.target.value })}
+                        onBlur={() => setEditingFooterInline(false)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === 'Escape') setEditingFooterInline(false);
+                        }}
+                        placeholder={lang === 'id' ? 'Ketik teks Footer halaman...' : 'Type page Footer...'}
+                        className="w-full px-1.5 py-0.5 rounded bg-slate-50 dark:bg-[#0E1117] border border-blue-400 text-slate-700 dark:text-slate-200 text-[11px] font-mono focus:outline-none"
+                      />
+                    ) : pageLayout.pageNumberPosition === 'bottom-left' ? (
                       <span data-testid="page-number-badge-1" className="font-semibold text-slate-700 dark:text-slate-200">
                         {formatPageNumberLabel(1, Math.max(1, pages.length))}
                       </span>
                     ) : (
                       <span>
                         {pageLayout.footerText.trim() ||
-                          ((pageLayout.printTitlePlacement ?? 'footer') === 'footer' ? doc.title : '')}
-                      </span>
-                    )}
-                  </div>
-                  <div className="truncate text-center">
-                    {pageLayout.pageNumberPosition === 'bottom-center' && (
-                      <span data-testid="page-number-badge-1" className="font-semibold text-slate-700 dark:text-slate-200">
-                        {formatPageNumberLabel(1, Math.max(1, pages.length))}
+                          ((pageLayout.printTitlePlacement ?? 'footer') === 'footer'
+                            ? doc.title
+                            : lang === 'id'
+                            ? 'Footer (klik untuk mengisi)'
+                            : 'Footer (click to edit)')}
                       </span>
                     )}
                   </div>
                   <div className="truncate text-right">
-                    {pageLayout.pageNumberPosition === 'bottom-right' ? (
+                    {pageLayout.pageNumberPosition === 'bottom-right' ||
+                    pageLayout.pageNumberPosition === 'bottom-center' ? (
                       <span data-testid="page-number-badge-1" className="font-semibold text-slate-700 dark:text-slate-200">
                         {formatPageNumberLabel(1, Math.max(1, pages.length))}
                       </span>

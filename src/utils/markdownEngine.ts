@@ -6,6 +6,8 @@ export type InlineToken =
   | { type: 'strike'; value: string }
   | { type: 'doubleStrike'; value: string }
   | { type: 'highlight'; value: string; color: string }
+  | { type: 'color'; value: string; color: string }
+  | { type: 'fontSize'; value: string; sizePt: number }
   | { type: 'latex'; value: string; display: boolean }
   | { type: 'cite'; key: string }
   | { type: 'code'; value: string }
@@ -22,6 +24,13 @@ export type MarkdownBlock =
   | { type: 'hr' };
 
 const SAFE_HEX_COLOR_RE = /^#[0-9a-fA-F]{3,8}$/;
+const SAFE_DATA_IMAGE_RE = /^data:image\/(?:png|jpeg|jpg|webp|avif|jxl|gif|svg\+xml);base64,[A-Za-z0-9+/=\s]+$/i;
+const SAFE_R2_ASSET_RE = /^\/api\/assets\/file\/[A-Za-z0-9._-]+$/i;
+
+export function isSafeEmbeddedImageSrc(raw: string): boolean {
+  const trimmed = String(raw || '').trim();
+  return SAFE_DATA_IMAGE_RE.test(trimmed) || SAFE_R2_ASSET_RE.test(trimmed);
+}
 
 export function sanitizeInlineHexColor(raw: string, fallback = '#fef08a'): string {
   const clean = (raw || '').trim();
@@ -44,7 +53,7 @@ export function sanitizeHref(rawUrl: string): string | null {
 export function parseInlineTokens(input: string): InlineToken[] {
   const tokens: InlineToken[] = [];
   const pattern =
-    /(\$\$[^$]+\$\$|\\cite\{[A-Za-z0-9_.:-]{1,80}\}|<span style="text-decoration:line-through double">[^<]+<\/span>|~~~[^~]+~~~|~~[^~]+~~|<u>[^<]+<\/u>|<mark style="background:(#[0-9a-fA-F]{3,8})[^"]*">[^<]+<\/mark>|\*\*[^*]+\*\*|\*[^*]+\*|`[^`]+`|\[[^\]]+\]\([^)]+\))/g;
+    /(\$\$[^$]+\$\$|\\cite\{[A-Za-z0-9_.:-]{1,80}\}|<span style="text-decoration:line-through double">[^<]+<\/span>|<span style="color:#[0-9a-fA-F]{3,8}">[^<]+<\/span>|<span style="font-size:\d{1,2}pt">[^<]+<\/span>|~~~[^~]+~~~|~~[^~]+~~|<u>[^<]+<\/u>|<mark style="background:(#[0-9a-fA-F]{3,8})[^"]*">[^<]+<\/mark>|\*\*[^*]+\*\*|\*[^*]+\*|`[^`]+`|\[[^\]]+\]\([^)]+\))/g;
   let lastIndex = 0;
   let match: RegExpExecArray | null;
 
@@ -62,6 +71,21 @@ export function parseInlineTokens(input: string): InlineToken[] {
         type: 'doubleStrike',
         value: seg.slice('<span style="text-decoration:line-through double">'.length, -'</span>'.length),
       });
+    } else if (seg.startsWith('<span style="color:') && seg.endsWith('</span>')) {
+      const m = /^<span style="color:(#[0-9a-fA-F]{3,8})">([^<]+)<\/span>$/.exec(seg);
+      if (m) {
+        tokens.push({ type: 'color', color: sanitizeInlineHexColor(m[1], '#0f172a'), value: m[2] });
+      } else {
+        tokens.push({ type: 'text', value: seg });
+      }
+    } else if (seg.startsWith('<span style="font-size:') && seg.endsWith('</span>')) {
+      const m = /^<span style="font-size:(\d{1,2})pt">([^<]+)<\/span>$/.exec(seg);
+      if (m) {
+        const pt = Math.max(8, Math.min(72, Number(m[1]) || 12));
+        tokens.push({ type: 'fontSize', sizePt: pt, value: m[2] });
+      } else {
+        tokens.push({ type: 'text', value: seg });
+      }
     } else if (seg.startsWith('~~~') && seg.endsWith('~~~')) {
       tokens.push({ type: 'doubleStrike', value: seg.slice(3, -3) });
     } else if (seg.startsWith('~~') && seg.endsWith('~~')) {
@@ -320,6 +344,18 @@ function renderInlineToSafeHtml(text: string): string {
           tok.value
         )}</mark>`;
       }
+      if (tok.type === 'color') {
+        const safeColor = sanitizeInlineHexColor(tok.color, '#0f172a');
+        return `<span data-vz-color="${safeColor}" style="color:${safeColor}">${escapeHtml(
+          tok.value
+        )}</span>`;
+      }
+      if (tok.type === 'fontSize') {
+        const pt = Math.max(8, Math.min(72, Math.round(tok.sizePt)));
+        return `<span data-vz-fontsize="${pt}" style="font-size:${pt}pt">${escapeHtml(
+          tok.value
+        )}</span>`;
+      }
       if (tok.type === 'latex') {
         return `<span data-vz-latex="${escapeHtml(
           tok.value
@@ -402,15 +438,18 @@ export function countCharacters(markdown: string): number {
 
 export function markdownToSafeHtml(markdown: string): string {
   // Handle embedded base64 data:image/* AND safe same-origin R2 /api/assets/file/... markdown images
+  // Mark <figure> as contenteditable="false" so typing/Enter after an image never traps cursor inside <figcaption>
   const withImages = (markdown || '').replace(
     /!\[([^\]]*)\]\(((?:data:image\/(?:png|jpeg|jpg|webp|avif|jxl|gif|svg\+xml);base64,[A-Za-z0-9+/=\s]+)|(?:\/api\/assets\/file\/[A-Za-z0-9._-]+))\)/gi,
     (_m, alt: string, rawSrc: string) => {
       const src = rawSrc.startsWith('data:') ? rawSrc.replace(/\s+/g, '') : rawSrc.trim();
       return `\n\n<figure data-vz-img-alt="${escapeHtml(alt)}" data-vz-img-src="${escapeHtml(
         src
-      )}" style="margin:12px 0"><img src="${escapeHtml(src)}" alt="${escapeHtml(
+      )}" contenteditable="false" style="margin:14px 0;user-select:none"><img src="${escapeHtml(
+        src
+      )}" alt="${escapeHtml(
         alt
-      )}" referrerPolicy="no-referrer" style="max-width:100%;height:auto;border-radius:8px;border:1px solid #e2e8f0" /><figcaption style="font-size:11px;color:#64748b;margin-top:4px">${escapeHtml(
+      )}" referrerPolicy="no-referrer" style="max-width:100%;height:auto;border-radius:8px;border:1px solid #e2e8f0;display:block" /><figcaption style="font-size:11px;color:#64748b;margin-top:4px">${escapeHtml(
         alt
       )}</figcaption></figure>\n\n`;
     }
@@ -418,18 +457,30 @@ export function markdownToSafeHtml(markdown: string): string {
 
   const blocks = parseMarkdownBlocks(withImages);
   let headingCounter = 0;
-  return blocks
+  const htmlParts = blocks
     .map((b) => {
       switch (b.type) {
         case 'heading': {
           const idx = headingCounter++;
           return `<h${b.level} data-toc-heading-index="${idx}">${renderInlineToSafeHtml(b.text)}</h${b.level}>`;
         }
-        case 'paragraph':
-          if (b.text.startsWith('<figure ') && b.text.endsWith('</figure>')) {
-            return b.text;
+        case 'paragraph': {
+          const trimmed = b.text.trim();
+          if (/^<!--\s*pagebreak\s*-->$/i.test(trimmed)) {
+            return `<div data-vz-pagebreak="true" contenteditable="false" style="margin:18px 0;border-top:1px dashed #94a3b8;text-align:center;font-size:10px;font-family:monospace;color:#64748b;padding-top:4px;user-select:none">— Pemisah Halaman (Page Break) —</div>`;
+          }
+          if (/^<!--\s*vz-toc:(auto|manual)\s*-->$/i.test(trimmed)) {
+            const mode = trimmed.toLowerCase().includes('auto') ? 'auto' : 'manual';
+            return `<div data-vz-toc-marker="start:${mode}" contenteditable="false" style="display:none"></div>`;
+          }
+          if (/^<!--\s*\/vz-toc\s*-->$/i.test(trimmed)) {
+            return `<div data-vz-toc-marker="end" contenteditable="false" style="display:none"></div>`;
+          }
+          if (trimmed.startsWith('<figure ') && trimmed.endsWith('</figure>')) {
+            return trimmed;
           }
           return `<p>${renderInlineToSafeHtml(b.text)}</p>`;
+        }
         case 'blockquote':
           return `<blockquote>${renderInlineToSafeHtml(b.text)}</blockquote>`;
         case 'code':
@@ -448,7 +499,15 @@ export function markdownToSafeHtml(markdown: string): string {
           return '<hr />';
       }
     })
-    .join('\n');
+    .filter(Boolean);
+
+  // Always guarantee an editable clean paragraph below a trailing non-editable <figure> or pagebreak
+  const lastPart = htmlParts[htmlParts.length - 1] || '';
+  if (lastPart.startsWith('<figure ') || lastPart.includes('data-vz-pagebreak="true"')) {
+    htmlParts.push('<p><br></p>');
+  }
+
+  return htmlParts.join('\n');
 }
 
 /**
@@ -497,6 +556,16 @@ export function cleanDomElementToMarkdown(
       const inner = Array.from(el.childNodes).map(serializeInline).join('');
       return inner ? `<span style="text-decoration:line-through double">${inner}</span>` : '';
     }
+    if (el.hasAttribute('data-vz-color')) {
+      const color = sanitizeInlineHexColor(el.getAttribute('data-vz-color') || '#0f172a', '#0f172a');
+      const inner = Array.from(el.childNodes).map(serializeInline).join('');
+      return inner ? `<span style="color:${color}">${inner}</span>` : '';
+    }
+    if (el.hasAttribute('data-vz-fontsize')) {
+      const pt = Math.max(8, Math.min(72, Number(el.getAttribute('data-vz-fontsize')) || 12));
+      const inner = Array.from(el.childNodes).map(serializeInline).join('');
+      return inner ? `<span style="font-size:${pt}pt">${inner}</span>` : '';
+    }
     if (tag === 'mark') {
       const color = sanitizeInlineHexColor(
         el.getAttribute('data-vz-highlight') || el.style?.backgroundColor || '#fef08a'
@@ -525,8 +594,38 @@ export function cleanDomElementToMarkdown(
       }
       if (deco.includes('underline')) return `<u>${inner}</u>`;
       if (deco.includes('line-through')) return `~~${inner}~~`;
+      const fsMatch = /^(\d{1,2})pt$/i.exec((el.style?.fontSize || '').trim());
+      if (fsMatch) {
+        return `<span style="font-size:${fsMatch[1]}pt">${inner}</span>`;
+      }
+      const rawColor = (el.style?.color || '').trim();
+      if (SAFE_HEX_COLOR_RE.test(rawColor)) {
+        return `<span style="color:${rawColor}">${inner}</span>`;
+      }
     }
     return inner;
+  };
+
+  const serializeFigure = (figEl: HTMLElement): string[] => {
+    const out: string[] = [];
+    const alt = (figEl.getAttribute('data-vz-img-alt') || figEl.querySelector('img')?.getAttribute('alt') || 'image').replace(/[\[\]]/g, '');
+    const src = (figEl.getAttribute('data-vz-img-src') || figEl.querySelector('img')?.getAttribute('src') || '').trim();
+    if (isSafeEmbeddedImageSrc(src)) {
+      out.push(`![${alt}](${src})`);
+    }
+    // Safety recovery: if user somehow typed extra paragraphs inside <figure> or <figcaption>, preserve them instead of dropping text
+    const caption = figEl.querySelector('figcaption');
+    if (caption) {
+      const extraLines = (caption.textContent || '')
+        .replace(/\u00A0/g, ' ')
+        .split('\n')
+        .map((l) => l.trim())
+        .filter((l) => l && l !== alt.trim());
+      for (const line of extraLines) {
+        out.push(guardLiteralParagraph(line));
+      }
+    }
+    return out;
   };
 
   const blocks: string[] = [];
@@ -540,29 +639,32 @@ export function cleanDomElementToMarkdown(
     const el = child as HTMLElement;
     const tag = el.tagName.toLowerCase();
 
-    if (tag === 'figure' && el.hasAttribute('data-vz-img-src')) {
-      const alt = (el.getAttribute('data-vz-img-alt') || 'image').replace(/[\[\]]/g, '');
-      const src = el.getAttribute('data-vz-img-src') || '';
-      if (src.startsWith('data:image/')) {
-        blocks.push(`![${alt}](${src})`);
-      }
+    if (el.hasAttribute('data-vz-pagebreak')) {
+      blocks.push('<!-- pagebreak -->');
+      continue;
+    }
+    if (el.hasAttribute('data-vz-toc-marker')) {
+      const marker = el.getAttribute('data-vz-toc-marker') || '';
+      if (marker === 'start:auto') blocks.push('<!-- vz-toc:auto -->');
+      else if (marker === 'start:manual') blocks.push('<!-- vz-toc:manual -->');
+      else if (marker === 'end') blocks.push('<!-- /vz-toc -->');
+      continue;
+    }
+    if (tag === 'figure' && (el.hasAttribute('data-vz-img-src') || el.querySelector('img'))) {
+      blocks.push(...serializeFigure(el));
       continue;
     }
     if (tag === 'img') {
       const alt = (el.getAttribute('alt') || 'image').replace(/[\[\]]/g, '');
-      const src = el.getAttribute('src') || '';
-      if (src.startsWith('data:image/')) {
+      const src = (el.getAttribute('src') || '').trim();
+      if (isSafeEmbeddedImageSrc(src)) {
         blocks.push(`![${alt}](${src})`);
       }
       continue;
     }
     const nestedFigure = el.querySelector<HTMLElement>('figure[data-vz-img-src]');
     if (nestedFigure) {
-      const alt = (nestedFigure.getAttribute('data-vz-img-alt') || 'image').replace(/[\[\]]/g, '');
-      const src = nestedFigure.getAttribute('data-vz-img-src') || '';
-      if (src.startsWith('data:image/')) {
-        blocks.push(`![${alt}](${src})`);
-      }
+      blocks.push(...serializeFigure(nestedFigure));
       continue;
     }
     if (tag === 'h1') {
