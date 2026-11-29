@@ -19,9 +19,39 @@ export interface RoadmapItem {
   detail: Record<Language, string>;
 }
 
-export const CURRENT_DEV_VERSION = 'v0.7.0-dev';
+export const CURRENT_DEV_VERSION = 'v0.8.0-dev';
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
+  {
+    version: 'v0.8.0-dev',
+    date: '2026-11-28',
+    stage: 'under_development',
+    category: 'apps',
+    title: {
+      id: 'Ekosistem 17 Ekstensi Berkas Asli (.vz* ZIP v2 & .vzdesk), PDF Gambar Nyata, Perbaikan VZ Docs & UX VZ Data',
+      en: '17-App Native File Extension Ecosystem (.vz* ZIP v2 & .vzdesk), Real-Image PDF Export, VZ Docs Fixes & VZ Data UX',
+    },
+    summary: {
+      id: 'Meluncurkan format berkas asli untuk seluruh 17 aplikasi VZ Desk beserta pintasan cloud universal .vzdesk ke subdomain *.vz.gay, penyematan gambar nyata di ekspor PDF langsung, perbaikan editor VZ Docs (Undo/Redo, Daftar Isi, Header/Footer), serta perbaikan kontras dropdown dark mode VZ Data dan integrasi vault.vz.gay.',
+      en: 'Launches native ZIP v2 file formats across all 17 VZ Desk apps plus universal .vzdesk cloud shortcuts to dedicated *.vz.gay subdomains, embeds real images in direct binary PDF exports, fixes core VZ Docs editing workflows, and upgrades VZ Data dark-mode dropdowns with external vault.vz.gay linking.',
+    },
+    changes: {
+      id: [
+        'Ekosistem 17 Ekstensi Berkas Asli (ZIP Open Package v2): Mendukung .vzdoc, .vzsheet, .vzslide, .vzform, .vzdiary, .vzpress, .vzflow, .vzdraw, .vzcraft, .vzdesign, .vzmotion, .vzmath, .vzekon, .vzmetric, .vzchat, .vzgroup, dan .vzcontact dengan entri mimetype uncompressed, manifest.json, verifikasi integritas SHA-256, kompresi selektif (STORE untuk aset media biner, DEFLATE untuk teks/JSON), serta penolakan berkas ZIP biasa atau korup.',
+        'Pintasan Cloud Universal .vzdesk & Akses Cepat Buka Berkas: Format pintasan ringan .vzdesk selalu mengarah langsung ke subdomain aplikasi masing-masing (https://<app>.vz.gay/?doc=<id>) tanpa melalui rute generik desk.vz.gay. Dilengkapi tombol buka berkas .vz* / .vzdesk di Sidebar, TopBar, Modal Buat Berkas Baru, VZ Data, Katalog 17 Aplikasi, dukungan Drag-and-Drop global, serta pendaftaran PWA File Handlers untuk klik ganda di desktop Chromium.',
+        'Pembaruan Brankas .anf & Integrasi vault.vz.gay: Enkripsi dokumen ke arsip .anf kini membungkus paket asli .vz* ZIP v2 sehingga hasil unduhan memakai ekstensi asli masing-masing aplikasi sambil tetap 100% kompatibel dengan arsip lama .vzdoc.json dan .enc. Ruang Brankas juga menawarkan tautan langsung ke https://vault.vz.gay untuk mengenkripsi berkas umum di luar dokumen VZ Desk.',
+        'Ekspor PDF Biner Gambar Nyata & Perbaikan VZ Docs: Fitur Unduh .pdf langsung (non-mode cetak) di VZ Docs, VZ Diary, VZ Presentations, dan VZ Press kini menyematkan gambar asli (JPEG/PNG/WebP) bukan teks tautan. Dilengkapi perbaikan penghilangan placeholder bawaan, penghitung kata/karakter/spasi/menit baca real-time di semua profil, sisip Daftar Isi Otomatis (sinkron H1–H4) & Manual ke halaman, kontrol Header & Footer, perbaikan Undo/Redo (Ctrl+Z/Ctrl+Y & tombol UI), perbaikan hilangnya gambar saat Bold dan pewarisan format keterangan gambar, penyembunyian fitur non-.md pada profil Fixed Simplified (.md), serta tombol tutup (×) pada notifikasi unggah media.',
+        'Perbaikan UX VZ Data (data.vz.gay): Perbaikan kontras teks/latar dropdown native pada Dark Mode secara global (desktop & mobile) serta penggantian dropdown filter 17 Aplikasi menjadi menu kustom stabil yang merespons satu klik tanpa berkedip atau perlu klik-tahan.',
+      ],
+      en: [
+        '17-App Native File Extension Ecosystem (ZIP Open Package v2): Introduces .vzdoc, .vzsheet, .vzslide, .vzform, .vzdiary, .vzpress, .vzflow, .vzdraw, .vzcraft, .vzdesign, .vzmotion, .vzmath, .vzekon, .vzmetric, .vzchat, .vzgroup, and .vzcontact featuring an uncompressed mimetype entry, manifest.json, SHA-256 integrity checks, selective compression (STORE for binary media assets, DEFLATE for text/JSON), and strict content-first validation rejecting plain or tampered ZIPs.',
+        'Universal .vzdesk Cloud Shortcuts & Quick Open Controls: Lightweight .vzdesk shortcut files always point directly to each document’s dedicated subdomain (https://<app>.vz.gay/?doc=<id>). Added one-click Open .vz* / .vzdesk controls in the Sidebar, TopBar, New Document Modal, VZ Data, and 17-App Catalog, alongside global Drag-and-Drop import and desktop Chromium PWA File Handlers.',
+        '.anf Vault Upgrade & vault.vz.gay Link: Encrypting workspace documents to .anf now packages native .vz* ZIP v2 files so decrypted downloads preserve per-app extensions while remaining 100% backward-compatible with legacy .vzdoc.json and .enc files. The Vault workspace also links directly to https://vault.vz.gay for encrypting arbitrary external files outside VZ Desk.',
+        'Direct Real-Image PDF Export & VZ Docs Fixes: Direct binary .pdf downloads across VZ Docs, VZ Diary, VZ Presentations, and VZ Press now embed real images instead of link placeholders. Includes fixes for persistent placeholder text, live word/character/space/reading-time counters across all profiles, in-page Auto (H1–H4) & Manual Table of Contents insertion, Header & Footer controls, reliable Undo/Redo (Ctrl+Z/Ctrl+Y & toolbar), image preservation on Bold and clean paragraph reset after captions, hiding non-.md controls in Fixed Simplified (.md) mode, and a dismiss (×) button for media upload banners.',
+        'VZ Data (data.vz.gay) Dark-Mode & Dropdown UX Fixes: Fixed global dark-mode contrast on native select menus across desktop and mobile, and replaced the 17-Apps filter dropdown with a stable custom popover menu that selects cleanly on a single click.',
+      ],
+    },
+  },
   {
     version: 'v0.7.0-dev',
     date: '2026-11-27',

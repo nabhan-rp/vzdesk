@@ -103,6 +103,7 @@ import {
   type LocalDraftPayload,
 } from './utils/autosaveGuard';
 import {
+  getVzFileInputAcceptString,
   hydrateEmbeddedAssetsToLocalWorkspace,
   isSupportedVzEcosystemFileName,
   parseVzEcosystemFile,
@@ -269,6 +270,7 @@ export default function App() {
   const snapshotFlashTimerRef = useRef<number | null>(null);
   const homeSearchInputRef = useRef<HTMLInputElement | null>(null);
   const officeImportInputRef = useRef<HTMLInputElement | null>(null);
+  const vzEcosystemImportInputRef = useRef<HTMLInputElement | null>(null);
   const [vzDragActive, setVzDragActive] = useState(false);
   const [vzShortcutPrompt, setVzShortcutPrompt] = useState<VzCloudShortcutEnvelope | null>(null);
   const vzDragDepthRef = useRef(0);
@@ -2516,6 +2518,7 @@ export default function App() {
           void handleCreateDocumentWithProfile(type);
         }}
         onOpenNewFilePicker={() => setNewDocModalOpen(true)}
+        onOpenVzFilePicker={() => vzEcosystemImportInputRef.current?.click()}
         onExitSubdomainMode={() => navigateToHost(DESK_HUB_HOST)}
         onSwitchHost={navigateToHost}
         onOpenAuthPanel={() => setAuthModalOpen(true)}
@@ -2555,6 +2558,7 @@ export default function App() {
           activityShortcutHint={formatComboInline(shortcutBindings.toggle_activity, isMac)}
           shortcutsHint={formatComboInline(shortcutBindings.open_shortcuts, isMac)}
           onOpenShortcuts={() => setShortcutsModalOpen(true)}
+          onOpenVzFilePicker={() => vzEcosystemImportInputRef.current?.click()}
           onOpenVault={() =>
             setVaultState({
               open: true,
@@ -3081,6 +3085,20 @@ export default function App() {
         }}
       />
 
+      <input
+        ref={vzEcosystemImportInputRef}
+        type="file"
+        multiple
+        accept={getVzFileInputAcceptString()}
+        className="hidden"
+        onChange={(e) => {
+          if (e.target.files && e.target.files.length > 0) {
+            void handleImportVzEcosystemFiles(e.target.files);
+          }
+          e.target.value = '';
+        }}
+      />
+
       <NewDocumentModal
         open={newDocModalOpen}
         lang={lang}
@@ -3091,6 +3109,7 @@ export default function App() {
         }}
         onOpenTemplates={() => setGlobalTemplatesOpen(true)}
         onOpenOfficeConverter={() => officeImportInputRef.current?.click()}
+        onOpenVzFilePicker={() => vzEcosystemImportInputRef.current?.click()}
       />
 
       <DocsProfilePickerModal

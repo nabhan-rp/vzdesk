@@ -6,6 +6,7 @@ import {
   ChevronDown,
   ChevronRight,
   ExternalLink,
+  FileUp,
   FolderArchive,
   FolderOpen,
   FolderSync,
@@ -57,6 +58,7 @@ interface SidebarProps {
   onOpenEcosystem: (tab: EcosystemTab) => void;
   onQuickCreate: (type: DeskDocType) => void;
   onOpenNewFilePicker?: () => void;
+  onOpenVzFilePicker?: () => void;
   onExitSubdomainMode: () => void;
   onSwitchHost?: (hostname: string) => void;
   onOpenAuthPanel: () => void;
@@ -91,6 +93,7 @@ export function Sidebar({
   onOpenEcosystem,
   onQuickCreate,
   onOpenNewFilePicker,
+  onOpenVzFilePicker,
   onExitSubdomainMode,
   onSwitchHost,
   onOpenAuthPanel,
@@ -208,8 +211,8 @@ export function Sidebar({
         </div>
       )}
 
-      {/* Primary Create Action */}
-      <div className="p-3 border-b border-slate-200 dark:border-[#232732]">
+      {/* Primary Create & Open .vz* Actions */}
+      <div className="p-3 border-b border-slate-200 dark:border-[#232732] space-y-2">
         <button
           type="button"
           data-testid="sidebar-new-file-btn"
@@ -234,6 +237,31 @@ export function Sidebar({
               : t.nav.newFile}
           </span>
         </button>
+
+        {onOpenVzFilePicker && (
+          <button
+            type="button"
+            data-testid="sidebar-open-vz-file-btn"
+            onClick={() => {
+              onOpenVzFilePicker();
+              onCloseMobile();
+            }}
+            title={
+              lang === 'id'
+                ? 'Buka berkas lokal .vzdoc, .vzsheet, .vzslide, .vzdesk, atau .vzdoc.json'
+                : 'Open local .vzdoc, .vzsheet, .vzslide, .vzdesk, or .vzdoc.json files'
+            }
+            className="w-full py-1.5 px-3 rounded-lg border border-slate-200 dark:border-[#232732] bg-[#FAFAFA] dark:bg-[#0E1117] hover:bg-slate-100 dark:hover:bg-[#1C202B] text-slate-700 dark:text-slate-200 text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+          >
+            <FileUp className="w-3.5 h-3.5 shrink-0 text-blue-600 dark:text-blue-400" />
+            <span className="truncate">
+              {lang === 'id' ? 'Buka Berkas ' : 'Open '}
+              <span className="font-mono">.vz*</span>
+              <span className="text-slate-400 dark:text-slate-500"> / </span>
+              <span className="font-mono">.vzdesk</span>
+            </span>
+          </button>
+        )}
       </div>
 
       {/* Scrollable Navigation Sections */}

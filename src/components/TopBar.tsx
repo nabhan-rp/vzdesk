@@ -4,6 +4,7 @@ import {
   ChevronRight,
   Cloud,
   CloudOff,
+  FileUp,
   Globe,
   History,
   Keyboard,
@@ -71,6 +72,7 @@ interface TopBarProps {
   activityShortcutHint?: string;
   shortcutsHint?: string;
   onOpenShortcuts: () => void;
+  onOpenVzFilePicker?: () => void;
   onOpenVault: () => void;
   onOpenShare: () => void;
   onOpenAuth: () => void;
@@ -114,6 +116,7 @@ export function TopBar({
   activityShortcutHint,
   shortcutsHint,
   onOpenShortcuts,
+  onOpenVzFilePicker,
   onOpenVault,
   onOpenShare,
   onOpenAuth,
@@ -505,6 +508,26 @@ export function TopBar({
         )}
 
         {!isEditor && <PWAInstallButton lang={lang} compact />}
+
+        {!isEditor && onOpenVzFilePicker && (
+          <button
+            type="button"
+            data-testid="topbar-open-vz-file-btn"
+            onClick={onOpenVzFilePicker}
+            title={
+              lang === 'id'
+                ? 'Buka berkas lokal .vz* (17 aplikasi), .vzdesk, atau .vzdoc.json'
+                : 'Open local .vz* (17 apps), .vzdesk, or .vzdoc.json files'
+            }
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-blue-200 dark:border-blue-500/35 bg-blue-50/70 dark:bg-blue-500/10 text-xs font-medium text-blue-700 dark:text-blue-300 hover:bg-blue-100/80 dark:hover:bg-blue-500/20 transition-colors cursor-pointer whitespace-nowrap"
+          >
+            <FileUp className="w-3.5 h-3.5 shrink-0" />
+            <span className="hidden md:inline">
+              {lang === 'id' ? 'Buka ' : 'Open '}
+            </span>
+            <span className="font-mono">.vz*</span>
+          </button>
+        )}
 
         {!isEditor && activeView !== 'vault' && (
           <button

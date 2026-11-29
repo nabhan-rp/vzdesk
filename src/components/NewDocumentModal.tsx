@@ -30,6 +30,7 @@ interface NewDocumentModalProps {
   onCreateDocType: (type: DeskDocType, docsProfile?: DocProfileMode) => void;
   onOpenTemplates: () => void;
   onOpenOfficeConverter: () => void;
+  onOpenVzFilePicker?: () => void;
 }
 
 export const NewDocumentModal: React.FC<NewDocumentModalProps> = ({
@@ -39,6 +40,7 @@ export const NewDocumentModal: React.FC<NewDocumentModalProps> = ({
   onCreateDocType,
   onOpenTemplates,
   onOpenOfficeConverter,
+  onOpenVzFilePicker,
 }) => {
   const [query, setQuery] = useState('');
   const [selectingDocsProfile, setSelectingDocsProfile] = useState(false);
@@ -220,13 +222,31 @@ export const NewDocumentModal: React.FC<NewDocumentModalProps> = ({
                 <Sparkles className="h-3.5 w-3.5" />
                 {lang === 'id' ? 'Dari Galeri Template (55+)' : 'From Templates Gallery (55+)'}
               </button>
+              {onOpenVzFilePicker && (
+                <button
+                  type="button"
+                  data-testid="new-doc-modal-open-vz-btn"
+                  onClick={() => {
+                    handleClose();
+                    onOpenVzFilePicker();
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 dark:border-blue-500/40 bg-blue-50/70 dark:bg-blue-500/10 px-3 py-2 text-xs font-semibold text-blue-700 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-500/20 cursor-pointer"
+                >
+                  <FileUp className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
+                  <span>
+                    {lang === 'id' ? 'Buka Berkas ' : 'Open '}
+                    <span className="font-mono">.vz*</span> /{' '}
+                    <span className="font-mono">.vzdesk</span>
+                  </span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => {
                   handleClose();
                   onOpenOfficeConverter();
                 }}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 cursor-pointer"
               >
                 <FileUp className="h-3.5 w-3.5 text-emerald-600" />
                 {lang === 'id' ? 'Buka MS Office / LibreOffice / .diary' : 'Open MS Office / LibreOffice / .diary'}
