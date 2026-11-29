@@ -31,6 +31,14 @@ export function downloadBlobFile(
   setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }
 
+export function downloadBinaryFile(
+  filename: string,
+  data: Blob | Uint8Array | ArrayBuffer,
+  mimeType = 'application/octet-stream'
+) {
+  downloadBlobFile(filename, data, mimeType);
+}
+
 export function slugifyFilename(title: string, ext: string): string {
   const base = title
     .toLowerCase()

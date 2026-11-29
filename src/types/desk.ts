@@ -187,6 +187,33 @@ export interface ShareEmailGrant {
   email: string; // Auth0 SSO login email (NOT @imy.li alias)
   role: ShareRole;
   addedAt: string;
+  /** Optional VZ Chat privilege allowing this collaborator to also share individual channels */
+  canShareChannel?: boolean;
+}
+
+export type ChatChannelPermission = 'read' | 'post';
+
+export interface ChatChannelShareGrant {
+  email: string;
+  role: ChatChannelPermission;
+  addedAt: string;
+  canShareChannel?: boolean;
+}
+
+export interface ChatChannelSharePolicy {
+  channelId: string;
+  shareToken?: string;
+  linkEnabled?: boolean;
+  linkRole?: ChatChannelPermission;
+  allowedEmails: ChatChannelShareGrant[];
+}
+
+export interface DocumentPublicComment {
+  id: string;
+  authorName: string;
+  authorEmail?: string;
+  text: string;
+  createdAt: string;
 }
 
 export interface PublishConfig {
@@ -207,6 +234,10 @@ export interface SharePolicy {
   allowedGroupIds: string[];
   unlistedToken: string;
   unlistedCanEdit: boolean;
+  /** Explicit role for unlisted (non-account / public no-index) links: viewer, commenter, or editor */
+  unlistedRole?: ShareRole;
+  /** Per-channel sharing policies specifically for VZ Chat rooms */
+  channelShares?: Record<string, ChatChannelSharePolicy>;
   permissions?: SharePermissionsMatrix;
   publish?: PublishConfig;
 }
@@ -660,23 +691,50 @@ export interface ChatChannel {
 
 export interface ChatData {
   channels: ChatChannel[];
+  /** Runtime server-computed hint when viewer only has access to specific channels */
+  scopedAccess?: {
+    isChannelRestricted: boolean;
+    allowedChannelIds: string[];
+    channelRoles: Record<string, ChatChannelPermission>;
+    canShareChannels: boolean;
+  };
 }
 
-// 16. VZ Groups
+// 16. VZ Groups (Non-Chat Team & Access Directory)
+export type TeamGroupStatus = 'active' | 'archived';
+
+export interface TeamGroupMember {
+  email: string;
+  name: string;
+  role: ShareRole;
+  /** Optional custom organizational title (e.g., Ketua Tim, Reviewer, Bendahara) */
+  customTitle?: string;
+  addedAt?: string;
+}
+
 export interface TeamGroup {
   id: string;
   name: string;
   handle: string;
   description: string;
   defaultRole: ShareRole;
-  members: { email: string; name: string; role: ShareRole }[];
+  department?: string;
+  status?: TeamGroupStatus;
+  /** Optional maximum member capacity (null/undefined = unlimited) */
+  maxMembers?: number | null;
+  rules?: string;
+  members: TeamGroupMember[];
 }
 
 export interface GroupsData {
   groups: TeamGroup[];
 }
 
-// 17. VZ Contacts
+// 17. VZ Contacts (2 Modes: Compact VZ Ecosystem & Full Standard vCard .vcf)
+export type ContactsViewMode = 'compact_vz' | 'full_vcard';
+
+export type ContactGender = '' | 'male' | 'female' | 'non_binary' | 'other' | 'prefer_not_to_say';
+
 export interface ContactEntry {
   id: string;
   name: string;
@@ -686,9 +744,24 @@ export interface ContactEntry {
   role: string;
   phone?: string;
   groupTag: string;
+  // Full standard vCard 3.0 / 4.0 fields (all AES-256-GCM encrypted at rest!)
+  nickname?: string;
+  workPhone?: string;
+  personalEmail?: string;
+  department?: string;
+  birthday?: string; // YYYY-MM-DD
+  gender?: ContactGender;
+  addressStreet?: string;
+  addressCity?: string;
+  addressRegion?: string;
+  addressPostalCode?: string;
+  addressCountry?: string;
+  website?: string;
+  notes?: string;
 }
 
 export interface ContactsData {
+  viewMode?: ContactsViewMode;
   contacts: ContactEntry[];
 }
 
@@ -875,6 +948,7 @@ export interface DeskDocument {
   payloadHydrated?: boolean;
   isLocalReadOnlyPreview?: boolean;
   sharing: SharePolicy;
+  publicComments?: DocumentPublicComment[];
   activityLog?: DocumentActivityEntry[];
   // Content payloads (one active per doc type)
   docContent?: string;

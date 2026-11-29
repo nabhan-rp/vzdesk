@@ -113,12 +113,22 @@ import {
   type DocumentPayloadChunkRow,
   type StoredDocumentStubEnvelope,
 } from '../src/utils/storageTiering';
+import {
+  findChannelByShareToken,
+  filterChatDocForCaller,
+  mergeChannelScopedChatUpdate,
+  normalizeChannelShares,
+  resolveChatAccessForCaller,
+  resolveUnlistedRole,
+  type ChatAccessResolution,
+} from '../src/utils/commChannelAccess';
 import type {
   AbuseReportRecord,
   BugReportRecord,
   CloudAnfBackupItem,
   DeskDocType,
   DeskDocument,
+  DocumentPublicComment,
   FormResponseRecord,
   SharedBucket,
   SharePolicy,
@@ -613,6 +623,7 @@ function jsonRes(data: unknown, status = 200, extraHeaders: Record<string, strin
 
 function sanitizeDocumentForPublic(doc: DeskDocument): DeskDocument {
   const base = stripPrivateActivityForPublic(doc);
+  const unlistedRole = resolveUnlistedRole(base.sharing);
   return {
     ...base,
     ownerSub: 'public',
@@ -628,6 +639,9 @@ function sanitizeDocumentForPublic(doc: DeskDocument): DeskDocument {
       allowedEmails: [],
       allowedGroupIds: [],
       unlistedToken: base.sharing.visibility === 'unlisted' ? base.sharing.unlistedToken : '',
+      unlistedRole,
+      unlistedCanEdit: unlistedRole === 'editor',
+      channelShares: undefined,
     },
   };
 }
@@ -1456,6 +1470,57 @@ function isStarterSeedDocument(doc: DeskDocument): boolean {
   );
 }
 
+function resolveWorkerChatAccess(
+  doc: DeskDocument,
+  user: VerifiedAuth0User | null,
+  allDocs: DeskDocument[],
+  env: DeskWorkerEnv,
+  buckets: SharedBucket[] = [],
+  channelShareToken?: string
+): ChatAccessResolution {
+  const isOwner = canUserManageDoc(doc, user, env);
+  const trustedEmail = user ? getTrustedAuthEmail(user) : undefined;
+  let hasFullRoomViaGroupOrBucket = false;
+  let roomGroupRole: ShareRole | undefined;
+
+  if (isStarterSeedDocument(doc)) {
+    hasFullRoomViaGroupOrBucket = true;
+    roomGroupRole = 'viewer';
+  } else if (!isOwner && user) {
+    if (doc.sharedBucketId) {
+      const bucket = buckets.find((b) => b.id === doc.sharedBucketId);
+      if (isUserInSharedBucket(bucket, { sub: user.sub, email: trustedEmail }, allDocs)) {
+        hasFullRoomViaGroupOrBucket = true;
+        roomGroupRole = 'editor';
+      }
+    }
+    if (!hasFullRoomViaGroupOrBucket && doc.sharing.allowedGroupIds.length > 0 && trustedEmail) {
+      const normalized = normalizeSsoEmail(trustedEmail);
+      const groupEmails = collectOwnerScopedGroupMemberEmails(doc, allDocs);
+      const inGroup = doc.sharing.allowedGroupIds.some((gid) =>
+        (groupEmails[gid] || []).some((m) => normalizeSsoEmail(m) === normalized)
+      );
+      if (inGroup) {
+        hasFullRoomViaGroupOrBucket = true;
+        const evalAcc = evaluateDocumentAccess(doc, {
+          sub: user.sub,
+          email: trustedEmail,
+          groupMemberEmails: groupEmails,
+        });
+        roomGroupRole = evalAcc.role === 'editor' ? 'editor' : 'viewer';
+      }
+    }
+  }
+
+  return resolveChatAccessForCaller(doc, {
+    isOwner,
+    callerEmail: trustedEmail,
+    hasFullRoomViaGroupOrBucket,
+    roomGroupRole,
+    channelShareToken,
+  });
+}
+
 function canUserReadDoc(
   doc: DeskDocument,
   user: VerifiedAuth0User | null,
@@ -1483,7 +1548,11 @@ function canUserReadDoc(
     email: trustedEmail,
     groupMemberEmails: collectOwnerScopedGroupMemberEmails(doc, allDocs),
   });
-  return access.allowed;
+  if (access.allowed) return true;
+  if (doc.type === 'chat') {
+    return resolveWorkerChatAccess(doc, user, allDocs, env, buckets).hasRoomAccess;
+  }
+  return false;
 }
 
 function isDocStrictlyOwnedByUser(
@@ -1519,22 +1588,34 @@ function sanitizeDocumentForCaller(
   env: DeskWorkerEnv,
   buckets: SharedBucket[] = []
 ): DeskDocument {
-  if (canUserManageDoc(doc, user, env)) return doc;
+  if (canUserManageDoc(doc, user, env)) {
+    if (doc.type === 'chat') {
+      return filterChatDocForCaller(doc, resolveWorkerChatAccess(doc, user, allDocs, env, buckets));
+    }
+    return doc;
+  }
   const canWrite = canUserWriteDoc(doc, user, allDocs, env, buckets);
+  const chatAccess =
+    doc.type === 'chat' ? resolveWorkerChatAccess(doc, user, allDocs, env, buckets) : null;
+  const scopedDoc = chatAccess ? filterChatDocForCaller(doc, chatAccess) : doc;
   return {
-    ...doc,
+    ...scopedDoc,
     formData:
-      doc.formData && !canWrite
+      scopedDoc.formData && !canWrite
         ? {
-            ...doc.formData,
+            ...scopedDoc.formData,
             responses: [],
           }
-        : doc.formData,
+        : scopedDoc.formData,
     sharing: {
-      ...doc.sharing,
+      ...scopedDoc.sharing,
       allowedEmails: [],
       allowedGroupIds: [],
-      unlistedToken: canWrite ? doc.sharing.unlistedToken : '',
+      unlistedToken:
+        canWrite && (!chatAccess || chatAccess.isFullRoomAccess)
+          ? scopedDoc.sharing.unlistedToken
+          : '',
+      channelShares: chatAccess?.canShareChannels ? scopedDoc.sharing.channelShares : undefined,
     },
   };
 }
@@ -1563,7 +1644,12 @@ function canUserWriteDoc(
     email: trustedEmail,
     groupMemberEmails: collectOwnerScopedGroupMemberEmails(doc, allDocs),
   });
-  return access.allowed && (access.role === 'owner' || access.role === 'editor');
+  if (access.allowed && (access.role === 'owner' || access.role === 'editor')) return true;
+  if (doc.type === 'chat') {
+    const chatAccess = resolveWorkerChatAccess(doc, user, allDocs, env, buckets);
+    return Object.values(chatAccess.channelRoles).some((r) => r === 'post');
+  }
+  return false;
 }
 
 export default {
@@ -1724,6 +1810,8 @@ export default {
         return jsonRes({ error: 'Forbidden — insufficient permission to access this document room.' }, 403);
       }
       const canWrite = canUserWriteDoc(doc, user, allDocs, env, buckets);
+      const chatAccess =
+        doc.type === 'chat' ? resolveWorkerChatAccess(doc, user, allDocs, env, buckets) : undefined;
       const ticket = randomHex(24);
       const color =
         typeof body.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(body.color)
@@ -1742,6 +1830,7 @@ export default {
             color,
           },
           canWrite,
+          chatAccess,
           expiresAt: Date.now() + 60_000,
           document: doc,
         }),
@@ -1945,6 +2034,10 @@ export default {
           ) {
             return true;
           }
+        }
+
+        if (d.type === 'chat' && resolveWorkerChatAccess(d, user, allDocs, env, buckets).hasRoomAccess) {
+          return true;
         }
 
         return false;
@@ -2276,7 +2369,18 @@ export default {
           email: user.email || body.actor?.email,
           color: body.actor?.color,
         };
-        const updatedBase = applyDocumentPayloadPatch(existing, body, actor);
+        const sanitizedBody: Partial<DeskDocument> =
+          existing.type === 'chat' && body.chatData
+            ? {
+                ...body,
+                chatData: mergeChannelScopedChatUpdate(
+                  existing.chatData,
+                  body.chatData,
+                  resolveWorkerChatAccess(existing, user, allDocs, env, buckets)
+                ),
+              }
+            : body;
+        const updatedBase = applyDocumentPayloadPatch(existing, sanitizedBody, actor);
         const updated: DeskDocument = bucketChanged
           ? {
               ...updatedBase,
@@ -2531,11 +2635,23 @@ export default {
         return jsonRes({ document: sanitizeDocumentForCaller(saved, user, allDocs, env, buckets) }, 201);
       }
 
-      // PUT /api/documents/:id/sharing (owner-only)
+      // PUT /api/documents/:id/sharing (owner or delegated VZ Chat channel sharer)
       if (subAction === 'sharing' && request.method === 'PUT') {
         const existing = await loadDocumentById(env, docId);
         if (!existing) return jsonRes({ error: 'Document not found.' }, 404);
-        if (!canUserManageDoc(existing, user, env)) {
+        const [allDocsForShare, bucketsForShare] = await Promise.all([
+          loadAllDocuments(env, { summaryOnly: true }),
+          loadAllSharedBuckets(env),
+        ]);
+        const isOwnerOrAdmin = canUserManageDoc(existing, user, env);
+        const chatAccess =
+          existing.type === 'chat'
+            ? resolveWorkerChatAccess(existing, user, allDocsForShare, env, bucketsForShare)
+            : null;
+        const isDelegatedChannelSharer =
+          !isOwnerOrAdmin && existing.type === 'chat' && Boolean(chatAccess?.canShareChannels);
+
+        if (!isOwnerOrAdmin && !isDelegatedChannelSharer) {
           return jsonRes({ error: 'Forbidden — only the document owner can change sharing settings.' }, 403);
         }
 
@@ -2546,84 +2662,114 @@ export default {
           return jsonRes({ error: 'Invalid JSON payload.' }, 400);
         }
 
-        const validVis = new Set<ShareVisibility>(['private', 'restricted', 'unlisted', 'published']);
-        const visibility: ShareVisibility =
-          body.visibility && validVis.has(body.visibility)
-            ? body.visibility
-            : existing.sharing.visibility;
-
-        const validRoles = new Set<ShareRole>(['viewer', 'commenter', 'editor']);
-        const allowedEmails = Array.isArray(body.allowedEmails)
-          ? body.allowedEmails
-              .filter((g) => g && typeof g.email === 'string' && isValidEmailFormat(g.email))
-              .slice(0, 100)
-              .map((g) => ({
-                email: normalizeSsoEmail(g.email),
-                role: validRoles.has(g.role) ? g.role : ('viewer' as ShareRole),
-                addedAt: typeof g.addedAt === 'string' ? g.addedAt : new Date().toISOString(),
-              }))
-          : existing.sharing.allowedEmails;
-
-        const allowedGroupIds = Array.isArray(body.allowedGroupIds)
-          ? body.allowedGroupIds
-              .filter((g): g is string => typeof g === 'string' && ID_PATTERN.test(g))
-              .slice(0, 30)
-          : existing.sharing.allowedGroupIds;
-
-        const unlistedToken =
-          typeof body.unlistedToken === 'string' && TOKEN_PATTERN.test(body.unlistedToken)
-            ? body.unlistedToken
-            : existing.sharing.unlistedToken || `tok_${randomHex(10)}`;
-
-        let publish = existing.sharing.publish;
-        if (visibility === 'published' || body.publish) {
-          const rawSlug = body.publish?.slug || publish?.slug || existing.title;
-          const slug = sanitizeSlug(rawSlug) || sanitizeSlug(existing.id);
-          if (slug.length < 3) {
-            return jsonRes({ error: 'Public slug must be at least 3 characters (a-z, 0-9, -).' }, 400);
-          }
-
-          const allDocs = await loadAllDocuments(env);
-          for (const other of allDocs) {
-            if (other.id !== docId && other.sharing.publish?.slug === slug) {
-              return jsonRes(
-                { error: `Slug "${slug}" sudah dipakai oleh dokumen lain di view.vz.gay.` },
-                409
-              );
+        let nextSharing: SharePolicy;
+        if (isDelegatedChannelSharer && chatAccess) {
+          const incomingShares = normalizeChannelShares(body.channelShares);
+          const mergedShares = normalizeChannelShares(existing.sharing.channelShares);
+          const allowedSet = new Set(chatAccess.allowedChannelIds);
+          for (const [cid, policy] of Object.entries(incomingShares)) {
+            if (allowedSet.has(cid)) {
+              mergedShares[cid] = policy;
             }
           }
+          nextSharing = {
+            ...existing.sharing,
+            channelShares: mergedShares,
+          };
+        } else {
+          const validVis = new Set<ShareVisibility>(['private', 'restricted', 'unlisted', 'published']);
+          const visibility: ShareVisibility =
+            body.visibility && validVis.has(body.visibility)
+              ? body.visibility
+              : existing.sharing.visibility;
 
-          publish = {
-            slug,
-            seoTitle: (body.publish?.seoTitle || publish?.seoTitle || existing.title).trim().slice(0, 90),
-            seoDescription: (
-              body.publish?.seoDescription ||
-              publish?.seoDescription ||
-              `Publikasi ${existing.type} di view.vz.gay oleh ${existing.ownerName}.`
-            )
-              .trim()
-              .slice(0, 180),
-            category: (body.publish?.category || publish?.category || existing.folder).trim().slice(0, 50),
-            canonicalHost: UGC_CANONICAL_HOST,
-            aliasHost: UGC_ALIAS_HOST,
-            publishedAt: publish?.publishedAt || new Date().toISOString(),
-            viewCount: publish?.viewCount ?? 1,
-            shortlinkUrl: body.publish?.shortlinkUrl ?? publish?.shortlinkUrl,
+          const validRoles = new Set<ShareRole>(['viewer', 'commenter', 'editor']);
+          const allowedEmails = Array.isArray(body.allowedEmails)
+            ? body.allowedEmails
+                .filter((g) => g && typeof g.email === 'string' && isValidEmailFormat(g.email))
+                .slice(0, 100)
+                .map((g) => ({
+                  email: normalizeSsoEmail(g.email),
+                  role: validRoles.has(g.role) ? g.role : ('viewer' as ShareRole),
+                  addedAt: typeof g.addedAt === 'string' ? g.addedAt : new Date().toISOString(),
+                  canShareChannel: Boolean(g.canShareChannel),
+                }))
+            : existing.sharing.allowedEmails;
+
+          const allowedGroupIds = Array.isArray(body.allowedGroupIds)
+            ? body.allowedGroupIds
+                .filter((g): g is string => typeof g === 'string' && ID_PATTERN.test(g))
+                .slice(0, 30)
+            : existing.sharing.allowedGroupIds;
+
+          const unlistedToken =
+            typeof body.unlistedToken === 'string' && TOKEN_PATTERN.test(body.unlistedToken)
+              ? body.unlistedToken
+              : existing.sharing.unlistedToken || `tok_${randomHex(10)}`;
+
+          const unlistedRole: ShareRole =
+            body.unlistedRole && validRoles.has(body.unlistedRole)
+              ? body.unlistedRole
+              : typeof body.unlistedCanEdit === 'boolean'
+              ? body.unlistedCanEdit
+                ? 'editor'
+                : 'viewer'
+              : resolveUnlistedRole(existing.sharing);
+
+          let publish = existing.sharing.publish;
+          if (visibility === 'published' || body.publish) {
+            const rawSlug = body.publish?.slug || publish?.slug || existing.title;
+            const slug = sanitizeSlug(rawSlug) || sanitizeSlug(existing.id);
+            if (slug.length < 3) {
+              return jsonRes({ error: 'Public slug must be at least 3 characters (a-z, 0-9, -).' }, 400);
+            }
+
+            const allDocs = await loadAllDocuments(env);
+            for (const other of allDocs) {
+              if (other.id !== docId && other.sharing.publish?.slug === slug) {
+                return jsonRes(
+                  { error: `Slug "${slug}" sudah dipakai oleh dokumen lain di view.vz.gay.` },
+                  409
+                );
+              }
+            }
+
+            publish = {
+              slug,
+              seoTitle: (body.publish?.seoTitle || publish?.seoTitle || existing.title).trim().slice(0, 90),
+              seoDescription: (
+                body.publish?.seoDescription ||
+                publish?.seoDescription ||
+                `Publikasi ${existing.type} di view.vz.gay oleh ${existing.ownerName}.`
+              )
+                .trim()
+                .slice(0, 180),
+              category: (body.publish?.category || publish?.category || existing.folder).trim().slice(0, 50),
+              canonicalHost: UGC_CANONICAL_HOST,
+              aliasHost: UGC_ALIAS_HOST,
+              publishedAt: publish?.publishedAt || new Date().toISOString(),
+              viewCount: publish?.viewCount ?? 1,
+              shortlinkUrl: body.publish?.shortlinkUrl ?? publish?.shortlinkUrl,
+            };
+          }
+
+          const channelShares =
+            body.channelShares !== undefined
+              ? normalizeChannelShares(body.channelShares)
+              : existing.sharing.channelShares;
+
+          nextSharing = {
+            visibility,
+            allowedEmails,
+            allowedGroupIds,
+            unlistedToken,
+            unlistedRole,
+            unlistedCanEdit: unlistedRole === 'editor',
+            permissions: normalizeSharePermissions(body.permissions ?? existing.sharing.permissions),
+            publish,
+            channelShares,
           };
         }
-
-        const nextSharing: SharePolicy = {
-          visibility,
-          allowedEmails,
-          allowedGroupIds,
-          unlistedToken,
-          unlistedCanEdit:
-            typeof body.unlistedCanEdit === 'boolean'
-              ? body.unlistedCanEdit
-              : existing.sharing.unlistedCanEdit,
-          permissions: normalizeSharePermissions(body.permissions ?? existing.sharing.permissions),
-          publish,
-        };
 
         const nowIso = new Date().toISOString();
         const nextVersion = existing.version + 1;
@@ -2663,7 +2809,10 @@ export default {
 
         const saved = await saveDocument(env, updated);
         await syncDocumentToRoom(env, saved);
-        return jsonRes({ document: saved, seoMeta: buildUgcSeoMeta(saved) });
+        return jsonRes({
+          document: sanitizeDocumentForCaller(saved, user, allDocsForShare, env, bucketsForShare),
+          seoMeta: buildUgcSeoMeta(saved),
+        });
       }
     }
 
@@ -2720,28 +2869,237 @@ export default {
       );
     }
 
-    if (pathname.startsWith('/api/public/unlisted/') && request.method === 'GET') {
-      const token = pathname.replace('/api/public/unlisted/', '').replace(/\/+$/, '');
-      if (!TOKEN_PATTERN.test(token)) {
-        return jsonRes({ error: 'Invalid share token.' }, 400, {
-          'X-Robots-Tag': 'noindex, nofollow, noarchive',
-        });
+    const unlistedSubMatch = pathname.match(
+      /^\/api\/public\/unlisted\/([a-zA-Z0-9_-]{6,96})(?:\/(comments|chat-message))?\/?$/
+    );
+    if (unlistedSubMatch) {
+      const token = unlistedSubMatch[1];
+      const subAction = unlistedSubMatch[2] || '';
+      const noIndexHeaders = {
+        'X-Robots-Tag': 'noindex, nofollow, noarchive',
+        'Cache-Control': 'private, no-store',
+      };
+
+      if (!subAction && request.method === 'GET') {
+        const roomFound = await loadUnlistedDocByToken(env, token);
+        if (roomFound) {
+          const unlistedRole = resolveUnlistedRole(roomFound.sharing);
+          return jsonRes(
+            {
+              document: sanitizeDocumentForPublic(roomFound),
+              canEdit: unlistedRole === 'editor',
+              unlistedRole,
+              channelScoped: false,
+              robots: 'noindex, nofollow, noarchive',
+            },
+            200,
+            noIndexHeaders
+          );
+        }
+
+        // Check per-channel VZ Chat share token
+        const allChatDocs = (await loadAllDocuments(env)).filter(
+          (d) => !d.deletedAt && !isExpiredRecycleBinItem(d) && d.type === 'chat'
+        );
+        for (const d of allChatDocs) {
+          const chMatch = findChannelByShareToken(d, token);
+          if (chMatch) {
+            const tokenAccess = resolveChatAccessForCaller(d, {
+              isOwner: false,
+              channelShareToken: token,
+            });
+            const filtered = filterChatDocForCaller(d, tokenAccess);
+            const unlistedRole: ShareRole = chMatch.policy.linkRole === 'post' ? 'editor' : 'viewer';
+            return jsonRes(
+              {
+                document: sanitizeDocumentForPublic(filtered),
+                canEdit: unlistedRole === 'editor',
+                unlistedRole,
+                channelScoped: true,
+                channelId: chMatch.channelId,
+                robots: 'noindex, nofollow, noarchive',
+              },
+              200,
+              noIndexHeaders
+            );
+          }
+        }
+
+        return jsonRes({ error: 'Unlisted share link not found or revoked.' }, 404, noIndexHeaders);
       }
-      const found = await loadUnlistedDocByToken(env, token);
-      if (!found) {
-        return jsonRes({ error: 'Unlisted share link not found or revoked.' }, 404, {
-          'X-Robots-Tag': 'noindex, nofollow, noarchive',
-        });
+
+      if (subAction === 'comments' && request.method === 'POST') {
+        const clientIp =
+          request.headers.get('cf-connecting-ip') ||
+          request.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ||
+          'unknown';
+        const allowedRate = await checkEdgeRateLimit(env, `unlisted-cmt:${token}`, clientIp, 25, 10 * 60);
+        if (!allowedRate) {
+          return jsonRes(
+            { error: 'Terlalu banyak komentar dalam waktu singkat. Coba beberapa saat lagi.' },
+            429,
+            noIndexHeaders
+          );
+        }
+        const found = await loadUnlistedDocByToken(env, token);
+        if (!found) {
+          return jsonRes({ error: 'Unlisted share link not found or revoked.' }, 404, noIndexHeaders);
+        }
+        const unlistedRole = resolveUnlistedRole(found.sharing);
+        if (unlistedRole !== 'commenter' && unlistedRole !== 'editor') {
+          return jsonRes(
+            { error: 'Forbidden — tautan ini hanya memiliki izin Viewer (baca saja).' },
+            403,
+            noIndexHeaders
+          );
+        }
+        const parsed = await readBoundedJson<{ authorName?: string; text?: string }>(request, 16_000);
+        if (!parsed.ok) return jsonRes({ error: parsed.error }, parsed.status, noIndexHeaders);
+        const text = typeof parsed.data.text === 'string' ? parsed.data.text.trim().slice(0, 2000) : '';
+        if (!text) return jsonRes({ error: 'Komentar tidak boleh kosong.' }, 400, noIndexHeaders);
+        const authorName =
+          typeof parsed.data.authorName === 'string' && parsed.data.authorName.trim()
+            ? parsed.data.authorName.trim().slice(0, 60)
+            : 'Tamu Tautan Rahasia';
+
+        const comment: DocumentPublicComment = {
+          id: `cmt_${randomHex(6)}`,
+          authorName,
+          text,
+          createdAt: new Date().toISOString(),
+        };
+        const updated: DeskDocument = {
+          ...found,
+          publicComments: [...(found.publicComments || []), comment].slice(-200),
+          version: found.version + 1,
+          updatedAt: comment.createdAt,
+        };
+        const saved = await saveDocument(env, updated);
+        await syncDocumentToRoom(env, saved);
+        return jsonRes({ comment, publicComments: saved.publicComments || [] }, 201, noIndexHeaders);
       }
-      return jsonRes(
-        {
-          document: sanitizeDocumentForPublic(found),
-          canEdit: Boolean(found.sharing.unlistedCanEdit),
-          robots: 'noindex, nofollow, noarchive',
-        },
-        200,
-        { 'X-Robots-Tag': 'noindex, nofollow, noarchive' }
-      );
+
+      if (subAction === 'chat-message' && request.method === 'POST') {
+        const clientIp =
+          request.headers.get('cf-connecting-ip') ||
+          request.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ||
+          'unknown';
+        const allowedRate = await checkEdgeRateLimit(env, `unlisted-chat:${token}`, clientIp, 40, 5 * 60);
+        if (!allowedRate) {
+          return jsonRes(
+            { error: 'Terlalu banyak pesan dalam waktu singkat.' },
+            429,
+            noIndexHeaders
+          );
+        }
+        const parsed = await readBoundedJson<{
+          channelId?: string;
+          senderName?: string;
+          text?: string;
+        }>(request, 16_000);
+        if (!parsed.ok) return jsonRes({ error: parsed.error }, parsed.status, noIndexHeaders);
+
+        const text = typeof parsed.data.text === 'string' ? parsed.data.text.trim().slice(0, 2000) : '';
+        const senderName =
+          typeof parsed.data.senderName === 'string' && parsed.data.senderName.trim()
+            ? parsed.data.senderName.trim().slice(0, 60)
+            : 'Tamu Chat';
+        if (!text) return jsonRes({ error: 'Pesan tidak boleh kosong.' }, 400, noIndexHeaders);
+
+        let targetDoc: DeskDocument | null = null;
+        let allowedChannelIds: string[] = [];
+        let isChannelScoped = false;
+
+        const roomMatch = await loadUnlistedDocByToken(env, token);
+        if (roomMatch && roomMatch.type === 'chat' && roomMatch.chatData) {
+          if (resolveUnlistedRole(roomMatch.sharing) !== 'editor') {
+            return jsonRes(
+              { error: 'Tautan ruang chat ini hanya memiliki izin baca.' },
+              403,
+              noIndexHeaders
+            );
+          }
+          targetDoc = roomMatch;
+          allowedChannelIds = roomMatch.chatData.channels.map((c) => c.id);
+        } else {
+          const allChatDocs = (await loadAllDocuments(env)).filter(
+            (d) => !d.deletedAt && !isExpiredRecycleBinItem(d) && d.type === 'chat' && d.chatData
+          );
+          for (const d of allChatDocs) {
+            const chMatch = findChannelByShareToken(d, token);
+            if (chMatch) {
+              if (chMatch.policy.linkRole !== 'post') {
+                return jsonRes(
+                  { error: 'Tautan kanal ini hanya memiliki izin baca (read-only).' },
+                  403,
+                  noIndexHeaders
+                );
+              }
+              targetDoc = d;
+              allowedChannelIds = [chMatch.channelId];
+              isChannelScoped = true;
+              break;
+            }
+          }
+        }
+
+        if (!targetDoc || !targetDoc.chatData) {
+          return jsonRes(
+            { error: 'Tautan obrolan tidak ditemukan atau sudah dicabut.' },
+            404,
+            noIndexHeaders
+          );
+        }
+
+        const requestedChannelId =
+          typeof parsed.data.channelId === 'string' && parsed.data.channelId.trim()
+            ? parsed.data.channelId.trim()
+            : allowedChannelIds[0];
+
+        if (!requestedChannelId || !allowedChannelIds.includes(requestedChannelId)) {
+          return jsonRes(
+            { error: 'Kanal tujuan tidak diizinkan oleh tautan berbagi ini.' },
+            403,
+            noIndexHeaders
+          );
+        }
+
+        const nowIso = new Date().toISOString();
+        const message = {
+          id: `msg_${randomHex(6)}`,
+          senderName,
+          senderEmail: 'guest@chat.vz.gay',
+          text,
+          sentAt: nowIso,
+        };
+
+        const updated: DeskDocument = {
+          ...targetDoc,
+          chatData: {
+            channels: targetDoc.chatData.channels.map((ch) =>
+              ch.id === requestedChannelId ? { ...ch, messages: [...ch.messages, message] } : ch
+            ),
+          },
+          version: targetDoc.version + 1,
+          updatedAt: nowIso,
+        };
+
+        const saved = await saveDocument(env, updated);
+        await syncDocumentToRoom(env, saved);
+
+        const responseDoc = isChannelScoped
+          ? filterChatDocForCaller(
+              saved,
+              resolveChatAccessForCaller(saved, { isOwner: false, channelShareToken: token })
+            )
+          : saved;
+
+        return jsonRes(
+          { message, document: sanitizeDocumentForPublic(responseDoc) },
+          201,
+          noIndexHeaders
+        );
+      }
     }
 
     // 6. Hybrid Ecosystem Sync Routes (Zero code merge — strict per-account Galbay SSO isolation)

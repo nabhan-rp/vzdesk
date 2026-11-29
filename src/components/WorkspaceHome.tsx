@@ -184,6 +184,10 @@ export function WorkspaceHome({
       setDocsProfileModalOpen(true);
       return;
     }
+    if (type === 'chat') {
+      onFilterChange('chat');
+      return;
+    }
     onCreateDocument(type);
   };
 

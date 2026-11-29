@@ -639,24 +639,110 @@ export function exportCraftToObj(data: CraftData): string {
 }
 
 // vCard 3.0 exporter & parser for VZ Contacts
+function cleanVcfValue(val: string | undefined): string {
+  return String(val ?? '')
+    .replace(/[\r\n]+/g, ' ')
+    .replace(/\\/g, '\\\\')
+    .replace(/;/g, '\\;')
+    .replace(/,/g, '\\,')
+    .trim();
+}
+
+function unescapeVcfValue(val: string): string {
+  return val
+    .replace(/\\n/gi, '\n')
+    .replace(/\\,/g, ',')
+    .replace(/\\;/g, ';')
+    .replace(/\\\\/g, '\\')
+    .trim();
+}
+
+function sanitizeSafeWebsiteUrl(raw?: string): string | undefined {
+  if (!raw) return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  if (/^[a-zA-Z0-9][a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/.test(trimmed)) {
+    return `https://${trimmed}`;
+  }
+  return undefined;
+}
+
 export function exportContactsToVcf(contacts: ContactEntry[]): string {
   return contacts
     .map((c) => {
+      const orgParts = [cleanVcfValue(c.org), cleanVcfValue(c.department)].filter(Boolean);
       const lines = [
         'BEGIN:VCARD',
         'VERSION:3.0',
-        `FN:${c.name.replace(/[\r\n]/g, ' ')}`,
-        `ORG:${c.org.replace(/[\r\n]/g, ' ')}`,
-        `TITLE:${c.role.replace(/[\r\n]/g, ' ')}`,
-        `EMAIL;TYPE=INTERNET,PREF:${c.ssoEmail.trim()}`,
+        `FN:${cleanVcfValue(c.name)}`,
+        `N:${cleanVcfValue(c.name)};;;;`,
       ];
+      if (c.nickname) {
+        lines.push(`NICKNAME:${cleanVcfValue(c.nickname)}`);
+      }
+      if (orgParts.length > 0) {
+        lines.push(`ORG:${orgParts.join(';')}`);
+      }
+      if (c.role) {
+        lines.push(`TITLE:${cleanVcfValue(c.role)}`);
+      }
+      if (c.ssoEmail) {
+        lines.push(`EMAIL;TYPE=INTERNET,PREF:${c.ssoEmail.replace(/[\r\n]/g, '').trim()}`);
+      }
       if (c.imyMail) {
-        lines.push(`EMAIL;TYPE=INTERNET:${c.imyMail.trim()}`);
+        lines.push(`EMAIL;TYPE=INTERNET,WORK:${c.imyMail.replace(/[\r\n]/g, '').trim()}`);
+      }
+      if (c.personalEmail) {
+        lines.push(`EMAIL;TYPE=INTERNET,HOME:${c.personalEmail.replace(/[\r\n]/g, '').trim()}`);
       }
       if (c.phone) {
-        lines.push(`TEL;TYPE=CELL:${c.phone.trim()}`);
+        lines.push(`TEL;TYPE=CELL:${c.phone.replace(/[\r\n]/g, '').trim()}`);
       }
-      lines.push(`CATEGORIES:${c.groupTag.replace(/[\r\n]/g, ' ')}`);
+      if (c.workPhone) {
+        lines.push(`TEL;TYPE=WORK:${c.workPhone.replace(/[\r\n]/g, '').trim()}`);
+      }
+      if (
+        c.addressStreet ||
+        c.addressCity ||
+        c.addressRegion ||
+        c.addressPostalCode ||
+        c.addressCountry
+      ) {
+        // ADR: PO Box;Extended;Street;City;Region;Postal;Country
+        lines.push(
+          `ADR;TYPE=HOME:;;${cleanVcfValue(c.addressStreet)};${cleanVcfValue(
+            c.addressCity
+          )};${cleanVcfValue(c.addressRegion)};${cleanVcfValue(c.addressPostalCode)};${cleanVcfValue(
+            c.addressCountry
+          )}`
+        );
+      }
+      if (c.birthday && /^\d{4}-\d{2}-\d{2}$/.test(c.birthday.trim())) {
+        lines.push(`BDAY:${c.birthday.trim()}`);
+      }
+      if (c.gender) {
+        const gCode =
+          c.gender === 'male'
+            ? 'M'
+            : c.gender === 'female'
+            ? 'F'
+            : c.gender === 'non_binary'
+            ? 'N'
+            : c.gender === 'other'
+            ? 'O'
+            : 'U';
+        lines.push(`GENDER:${gCode}`);
+        lines.push(`X-GENDER:${c.gender}`);
+      }
+      const safeUrl = sanitizeSafeWebsiteUrl(c.website);
+      if (safeUrl) {
+        lines.push(`URL:${safeUrl}`);
+      }
+      if (c.notes) {
+        lines.push(`NOTE:${c.notes.replace(/\r?\n/g, '\\n').replace(/;/g, '\\;').trim()}`);
+      }
+      lines.push(`CATEGORIES:${cleanVcfValue(c.groupTag || 'VZ Ecosystem')}`);
       lines.push('END:VCARD');
       return lines.join('\r\n');
     })
@@ -664,25 +750,89 @@ export function exportContactsToVcf(contacts: ContactEntry[]): string {
 }
 
 export function parseVcfContacts(vcfText: string): Omit<ContactEntry, 'id'>[] {
-  const cards = vcfText.split(/END:VCARD/i);
+  // Unfold RFC 6350/2426 folded lines (CRLF + space/tab)
+  const unfolded = vcfText.replace(/\r?\n[ \t]/g, '');
+  const cards = unfolded.split(/END:VCARD/i);
   const parsed: Omit<ContactEntry, 'id'>[] = [];
   for (const raw of cards) {
     if (!/BEGIN:VCARD/i.test(raw)) continue;
     const getField = (prefix: string) => {
-      const m = raw.match(new RegExp(`^${prefix}[^:]*:(.+)$`, 'im'));
-      return m ? m[1].trim() : '';
+      const m = raw.match(new RegExp(`^${prefix}(?:;[^:]*)?:(.+)$`, 'im'));
+      return m ? unescapeVcfValue(m[1]) : '';
     };
     const name = getField('FN');
-    const emailMatches = Array.from(raw.matchAll(/^EMAIL[^:]*:(.+)$/gim)).map((m) => m[1].trim());
-    const ssoEmail = emailMatches[0] || '';
-    if (!name && !ssoEmail) continue;
+    const emailMatches = Array.from(raw.matchAll(/^EMAIL(?:;([^:]*))?:(.+)$/gim)).map((m) => ({
+      params: (m[1] || '').toUpperCase(),
+      value: m[2].trim(),
+    }));
+    const prefEmail =
+      emailMatches.find((e) => e.params.includes('PREF'))?.value || emailMatches[0]?.value || '';
+    const imyEmail =
+      emailMatches.find((e) => e.value.toLowerCase().endsWith('@imy.li'))?.value ||
+      emailMatches.find((e) => e.value !== prefEmail && e.params.includes('WORK'))?.value ||
+      undefined;
+    const personalEmail =
+      emailMatches.find(
+        (e) => e.value !== prefEmail && e.value !== imyEmail
+      )?.value || undefined;
+
+    const telMatches = Array.from(raw.matchAll(/^TEL(?:;([^:]*))?:(.+)$/gim)).map((m) => ({
+      params: (m[1] || '').toUpperCase(),
+      value: m[2].trim(),
+    }));
+    const cellPhone =
+      telMatches.find((t) => t.params.includes('CELL') || t.params.includes('MOBILE'))?.value ||
+      telMatches[0]?.value ||
+      undefined;
+    const workPhone =
+      telMatches.find((t) => t.value !== cellPhone && t.params.includes('WORK'))?.value ||
+      telMatches.find((t) => t.value !== cellPhone)?.value ||
+      undefined;
+
+    const rawOrg = raw.match(/^ORG(?:;[^:]*)?:(.+)$/im)?.[1] || '';
+    const [orgMain, orgDept] = rawOrg.split(';').map((p) => unescapeVcfValue(p));
+
+    const rawAdr = raw.match(/^ADR(?:;[^:]*)?:(.+)$/im)?.[1] || '';
+    const adrParts = rawAdr ? rawAdr.split(';').map((p) => unescapeVcfValue(p)) : [];
+
+    const rawBday = getField('BDAY').replace(/^(\d{4})(\d{2})(\d{2})$/, '$1-$2-$3');
+    const birthday = /^\d{4}-\d{2}-\d{2}$/.test(rawBday) ? rawBday : undefined;
+
+    const rawGender = (getField('X-GENDER') || getField('GENDER')).toLowerCase().trim();
+    const gender: ContactEntry['gender'] =
+      rawGender === 'm' || rawGender === 'male'
+        ? 'male'
+        : rawGender === 'f' || rawGender === 'female'
+        ? 'female'
+        : rawGender === 'n' || rawGender === 'non_binary' || rawGender === 'non-binary'
+        ? 'non_binary'
+        : rawGender === 'o' || rawGender === 'other'
+        ? 'other'
+        : rawGender === 'u' || rawGender === 'prefer_not_to_say'
+        ? 'prefer_not_to_say'
+        : undefined;
+
+    if (!name && !prefEmail && !cellPhone) continue;
     parsed.push({
-      name: name || ssoEmail.split('@')[0],
-      ssoEmail,
-      imyMail: emailMatches[1] || undefined,
-      org: getField('ORG') || 'VZ Ecosystem',
+      name: name || prefEmail.split('@')[0] || cellPhone || 'Kontak Baru',
+      ssoEmail: prefEmail,
+      imyMail: imyEmail,
+      personalEmail,
+      org: orgMain || 'VZ Ecosystem',
+      department: orgDept || undefined,
       role: getField('TITLE') || 'Member',
-      phone: getField('TEL') || undefined,
+      nickname: getField('NICKNAME') || undefined,
+      phone: cellPhone,
+      workPhone,
+      birthday,
+      gender,
+      addressStreet: adrParts[2] || undefined,
+      addressCity: adrParts[3] || undefined,
+      addressRegion: adrParts[4] || undefined,
+      addressPostalCode: adrParts[5] || undefined,
+      addressCountry: adrParts[6] || undefined,
+      website: sanitizeSafeWebsiteUrl(getField('URL')),
+      notes: getField('NOTE') || undefined,
       groupTag: getField('CATEGORIES') || 'Imported',
     });
   }

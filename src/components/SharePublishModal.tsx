@@ -39,6 +39,7 @@ import {
   UGC_ALIAS_HOST,
   UGC_CANONICAL_HOST,
 } from '../utils/hybridRouter';
+import { resolveUnlistedRole } from '../utils/commChannelAccess';
 
 interface SharePublishModalProps {
   isOpen: boolean;
@@ -73,7 +74,7 @@ export function SharePublishModal({
   const [newEmail, setNewEmail] = useState('');
   const [newRole, setNewRole] = useState<ShareRole>('viewer');
   const [unlistedToken, setUnlistedToken] = useState('');
-  const [unlistedCanEdit, setUnlistedCanEdit] = useState(false);
+  const [unlistedRole, setUnlistedRole] = useState<ShareRole>('viewer');
   const [permissions, setPermissions] = useState<SharePermissionsMatrix>({
     ...DEFAULT_SHARE_PERMISSIONS,
   });
@@ -96,7 +97,7 @@ export function SharePublishModal({
     setAllowedEmails(doc.sharing.allowedEmails || []);
     setAllowedGroupIds(doc.sharing.allowedGroupIds || []);
     setUnlistedToken(doc.sharing.unlistedToken || '');
-    setUnlistedCanEdit(Boolean(doc.sharing.unlistedCanEdit));
+    setUnlistedRole(resolveUnlistedRole(doc.sharing));
     setPermissions(normalizeSharePermissions(doc.sharing.permissions));
     setSlug(doc.sharing.publish?.slug || sanitizeSlug(doc.title) || doc.id);
     setSeoTitle(doc.sharing.publish?.seoTitle || doc.title);
@@ -168,7 +169,9 @@ export function SharePublishModal({
     allowedEmails,
     allowedGroupIds,
     unlistedToken,
-    unlistedCanEdit,
+    unlistedRole,
+    unlistedCanEdit: unlistedRole === 'editor',
+    channelShares: doc.sharing.channelShares,
     permissions,
     publish:
       visibility === 'published' || doc.sharing.publish
@@ -442,14 +445,66 @@ export function SharePublishModal({
               <p className="text-[11px] font-mono text-amber-700 dark:text-amber-400">
                 {t.unlistedNoIndexNote}
               </p>
-              <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={unlistedCanEdit}
-                  onChange={(e) => setUnlistedCanEdit(e.target.checked)}
-                />
-                <span>{t.unlistedAllowEdit}</span>
-              </label>
+              <div className="space-y-2 pt-1">
+                <div className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                  {lang === 'id'
+                    ? 'Peran Akses Non-Akun / Publik No-Index'
+                    : 'Non-Account / Public No-Index Link Role'}
+                </div>
+                <div
+                  data-testid="unlisted-role-selector"
+                  className="grid grid-cols-1 sm:grid-cols-3 gap-2"
+                >
+                  {(
+                    [
+                      {
+                        id: 'viewer' as ShareRole,
+                        label: lang === 'id' ? 'Viewer (Hanya Baca)' : 'Viewer (Read Only)',
+                        desc:
+                          lang === 'id'
+                            ? 'Pengunjung hanya dapat membaca tanpa mengubah isi.'
+                            : 'Visitors can view only without modifying content.',
+                      },
+                      {
+                        id: 'commenter' as ShareRole,
+                        label: lang === 'id' ? 'Commenter (Komentar)' : 'Commenter',
+                        desc:
+                          lang === 'id'
+                            ? 'Bisa membaca & menulis komentar di tautan publik.'
+                            : 'Can read and post comments on the unlisted link.',
+                      },
+                      {
+                        id: 'editor' as ShareRole,
+                        label: lang === 'id' ? 'Editor (Sunting)' : 'Editor (Edit)',
+                        desc:
+                          lang === 'id'
+                            ? 'Izinkan penyuntingan kolaboratif lewat tautan rahasia.'
+                            : 'Allow collaborative editing through the secret link.',
+                      },
+                    ]
+                  ).map((opt) => {
+                    const active = unlistedRole === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        data-testid={`unlisted-role-${opt.id}`}
+                        onClick={() => setUnlistedRole(opt.id)}
+                        className={`text-left p-2.5 rounded-lg border transition-colors cursor-pointer ${
+                          active
+                            ? 'bg-blue-50 dark:bg-blue-500/15 border-blue-600 text-blue-900 dark:text-blue-200'
+                            : 'bg-white dark:bg-[#13161C] border-slate-200 dark:border-[#232732] text-slate-700 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-600'
+                        }`}
+                      >
+                        <div className="text-xs font-semibold">{opt.label}</div>
+                        <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">
+                          {opt.desc}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
               <div className="flex flex-wrap gap-2 pt-1">
                 <button
                   type="button"

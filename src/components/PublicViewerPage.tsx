@@ -3,16 +3,28 @@ import {
   ArrowLeft,
   CheckCircle2,
   Copy,
+  Eye,
   EyeOff,
   Globe,
+  Hash,
   Link2,
   Lock,
+  MessageSquare,
+  Pencil,
   Send,
   ShieldCheck,
   Upload,
 } from 'lucide-react';
 import { DESK_COPY } from '../data/i18n';
-import type { DeskDocument, HostContext, Language, LegalTab } from '../types/desk';
+import type {
+  DeskDocument,
+  DocumentPublicComment,
+  HostContext,
+  Language,
+  LegalTab,
+  ShareRole,
+} from '../types/desk';
+import { resolveUnlistedRole } from '../utils/commChannelAccess';
 import {
   APP_SUBDOMAIN_MAP,
   buildUgcSeoMeta,
@@ -58,6 +70,21 @@ export function PublicViewerPage({
   const [directory, setDirectory] = useState<{ document: DeskDocument; seo: UgcSeoMeta }[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [unlistedRole, setUnlistedRole] = useState<ShareRole>('viewer');
+  const [channelScoped, setChannelScoped] = useState(false);
+
+  // Public unlisted comments state (for commenter & editor roles)
+  const [commentAuthor, setCommentAuthor] = useState('');
+  const [commentText, setCommentText] = useState('');
+  const [commentSubmitting, setCommentSubmitting] = useState(false);
+  const [commentError, setCommentError] = useState<string | null>(null);
+
+  // Public unlisted VZ Chat messaging state (for editor / channel post role)
+  const [publicChatChannelId, setPublicChatChannelId] = useState('');
+  const [publicChatName, setPublicChatName] = useState('');
+  const [publicChatText, setPublicChatText] = useState('');
+  const [publicChatSending, setPublicChatSending] = useState(false);
+  const [publicChatError, setPublicChatError] = useState<string | null>(null);
 
   // Interactive VZ Forms respondent state on forms.vz.gay/s/<token> or view.vz.gay/<slug>
   const [formValues, setFormValues] = useState<Record<string, string>>({});
@@ -71,21 +98,36 @@ export function PublicViewerPage({
     setLoading(true);
     setError(null);
     setDoc(null);
+    setUnlistedRole('viewer');
+    setChannelScoped(false);
     setFormValues({});
     setFormSubmitted(false);
     setFormError(null);
+    setCommentError(null);
+    setPublicChatError(null);
 
     const load = async () => {
       try {
         if (hostContext.mode === 'unlisted' && hostContext.shareToken) {
           const res = await fetch(`/api/public/unlisted/${encodeURIComponent(hostContext.shareToken)}`);
-          const data = (await res.json()) as { document?: DeskDocument; error?: string };
+          const data = (await res.json()) as {
+            document?: DeskDocument;
+            unlistedRole?: ShareRole;
+            channelScoped?: boolean;
+            channelId?: string;
+            error?: string;
+          };
           if (!res.ok || !data.document) {
             throw new Error(data.error || 'Tautan tidak ditemukan atau sudah dicabut.');
           }
           if (active) {
             setDoc(data.document);
             setSeo(buildUgcSeoMeta(data.document));
+            setUnlistedRole(data.unlistedRole || resolveUnlistedRole(data.document.sharing));
+            setChannelScoped(Boolean(data.channelScoped));
+            if (data.document.type === 'chat' && data.document.chatData?.channels?.length) {
+              setPublicChatChannelId(data.channelId || data.document.chatData.channels[0].id);
+            }
           }
         } else if (hostContext.mode === 'ugc' && hostContext.slug) {
           const res = await fetch(`/api/public/ugc/${encodeURIComponent(hostContext.slug)}`);
@@ -180,6 +222,75 @@ export function PublicViewerPage({
       ...prev,
       [fieldId]: `${file.name} (${(file.size / 1024).toFixed(1)} KB · ${file.type || 'file'})`,
     }));
+  };
+
+  const handlePublicCommentSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!hostContext.shareToken || !commentText.trim()) return;
+    setCommentError(null);
+    setCommentSubmitting(true);
+    try {
+      const res = await fetch(
+        `/api/public/unlisted/${encodeURIComponent(hostContext.shareToken)}/comments`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            authorName: commentAuthor.trim() || (lang === 'id' ? 'Tamu Tautan Rahasia' : 'Secret Link Guest'),
+            text: commentText.trim(),
+          }),
+        }
+      );
+      const data = (await res.json().catch(() => ({}))) as {
+        publicComments?: DocumentPublicComment[];
+        error?: string;
+      };
+      if (!res.ok) {
+        throw new Error(data.error || (lang === 'id' ? 'Gagal mengirim komentar.' : 'Failed to post comment.'));
+      }
+      setDoc((prev) => (prev ? { ...prev, publicComments: data.publicComments || prev.publicComments } : prev));
+      setCommentText('');
+    } catch (err) {
+      setCommentError(err instanceof Error ? err.message : 'Error');
+    } finally {
+      setCommentSubmitting(false);
+    }
+  };
+
+  const handlePublicChatSend = async (e: React.FormEvent, channelId: string) => {
+    e.preventDefault();
+    if (!hostContext.shareToken || !publicChatText.trim()) return;
+    setPublicChatError(null);
+    setPublicChatSending(true);
+    try {
+      const res = await fetch(
+        `/api/public/unlisted/${encodeURIComponent(hostContext.shareToken)}/chat-message`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            channelId,
+            senderName: publicChatName.trim() || (lang === 'id' ? 'Tamu Chat' : 'Chat Guest'),
+            text: publicChatText.trim(),
+          }),
+        }
+      );
+      const data = (await res.json().catch(() => ({}))) as {
+        document?: DeskDocument;
+        error?: string;
+      };
+      if (!res.ok) {
+        throw new Error(data.error || (lang === 'id' ? 'Gagal mengirim pesan.' : 'Failed to send message.'));
+      }
+      if (data.document) {
+        setDoc(data.document);
+      }
+      setPublicChatText('');
+    } catch (err) {
+      setPublicChatError(err instanceof Error ? err.message : 'Error');
+    } finally {
+      setPublicChatSending(false);
+    }
   };
 
   const renderDocumentBody = (item: DeskDocument) => {
@@ -1002,19 +1113,137 @@ export function PublicViewerPage({
       );
     }
     if (item.type === 'chat' && item.chatData) {
+      const channels = item.chatData.channels || [];
+      const activeChannel =
+        channels.find((c) => c.id === publicChatChannelId) || channels[0] || null;
+      const canPostChat = hostContext.mode === 'unlisted' && unlistedRole === 'editor';
+
       return (
-        <div className="space-y-3">
-          {item.chatData.channels.map((ch) => (
-            <div key={ch.id} className="p-4 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] space-y-2">
-              <div className="font-mono text-xs font-semibold text-blue-600 dark:text-blue-400">#{ch.name}</div>
-              {ch.messages.map((m) => (
-                <div key={m.id} className="text-xs text-slate-700 dark:text-slate-300">
-                  <span className="font-semibold text-slate-900 dark:text-white">{m.senderName}: </span>
-                  <span>{m.text}</span>
-                </div>
+        <div className="space-y-4">
+          {channelScoped && (
+            <div className="px-3.5 py-2.5 rounded-xl border border-indigo-200 dark:border-indigo-500/30 bg-indigo-50/70 dark:bg-indigo-500/10 text-xs text-indigo-800 dark:text-indigo-200 flex items-center gap-2">
+              <Hash className="w-4 h-4 shrink-0" />
+              <span>
+                {lang === 'id'
+                  ? 'Anda membuka tautan kanal spesifik VZ Chat. Kanal lain di ruang chat ini disembunyikan secara ketat.'
+                  : 'You are viewing a single-channel VZ Chat share link. Other channels in this room are strictly hidden.'}
+              </span>
+            </div>
+          )}
+
+          {channels.length > 1 && (
+            <div className="flex flex-wrap gap-1.5">
+              {channels.map((ch) => (
+                <button
+                  key={ch.id}
+                  type="button"
+                  onClick={() => setPublicChatChannelId(ch.id)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-mono border cursor-pointer transition-colors ${
+                    activeChannel?.id === ch.id
+                      ? 'bg-blue-600 text-white border-blue-600'
+                      : 'bg-white dark:bg-[#13161C] text-slate-700 dark:text-slate-300 border-slate-200 dark:border-[#232732] hover:border-blue-500'
+                  }`}
+                >
+                  #{ch.name} ({ch.messages.length})
+                </button>
               ))}
             </div>
-          ))}
+          )}
+
+          {activeChannel && (
+            <div className="rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] overflow-hidden">
+              <div className="px-4 py-3 border-b border-slate-200 dark:border-[#232732] flex items-center justify-between gap-2 bg-slate-50/70 dark:bg-[#161A23]">
+                <div>
+                  <div className="font-mono text-sm font-semibold text-blue-600 dark:text-blue-400">
+                    #{activeChannel.name}
+                  </div>
+                  {activeChannel.topic && (
+                    <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                      {activeChannel.topic}
+                    </div>
+                  )}
+                </div>
+                <span className="font-mono text-[11px] text-slate-500">
+                  {canPostChat
+                    ? lang === 'id'
+                      ? 'Bisa Baca & Kirim Pesan'
+                      : 'Read & Post'
+                    : lang === 'id'
+                    ? 'Hanya Baca'
+                    : 'Read-Only'}
+                </span>
+              </div>
+
+              <div className="p-4 space-y-3 max-h-[440px] overflow-y-auto">
+                {activeChannel.messages.length === 0 ? (
+                  <p className="text-xs text-slate-500 italic">
+                    {lang === 'id' ? 'Belum ada pesan di kanal ini.' : 'No messages in this channel yet.'}
+                  </p>
+                ) : (
+                  activeChannel.messages.map((m) => (
+                    <div
+                      key={m.id}
+                      className="p-3 rounded-lg bg-slate-50 dark:bg-[#0B0D11] border border-slate-100 dark:border-[#1E232D] space-y-1"
+                    >
+                      <div className="flex items-center justify-between gap-2 text-[11px]">
+                        <span className="font-semibold text-slate-900 dark:text-white">
+                          {m.senderName}
+                        </span>
+                        <span className="font-mono text-slate-400">
+                          {new Date(m.sentAt).toLocaleTimeString(lang === 'id' ? 'id-ID' : 'en-US', {
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          })}
+                        </span>
+                      </div>
+                      <p className="text-xs text-slate-700 dark:text-slate-300 whitespace-pre-wrap">
+                        {m.text}
+                      </p>
+                    </div>
+                  ))
+                )}
+              </div>
+
+              {canPostChat && (
+                <form
+                  onSubmit={(e) => handlePublicChatSend(e, activeChannel.id)}
+                  className="p-3.5 border-t border-slate-200 dark:border-[#232732] bg-slate-50/50 dark:bg-[#161A23]/60 space-y-2.5"
+                >
+                  {publicChatError && (
+                    <div className="text-xs text-rose-600 dark:text-rose-400">{publicChatError}</div>
+                  )}
+                  <div className="grid grid-cols-1 sm:grid-cols-[180px_1fr_auto] gap-2">
+                    <input
+                      type="text"
+                      value={publicChatName}
+                      onChange={(e) => setPublicChatName(e.target.value)}
+                      placeholder={lang === 'id' ? 'Nama Anda (opsional)' : 'Your name (optional)'}
+                      className="px-3 py-2 rounded-lg bg-white dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] text-xs"
+                    />
+                    <input
+                      type="text"
+                      value={publicChatText}
+                      onChange={(e) => setPublicChatText(e.target.value)}
+                      placeholder={
+                        lang === 'id'
+                          ? `Kirim pesan ke #${activeChannel.name}...`
+                          : `Send message to #${activeChannel.name}...`
+                      }
+                      className="px-3 py-2 rounded-lg bg-white dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] text-xs"
+                    />
+                    <button
+                      type="submit"
+                      disabled={publicChatSending || !publicChatText.trim()}
+                      className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      <Send className="w-3.5 h-3.5" />
+                      <span>{lang === 'id' ? 'Kirim' : 'Send'}</span>
+                    </button>
+                  </div>
+                </form>
+              )}
+            </div>
+          )}
         </div>
       );
     }
@@ -1022,11 +1251,17 @@ export function PublicViewerPage({
       return (
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           {item.groupsData.groups.map((g) => (
-            <div key={g.id} className="p-4 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] space-y-1">
-              <div className="font-semibold text-sm">{g.name}</div>
+            <div key={g.id} className="p-4 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="font-semibold text-sm">{g.name}</div>
+                {g.department && (
+                  <span className="font-mono text-[10px] text-slate-500">{g.department}</span>
+                )}
+              </div>
               <div className="text-xs text-slate-500">{g.description}</div>
               <div className="font-mono text-[11px] text-blue-600 dark:text-blue-400">
-                {g.members.length} members
+                {g.members.length}
+                {g.maxMembers ? ` / ${g.maxMembers}` : ''} members · {g.status === 'archived' ? 'Archived' : 'Active'}
               </div>
             </div>
           ))}
@@ -1034,22 +1269,31 @@ export function PublicViewerPage({
       );
     }
     if (item.type === 'contacts' && item.contactsData) {
+      const isFull = item.contactsData.viewMode === 'full_vcard';
       return (
         <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C]">
           <table className="w-full text-left text-xs">
             <thead>
               <tr className="border-b border-slate-200 dark:border-[#232732] bg-slate-50 dark:bg-[#161A23] text-slate-500">
-                <th className="py-2 px-3">Nama</th>
-                <th className="py-2 px-3">Organisasi</th>
+                <th className="py-2 px-3">{lang === 'id' ? 'Nama' : 'Name'}</th>
+                <th className="py-2 px-3">{lang === 'id' ? 'Organisasi' : 'Organization'}</th>
                 <th className="py-2 px-3">Email SSO</th>
+                {isFull && <th className="py-2 px-3">{lang === 'id' ? 'Telepon' : 'Phone'}</th>}
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-[#1E232D]">
               {item.contactsData.contacts.map((c) => (
                 <tr key={c.id}>
-                  <td className="py-2 px-3 font-medium">{c.name}</td>
-                  <td className="py-2 px-3 text-slate-500">{c.org}</td>
+                  <td className="py-2 px-3 font-medium">
+                    <div>{c.name}</div>
+                    {c.role && <div className="text-[11px] text-slate-500">{c.role}</div>}
+                  </td>
+                  <td className="py-2 px-3 text-slate-500">
+                    {c.org}
+                    {c.department ? ` · ${c.department}` : ''}
+                  </td>
                   <td className="py-2 px-3 font-mono">{c.ssoEmail}</td>
+                  {isFull && <td className="py-2 px-3 font-mono">{c.phone || c.workPhone || '—'}</td>}
                 </tr>
               ))}
             </tbody>
@@ -1160,6 +1404,42 @@ export function PublicViewerPage({
                   <span>{doc.ownerName}</span>
                   <span aria-hidden="true">·</span>
                   <span className="font-mono tabular-nums">v{doc.version}</span>
+                  {hostContext.mode === 'unlisted' && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span
+                        data-testid="unlisted-role-badge"
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-mono text-[11px] font-medium border ${
+                          unlistedRole === 'editor'
+                            ? 'bg-emerald-50 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-500/30'
+                            : unlistedRole === 'commenter'
+                            ? 'bg-amber-50 dark:bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-500/30'
+                            : 'bg-slate-100 dark:bg-[#1C202B] text-slate-600 dark:text-slate-300 border-slate-200 dark:border-[#232732]'
+                        }`}
+                      >
+                        {unlistedRole === 'editor' ? (
+                          <Pencil className="w-3 h-3" />
+                        ) : unlistedRole === 'commenter' ? (
+                          <MessageSquare className="w-3 h-3" />
+                        ) : (
+                          <Eye className="w-3 h-3" />
+                        )}
+                        <span>
+                          {unlistedRole === 'editor'
+                            ? lang === 'id'
+                              ? 'Editor (Kolaboratif)'
+                              : 'Editor (Collaborative)'
+                            : unlistedRole === 'commenter'
+                            ? lang === 'id'
+                              ? 'Commenter (Boleh Komentar)'
+                              : 'Commenter'
+                            : lang === 'id'
+                            ? 'Viewer (Hanya Baca)'
+                            : 'Viewer (Read-Only)'}
+                        </span>
+                      </span>
+                    </>
+                  )}
                   {hostContext.mode === 'unlisted' && hostContext.shareToken && (
                     <>
                       <span aria-hidden="true">·</span>
@@ -1255,6 +1535,90 @@ export function PublicViewerPage({
             )}
 
             {renderDocumentBody(doc)}
+
+            {/* Public Unlisted Comments Section (active when role is Commenter or Editor) */}
+            {hostContext.mode === 'unlisted' &&
+              !isCleanPublicForm &&
+              !channelScoped &&
+              (unlistedRole === 'commenter' || unlistedRole === 'editor') && (
+                <section
+                  data-testid="unlisted-comments-section"
+                  className="mt-8 p-5 rounded-2xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] space-y-4"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <MessageSquare className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+                      <h2 className="font-display text-sm font-bold text-slate-900 dark:text-white">
+                        {lang === 'id' ? 'Komentar Tautan Rahasia' : 'Secret Link Comments'}
+                      </h2>
+                    </div>
+                    <span className="font-mono text-[11px] text-slate-500 tabular-nums">
+                      {(doc.publicComments || []).length} {lang === 'id' ? 'komentar' : 'comments'}
+                    </span>
+                  </div>
+
+                  {(doc.publicComments || []).length > 0 ? (
+                    <div className="space-y-2.5">
+                      {(doc.publicComments || []).map((c) => (
+                        <div
+                          key={c.id}
+                          className="p-3 rounded-xl bg-slate-50 dark:bg-[#0B0D11] border border-slate-100 dark:border-[#1E232D] space-y-1"
+                        >
+                          <div className="flex items-center justify-between gap-2 text-[11px]">
+                            <span className="font-semibold text-slate-900 dark:text-white">
+                              {c.authorName}
+                            </span>
+                            <span className="font-mono text-slate-400">
+                              {new Date(c.createdAt).toLocaleString(lang === 'id' ? 'id-ID' : 'en-US')}
+                            </span>
+                          </div>
+                          <p className="text-xs text-slate-700 dark:text-slate-300 whitespace-pre-wrap">
+                            {c.text}
+                          </p>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="text-xs text-slate-500">
+                      {lang === 'id'
+                        ? 'Belum ada komentar. Anda dapat meninggalkan catatan atau masukan melalui tautan ini tanpa perlu masuk akun.'
+                        : 'No comments yet. Leave feedback via this link without signing in.'}
+                    </p>
+                  )}
+
+                  <form onSubmit={handlePublicCommentSubmit} className="space-y-2.5 pt-2 border-t border-slate-100 dark:border-[#1E232D]">
+                    {commentError && (
+                      <div className="text-xs text-rose-600 dark:text-rose-400">{commentError}</div>
+                    )}
+                    <div className="grid grid-cols-1 sm:grid-cols-[200px_1fr] gap-2">
+                      <input
+                        type="text"
+                        value={commentAuthor}
+                        onChange={(e) => setCommentAuthor(e.target.value)}
+                        placeholder={lang === 'id' ? 'Nama Anda (opsional)' : 'Your name (optional)'}
+                        className="px-3 py-2 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] text-xs"
+                      />
+                      <div className="flex gap-2">
+                        <input
+                          type="text"
+                          value={commentText}
+                          onChange={(e) => setCommentText(e.target.value)}
+                          placeholder={lang === 'id' ? 'Tulis komentar atau catatan review...' : 'Write a comment or review note...'}
+                          className="flex-1 px-3 py-2 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] text-xs"
+                        />
+                        <button
+                          type="submit"
+                          disabled={commentSubmitting || !commentText.trim()}
+                          className="px-3.5 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+                        >
+                          <Send className="w-3.5 h-3.5" />
+                          <span>{lang === 'id' ? 'Kirim' : 'Post'}</span>
+                        </button>
+                      </div>
+                    </div>
+                  </form>
+                </section>
+              )}
           </>
         ) : (
           <div className="space-y-6">

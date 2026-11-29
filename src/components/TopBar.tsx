@@ -178,6 +178,8 @@ export function TopBar({
       : t.nav.allFiles;
 
   const isEditor = activeView === 'editor' && Boolean(activeDoc);
+  const isCommApp =
+    activeDoc?.type === 'chat' || activeDoc?.type === 'groups' || activeDoc?.type === 'contacts';
 
   const syncLabel = isOffline
     ? lang === 'id'
@@ -196,9 +198,9 @@ export function TopBar({
     : 'Synced';
 
   return (
-    <header className="min-h-14 pt-safe px-safe w-full max-w-[100vw] overflow-x-hidden sticky top-0 z-30 bg-white/95 dark:bg-[#13161C]/95 backdrop-blur border-b border-slate-200 dark:border-[#232732] px-3 sm:px-5 flex items-center justify-between gap-2 sm:gap-3 no-print">
+    <header className="min-h-14 pt-safe px-safe w-full max-w-[100vw] overflow-x-clip sticky top-0 z-30 bg-white/95 dark:bg-[#13161C]/95 backdrop-blur border-b border-slate-200 dark:border-[#232732] px-3 sm:px-5 flex items-center justify-between gap-2 sm:gap-3 no-print">
       {/* Zone 1: Menu/Collapse + Host Switcher + Document Title */}
-      <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1 overflow-hidden pr-2">
+      <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1 pr-2">
         <button
           type="button"
           onClick={onOpenMobileMenu}
@@ -305,7 +307,7 @@ export function TopBar({
             <input
               type="text"
               data-testid="topbar-doc-title-input"
-              aria-label="Document title"
+              aria-label={activeDoc.type === 'chat' ? 'Chat Room name' : 'Document title'}
               value={activeDoc.title}
               onChange={(e) => onTitleChange(e.target.value)}
               className="min-w-0 w-full flex-1 max-w-md bg-transparent hover:bg-slate-50 dark:hover:bg-[#1C202B] text-xs sm:text-sm font-semibold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600/40 rounded px-2 py-1 truncate"
@@ -321,10 +323,10 @@ export function TopBar({
         )}
       </div>
 
-      {/* Zone 2: Editor Canvas Controls (Undo/Redo, Canvas Zoom, Offline/Sync Pill) */}
+      {/* Zone 2: Editor Canvas Controls (Undo/Redo, Canvas Zoom hidden on Chat/Groups/Contacts so toolbar never crowds) */}
       {isEditor && activeDoc && (
         <div className="hidden md:flex items-center gap-1.5 shrink-0">
-          {onUndo && onRedo && (
+          {!isCommApp && onUndo && onRedo && (
             <div className="inline-flex items-center rounded-lg border border-slate-200 dark:border-[#232732] overflow-hidden">
               <button
                 type="button"
@@ -349,10 +351,10 @@ export function TopBar({
             </div>
           )}
 
-          {onChangeCanvasZoom && (
+          {!isCommApp && onChangeCanvasZoom && (
             <div
               data-testid="canvas-zoom-controls"
-              className="hidden lg:inline-flex items-center rounded-lg border border-slate-200 dark:border-[#232732] bg-[#FAFAFA] dark:bg-[#0B0D11] overflow-hidden"
+              className="hidden xl:inline-flex items-center rounded-lg border border-slate-200 dark:border-[#232732] bg-[#FAFAFA] dark:bg-[#0B0D11] overflow-hidden"
             >
               <button
                 type="button"
@@ -423,6 +425,7 @@ export function TopBar({
             <button
               type="button"
               onClick={onOpenShare}
+              data-testid="topbar-share-btn"
               className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium transition-colors cursor-pointer whitespace-nowrap"
             >
               {activeDoc.sharing.visibility === 'published' ? (
@@ -430,7 +433,13 @@ export function TopBar({
               ) : (
                 <Share2 className="w-3.5 h-3.5 shrink-0" />
               )}
-              <span>{t.topBar.share}</span>
+              <span>
+                {activeDoc.type === 'chat'
+                  ? lang === 'id'
+                    ? 'Undang / Bagikan'
+                    : 'Invite / Share'
+                  : t.topBar.share}
+              </span>
             </button>
 
             <VzNativeExportMenu doc={activeDoc} lang={lang} onNotify={onNotify} />

@@ -7,6 +7,8 @@ import { Auth0Modal } from './components/Auth0Modal';
 import { BrandFooter } from './components/BrandFooter';
 import { BugReportModal } from './components/BugReportModal';
 import { ChangelogView } from './components/ChangelogView';
+import { ChatRoomLobbyView } from './components/ChatRoomLobbyView';
+import { ChatShareModal } from './components/ChatShareModal';
 import { CiteWorkspaceView } from './components/CiteWorkspaceView';
 import { CustomFontManagerModal } from './components/CustomFontManagerModal';
 import { DataDriveView } from './components/DataDriveView';
@@ -60,6 +62,7 @@ import {
   MotionEditor,
 } from './components/editors/Visual3DEditors';
 import { DESK_COPY } from './data/i18n';
+import { createDefaultPayloadForType } from './data/seedDocuments';
 import { useAnfVault } from './hooks/useAnfVault';
 import { useAuthSession } from './hooks/useAuthSession';
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
@@ -72,6 +75,7 @@ import type {
   CitationStyleId,
   ContactEntry,
   ContactsData,
+  ContactsViewMode,
   CraftData,
   DesignData,
   DeskDocType,
@@ -262,6 +266,10 @@ export default function App() {
     tab: 'encrypt',
   });
   const [shareDocId, setShareDocId] = useState<string | null>(null);
+  const [chatShareContext, setChatShareContext] = useState<{
+    tab: 'room' | 'channel';
+    channelId?: string;
+  }>({ tab: 'room' });
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [historyTick, setHistoryTick] = useState(0);
 
@@ -1517,7 +1525,14 @@ export default function App() {
     async (type: DeskDocType, customTitle?: string, extraPayload?: Partial<DeskDocument>) => {
       if (!user) return;
       const label = DESK_COPY[lang].docTypes[type].label;
-      const defaultTitle = lang === 'id' ? `Berkas Baru ${label}` : `Untitled ${label}`;
+      const defaultTitle =
+        type === 'chat'
+          ? lang === 'id'
+            ? 'Chat Room Baru'
+            : 'New Chat Room'
+          : lang === 'id'
+          ? `Berkas Baru ${label}`
+          : `Untitled ${label}`;
 
       const token = bearerToken || (await getAuth0AccessToken());
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
@@ -1549,8 +1564,30 @@ export default function App() {
       type: DeskDocType,
       docsProfile?: DocProfileMode,
       extraPayload?: Partial<DeskDocument>,
-      customTitle?: string
+      customTitle?: string,
+      contactsMode?: ContactsViewMode
     ) => {
+      if (type === 'contacts' && contactsMode) {
+        const contactTitle =
+          customTitle ||
+          (contactsMode === 'full_vcard'
+            ? lang === 'id'
+              ? 'Buku Kontak Lengkap (vCard)'
+              : 'Full Contact Directory (vCard)'
+            : lang === 'id'
+            ? 'Kontak Ekosistem VZ'
+            : 'VZ Ecosystem Contacts');
+        const baseDefaults = createDefaultPayloadForType('contacts', contactTitle);
+        await handleCreateDocument('contacts', contactTitle, {
+          ...extraPayload,
+          contactsData: {
+            ...(baseDefaults.contactsData || { contacts: [] }),
+            ...(extraPayload?.contactsData || {}),
+            viewMode: contactsMode,
+          },
+        });
+        return;
+      }
       if (type !== 'docs') {
         await handleCreateDocument(type, customTitle, extraPayload);
         return;
@@ -2926,45 +2963,65 @@ export default function App() {
         />
 
         <main className="flex-1 min-w-0 max-w-full overflow-x-hidden">
-          {(activeView === 'home' || activeView === 'shared_with_me') && (
-            <WorkspaceHome
-              lang={lang}
-              mode={activeView === 'shared_with_me' ? 'shared_with_me' : 'all'}
-              hostContext={hostContext}
-              documents={activeView === 'shared_with_me' ? sharedWithMeDocs : documents}
-              user={user}
-              loading={loading}
-              filter={activeView === 'shared_with_me' ? 'all' : homeFilter}
-              searchQuery={searchQuery}
-              activeCollaborators={activeCollaborators}
-              customFolders={customFolders}
-              onCreateFolder={handleCreateFolder}
-              onMoveDocToFolder={(doc, folder) => void handleMoveDocToFolder(doc, folder)}
-              onCopySharedDocument={(doc) => void handleCopySharedDocument(doc)}
-              onAddShortcutSharedDocument={(doc) => void handleAddShortcutSharedDocument(doc)}
-              onFilterChange={setHomeFilter}
-              onSearchChange={setSearchQuery}
-              onCreateDocument={(type, docsProfile) =>
-                void handleCreateDocumentWithProfile(type, docsProfile)
-              }
-              onCreateFromTemplate={(type, title, payload) =>
-                void handleCreateDocument(type, title, payload)
-              }
-              onOpenDocument={handleOpenDocument}
-              onOpenShareModal={(doc) => setShareDocId(doc.id)}
-              onToggleStar={(doc) => void handleToggleStar(doc)}
-              onDuplicateDocument={(doc) => void handleDuplicateDocument(doc)}
-              onDeleteDocument={(doc) => void handleDeleteDocument(doc)}
-              onOpenVaultDecrypt={() => setVaultState({ open: true, tab: 'decrypt' })}
-              onSwitchHost={navigateToHost}
-              onOpenRecycleBin={() => {
-                clearSpecialPathIfNeeded();
-                setActiveView('trash');
-              }}
-              onImportVzFiles={(files) => void handleImportVzEcosystemFiles(files)}
-              searchInputRef={homeSearchInputRef}
-            />
-          )}
+          {(activeView === 'home' || activeView === 'shared_with_me') &&
+            (activeView === 'home' && homeFilter === 'chat' ? (
+              <ChatRoomLobbyView
+                lang={lang}
+                user={user}
+                chatRooms={documents.filter((d) => d.type === 'chat')}
+                activeCollaborators={activeCollaborators}
+                onCreateChatRoom={() => void handleCreateDocumentWithProfile('chat')}
+                onOpenChatRoom={handleOpenDocument}
+                onShareChatRoom={(room) => {
+                  setChatShareContext({ tab: 'room' });
+                  setShareDocId(room.id);
+                }}
+                onDeleteChatRoom={(room) => void handleDeleteDocument(room)}
+                onOpenVzFilePicker={() => vzEcosystemImportInputRef.current?.click()}
+                onNotify={showActionToast}
+              />
+            ) : (
+              <WorkspaceHome
+                lang={lang}
+                mode={activeView === 'shared_with_me' ? 'shared_with_me' : 'all'}
+                hostContext={hostContext}
+                documents={activeView === 'shared_with_me' ? sharedWithMeDocs : documents}
+                user={user}
+                loading={loading}
+                filter={activeView === 'shared_with_me' ? 'all' : homeFilter}
+                searchQuery={searchQuery}
+                activeCollaborators={activeCollaborators}
+                customFolders={customFolders}
+                onCreateFolder={handleCreateFolder}
+                onMoveDocToFolder={(doc, folder) => void handleMoveDocToFolder(doc, folder)}
+                onCopySharedDocument={(doc) => void handleCopySharedDocument(doc)}
+                onAddShortcutSharedDocument={(doc) => void handleAddShortcutSharedDocument(doc)}
+                onFilterChange={setHomeFilter}
+                onSearchChange={setSearchQuery}
+                onCreateDocument={(type, docsProfile) =>
+                  void handleCreateDocumentWithProfile(type, docsProfile)
+                }
+                onCreateFromTemplate={(type, title, payload) =>
+                  void handleCreateDocument(type, title, payload)
+                }
+                onOpenDocument={handleOpenDocument}
+                onOpenShareModal={(doc) => {
+                  setChatShareContext({ tab: 'room' });
+                  setShareDocId(doc.id);
+                }}
+                onToggleStar={(doc) => void handleToggleStar(doc)}
+                onDuplicateDocument={(doc) => void handleDuplicateDocument(doc)}
+                onDeleteDocument={(doc) => void handleDeleteDocument(doc)}
+                onOpenVaultDecrypt={() => setVaultState({ open: true, tab: 'decrypt' })}
+                onSwitchHost={navigateToHost}
+                onOpenRecycleBin={() => {
+                  clearSpecialPathIfNeeded();
+                  setActiveView('trash');
+                }}
+                onImportVzFiles={(files) => void handleImportVzEcosystemFiles(files)}
+                searchInputRef={homeSearchInputRef}
+              />
+            ))}
 
           {activeView === 'data' && (
             <DataDriveView
@@ -3346,8 +3403,14 @@ export default function App() {
                   doc={activeDoc}
                   lang={lang}
                   user={user}
+                  collaborators={collaborators}
                   onChangeChat={(chatData: ChatData) => patchActiveDocument({ chatData })}
+                  onOpenChatShare={(scope, channelId) => {
+                    setChatShareContext({ tab: scope, channelId });
+                    setShareDocId(activeDoc.id);
+                  }}
                   onOpenPrintPreview={handleOpenPrintPreview}
+                  onNotify={showActionToast}
                 />
               )}
 
@@ -3355,8 +3418,17 @@ export default function App() {
                 <GroupsEditor
                   doc={activeDoc}
                   lang={lang}
+                  workspaceDocs={documents}
                   onChangeGroups={(groupsData: GroupsData) => patchActiveDocument({ groupsData })}
+                  onOpenDocument={handleOpenDocument}
+                  onNavigateToChat={() => {
+                    clearSpecialPathIfNeeded();
+                    setHomeFilter('chat');
+                    setActiveDocId(null);
+                    setActiveView('home');
+                  }}
                   onOpenPrintPreview={handleOpenPrintPreview}
+                  onNotify={showActionToast}
                 />
               )}
 
@@ -3368,6 +3440,7 @@ export default function App() {
                     patchActiveDocument({ contactsData })
                   }
                   onOpenPrintPreview={handleOpenPrintPreview}
+                  onNotify={showActionToast}
                 />
               )}
 
@@ -3450,18 +3523,49 @@ export default function App() {
         onClose={() => setShortcutsModalOpen(false)}
       />
 
-      <SharePublishModal
-        isOpen={Boolean(shareModalDoc)}
-        doc={shareModalDoc}
-        lang={lang}
-        contacts={allContacts}
-        groups={allGroups}
-        onClose={() => setShareDocId(null)}
-        onSaveSharing={handleSaveSharing}
-        onShortenUrl={handleShortenViaLinks}
-        onPreviewUnlisted={navigateToUnlistedPreview}
-        onPreviewUgc={navigateToUgcPreview}
-      />
+      {shareModalDoc?.type === 'chat' ? (
+        <ChatShareModal
+          isOpen={Boolean(shareModalDoc)}
+          doc={shareModalDoc}
+          lang={lang}
+          contacts={allContacts}
+          groups={allGroups}
+          isOwner={Boolean(
+            user &&
+              ((user.sub && shareModalDoc.ownerSub === user.sub) ||
+                (user.email &&
+                  shareModalDoc.ownerEmail.toLowerCase() === user.email.toLowerCase()))
+          )}
+          canShareChannels={Boolean(
+            (user &&
+              ((user.sub && shareModalDoc.ownerSub === user.sub) ||
+                (user.email &&
+                  shareModalDoc.ownerEmail.toLowerCase() === user.email.toLowerCase()))) ||
+              shareModalDoc.chatData?.scopedAccess?.canShareChannels
+          )}
+          initialTab={chatShareContext.tab}
+          initialChannelId={chatShareContext.channelId}
+          onClose={() => {
+            setShareDocId(null);
+            setChatShareContext({ tab: 'room' });
+          }}
+          onSaveSharing={handleSaveSharing}
+          onPreviewUnlisted={navigateToUnlistedPreview}
+        />
+      ) : (
+        <SharePublishModal
+          isOpen={Boolean(shareModalDoc)}
+          doc={shareModalDoc}
+          lang={lang}
+          contacts={allContacts}
+          groups={allGroups}
+          onClose={() => setShareDocId(null)}
+          onSaveSharing={handleSaveSharing}
+          onShortenUrl={handleShortenViaLinks}
+          onPreviewUnlisted={navigateToUnlistedPreview}
+          onPreviewUgc={navigateToUgcPreview}
+        />
+      )}
 
       <input
         ref={officeImportInputRef}
@@ -3493,9 +3597,9 @@ export default function App() {
         open={newDocModalOpen}
         lang={lang}
         onClose={() => setNewDocModalOpen(false)}
-        onCreateDocType={(type, docsProfile) => {
+        onCreateDocType={(type, docsProfile, contactsMode) => {
           clearSpecialPathIfNeeded();
-          void handleCreateDocumentWithProfile(type, docsProfile);
+          void handleCreateDocumentWithProfile(type, docsProfile, undefined, undefined, contactsMode);
         }}
         onOpenTemplates={() => setGlobalTemplatesOpen(true)}
         onOpenOfficeConverter={() => officeImportInputRef.current?.click()}

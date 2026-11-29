@@ -2,7 +2,12 @@
 // 1. Real-Time Collaboration & VZ Chat via WebSocket Hibernation API (0 GB-s idle cost).
 // 2. Internal SQLite-backed Document Store fallback when D1 (`DESK_DB`) is not yet bound.
 import { createSeedDocuments } from '../src/data/seedDocuments';
-import type { DeskDocument } from '../src/types/desk';
+import {
+  filterChatDocForCaller,
+  mergeChannelScopedChatUpdate,
+  type ChatAccessResolution,
+} from '../src/utils/commChannelAccess';
+import type { ChatData, DeskDocument } from '../src/types/desk';
 
 export interface CfWebSocket {
   send(message: string): void;
@@ -31,6 +36,7 @@ interface AttachedPeer {
   email: string;
   color: string;
   canWrite: boolean;
+  chatAccess?: ChatAccessResolution;
   activeCell?: string;
   activeSlide?: number;
   activeNodeId?: string;
@@ -44,6 +50,7 @@ interface PendingRoomTicket {
     color: string;
   };
   canWrite: boolean;
+  chatAccess?: ChatAccessResolution;
   expiresAt: number;
 }
 
@@ -83,20 +90,29 @@ function filterAllowedWsPatch(patch: Record<string, unknown>): Record<string, un
 
 function sanitizeDocForWsPeer(
   doc: Record<string, unknown>,
-  canWrite: boolean
+  canWrite: boolean,
+  chatAccess?: ChatAccessResolution
 ): Record<string, unknown> {
-  const next: Record<string, unknown> = { ...doc };
-  if (doc.sharing && typeof doc.sharing === 'object') {
-    const sharing = doc.sharing as Record<string, unknown>;
+  const baseDoc =
+    doc.type === 'chat' && chatAccess
+      ? (filterChatDocForCaller(doc as unknown as DeskDocument, chatAccess) as unknown as Record<
+          string,
+          unknown
+        >)
+      : doc;
+  const next: Record<string, unknown> = { ...baseDoc };
+  if (baseDoc.sharing && typeof baseDoc.sharing === 'object') {
+    const sharing = baseDoc.sharing as Record<string, unknown>;
     next.sharing = {
       ...sharing,
       allowedEmails: [],
       allowedGroupIds: [],
       unlistedToken: '',
+      channelShares: undefined,
     };
   }
-  if (!canWrite && doc.formData && typeof doc.formData === 'object') {
-    const formData = doc.formData as Record<string, unknown>;
+  if (!canWrite && baseDoc.formData && typeof baseDoc.formData === 'object') {
+    const formData = baseDoc.formData as Record<string, unknown>;
     next.formData = {
       ...formData,
       responses: [],
@@ -195,6 +211,7 @@ export class DeskRoomDO {
         ticket?: string;
         user?: { sub?: string; name?: string; email?: string; color?: string };
         canWrite?: boolean;
+        chatAccess?: ChatAccessResolution;
         expiresAt?: number;
         document?: Record<string, unknown>;
       };
@@ -212,6 +229,7 @@ export class DeskRoomDO {
               : '#2563EB',
         },
         canWrite: Boolean(body.canWrite),
+        chatAccess: body.chatAccess,
         expiresAt:
           typeof body.expiresAt === 'number' ? body.expiresAt : Date.now() + 60_000,
       });
@@ -239,7 +257,7 @@ export class DeskRoomDO {
               sock.send(
                 JSON.stringify({
                   type: 'doc:synced',
-                  document: sanitizeDocForWsPeer(latest, Boolean(peer?.canWrite)),
+                  document: sanitizeDocForWsPeer(latest, Boolean(peer?.canWrite), peer?.chatAccess),
                   senderId,
                 })
               );
@@ -302,6 +320,7 @@ export class DeskRoomDO {
       email: ticket.user.email,
       color: ticket.user.color,
       canWrite: ticket.canWrite,
+      chatAccess: ticket.chatAccess,
     };
     serverSocket.serializeAttachment(attachment);
 
@@ -313,7 +332,10 @@ export class DeskRoomDO {
     serverSocket.send(
       JSON.stringify({
         type: 'doc:init',
-        document: hasCompleteDoc && latestDoc ? sanitizeDocForWsPeer(latestDoc, ticket.canWrite) : null,
+        document:
+          hasCompleteDoc && latestDoc
+            ? sanitizeDocForWsPeer(latestDoc, ticket.canWrite, ticket.chatAccess)
+            : null,
         collaborators: this.collectPeers(),
         clientId,
       })
@@ -380,6 +402,13 @@ export class DeskRoomDO {
       if (Object.keys(cleanPatch).length === 0) return;
 
       const current = (await this.state.storage.get<Record<string, unknown>>('latest_doc')) ?? {};
+      if (current.type === 'chat' && cleanPatch.chatData && peer.chatAccess) {
+        cleanPatch.chatData = mergeChannelScopedChatUpdate(
+          current.chatData as ChatData | undefined,
+          cleanPatch.chatData as ChatData | undefined,
+          peer.chatAccess
+        );
+      }
       const nextVersion = typeof current.version === 'number' ? current.version + 1 : 1;
       const updated: Record<string, unknown> = {
         ...current,
@@ -398,7 +427,11 @@ export class DeskRoomDO {
               sock.send(
                 JSON.stringify({
                   type: 'doc:synced',
-                  document: sanitizeDocForWsPeer(updated, Boolean(targetPeer?.canWrite)),
+                  document: sanitizeDocForWsPeer(
+                    updated,
+                    Boolean(targetPeer?.canWrite),
+                    targetPeer?.chatAccess
+                  ),
                   senderId: peer.clientId,
                 })
               );

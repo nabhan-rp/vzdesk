@@ -12,7 +12,13 @@ import {
   X,
 } from 'lucide-react';
 import { VZ_DESK_SUITE_APPS } from '../data/suiteApps';
-import type { DeskDocType, DocProfileMode, Language, VzDeskGroupId } from '../types/desk';
+import type {
+  ContactsViewMode,
+  DeskDocType,
+  DocProfileMode,
+  Language,
+  VzDeskGroupId,
+} from '../types/desk';
 import { DOC_PROFILES_META } from './DocsProfilePickerModal';
 import { ServiceIcon } from './ServiceIcon';
 
@@ -27,7 +33,11 @@ interface NewDocumentModalProps {
   open: boolean;
   lang: Language;
   onClose: () => void;
-  onCreateDocType: (type: DeskDocType, docsProfile?: DocProfileMode) => void;
+  onCreateDocType: (
+    type: DeskDocType,
+    docsProfile?: DocProfileMode,
+    contactsMode?: ContactsViewMode
+  ) => void;
   onOpenTemplates: () => void;
   onOpenOfficeConverter: () => void;
   onOpenVzFilePicker?: () => void;
@@ -405,6 +415,61 @@ export const NewDocumentModal: React.FC<NewDocumentModalProps> = ({
                           );
                         }
 
+                        if (app.docType === 'contacts') {
+                          return (
+                            <div
+                              key={app.docType}
+                              data-create-doctype="contacts"
+                              className="group flex flex-col gap-2.5 rounded-xl border border-emerald-200 dark:border-emerald-500/35 bg-emerald-50/25 dark:bg-emerald-950/15 p-3 text-left transition-all hover:border-emerald-500"
+                            >
+                              <div className="flex items-start gap-3">
+                                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-emerald-100 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300">
+                                  <ServiceIcon name={app.iconName} className="h-5 w-5" />
+                                </div>
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
+                                      {app.name[lang]}
+                                    </span>
+                                    <span className="text-[10px] font-mono text-emerald-700 dark:text-emerald-400 shrink-0">
+                                      {app.domain}
+                                    </span>
+                                  </div>
+                                  <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 line-clamp-2">
+                                    {lang === 'id'
+                                      ? 'Pilih direktori ringkas ekosistem vz.gay atau buku kontak standar vCard lengkap (AES-256-GCM).'
+                                      : 'Choose compact vz.gay directory or full standard vCard (.vcf) address book (AES-256-GCM).'}
+                                  </p>
+                                </div>
+                              </div>
+                              <div className="grid grid-cols-2 gap-1.5 pt-2 border-t border-emerald-200/70 dark:border-emerald-500/20">
+                                <button
+                                  type="button"
+                                  data-testid="new-doc-contacts-compact"
+                                  onClick={() => {
+                                    onCreateDocType('contacts', undefined, 'compact_vz');
+                                    handleClose();
+                                  }}
+                                  className="px-2 py-1.5 rounded-lg bg-slate-900 dark:bg-white text-white dark:text-slate-900 hover:bg-blue-600 dark:hover:bg-blue-500 dark:hover:text-white text-[10px] font-semibold text-center transition-colors cursor-pointer"
+                                >
+                                  {lang === 'id' ? 'Ringkas VZ' : 'Compact VZ'}
+                                </button>
+                                <button
+                                  type="button"
+                                  data-testid="new-doc-contacts-full-vcard"
+                                  onClick={() => {
+                                    onCreateDocType('contacts', undefined, 'full_vcard');
+                                    handleClose();
+                                  }}
+                                  className="px-2 py-1.5 rounded-lg border border-emerald-300 dark:border-emerald-500/40 bg-emerald-50 dark:bg-emerald-500/15 hover:bg-emerald-100 dark:hover:bg-emerald-500/25 text-emerald-800 dark:text-emerald-200 text-[10px] font-semibold text-center transition-colors cursor-pointer"
+                                >
+                                  {lang === 'id' ? 'Lengkap vCard (.vcf)' : 'Full vCard (.vcf)'}
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        }
+
                         return (
                           <button
                             key={app.docType}
@@ -422,7 +487,11 @@ export const NewDocumentModal: React.FC<NewDocumentModalProps> = ({
                             <div className="min-w-0 flex-1">
                               <div className="flex items-center justify-between gap-2">
                                 <span className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
-                                  {app.name[lang]}
+                                  {app.docType === 'chat'
+                                    ? lang === 'id'
+                                      ? 'VZ Chat — Buat Chat Room'
+                                      : 'VZ Chat — New Chat Room'
+                                    : app.name[lang]}
                                 </span>
                                 <span className="text-[10px] font-mono text-slate-400 shrink-0">
                                   {app.domain}
