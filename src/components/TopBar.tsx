@@ -6,6 +6,7 @@ import {
   CloudOff,
   FileUp,
   Globe,
+  HelpCircle,
   History,
   Keyboard,
   Lock,
@@ -20,6 +21,7 @@ import {
   ShieldCheck,
   Sun,
   Undo2,
+  Users,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
@@ -87,6 +89,7 @@ interface TopBarProps {
   onChangeCanvasZoom?: (zoom: number) => void;
   isFullscreen?: boolean;
   onToggleFullscreen?: () => void;
+  onOpenHelpGuide?: () => void;
   onNotify?: (msg: string) => void;
 }
 
@@ -131,6 +134,7 @@ export function TopBar({
   onChangeCanvasZoom,
   isFullscreen = false,
   onToggleFullscreen,
+  onOpenHelpGuide,
   onNotify,
 }: TopBarProps) {
   const t = DESK_COPY[lang];
@@ -455,6 +459,27 @@ export function TopBar({
               <span className="hidden sm:inline">.anf</span>
             </button>
 
+            <div
+              data-testid="topbar-online-collaborators-badge"
+              title={
+                collaborators.length > 0
+                  ? `${lang === 'id' ? 'Sedang menyunting bersama:' : 'Currently editing with:'} ${[
+                      user?.name || (lang === 'id' ? 'Anda' : 'You'),
+                      ...collaborators.map((c) => c.name),
+                    ].join(', ')}`
+                  : lang === 'id'
+                  ? '1 online (Anda sedang aktif di dokumen ini)'
+                  : '1 online (You are active in this document)'
+              }
+              className="inline-flex items-center gap-1.5 px-2 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50/80 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-xs font-mono font-semibold whitespace-nowrap"
+            >
+              <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse shrink-0" />
+              <Users className="w-3.5 h-3.5 shrink-0" />
+              <span className="tabular-nums">
+                {collaborators.length + 1} {lang === 'id' ? 'online' : 'online'}
+              </span>
+            </div>
+
             <button
               type="button"
               onClick={onToggleActivity}
@@ -547,6 +572,20 @@ export function TopBar({
           >
             <Lock className="w-3.5 h-3.5" />
             <span>.anf</span>
+          </button>
+        )}
+
+        {onOpenHelpGuide && (
+          <button
+            type="button"
+            data-testid="topbar-help-guide-btn"
+            onClick={onOpenHelpGuide}
+            aria-label={lang === 'id' ? 'Panduan & Bantuan 17 Aplikasi' : '17-App Help & User Guide'}
+            title={lang === 'id' ? 'Panduan & Bantuan 17 Aplikasi' : '17-App Help & User Guide'}
+            className="inline-flex items-center gap-1 p-1.5 sm:px-2 sm:py-1.5 rounded-lg border border-blue-200 dark:border-blue-500/30 bg-blue-50/70 dark:bg-blue-500/10 text-blue-700 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-500/20 text-xs font-medium transition-colors cursor-pointer"
+          >
+            <HelpCircle className="w-3.5 h-3.5" />
+            <span className="hidden xl:inline">{lang === 'id' ? 'Panduan' : 'Guide'}</span>
           </button>
         )}
 

@@ -8,6 +8,7 @@ export type InlineToken =
   | { type: 'highlight'; value: string; color: string }
   | { type: 'color'; value: string; color: string }
   | { type: 'fontSize'; value: string; sizePt: number }
+  | { type: 'fontFamily'; value: string; font: string }
   | { type: 'latex'; value: string; display: boolean }
   | { type: 'cite'; key: string }
   | { type: 'code'; value: string }
@@ -15,12 +16,13 @@ export type InlineToken =
 
 export type MarkdownBlock =
   | { type: 'heading'; level: 1 | 2 | 3 | 4; text: string }
-  | { type: 'paragraph'; text: string }
+  | { type: 'paragraph'; text: string; align?: 'left' | 'center' | 'right' | 'justify'; indent?: number }
   | { type: 'blockquote'; text: string }
   | { type: 'code'; language: string; code: string }
-  | { type: 'ul'; items: string[] }
-  | { type: 'ol'; items: string[] }
+  | { type: 'ul'; items: string[]; bulletStyle?: string }
+  | { type: 'ol'; items: string[]; numStyle?: string }
   | { type: 'table'; headers: string[]; rows: string[][] }
+  | { type: 'rawHtmlBlock'; html: string }
   | { type: 'hr' };
 
 const SAFE_HEX_COLOR_RE = /^#[0-9a-fA-F]{3,8}$/;
@@ -35,6 +37,13 @@ export function isSafeEmbeddedImageSrc(raw: string): boolean {
 export function sanitizeInlineHexColor(raw: string, fallback = '#fef08a'): string {
   const clean = (raw || '').trim();
   return SAFE_HEX_COLOR_RE.test(clean) ? clean : fallback;
+}
+
+export function sanitizeFontFamilyToken(raw: string): string {
+  return String(raw || '')
+    .replace(/[<>"\\;{}]/g, '')
+    .trim()
+    .slice(0, 120) || 'Inter, sans-serif';
 }
 
 export function sanitizeHref(rawUrl: string): string | null {
@@ -53,7 +62,7 @@ export function sanitizeHref(rawUrl: string): string | null {
 export function parseInlineTokens(input: string): InlineToken[] {
   const tokens: InlineToken[] = [];
   const pattern =
-    /(\$\$[^$]+\$\$|\\cite\{[A-Za-z0-9_.:-]{1,80}\}|<span style="text-decoration:line-through double">[^<]+<\/span>|<span style="color:#[0-9a-fA-F]{3,8}">[^<]+<\/span>|<span style="font-size:\d{1,2}pt">[^<]+<\/span>|~~~[^~]+~~~|~~[^~]+~~|<u>[^<]+<\/u>|<mark style="background:(#[0-9a-fA-F]{3,8})[^"]*">[^<]+<\/mark>|\*\*[^*]+\*\*|\*[^*]+\*|`[^`]+`|\[[^\]]+\]\([^)]+\))/g;
+    /(\$\$[^$]+\$\$|\\cite\{[A-Za-z0-9_.:-]{1,80}\}|<span style="text-decoration:line-through double">[^<]+<\/span>|<span style="color:#[0-9a-fA-F]{3,8}">[^<]+<\/span>|<span style="font-size:\d{1,2}pt">[^<]+<\/span>|<span (?:data-vz-font="[^"]+"\s+)?style="font-family:[^"]+">[^<]+<\/span>|~~~[^~]+~~~|~~[^~]+~~|<u>[^<]+<\/u>|<mark style="background(?:-color)?:(#[0-9a-fA-F]{3,8})[^"]*">[^<]+<\/mark>|\*\*[^*]+\*\*|\*[^*]+\*|`[^`]+`|\[[^\]]+\]\([^)]+\))/g;
   let lastIndex = 0;
   let match: RegExpExecArray | null;
 
@@ -86,6 +95,13 @@ export function parseInlineTokens(input: string): InlineToken[] {
       } else {
         tokens.push({ type: 'text', value: seg });
       }
+    } else if (seg.includes('style="font-family:') && seg.endsWith('</span>')) {
+      const m = /^<span (?:data-vz-font="[^"]+"\s+)?style="font-family:([^"]+)">([^<]+)<\/span>$/.exec(seg);
+      if (m) {
+        tokens.push({ type: 'fontFamily', font: sanitizeFontFamilyToken(m[1]), value: m[2] });
+      } else {
+        tokens.push({ type: 'text', value: seg });
+      }
     } else if (seg.startsWith('~~~') && seg.endsWith('~~~')) {
       tokens.push({ type: 'doubleStrike', value: seg.slice(3, -3) });
     } else if (seg.startsWith('~~') && seg.endsWith('~~')) {
@@ -93,7 +109,7 @@ export function parseInlineTokens(input: string): InlineToken[] {
     } else if (seg.startsWith('<u>') && seg.endsWith('</u>')) {
       tokens.push({ type: 'underline', value: seg.slice(3, -4) });
     } else if (seg.startsWith('<mark ') && seg.endsWith('</mark>')) {
-      const m = /^<mark style="background:(#[0-9a-fA-F]{3,8})[^"]*">([^<]+)<\/mark>$/.exec(seg);
+      const m = /^<mark style="background(?:-color)?:(#[0-9a-fA-F]{3,8})[^"]*">([^<]+)<\/mark>$/.exec(seg);
       if (m) {
         tokens.push({
           type: 'highlight',
@@ -161,6 +177,33 @@ export function parseMarkdownBlocks(markdown: string): MarkdownBlock[] {
     // Horizontal rule
     if (/^(-{3,}|\*{3,}|_{3,})$/.test(trimmed)) {
       blocks.push({ type: 'hr' });
+      i++;
+      continue;
+    }
+
+    // Preserved rich HTML block (styled table, rich list, or aligned/indented paragraph)
+    if (
+      (trimmed.startsWith('<table data-vz-') && trimmed.endsWith('</table>')) ||
+      (trimmed.startsWith('<ul data-vz-') && trimmed.endsWith('</ul>')) ||
+      (trimmed.startsWith('<ol data-vz-') && trimmed.endsWith('</ol>')) ||
+      (trimmed.startsWith('<div data-vz-embed=') && trimmed.endsWith('</div>'))
+    ) {
+      blocks.push({ type: 'rawHtmlBlock', html: trimmed });
+      i++;
+      continue;
+    }
+
+    // Paragraph with explicit alignment / indentation attributes
+    if (trimmed.startsWith('<p data-vz-') && trimmed.endsWith('</p>')) {
+      const alignMatch = /data-vz-align="(left|center|right|justify)"/.exec(trimmed);
+      const indentMatch = /data-vz-indent="(\d+)"/.exec(trimmed);
+      const innerMatch = /^<p[^>]*>([\s\S]*)<\/p>$/.exec(trimmed);
+      blocks.push({
+        type: 'paragraph',
+        text: innerMatch ? innerMatch[1] : trimmed,
+        align: (alignMatch?.[1] as 'left' | 'center' | 'right' | 'justify') || undefined,
+        indent: indentMatch ? Number(indentMatch[1]) : undefined,
+      });
       i++;
       continue;
     }
@@ -245,6 +288,11 @@ export function parseMarkdownBlocks(markdown: string): MarkdownBlock[] {
       i < lines.length &&
       lines[i].trim() !== '' &&
       !lines[i].trim().startsWith('<figure data-vz-img-') &&
+      !lines[i].trim().startsWith('<table data-vz-') &&
+      !lines[i].trim().startsWith('<ul data-vz-') &&
+      !lines[i].trim().startsWith('<ol data-vz-') &&
+      !lines[i].trim().startsWith('<div data-vz-embed=') &&
+      !lines[i].trim().startsWith('<p data-vz-') &&
       !/^(#{1,4}\s|```|>|[-*+]\s|\d+\.\s|-{3,})/.test(lines[i].trim())
     ) {
       paraLines.push(lines[i].trim());
@@ -329,32 +377,38 @@ function escapeHtml(text: string): string {
 function renderInlineToSafeHtml(text: string): string {
   return parseInlineTokens(text)
     .map((tok) => {
-      if (tok.type === 'bold') return `<strong>${escapeHtml(tok.value)}</strong>`;
-      if (tok.type === 'italic') return `<em>${escapeHtml(tok.value)}</em>`;
-      if (tok.type === 'underline') return `<u>${escapeHtml(tok.value)}</u>`;
-      if (tok.type === 'strike') return `<del>${escapeHtml(tok.value)}</del>`;
+      if (tok.type === 'bold') return `<strong>${renderInlineToSafeHtml(tok.value)}</strong>`;
+      if (tok.type === 'italic') return `<em>${renderInlineToSafeHtml(tok.value)}</em>`;
+      if (tok.type === 'underline') return `<u>${renderInlineToSafeHtml(tok.value)}</u>`;
+      if (tok.type === 'strike') return `<del>${renderInlineToSafeHtml(tok.value)}</del>`;
       if (tok.type === 'doubleStrike') {
-        return `<span data-vz-double-strike="true" style="text-decoration:line-through double">${escapeHtml(
+        return `<span data-vz-double-strike="true" style="text-decoration:line-through double">${renderInlineToSafeHtml(
           tok.value
         )}</span>`;
       }
       if (tok.type === 'highlight') {
         const safeColor = sanitizeInlineHexColor(tok.color);
-        return `<mark data-vz-highlight="${safeColor}" style="background:${safeColor};padding:0 3px;border-radius:3px">${escapeHtml(
+        return `<mark data-vz-highlight="${safeColor}" style="background:${safeColor};padding:0 3px;border-radius:3px">${renderInlineToSafeHtml(
           tok.value
         )}</mark>`;
       }
       if (tok.type === 'color') {
         const safeColor = sanitizeInlineHexColor(tok.color, '#0f172a');
-        return `<span data-vz-color="${safeColor}" style="color:${safeColor}">${escapeHtml(
+        return `<span data-vz-color="${safeColor}" style="color:${safeColor}">${renderInlineToSafeHtml(
           tok.value
         )}</span>`;
       }
       if (tok.type === 'fontSize') {
         const pt = Math.max(8, Math.min(72, Math.round(tok.sizePt)));
-        return `<span data-vz-fontsize="${pt}" style="font-size:${pt}pt">${escapeHtml(
+        return `<span data-vz-fontsize="${pt}" style="font-size:${pt}pt">${renderInlineToSafeHtml(
           tok.value
         )}</span>`;
+      }
+      if (tok.type === 'fontFamily') {
+        const safeFont = sanitizeFontFamilyToken(tok.font);
+        return `<span data-vz-font="${escapeHtml(safeFont)}" style="font-family:${escapeHtml(
+          safeFont
+        )}">${renderInlineToSafeHtml(tok.value)}</span>`;
       }
       if (tok.type === 'latex') {
         return `<span data-vz-latex="${escapeHtml(
@@ -372,7 +426,9 @@ function renderInlineToSafeHtml(text: string): string {
       }
       if (tok.type === 'code') return `<code>${escapeHtml(tok.value)}</code>`;
       if (tok.type === 'link') {
-        return `<a href="${escapeHtml(tok.href)}">${escapeHtml(tok.label)}</a>`;
+        return `<a href="${escapeHtml(tok.href)}" style="color:#2563eb;text-decoration:underline">${escapeHtml(
+          tok.label
+        )}</a>`;
       }
       return escapeHtml(tok.value);
     })
@@ -386,8 +442,13 @@ export function markdownToWordHtml(title: string, markdown: string): string {
       switch (b.type) {
         case 'heading':
           return `<h${b.level}>${renderInlineToSafeHtml(b.text)}</h${b.level}>`;
-        case 'paragraph':
-          return `<p>${renderInlineToSafeHtml(b.text)}</p>`;
+        case 'paragraph': {
+          const styleParts: string[] = [];
+          if (b.align) styleParts.push(`text-align:${b.align}`);
+          if (b.indent) styleParts.push(`padding-left:${b.indent * 24}px`);
+          const styleAttr = styleParts.length ? ` style="${styleParts.join(';')}"` : '';
+          return `<p${styleAttr}>${renderInlineToSafeHtml(b.text)}</p>`;
+        }
         case 'blockquote':
           return `<blockquote style="border-left:3px solid #2563eb;padding-left:12px;color:#475569">${renderInlineToSafeHtml(b.text)}</blockquote>`;
         case 'code':
@@ -405,6 +466,8 @@ export function markdownToWordHtml(title: string, markdown: string): string {
                 `<tr>${row.map((c) => `<td>${renderInlineToSafeHtml(c)}</td>`).join('')}</tr>`
             )
             .join('')}</tbody></table>`;
+        case 'rawHtmlBlock':
+          return b.html;
         case 'hr':
           return '<hr />';
       }
@@ -436,22 +499,92 @@ export function countCharacters(markdown: string): number {
   return computeDocumentStats(markdown || '').characters;
 }
 
+/**
+ * Strips rich HTML tags (<span style="font-family:...">, <mark>, styled tables, etc.)
+ * into clean standard Markdown when the user explicitly exports a clean `.md` file.
+ */
+export function exportCleanMarkdown(rawDocContent: string): string {
+  return String(rawDocContent || '')
+    .replace(/<p[^>]*>([\s\S]*?)<\/p>/gi, '$1')
+    .replace(/<mark[^>]*>([\s\S]*?)<\/mark>/gi, '$1')
+    .replace(/<span[^>]*>([\s\S]*?)<\/span>/gi, '$1')
+    .replace(/<u>([\s\S]*?)<\/u>/gi, '$1')
+    .replace(/#vzimg=[^)\s]+/gi, '')
+    .replace(
+      /<figure[^>]*data-vz-img-alt="([^"]*)"[^>]*data-vz-img-src="([^"]*)"[^>]*>[\s\S]*?<\/figure>/gi,
+      '![$1]($2)'
+    );
+}
+
 export function markdownToSafeHtml(markdown: string): string {
   // Handle embedded base64 data:image/* AND safe same-origin R2 /api/assets/file/... markdown images
-  // Mark <figure> as contenteditable="false" so typing/Enter after an image never traps cursor inside <figcaption>
+  // Also supports optional trailing fragment `#vzimg=...` carrying 8-handle width/height/transform/border/href metadata
   const withImages = (markdown || '').replace(
-    /!\[([^\]]*)\]\(((?:data:image\/(?:png|jpeg|jpg|webp|avif|jxl|gif|svg\+xml);base64,[A-Za-z0-9+/=\s]+)|(?:\/api\/assets\/file\/[A-Za-z0-9._-]+))\)/gi,
-    (_m, alt: string, rawSrc: string) => {
+    /!\[([^\]]*)\]\(((?:data:image\/(?:png|jpeg|jpg|webp|avif|jxl|gif|svg\+xml);base64,[A-Za-z0-9+/=\s]+)|(?:\/api\/assets\/file\/[A-Za-z0-9._-]+))(?:#vzimg=([A-Za-z0-9%_=-]+))?\)/gi,
+    (_m, alt: string, rawSrc: string, rawMeta?: string) => {
       const src = rawSrc.startsWith('data:') ? rawSrc.replace(/\s+/g, '') : rawSrc.trim();
-      return `\n\n<figure data-vz-img-alt="${escapeHtml(alt)}" data-vz-img-src="${escapeHtml(
-        src
-      )}" contenteditable="false" style="margin:14px 0;user-select:none"><img src="${escapeHtml(
+      let widthPx = '';
+      let heightPx = '';
+      let borderCss = '1px solid #e2e8f0';
+      let transformCss = '';
+      let clipCss = '';
+      let href = '';
+      if (rawMeta) {
+        try {
+          const decoded = JSON.parse(decodeURIComponent(rawMeta)) as Record<string, string>;
+          if (decoded.w) widthPx = `${Number(decoded.w) || 320}px`;
+          if (decoded.h) heightPx = `${Number(decoded.h) || 220}px`;
+          if (decoded.b) borderCss = decoded.b.replace(/[<>"']/g, '');
+          if (decoded.t) transformCss = decoded.t.replace(/[<>"']/g, '');
+          if (decoded.c) clipCss = decoded.c.replace(/[<>"']/g, '');
+          if (decoded.u) href = sanitizeHref(decoded.u) || '';
+        } catch {
+          // ignore malformed meta
+        }
+      }
+      const imgStyle = [
+        widthPx ? `width:${widthPx}` : 'max-width:100%',
+        heightPx ? `height:${heightPx};object-fit:fill` : 'height:auto',
+        'border-radius:8px',
+        `border:${borderCss}`,
+        'display:block',
+        transformCss ? `transform:${transformCss}` : '',
+        clipCss ? `clip-path:${clipCss}` : '',
+      ]
+        .filter(Boolean)
+        .join(';');
+      const dataAttrs = [
+        `data-vz-img-alt="${escapeHtml(alt)}"`,
+        `data-vz-img-src="${escapeHtml(src)}"`,
+        widthPx ? `data-vz-img-width="${escapeHtml(widthPx.replace('px', ''))}"` : '',
+        heightPx ? `data-vz-img-height="${escapeHtml(heightPx.replace('px', ''))}"` : '',
+        borderCss ? `data-vz-img-border="${escapeHtml(borderCss)}"` : '',
+        transformCss ? `data-vz-img-transform="${escapeHtml(transformCss)}"` : '',
+        clipCss ? `data-vz-img-clip="${escapeHtml(clipCss)}"` : '',
+        href ? `data-vz-img-href="${escapeHtml(href)}"` : '',
+      ]
+        .filter(Boolean)
+        .join(' ');
+      const captionHtml = alt.trim()
+        ? `<figcaption style="font-size:11px;color:${href ? '#2563eb' : '#64748b'};margin-top:4px">${
+            href
+              ? `<a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer" style="color:#2563eb;text-decoration:underline">${escapeHtml(
+                  alt
+                )} (${escapeHtml(href)})</a>`
+              : escapeHtml(alt)
+          }</figcaption>`
+        : href
+        ? `<figcaption style="font-size:11px;color:#2563eb;margin-top:4px"><a href="${escapeHtml(
+            href
+          )}" target="_blank" rel="noopener noreferrer" style="color:#2563eb;text-decoration:underline">${escapeHtml(
+            href
+          )}</a></figcaption>`
+        : '';
+      return `\n\n<figure ${dataAttrs} contenteditable="false" style="margin:14px 0;user-select:none;display:inline-block;max-width:100%"><img src="${escapeHtml(
         src
       )}" alt="${escapeHtml(
         alt
-      )}" referrerPolicy="no-referrer" style="max-width:100%;height:auto;border-radius:8px;border:1px solid #e2e8f0;display:block" /><figcaption style="font-size:11px;color:#64748b;margin-top:4px">${escapeHtml(
-        alt
-      )}</figcaption></figure>\n\n`;
+      )}" referrerPolicy="no-referrer" style="${imgStyle}" />${captionHtml}</figure>\n\n`;
     }
   );
 
@@ -479,7 +612,19 @@ export function markdownToSafeHtml(markdown: string): string {
           if (trimmed.startsWith('<figure ') && trimmed.endsWith('</figure>')) {
             return trimmed;
           }
-          return `<p>${renderInlineToSafeHtml(b.text)}</p>`;
+          const attrs: string[] = [];
+          const styles: string[] = [];
+          if (b.align) {
+            attrs.push(`data-vz-align="${b.align}"`);
+            styles.push(`text-align:${b.align}`);
+          }
+          if (b.indent && b.indent > 0) {
+            attrs.push(`data-vz-indent="${b.indent}"`);
+            styles.push(`padding-left:${b.indent * 24}px`);
+          }
+          const attrStr = attrs.length ? ` ${attrs.join(' ')}` : '';
+          const styleStr = styles.length ? ` style="${styles.join(';')}"` : '';
+          return `<p${attrStr}${styleStr}>${renderInlineToSafeHtml(b.text)}</p>`;
         }
         case 'blockquote':
           return `<blockquote>${renderInlineToSafeHtml(b.text)}</blockquote>`;
@@ -495,6 +640,8 @@ export function markdownToSafeHtml(markdown: string): string {
             .join('')}</tr></thead><tbody>${b.rows
             .map((row) => `<tr>${row.map((c) => `<td>${renderInlineToSafeHtml(c)}</td>`).join('')}</tr>`)
             .join('')}</tbody></table>`;
+        case 'rawHtmlBlock':
+          return b.html;
         case 'hr':
           return '<hr />';
       }
@@ -520,9 +667,10 @@ export function stripMarkdownLiteralGuards(markdown: string): string {
 }
 
 /**
- * Converts a Clean Paper contentEditable DOM tree safely back into canonical VZ Docs Markdown.
- * Preserves headings, lists, blockquotes, tables, bold, italic, underline, strikethrough,
- * double-strikethrough, highlights, LaTeX math boxes, citations, and embedded images.
+ * Converts a Clean Paper contentEditable DOM tree safely back into canonical VZ Docs Markdown/HTML.
+ * Preserves headings, lists (including custom bullet/numbering styles & nested lists), blockquotes,
+ * tables (including cell backgrounds & border styles), bold, italic, underline, strikethrough,
+ * double-strikethrough, highlights, inline font-family, LaTeX math boxes, citations, and 8-handle images.
  */
 export function cleanDomElementToMarkdown(
   root: HTMLElement,
@@ -566,6 +714,11 @@ export function cleanDomElementToMarkdown(
       const inner = Array.from(el.childNodes).map(serializeInline).join('');
       return inner ? `<span style="font-size:${pt}pt">${inner}</span>` : '';
     }
+    if (el.hasAttribute('data-vz-font')) {
+      const font = sanitizeFontFamilyToken(el.getAttribute('data-vz-font') || el.style?.fontFamily || '');
+      const inner = Array.from(el.childNodes).map(serializeInline).join('');
+      return inner ? `<span data-vz-font="${escapeHtml(font)}" style="font-family:${escapeHtml(font)}">${inner}</span>` : '';
+    }
     if (tag === 'mark') {
       const color = sanitizeInlineHexColor(
         el.getAttribute('data-vz-highlight') || el.style?.backgroundColor || '#fef08a'
@@ -594,6 +747,11 @@ export function cleanDomElementToMarkdown(
       }
       if (deco.includes('underline')) return `<u>${inner}</u>`;
       if (deco.includes('line-through')) return `~~${inner}~~`;
+      const fontFam = (el.style?.fontFamily || '').trim();
+      if (fontFam) {
+        const cleanFont = sanitizeFontFamilyToken(fontFam);
+        return `<span data-vz-font="${escapeHtml(cleanFont)}" style="font-family:${escapeHtml(cleanFont)}">${inner}</span>`;
+      }
       const fsMatch = /^(\d{1,2})pt$/i.exec((el.style?.fontSize || '').trim());
       if (fsMatch) {
         return `<span style="font-size:${fsMatch[1]}pt">${inner}</span>`;
@@ -608,21 +766,27 @@ export function cleanDomElementToMarkdown(
 
   const serializeFigure = (figEl: HTMLElement): string[] => {
     const out: string[] = [];
-    const alt = (figEl.getAttribute('data-vz-img-alt') || figEl.querySelector('img')?.getAttribute('alt') || 'image').replace(/[\[\]]/g, '');
+    const alt = (figEl.getAttribute('data-vz-img-alt') || figEl.querySelector('img')?.getAttribute('alt') || '').replace(/[\[\]]/g, '');
     const src = (figEl.getAttribute('data-vz-img-src') || figEl.querySelector('img')?.getAttribute('src') || '').trim();
     if (isSafeEmbeddedImageSrc(src)) {
-      out.push(`![${alt}](${src})`);
-    }
-    // Safety recovery: if user somehow typed extra paragraphs inside <figure> or <figcaption>, preserve them instead of dropping text
-    const caption = figEl.querySelector('figcaption');
-    if (caption) {
-      const extraLines = (caption.textContent || '')
-        .replace(/\u00A0/g, ' ')
-        .split('\n')
-        .map((l) => l.trim())
-        .filter((l) => l && l !== alt.trim());
-      for (const line of extraLines) {
-        out.push(guardLiteralParagraph(line));
+      const w = figEl.getAttribute('data-vz-img-width') || '';
+      const h = figEl.getAttribute('data-vz-img-height') || '';
+      const b = figEl.getAttribute('data-vz-img-border') || '';
+      const t = figEl.getAttribute('data-vz-img-transform') || '';
+      const c = figEl.getAttribute('data-vz-img-clip') || '';
+      const u = figEl.getAttribute('data-vz-img-href') || '';
+      if (w || h || b || t || c || u) {
+        const metaObj: Record<string, string> = {};
+        if (w) metaObj.w = w;
+        if (h) metaObj.h = h;
+        if (b) metaObj.b = b;
+        if (t) metaObj.t = t;
+        if (c) metaObj.c = c;
+        if (u) metaObj.u = u;
+        const encoded = encodeURIComponent(JSON.stringify(metaObj));
+        out.push(`![${alt}](${src}#vzimg=${encoded})`);
+      } else {
+        out.push(`![${alt}](${src})`);
       }
     }
     return out;
@@ -650,12 +814,16 @@ export function cleanDomElementToMarkdown(
       else if (marker === 'end') blocks.push('<!-- /vz-toc -->');
       continue;
     }
+    if (el.hasAttribute('data-vz-embed')) {
+      blocks.push(el.outerHTML.replace(/\r?\n/g, ' '));
+      continue;
+    }
     if (tag === 'figure' && (el.hasAttribute('data-vz-img-src') || el.querySelector('img'))) {
       blocks.push(...serializeFigure(el));
       continue;
     }
     if (tag === 'img') {
-      const alt = (el.getAttribute('alt') || 'image').replace(/[\[\]]/g, '');
+      const alt = (el.getAttribute('alt') || '').replace(/[\[\]]/g, '');
       const src = (el.getAttribute('src') || '').trim();
       if (isSafeEmbeddedImageSrc(src)) {
         blocks.push(`![${alt}](${src})`);
@@ -702,6 +870,10 @@ export function cleanDomElementToMarkdown(
       continue;
     }
     if (tag === 'ul') {
+      if (el.hasAttribute('data-vz-bullet') || el.querySelector('ul, ol')) {
+        blocks.push(el.outerHTML.replace(/\r?\n/g, ' '));
+        continue;
+      }
       const items = Array.from(el.querySelectorAll(':scope > li'))
         .map((li) => `- ${Array.from(li.childNodes).map(serializeInline).join('').trim()}`)
         .filter((line) => line.length > 2);
@@ -709,6 +881,10 @@ export function cleanDomElementToMarkdown(
       continue;
     }
     if (tag === 'ol') {
+      if (el.hasAttribute('data-vz-num') || el.querySelector('ul, ol')) {
+        blocks.push(el.outerHTML.replace(/\r?\n/g, ' '));
+        continue;
+      }
       const items = Array.from(el.querySelectorAll(':scope > li'))
         .map((li, idx) => `${idx + 1}. ${Array.from(li.childNodes).map(serializeInline).join('').trim()}`)
         .filter((line) => line.length > 3);
@@ -716,6 +892,15 @@ export function cleanDomElementToMarkdown(
       continue;
     }
     if (tag === 'table') {
+      // If table has custom borders or cell background colors, preserve its single-line safe HTML
+      if (
+        el.hasAttribute('data-vz-table') ||
+        el.querySelector('[style*="background"], [data-vz-cell-bg]')
+      ) {
+        el.setAttribute('data-vz-table', 'true');
+        blocks.push(el.outerHTML.replace(/\r?\n/g, ' '));
+        continue;
+      }
       const headerCells = Array.from(el.querySelectorAll('thead th')).map((th) =>
         Array.from(th.childNodes).map(serializeInline).join('').trim()
       );
@@ -736,7 +921,25 @@ export function cleanDomElementToMarkdown(
     }
 
     const txt = Array.from(el.childNodes).map(serializeInline).join('').trim();
-    if (txt) blocks.push(guardLiteralParagraph(txt));
+    if (txt) {
+      const align = el.getAttribute('data-vz-align') || el.style?.textAlign || '';
+      const indent = Number(el.getAttribute('data-vz-indent') || 0);
+      if ((align && align !== 'left') || indent > 0) {
+        const attrs: string[] = [];
+        const styles: string[] = [];
+        if (align && align !== 'left') {
+          attrs.push(`data-vz-align="${align}"`);
+          styles.push(`text-align:${align}`);
+        }
+        if (indent > 0) {
+          attrs.push(`data-vz-indent="${indent}"`);
+          styles.push(`padding-left:${indent * 24}px`);
+        }
+        blocks.push(`<p ${attrs.join(' ')} style="${styles.join(';')}">${guardLiteralParagraph(txt)}</p>`);
+      } else {
+        blocks.push(guardLiteralParagraph(txt));
+      }
+    }
   }
 
   return blocks.join('\n\n');

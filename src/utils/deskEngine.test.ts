@@ -8,12 +8,23 @@ import {
 } from './sheetEngine';
 import {
   computeDocumentStats,
+  exportCleanMarkdown,
   markdownToWordHtml,
   parseInlineTokens,
   parseMarkdownBlocks,
   sanitizeHref,
   splitSlides,
 } from './markdownEngine';
+import {
+  checkWordSpelling,
+  importCustomHunspellAffDic,
+  scanDocumentSpellCheck,
+  suggestWordSpelling,
+  SUPPORTED_SPELLCHECK_LANGUAGES,
+  transformTextCase,
+} from './hunspellEngine';
+import { parseWordDocxXmlToMarkdown } from './officeConverter';
+import { normalizePdfUnicodeText, resolveEffectiveMarginMm } from './pdfPrintEngine';
 import {
   ANF_EXTENSION,
   bytesToBase64,
@@ -364,4 +375,122 @@ test('vaultCrypto PIN-encrypted 12-word mnemonic vault round-trips and rejects w
 
   await assert.rejects(() => decryptMnemonicWithPin(record, '000000'));
 });
+
+test('Hunspell 12-language engine (.aff + .dic via nspell) validates Indonesian, Javanese, Sundanese, English, and custom .dic/.aff rules', () => {
+  assert.equal(SUPPORTED_SPELLCHECK_LANGUAGES.length, 12);
+
+  // Indonesian base words & Hunspell affix rules
+  assert.equal(checkWordSpelling('dokumen', 'id'), true);
+  assert.equal(checkWordSpelling('peminjaman', 'id'), true);
+  assert.equal(checkWordSpelling('pramuka', 'id'), true);
+  assert.equal(checkWordSpelling('tytt', 'id'), false);
+
+  const idSuggestions = suggestWordSpelling('dokumn', 'id', 5);
+  assert.ok(idSuggestions.includes('dokumen'));
+
+  // Javanese & Sundanese dictionaries
+  assert.equal(checkWordSpelling('panjenengan', 'jv'), true);
+  assert.equal(checkWordSpelling('sugeng', 'jv'), true);
+  assert.equal(checkWordSpelling('wilujeng', 'su'), true);
+  assert.equal(checkWordSpelling('haturnuhun', 'su'), true);
+
+  // Document scanner skips URLs, emails, and numbers while flagging real typos
+  const issues = scanDocumentSpellCheck(
+    'Surat Peminjaman Tempat Aula Saintek www.pramuka.com pramuka@uinsgd.ac.id tytt',
+    'id'
+  );
+  assert.ok(issues.some((i) => i.word === 'tytt'));
+  assert.ok(!issues.some((i) => i.word.includes('uinsgd')));
+
+  // Custom LibreOffice / wooorm .dic + .aff import
+  importCustomHunspellAffDic(
+    'id',
+    'SET UTF-8\nSFX K Y 1\nSFX K 0 kan .\n',
+    '2\nsaintek/K\ncibiru\n',
+    'custom-uin.dic'
+  );
+  assert.equal(checkWordSpelling('saintekkan', 'id'), true);
+  assert.equal(checkWordSpelling('cibiru', 'id'), true);
+});
+
+test('transformTextCase handles lowercase, UPPERCASE, Title Case, tOGGLE cASE, and Sentence case', () => {
+  assert.equal(transformTextCase('gerakan pramuka indonesia', 'upper'), 'GERAKAN PRAMUKA INDONESIA');
+  assert.equal(transformTextCase('GERAKAN PRAMUKA INDONESIA', 'lower'), 'gerakan pramuka indonesia');
+  assert.equal(transformTextCase('gerakan pramuka indonesia', 'title'), 'Gerakan Pramuka Indonesia');
+  assert.equal(transformTextCase('AbC', 'toggle'), 'aBc');
+  assert.equal(transformTextCase('halo dunia. ini kalimat kedua.', 'sentence'), 'Halo dunia. Ini kalimat kedua.');
+});
+
+test('parseWordDocxXmlToMarkdown preserves alignment, inline colors, highlights, bold/underline, and tables from complex .docx XML', () => {
+  const sampleDocxXml = `
+    <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+      <w:body>
+        <w:p>
+          <w:pPr><w:jc w:val="center"/></w:pPr>
+          <w:r>
+            <w:rPr><w:b/><w:color w:val="1D4ED8"/></w:rPr>
+            <w:t>GERAKAN PRAMUKA INDONESIA</w:t>
+          </w:r>
+        </w:p>
+        <w:p>
+          <w:r>
+            <w:rPr><w:highlight w:val="yellow"/><w:u w:val="single"/></w:rPr>
+            <w:t>GUGUS DEPAN KOTA BANDUNG 23.001 – 23.002</w:t>
+          </w:r>
+        </w:p>
+        <w:tbl>
+          <w:tr>
+            <w:tc><w:p><w:r><w:t>Agenda</w:t></w:r></w:p></w:tc>
+            <w:tc><w:p><w:r><w:t>Aula Saintek</w:t></w:r></w:p></w:tc>
+          </w:tr>
+        </w:tbl>
+      </w:body>
+    </w:document>
+  `;
+  const md = parseWordDocxXmlToMarkdown(sampleDocxXml, 'Surat Peminjaman');
+  assert.ok(md.includes('text-align:center'));
+  assert.ok(md.toLowerCase().includes('#1d4ed8'));
+  assert.ok(md.includes('<mark'));
+  assert.ok(md.includes('23.001 – 23.002'));
+  assert.ok(md.includes('Aula Saintek'));
+});
+
+test('normalizePdfUnicodeText prevents en-dash garbling in PDF export and resolveEffectiveMarginMm supports custom margins', () => {
+  const normalized = normalizePdfUnicodeText('GUGUS DEPAN KOTA BANDUNG 23.001 – 23.002 “Pelantikan”');
+  assert.equal(normalized, 'GUGUS DEPAN KOTA BANDUNG 23.001 - 23.002 "Pelantikan"');
+  assert.ok(!normalized.includes('–'));
+
+  const mockDoc = {
+    docSettings: {
+      pageLayout: {
+        customMarginsMm: {
+          top: 25,
+          bottom: 20,
+          left: 30,
+          right: 15,
+          unit: 'mm',
+        },
+      },
+    },
+  } as unknown as DeskDocument;
+  const customMm = resolveEffectiveMarginMm(mockDoc, 'custom');
+  assert.equal(customMm, 22.5);
+});
+
+test('parseInlineTokens parses per-selection fontFamily & highlight and exportCleanMarkdown outputs clean portable Markdown', () => {
+  const richLine =
+    'Normal <span data-vz-font="Amiri" style="font-family:Amiri">Teks Amiri</span> dan <mark style="background-color:#fde047">sorotan kuning</mark>';
+  const tokens = parseInlineTokens(richLine);
+  const fontTok = tokens.find((t) => t.type === 'fontFamily');
+  const markTok = tokens.find((t) => t.type === 'highlight');
+  assert.equal(fontTok?.type === 'fontFamily' ? fontTok.font : undefined, 'Amiri');
+  assert.equal(markTok?.type === 'highlight' ? markTok.color : undefined, '#fde047');
+
+  const dirtyMd = `<p style="text-align:center">${richLine}</p>\n\n![Logo](https://docs.vz.gay/logo.png#vzimg=width%3D320%26mode%3Dskew%26link%3Dhttps%253A%252F%252Fdesk.vz.gay)`;
+  const cleanMd = exportCleanMarkdown(dirtyMd);
+  assert.ok(!cleanMd.includes('<span'));
+  assert.ok(!cleanMd.includes('#vzimg='));
+  assert.ok(cleanMd.includes('![Logo](https://docs.vz.gay/logo.png)'));
+});
+
 

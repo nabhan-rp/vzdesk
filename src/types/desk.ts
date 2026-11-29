@@ -855,7 +855,7 @@ export type ShortcutActionId =
 // ============================================================================
 export type DocPaperSize = 'a3' | 'a4' | 'a5' | 'b5' | 'letter' | 'legal' | 'f4' | 'custom';
 export type DocPageOrientation = 'portrait' | 'landscape';
-export type DocMarginPreset = 'normal' | 'narrow' | 'wide';
+export type DocMarginPreset = 'normal' | 'narrow' | 'wide' | 'custom';
 export type DocPageNumberPosition =
   | 'none'
   | 'bottom-right'
@@ -874,6 +874,42 @@ export type DocPageNumberFormat =
 export type DocPrintPlacement = 'none' | 'header' | 'footer';
 export type DocEditorMode = 'clean' | 'markdown';
 export type DocProfileMode = 'flexi' | 'fixed_md' | 'fixed_complex';
+export type DocSpellCheckLang =
+  | 'id'
+  | 'en'
+  | 'ja'
+  | 'es'
+  | 'fr'
+  | 'de'
+  | 'zh'
+  | 'ko'
+  | 'ar'
+  | 'jv'
+  | 'su'
+  | 'hi';
+export type DocBulletStyle = 'disc' | 'arrow' | 'square' | 'triangle' | 'check' | 'diamond';
+export type DocNumberingStyle = 'decimal' | 'lower-alpha' | 'upper-alpha' | 'lower-roman' | 'upper-roman';
+export type DocBorderStyle = 'solid' | 'dashed' | 'dotted' | 'double';
+
+export interface DocCustomMarginsMm {
+  top: number;
+  bottom: number;
+  left: number;
+  right: number;
+  unit?: 'mm' | 'cm' | 'px';
+}
+
+export interface DocReviewComment {
+  id: string;
+  quote?: string;
+  selectedQuote?: string;
+  comment?: string;
+  body?: string;
+  authorName: string;
+  authorEmail?: string;
+  createdAt: string;
+  resolved?: boolean;
+}
 
 export interface DocPageLayoutConfig {
   paperSize: DocPaperSize;
@@ -881,7 +917,9 @@ export interface DocPageLayoutConfig {
   customHeightMm?: number;
   orientation: DocPageOrientation;
   margins: DocMarginPreset;
-  columns: 1 | 2;
+  customMarginsMm?: DocCustomMarginsMm;
+  columns: 1 | 2 | 3;
+  columnGapMm?: number;
   pageNumberPosition: DocPageNumberPosition;
   pageNumberFormat: DocPageNumberFormat;
   headerText: string;
@@ -889,15 +927,38 @@ export interface DocPageLayoutConfig {
   printTitlePlacement?: DocPrintPlacement;
   printPageNumPlacement?: DocPrintPlacement;
   lineSpacing?: '1.0' | '1.15' | '1.5' | '2.0';
+  letterSpacingPx?: number;
+  letterSpacingEm?: number;
+  paragraphSpacingPt?: number;
+  paragraphSpacingPx?: number;
+  spaceBeforePt?: number;
+  spaceAfterPt?: number;
+  spacingUnit?: 'px' | 'mm' | 'cm' | 'pt';
   fontFamily?: string;
   fontSizePt?: number;
   textColor?: string;
   highlightColor?: string;
   pageBgColor?: string;
+  textAlign?: 'left' | 'center' | 'right' | 'justify';
+  preferenceScope?: 'active' | 'default' | 'document' | 'global';
   editorMode?: DocEditorMode;
   docProfile?: DocProfileMode;
   autoMarkdownTagging?: boolean;
   watermarkText?: string;
+  showRuler?: boolean;
+  showCosmeticGridlines?: boolean;
+  showGridlines?: boolean;
+  firstLineIndentMm?: number;
+  leftIndentMm?: number;
+  rightIndentMm?: number;
+  ribbonCollapsed?: boolean;
+  multiPageGridCols?: 1 | 2 | 4 | 6 | 8;
+  spellCheckEnabled?: boolean;
+  spellCheckLang?: DocSpellCheckLang;
+  bulletStyle?: DocBulletStyle;
+  numberingStyle?: DocNumberingStyle;
+  tableBorderWidthPx?: number;
+  tableBorderStyle?: DocBorderStyle;
 }
 
 export type DocCoverStyle = 'academic' | 'executive' | 'minimal';
@@ -961,6 +1022,7 @@ export interface DocRichSettings {
   coverPage?: DocCoverPageConfig;
   citations?: DocCitationsConfig;
   mailMerge?: DocMailMergeConfig;
+  reviewComments?: DocReviewComment[];
 }
 
 export type DocumentStorageTier = 'd1_inline' | 'd1_chunked' | 'r2_offload';

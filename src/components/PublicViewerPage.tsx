@@ -243,6 +243,7 @@ export function PublicViewerPage({
   const [guestNameError, setGuestNameError] = useState<string | null>(null);
   const [collabSaveState, setCollabSaveState] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
   const [collabToast, setCollabToast] = useState<{ kind: 'info' | 'success' | 'error'; text: string } | null>(null);
+  const [remoteSyncRevision, setRemoteSyncRevision] = useState(0);
   const pendingPatchRef = useRef<Partial<DeskDocument>>({});
   const saveTimerRef = useRef<number | null>(null);
   const toastTimerRef = useRef<number | null>(null);
@@ -344,6 +345,7 @@ export function PublicViewerPage({
           ...remoteDoc,
         };
       });
+      setRemoteSyncRevision((r) => r + 1);
     },
     onAck: (version, updatedAt) => {
       setDoc((prev) => (prev ? { ...prev, version, updatedAt } : prev));
@@ -1975,7 +1977,7 @@ export function PublicViewerPage({
                     </span>
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-2 shrink-0 text-xs">
+                  <div className="flex flex-wrap items-center gap-2 min-w-0 text-xs">
                     <span className="text-slate-600 dark:text-slate-300 font-medium">
                       {authUser
                         ? `SSO · ${authUser.name}`
@@ -2030,6 +2032,7 @@ export function PublicViewerPage({
                     user={effectiveEditorUser}
                     collaborators={realtimeCollaborators}
                     clientId={realtimeClientId}
+                    remoteSyncRevision={remoteSyncRevision}
                     onPatchDocument={handlePatchUnlistedDocument}
                     onSendPresence={sendRealtimePresence}
                     onNotify={(msg) => showCollabToast(msg, 'info')}

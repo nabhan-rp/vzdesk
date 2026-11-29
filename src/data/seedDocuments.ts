@@ -394,7 +394,8 @@ export function createSeedDocuments(): DeskDocument[] {
         ],
         allowedGroupIds: ['grp-workspace-core'],
         unlistedToken: 'tok_guide_vzdesk_2026',
-        unlistedCanEdit: false,
+        unlistedRole: 'editor',
+        unlistedCanEdit: true,
         publish: {
           slug: sanitizeSlug('panduan-memulai-vz-desk'),
           seoTitle: 'Panduan Memulai Ruang Kerja Kolaboratif VZ Desk',
@@ -696,7 +697,12 @@ Ruang kerja kolaboratif **17 aplikasi** dalam ekosistem **vz.gay** dengan satu a
       ownerEmail: 'tim@vz.gay',
       createdAt: NOW,
       updatedAt: '2026-11-25T08:40:00.000Z',
-      sharing: createDefaultSharePolicy('tok_press_26'),
+      sharing: {
+        ...createDefaultSharePolicy('tok_press_26'),
+        visibility: 'unlisted',
+        unlistedRole: 'editor',
+        unlistedCanEdit: true,
+      },
       ...createDefaultPayloadForType('press', 'Buletin Produk Ekosistem vz.gay Edisi Q4'),
     },
     {

@@ -66,11 +66,23 @@ export interface CustomFontUploadResult {
 
 export const BUILTIN_DESK_FONTS: { id: string; label: string; cssFamily: string }[] = [
   { id: 'sans', label: 'Inter / Sans', cssFamily: "'Inter', system-ui, sans-serif" },
-  { id: 'serif', label: 'Georgia / Serif', cssFamily: "Georgia, 'Times New Roman', serif" },
-  { id: 'mono', label: 'JetBrains / Mono', cssFamily: "'JetBrains Mono', ui-monospace, monospace" },
   { id: 'jakarta', label: 'Plus Jakarta Sans', cssFamily: "'Plus Jakarta Sans', system-ui, sans-serif" },
+  { id: 'serif', label: 'Georgia / Serif', cssFamily: "Georgia, 'Times New Roman', serif" },
   { id: 'times', label: 'Times New Roman', cssFamily: "'Times New Roman', Times, serif" },
   { id: 'arial', label: 'Arial / Helvetica', cssFamily: "Arial, Helvetica, sans-serif" },
+  { id: 'mono', label: 'JetBrains / Mono', cssFamily: "'JetBrains Mono', ui-monospace, monospace" },
+  { id: 'garamond', label: 'EB Garamond / Klasik', cssFamily: "'EB Garamond', Garamond, 'Baskerville', serif" },
+  { id: 'merriweather', label: 'Merriweather / Jurnal', cssFamily: "'Merriweather', 'Cambria', Georgia, serif" },
+  { id: 'lora', label: 'Lora / Editorial', cssFamily: "'Lora', 'Palatino Linotype', Palatino, serif" },
+  { id: 'playfair', label: 'Playfair Display / Tajuk', cssFamily: "'Playfair Display', 'Didot', Georgia, serif" },
+  { id: 'calibri', label: 'Calibri / Carlito', cssFamily: "Calibri, 'Carlito', 'Segoe UI', sans-serif" },
+  { id: 'trebuchet', label: 'Trebuchet MS / Humanis', cssFamily: "'Trebuchet MS', 'Lucida Sans Unicode', sans-serif" },
+  { id: 'verdana', label: 'Verdana / Layar Lebar', cssFamily: "Verdana, Geneva, sans-serif" },
+  { id: 'tahoma', label: 'Tahoma / Padat', cssFamily: "Tahoma, Geneva, sans-serif" },
+  { id: 'palatino', label: 'Book Antiqua / Palatino', cssFamily: "'Palatino Linotype', 'Book Antiqua', Palatino, serif" },
+  { id: 'courier', label: 'Courier New / Naskah', cssFamily: "'Courier New', Courier, monospace" },
+  { id: 'cursive', label: 'Segoe Script / Tulis Tangan', cssFamily: "'Segoe Script', 'Bradley Hand', 'Comic Sans MS', cursive" },
+  { id: 'noto_multilang', label: 'Noto Sans / Multi-Aksara', cssFamily: "'Noto Sans', 'Noto Sans Arabic', 'Noto Sans JP', 'Noto Sans SC', system-ui, sans-serif" },
 ];
 
 export function loadAllUserCustomFontsRaw(): UserCustomFont[] {

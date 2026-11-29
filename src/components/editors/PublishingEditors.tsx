@@ -241,8 +241,8 @@ export function DiaryEditor({ doc, lang, onChangeDiary, onOpenAnfExport, onOpenP
 
   return (
     <div className="flex flex-col min-h-[calc(100dvh-3.5rem)] lg:h-[calc(100dvh-3.5rem)] max-w-full overflow-x-hidden">
-      <div className="px-3 sm:px-6 py-2 bg-white dark:bg-[#13161C] border-b border-slate-200 dark:border-[#232732] mobile-toolbar-scroll flex md:flex-wrap items-center justify-between gap-2 no-print">
-        <div className="flex items-center gap-1.5 shrink-0">
+      <div className="px-3 sm:px-6 py-2 bg-white dark:bg-[#13161C] border-b border-slate-200 dark:border-[#232732] flex flex-wrap items-center justify-between gap-2 no-print">
+        <div className="flex flex-wrap items-center gap-1.5">
           <button
             type="button"
             onClick={addEntry}
@@ -317,7 +317,7 @@ export function DiaryEditor({ doc, lang, onChangeDiary, onOpenAnfExport, onOpenP
           </div>
         </div>
 
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex flex-wrap items-center gap-1.5">
           <span className="font-mono text-xs text-slate-500 dark:text-slate-400 tabular-nums mr-1 whitespace-nowrap">
             {data.entries.length} {lang === 'id' ? 'entri' : 'entries'}
           </span>
@@ -824,8 +824,8 @@ export function PressEditor({ doc, lang, onChangePress, onOpenPrintPreview }: Pr
 
   return (
     <div className="flex flex-col min-h-[calc(100dvh-3.5rem)] xl:h-[calc(100dvh-3.5rem)] max-w-full overflow-x-hidden">
-      <div className="px-3 sm:px-6 py-2 bg-white dark:bg-[#13161C] border-b border-slate-200 dark:border-[#232732] mobile-toolbar-scroll flex md:flex-wrap items-center justify-between gap-2 no-print">
-        <div className="flex items-center gap-1.5 shrink-0">
+      <div className="px-3 sm:px-6 py-2 bg-white dark:bg-[#13161C] border-b border-slate-200 dark:border-[#232732] flex flex-wrap items-center justify-between gap-2 no-print">
+        <div className="flex flex-wrap items-center gap-1.5">
           <select
             aria-label="Print layout format"
             value={data.format}
@@ -938,7 +938,7 @@ export function PressEditor({ doc, lang, onChangePress, onOpenPrintPreview }: Pr
           </button>
         </div>
 
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex flex-wrap items-center gap-1.5">
           <button
             type="button"
             onClick={exportSemiWebPageHtml}

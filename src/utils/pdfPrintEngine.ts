@@ -17,6 +17,7 @@ import { downloadBlobFile, slugifyFilename } from './download';
 import { prepareSvgXmlForRasterization } from './browserCompat';
 import {
   markdownToSafeHtml,
+  parseInlineTokens,
   parseMarkdownBlocks,
   splitSlides,
 } from './markdownEngine';
@@ -156,7 +157,54 @@ const MARGIN_MM: Record<DocMarginPreset, number> = {
   narrow: 12,
   normal: 18,
   wide: 26,
+  custom: 18,
 };
+
+export function resolveEffectiveMarginMm(doc: DeskDocument, preset: DocMarginPreset): number {
+  if (preset === 'custom' && doc.docSettings?.pageLayout?.customMarginsMm) {
+    const cm = doc.docSettings.pageLayout.customMarginsMm;
+    const avg = ((Number(cm.top) || 18) + (Number(cm.bottom) || 18) + (Number(cm.left) || 18) + (Number(cm.right) || 18)) / 4;
+    return Math.max(5, Math.min(50, avg));
+  }
+  return MARGIN_MM[preset] ?? MARGIN_MM.normal;
+}
+
+/**
+ * Normalizes Unicode punctuation (en-dash –, em-dash —, smart quotes, ellipsis, non-breaking space)
+ * so jsPDF standard Type1 WinAnsi fonts never misrender `–` as `"` in binary PDF output.
+ */
+export function normalizePdfUnicodeText(value: string): string {
+  return String(value ?? '')
+    .replace(/\u200B/g, '')
+    .replace(/\u00A0/g, ' ')
+    .replace(/[\u2013\u2012\u2212]/g, '-')
+    .replace(/[\u2014\u2015]/g, '--')
+    .replace(/[\u2018\u2019\u201A\u2032]/g, "'")
+    .replace(/[\u201C\u201D\u201E\u2033]/g, '"')
+    .replace(/\u2026/g, '...');
+}
+
+export function hexToRgbTuple(
+  hex: string | undefined,
+  fallback: [number, number, number] = [15, 23, 42]
+): [number, number, number] {
+  const clean = String(hex || '').trim().replace(/^#/, '');
+  if (/^[0-9a-fA-F]{3}$/.test(clean)) {
+    return [
+      parseInt(clean[0] + clean[0], 16),
+      parseInt(clean[1] + clean[1], 16),
+      parseInt(clean[2] + clean[2], 16),
+    ];
+  }
+  if (/^[0-9a-fA-F]{6,8}$/.test(clean)) {
+    return [
+      parseInt(clean.slice(0, 2), 16),
+      parseInt(clean.slice(2, 4), 16),
+      parseInt(clean.slice(4, 6), 16),
+    ];
+  }
+  return fallback;
+}
 
 export function escapeHtmlStrict(value: string): string {
   return String(value ?? '')
@@ -188,15 +236,29 @@ const MARKDOWN_IMAGE_RE = /!\[([^\]]*)\]\(([^)\s]+)\)/g;
 
 export function extractMarkdownImageTokens(
   markdown: string
-): Array<{ alt: string; src: string; raw: string }> {
-  const results: Array<{ alt: string; src: string; raw: string }> = [];
+): Array<{ alt: string; src: string; raw: string; href?: string; widthPx?: number; heightPx?: number }> {
+  const results: Array<{ alt: string; src: string; raw: string; href?: string; widthPx?: number; heightPx?: number }> = [];
   const text = String(markdown ?? '');
   let m: RegExpExecArray | null;
   const re = new RegExp(MARKDOWN_IMAGE_RE.source, 'g');
   while ((m = re.exec(text)) !== null) {
-    const src = (m[2] || '').trim();
-    if (src) {
-      results.push({ alt: (m[1] || '').trim(), src, raw: m[0] });
+    const rawTarget = (m[2] || '').trim();
+    if (rawTarget) {
+      const [cleanSrc, hashPart] = rawTarget.split('#vzimg=');
+      let href: string | undefined;
+      let widthPx: number | undefined;
+      let heightPx: number | undefined;
+      if (hashPart) {
+        try {
+          const decoded = JSON.parse(decodeURIComponent(hashPart)) as Record<string, string>;
+          if (decoded.u) href = decoded.u;
+          if (decoded.w) widthPx = Number(decoded.w) || undefined;
+          if (decoded.h) heightPx = Number(decoded.h) || undefined;
+        } catch {
+          // ignore
+        }
+      }
+      results.push({ alt: (m[1] || '').trim(), src: cleanSrc, raw: m[0], href, widthPx, heightPx });
     }
   }
   return results;
@@ -374,24 +436,27 @@ function lookupDirectPdfImage(
 }
 
 export function stripMarkdownInline(text: string): string {
-  return String(text ?? '')
-    .replace(/\u200B/g, '')
-    .replace(/<!--[\s\S]*?-->/g, '')
-    .replace(/!\[([^\]]*)\]\([^)]+\)/g, (_, alt: string) => (alt ? `[Gambar: ${alt}]` : '[Gambar]'))
-    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
-    .replace(/<u>([\s\S]+?)<\/u>/gi, '$1')
-    .replace(/<mark\b[^>]*>([\s\S]+?)<\/mark>/gi, '$1')
-    .replace(/<span\b[^>]*>([\s\S]+?)<\/span>/gi, '$1')
-    .replace(/\\cite\{([a-zA-Z0-9_.:-]+)\}/g, '[$1]')
-    .replace(/\$\$([\s\S]+?)\$\$/g, '$1')
-    .replace(/~~~(.+?)~~~/g, '$1')
-    .replace(/\*\*(.+?)\*\*/g, '$1')
-    .replace(/__(.+?)__/g, '$1')
-    .replace(/\*(.+?)\*/g, '$1')
-    .replace(/_(.+?)_/g, '$1')
-    .replace(/`([^`]+)`/g, '$1')
-    .replace(/~~(.+?)~~/g, '$1')
-    .trim();
+  return normalizePdfUnicodeText(
+    String(text ?? '')
+      .replace(/\u200B/g, '')
+      .replace(/<!--[\s\S]*?-->/g, '')
+      .replace(/!\[([^\]]*)\]\([^)]+\)/g, (_, alt: string) => (alt ? `[Gambar: ${alt}]` : '[Gambar]'))
+      .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+      .replace(/<p\b[^>]*>([\s\S]*?)<\/p>/gi, '$1')
+      .replace(/<u>([\s\S]+?)<\/u>/gi, '$1')
+      .replace(/<mark\b[^>]*>([\s\S]+?)<\/mark>/gi, '$1')
+      .replace(/<span\b[^>]*>([\s\S]+?)<\/span>/gi, '$1')
+      .replace(/\\cite\{([a-zA-Z0-9_.:-]+)\}/g, '[$1]')
+      .replace(/\$\$([\s\S]+?)\$\$/g, '$1')
+      .replace(/~~~(.+?)~~~/g, '$1')
+      .replace(/\*\*(.+?)\*\*/g, '$1')
+      .replace(/__(.+?)__/g, '$1')
+      .replace(/\*(.+?)\*/g, '$1')
+      .replace(/_(.+?)_/g, '$1')
+      .replace(/`([^`]+)`/g, '$1')
+      .replace(/~~(.+?)~~/g, '$1')
+      .trim()
+  );
 }
 
 export function getDefaultPrintOptions(
@@ -423,8 +488,7 @@ export function getDefaultPrintOptions(
     : 'footer';
 
   const titlePlacement: DocPrintPlacement =
-    layout?.printTitlePlacement ??
-    (layout?.headerText?.trim() ? 'header' : 'footer');
+    layout?.printTitlePlacement ?? 'none';
 
   const base: PrintExportOptions = {
     paperSize: layout?.paperSize || 'a4',
@@ -626,9 +690,10 @@ class MultiPagePdfWriter {
       indentMm?: number;
       spacingAfterMm?: number;
       font?: 'helvetica' | 'times' | 'courier';
+      align?: 'left' | 'center' | 'right' | 'justify';
     }
   ): void {
-    const clean = text.trim();
+    const clean = normalizePdfUnicodeText(text).trim();
     if (!clean) return;
     const fontSize = opts?.fontSize ?? 10.5;
     const style =
@@ -653,10 +718,267 @@ class MultiPagePdfWriter {
 
     for (const line of lines) {
       this.ensureSpace(lineHeightMm);
-      this.pdf.text(line, this.margin + indent, this.y);
+      const align = opts?.align || 'left';
+      const xPos =
+        align === 'center'
+          ? this.margin + indent + maxW / 2
+          : align === 'right'
+          ? this.margin + indent + maxW
+          : this.margin + indent;
+      this.pdf.text(line, xPos, this.y, align === 'center' || align === 'right' ? { align } : undefined);
       this.y += lineHeightMm;
     }
 
+    this.y += opts?.spacingAfterMm ?? 2.6;
+  }
+
+  /**
+   * Renders a rich paragraph preserving inline text color (<span style="color:#...">),
+   * highlight background boxes (<mark style="background:#...">), bold, italic, underline,
+   * strikethrough, and clickable blue hyperlinks ([label](url)).
+   */
+  writeRichParagraph(
+    rawText: string,
+    opts?: {
+      fontSize?: number;
+      indentMm?: number;
+      spacingAfterMm?: number;
+      defaultColor?: [number, number, number];
+      align?: 'left' | 'center' | 'right' | 'justify';
+    }
+  ): void {
+    const hasRichTags =
+      /<mark\b|<span\b|<u>|\*\*|\*|~~|\[[^\]]+\]\([^)]+\)|\\cite\{|\$\$/i.test(rawText);
+    if (!hasRichTags) {
+      this.writeParagraph(stripMarkdownInline(rawText), {
+        fontSize: opts?.fontSize,
+        indentMm: opts?.indentMm,
+        spacingAfterMm: opts?.spacingAfterMm,
+        color: opts?.defaultColor,
+        align: opts?.align,
+      });
+      return;
+    }
+
+    interface StyledWordSpan {
+      text: string;
+      bold?: boolean;
+      italic?: boolean;
+      underline?: boolean;
+      strike?: boolean;
+      color: [number, number, number];
+      bgColor?: [number, number, number];
+      linkUrl?: string;
+      fontSize: number;
+    }
+
+    const baseFontSize = opts?.fontSize ?? 10.5;
+    const baseColor: [number, number, number] = opts?.defaultColor ?? [15, 23, 42];
+
+    const flattenTokens = (
+      inputStr: string,
+      inherited: Partial<StyledWordSpan>
+    ): StyledWordSpan[] => {
+      const tokens = parseInlineTokens(inputStr);
+      const out: StyledWordSpan[] = [];
+      for (const tok of tokens) {
+        if (tok.type === 'text') {
+          const val = normalizePdfUnicodeText(tok.value);
+          if (val) {
+            out.push({
+              text: val,
+              bold: inherited.bold,
+              italic: inherited.italic,
+              underline: inherited.underline,
+              strike: inherited.strike,
+              color: inherited.color || baseColor,
+              bgColor: inherited.bgColor,
+              linkUrl: inherited.linkUrl,
+              fontSize: inherited.fontSize || baseFontSize,
+            });
+          }
+        } else if (tok.type === 'bold') {
+          out.push(...flattenTokens(tok.value, { ...inherited, bold: true }));
+        } else if (tok.type === 'italic') {
+          out.push(...flattenTokens(tok.value, { ...inherited, italic: true }));
+        } else if (tok.type === 'underline') {
+          out.push(...flattenTokens(tok.value, { ...inherited, underline: true }));
+        } else if (tok.type === 'strike' || tok.type === 'doubleStrike') {
+          out.push(...flattenTokens(tok.value, { ...inherited, strike: true }));
+        } else if (tok.type === 'color') {
+          out.push(
+            ...flattenTokens(tok.value, {
+              ...inherited,
+              color: hexToRgbTuple(tok.color, baseColor),
+            })
+          );
+        } else if (tok.type === 'highlight') {
+          out.push(
+            ...flattenTokens(tok.value, {
+              ...inherited,
+              bgColor: hexToRgbTuple(tok.color, [254, 240, 138]),
+            })
+          );
+        } else if (tok.type === 'fontSize') {
+          out.push(
+            ...flattenTokens(tok.value, {
+              ...inherited,
+              fontSize: Math.max(8, Math.min(36, tok.sizePt)),
+            })
+          );
+        } else if (tok.type === 'fontFamily') {
+          out.push(...flattenTokens(tok.value, inherited));
+        } else if (tok.type === 'link') {
+          out.push(
+            ...flattenTokens(tok.label, {
+              ...inherited,
+              color: [37, 99, 235],
+              underline: true,
+              linkUrl: tok.href,
+            })
+          );
+        } else if (tok.type === 'cite') {
+          out.push({
+            text: `[${normalizePdfUnicodeText(tok.key)}]`,
+            bold: inherited.bold,
+            italic: inherited.italic,
+            color: [29, 78, 216],
+            bgColor: [239, 246, 255],
+            fontSize: inherited.fontSize || baseFontSize,
+          });
+        } else if (tok.type === 'code' || tok.type === 'latex') {
+          out.push({
+            text: normalizePdfUnicodeText(tok.value),
+            color: [30, 41, 59],
+            bgColor: [241, 245, 249],
+            fontSize: inherited.fontSize || baseFontSize,
+          });
+        }
+      }
+      return out;
+    };
+
+    const spans = flattenTokens(rawText, {});
+    if (spans.length === 0) return;
+
+    // Split spans into word units for line wrapping
+    const words: StyledWordSpan[] = [];
+    for (const sp of spans) {
+      const parts = sp.text.split(/(\s+)/);
+      for (const p of parts) {
+        if (!p) continue;
+        words.push({ ...sp, text: p });
+      }
+    }
+
+    const indent = opts?.indentMm ?? 0;
+    const maxW = Math.max(20, this.contentW - indent);
+    const lineHeightMm = baseFontSize * 0.352778 * this.lineFactor;
+
+    let currentLine: Array<StyledWordSpan & { widthMm: number }> = [];
+    let currentLineW = 0;
+
+    const flushLine = () => {
+      if (currentLine.length === 0) return;
+      this.ensureSpace(lineHeightMm);
+      let cursorX = this.margin + indent;
+      if (opts?.align === 'center') {
+        cursorX += Math.max(0, (maxW - currentLineW) / 2);
+      } else if (opts?.align === 'right') {
+        cursorX += Math.max(0, maxW - currentLineW);
+      }
+
+      for (const seg of currentLine) {
+        const style =
+          seg.bold && seg.italic
+            ? 'bolditalic'
+            : seg.bold
+            ? 'bold'
+            : seg.italic
+            ? 'italic'
+            : 'normal';
+        this.pdf.setFont(this.fontFamily, style);
+        this.pdf.setFontSize(seg.fontSize);
+
+        const boxH = seg.fontSize * 0.38;
+        const boxTop = this.y - seg.fontSize * 0.29;
+
+        if (seg.bgColor && seg.text.trim()) {
+          this.pdf.setFillColor(seg.bgColor[0], seg.bgColor[1], seg.bgColor[2]);
+          this.pdf.rect(cursorX - 0.3, boxTop, seg.widthMm + 0.6, boxH, 'F');
+        }
+
+        this.pdf.setTextColor(seg.color[0], seg.color[1], seg.color[2]);
+        this.pdf.text(seg.text, cursorX, this.y);
+
+        if (seg.underline && seg.text.trim()) {
+          this.pdf.setDrawColor(seg.color[0], seg.color[1], seg.color[2]);
+          this.pdf.setLineWidth(0.2);
+          this.pdf.line(cursorX, this.y + 0.6, cursorX + seg.widthMm, this.y + 0.6);
+        }
+        if (seg.strike && seg.text.trim()) {
+          this.pdf.setDrawColor(seg.color[0], seg.color[1], seg.color[2]);
+          this.pdf.setLineWidth(0.2);
+          this.pdf.line(
+            cursorX,
+            this.y - seg.fontSize * 0.1,
+            cursorX + seg.widthMm,
+            this.y - seg.fontSize * 0.1
+          );
+        }
+        if (seg.linkUrl && seg.text.trim()) {
+          try {
+            this.pdf.link(cursorX, boxTop, seg.widthMm, boxH, { url: seg.linkUrl });
+          } catch {
+            // ignore link annotation errors in older engines
+          }
+        }
+
+        cursorX += seg.widthMm;
+      }
+
+      this.y += lineHeightMm;
+      currentLine = [];
+      currentLineW = 0;
+    };
+
+    for (const w of words) {
+      if (w.text.includes('\n')) {
+        const subLines = w.text.split('\n');
+        subLines.forEach((sub, idx) => {
+          if (sub) {
+            const style =
+              w.bold && w.italic ? 'bolditalic' : w.bold ? 'bold' : w.italic ? 'italic' : 'normal';
+            this.pdf.setFont(this.fontFamily, style);
+            this.pdf.setFontSize(w.fontSize);
+            const wMm = this.pdf.getTextWidth(sub);
+            currentLine.push({ ...w, text: sub, widthMm: wMm });
+            currentLineW += wMm;
+          }
+          if (idx < subLines.length - 1) {
+            flushLine();
+          }
+        });
+        continue;
+      }
+
+      const style =
+        w.bold && w.italic ? 'bolditalic' : w.bold ? 'bold' : w.italic ? 'italic' : 'normal';
+      this.pdf.setFont(this.fontFamily, style);
+      this.pdf.setFontSize(w.fontSize);
+      const wMm = this.pdf.getTextWidth(w.text);
+
+      if (currentLine.length > 0 && currentLineW + wMm > maxW && w.text.trim() !== '') {
+        flushLine();
+      }
+      if (currentLine.length === 0 && w.text.trim() === '') {
+        continue;
+      }
+      currentLine.push({ ...w, widthMm: wMm });
+      currentLineW += wMm;
+    }
+
+    flushLine();
     this.y += opts?.spacingAfterMm ?? 2.6;
   }
 
@@ -739,7 +1061,7 @@ class MultiPagePdfWriter {
   embedImageCentered(
     dataUrl: string,
     maxHeightMm?: number,
-    meta?: { width?: number; height?: number; caption?: string; format?: 'JPEG' | 'PNG' }
+    meta?: { width?: number; height?: number; caption?: string; format?: 'JPEG' | 'PNG'; href?: string }
   ): boolean {
     if (!isSafePrintImageUri(dataUrl) || !dataUrl.startsWith('data:image/')) return false;
     const fmt =
@@ -747,7 +1069,9 @@ class MultiPagePdfWriter {
       (dataUrl.startsWith('data:image/jpeg') || dataUrl.startsWith('data:image/jpg')
         ? 'JPEG'
         : 'PNG');
-    const captionH = meta?.caption?.trim() ? 6 : 0;
+    const cleanCap = normalizePdfUnicodeText(meta?.caption?.trim() || '');
+    const showCaption = Boolean((cleanCap && cleanCap.toLowerCase() !== 'image') || meta?.href);
+    const captionH = showCaption ? 6 : 0;
     const maxCapH = Math.min(maxHeightMm ?? 125, this.pageH - this.margin * 2 - 22);
     const availableH = Math.min(maxCapH, this.bottomLimit - this.y - captionH - 6);
     if (availableH < 36) {
@@ -771,19 +1095,48 @@ class MultiPagePdfWriter {
     }
     const x = this.margin + (this.contentW - drawW) / 2;
     try {
-      this.pdf.setDrawColor(226, 232, 240);
-      this.pdf.setLineWidth(0.25);
+      this.pdf.setDrawColor(meta?.href ? 37 : 226, meta?.href ? 99 : 232, meta?.href ? 235 : 240);
+      this.pdf.setLineWidth(meta?.href ? 0.4 : 0.25);
       this.pdf.addImage(dataUrl, fmt, x, this.y, drawW, drawH, undefined, 'FAST');
       this.pdf.rect(x, this.y, drawW, drawH, 'S');
+      if (meta?.href) {
+        try {
+          this.pdf.link(x, this.y, drawW, drawH, { url: meta.href });
+        } catch {
+          // ignore
+        }
+      }
       this.y += drawH + 3.5;
-      if (meta?.caption?.trim()) {
+      if (showCaption) {
         this.pdf.setFont(this.fontFamily, 'italic');
         this.pdf.setFontSize(8.5);
-        this.pdf.setTextColor(100, 116, 139);
-        const capLines = this.pdf.splitTextToSize(meta.caption.trim(), this.contentW) as string[];
+        if (meta?.href) {
+          this.pdf.setTextColor(37, 99, 235);
+        } else {
+          this.pdf.setTextColor(100, 116, 139);
+        }
+        const label =
+          cleanCap && cleanCap.toLowerCase() !== 'image'
+            ? meta?.href
+              ? `${cleanCap} (${meta.href})`
+              : cleanCap
+            : meta?.href || '';
+        const capLines = this.pdf.splitTextToSize(label, this.contentW) as string[];
         for (const cl of capLines.slice(0, 2)) {
           this.ensureSpace(4.2);
           this.pdf.text(cl, this.pageW / 2, this.y, { align: 'center' });
+          if (meta?.href) {
+            const w = this.pdf.getTextWidth(cl);
+            const lx = this.pageW / 2 - w / 2;
+            this.pdf.setDrawColor(37, 99, 235);
+            this.pdf.setLineWidth(0.2);
+            this.pdf.line(lx, this.y + 0.6, lx + w, this.y + 0.6);
+            try {
+              this.pdf.link(lx, this.y - 3, w, 4, { url: meta.href });
+            } catch {
+              // ignore
+            }
+          }
           this.y += 4.2;
         }
       }
@@ -868,7 +1221,8 @@ function resolveDocPrintNumberPosition(
 function renderParagraphWithEmbeddedImages(
   writer: MultiPagePdfWriter,
   rawText: string,
-  resolvedImages?: Record<string, ResolvedPdfImage>
+  resolvedImages?: Record<string, ResolvedPdfImage>,
+  paraOpts?: { align?: 'left' | 'center' | 'right' | 'justify'; indentMm?: number }
 ): void {
   const trimmed = String(rawText ?? '').trim();
   if (!trimmed) return;
@@ -892,14 +1246,26 @@ function renderParagraphWithEmbeddedImages(
     foundImage = true;
     const before = trimmed.slice(lastIndex, match.index).trim();
     if (before) {
-      const cleanBefore = stripMarkdownInline(before);
-      if (cleanBefore) {
-        writer.writeParagraph(cleanBefore, { fontSize: 10.5, spacingAfterMm: 2.5 });
-      }
+      writer.writeRichParagraph(before, {
+        fontSize: 10.5,
+        spacingAfterMm: 2.5,
+        align: paraOpts?.align,
+        indentMm: paraOpts?.indentMm,
+      });
     }
 
     const alt = (match[1] || '').trim();
-    const src = (match[2] || '').trim();
+    const rawTarget = (match[2] || '').trim();
+    const [src, hashPart] = rawTarget.split('#vzimg=');
+    let href: string | undefined;
+    if (hashPart) {
+      try {
+        const decoded = JSON.parse(decodeURIComponent(hashPart)) as Record<string, string>;
+        if (decoded.u) href = decoded.u;
+      } catch {
+        // ignore
+      }
+    }
     const imgInfo = lookupDirectPdfImage(src, resolvedImages);
     let embedded = false;
     if (imgInfo) {
@@ -908,6 +1274,7 @@ function renderParagraphWithEmbeddedImages(
         height: imgInfo.height,
         caption: alt,
         format: imgInfo.format,
+        href,
       });
     }
     if (!embedded) {
@@ -923,19 +1290,23 @@ function renderParagraphWithEmbeddedImages(
   }
 
   if (!foundImage) {
-    const clean = stripMarkdownInline(trimmed);
-    if (clean) {
-      writer.writeParagraph(clean, { fontSize: 10.5, spacingAfterMm: 3 });
-    }
+    writer.writeRichParagraph(trimmed, {
+      fontSize: 10.5,
+      spacingAfterMm: 3,
+      align: paraOpts?.align,
+      indentMm: paraOpts?.indentMm,
+    });
     return;
   }
 
   const tail = trimmed.slice(lastIndex).trim();
   if (tail) {
-    const cleanTail = stripMarkdownInline(tail);
-    if (cleanTail) {
-      writer.writeParagraph(cleanTail, { fontSize: 10.5, spacingAfterMm: 3 });
-    }
+    writer.writeRichParagraph(tail, {
+      fontSize: 10.5,
+      spacingAfterMm: 3,
+      align: paraOpts?.align,
+      indentMm: paraOpts?.indentMm,
+    });
   }
 }
 
@@ -967,12 +1338,15 @@ function renderMarkdownBlocksToPdf(
         break;
       }
       case 'paragraph': {
-        renderParagraphWithEmbeddedImages(writer, block.text, resolvedImages);
+        renderParagraphWithEmbeddedImages(writer, block.text, resolvedImages, {
+          align: block.align,
+          indentMm: block.indent ? block.indent * 6 : undefined,
+        });
         break;
       }
       case 'ul': {
         for (const item of block.items) {
-          writer.writeParagraph(`•  ${stripMarkdownInline(item)}`, {
+          writer.writeRichParagraph(`•  ${item}`, {
             fontSize: 10.2,
             indentMm: 4,
             spacingAfterMm: 1.5,
@@ -983,13 +1357,20 @@ function renderMarkdownBlocksToPdf(
       }
       case 'ol': {
         block.items.forEach((item, idx) => {
-          writer.writeParagraph(`${idx + 1}.  ${stripMarkdownInline(item)}`, {
+          writer.writeRichParagraph(`${idx + 1}.  ${item}`, {
             fontSize: 10.2,
             indentMm: 4,
             spacingAfterMm: 1.5,
           });
         });
         writer.y += 1.5;
+        break;
+      }
+      case 'rawHtmlBlock': {
+        const plainFromHtml = stripMarkdownInline(block.html.replace(/<[^>]+>/g, ' '));
+        if (plainFromHtml) {
+          writer.writeParagraph(plainFromHtml, { fontSize: 10, spacingAfterMm: 2.5 });
+        }
         break;
       }
       case 'blockquote': {
@@ -1283,21 +1664,25 @@ export function buildDocumentPdfBytes(
     compress: true,
   });
 
-  const margin = MARGIN_MM[options.margin] ?? MARGIN_MM.normal;
+  const margin = resolveEffectiveMarginMm(doc, options.margin);
   const layout = doc.docSettings?.pageLayout;
-  const titlePlacement = options.titlePlacement ?? 'footer';
+  const titlePlacement = options.titlePlacement ?? layout?.printTitlePlacement ?? 'none';
   const numPlacement =
     options.pageNumberPlacement ?? (options.showPageNumbers ? 'footer' : 'none');
-  const resolvedHeaderText =
-    titlePlacement === 'header'
-      ? layout?.headerText?.trim() || doc.title
-      : layout?.headerText?.trim() || '';
-  const resolvedFooterText =
-    titlePlacement === 'footer'
-      ? layout?.footerText?.trim() || doc.title
-      : titlePlacement === 'none'
-      ? ''
-      : layout?.footerText?.trim() || '';
+  const resolvedHeaderText = normalizePdfUnicodeText(
+    layout?.headerText?.trim()
+      ? layout.headerText.trim()
+      : titlePlacement === 'header'
+      ? doc.title
+      : ''
+  );
+  const resolvedFooterText = normalizePdfUnicodeText(
+    layout?.footerText?.trim()
+      ? layout.footerText.trim()
+      : titlePlacement === 'footer'
+      ? doc.title
+      : ''
+  );
   const resolvedNumPos = resolveDocPrintNumberPosition(
     doc,
     options.showPageNumbers,
@@ -1909,7 +2294,7 @@ export function buildIsolatedPrintDocument(
   lang: Language = 'id'
 ): IsolatedPrintDocument {
   const options = getDefaultPrintOptions(doc, rawOptions);
-  const marginMm = MARGIN_MM[options.margin] ?? 18;
+  const marginMm = resolveEffectiveMarginMm(doc, options.margin);
   const dim = resolvePaperDimensionsMm(options);
   const pageWmm = options.orientation === 'landscape' ? dim.h : dim.w;
   const pageHmm = options.orientation === 'landscape' ? dim.w : dim.h;
@@ -1929,7 +2314,7 @@ export function buildIsolatedPrintDocument(
 
   const lineHeightCss = doc.docSettings?.pageLayout?.lineSpacing || '1.5';
   const headerText = doc.docSettings?.pageLayout?.headerText?.trim() || '';
-  const footerText = doc.docSettings?.pageLayout?.footerText?.trim() || doc.title;
+  const footerText = doc.docSettings?.pageLayout?.footerText?.trim() || '';
 
   let bodyHtml = '';
   let estimatedPages = 1;
@@ -2011,7 +2396,13 @@ export function buildIsolatedPrintDocument(
 
     bodyHtml = `
       ${coverHtml}
-      <article class="doc-flow ${settings?.pageLayout?.columns === 2 ? 'cols-2' : ''}">
+      <article class="doc-flow ${
+        settings?.pageLayout?.columns === 3
+          ? 'cols-3'
+          : settings?.pageLayout?.columns === 2
+          ? 'cols-2'
+          : ''
+      }">
         ${headerText ? `<div class="running-header">${escapeHtmlStrict(headerText)}</div>` : ''}
         ${markdownToSafeHtml(fullMd)}
       </article>
@@ -2352,12 +2743,15 @@ export function buildIsolatedPrintDocument(
     `;
   }
 
-  const titlePlacement = options.titlePlacement ?? 'footer';
+  const titlePlacement = options.titlePlacement ?? doc.docSettings?.pageLayout?.printTitlePlacement ?? 'none';
   const numPlacement =
     options.pageNumberPlacement ?? (options.showPageNumbers ? 'footer' : 'none');
   const numFormat =
     options.pageNumberFormat || doc.docSettings?.pageLayout?.pageNumberFormat || 'page_x_of_y';
-  const safeTitleCss = escapeHtmlStrict(titlePlacement === 'header' ? headerText || doc.title : footerText || doc.title).replace(/"/g, '\\"');
+  const effectiveHeaderLabel = headerText || (titlePlacement === 'header' ? doc.title : '');
+  const effectiveFooterLabel = footerText || (titlePlacement === 'footer' ? doc.title : '');
+  const safeHeaderCss = escapeHtmlStrict(effectiveHeaderLabel).replace(/"/g, '\\"');
+  const safeFooterCss = escapeHtmlStrict(effectiveFooterLabel).replace(/"/g, '\\"');
   const cssCounterExpr =
     numFormat === 'number'
       ? 'counter(page)'
@@ -2378,12 +2772,13 @@ export function buildIsolatedPrintDocument(
   );
   const pageCssBoxes: string[] = [];
   if (doc.type !== 'presentations') {
-    if (titlePlacement === 'header') {
+    if (effectiveHeaderLabel) {
       const box = resolvedPrintNumPos === 'top-left' ? '@top-right' : '@top-left';
-      pageCssBoxes.push(`${box} { content: "${safeTitleCss}"; font-size: 9pt; color: #64748b; }`);
-    } else if (titlePlacement === 'footer') {
+      pageCssBoxes.push(`${box} { content: "${safeHeaderCss}"; font-size: 9pt; color: #64748b; }`);
+    }
+    if (effectiveFooterLabel) {
       const box = resolvedPrintNumPos === 'bottom-left' ? '@bottom-right' : '@bottom-left';
-      pageCssBoxes.push(`${box} { content: "${safeTitleCss}"; font-size: 9pt; color: #64748b; }`);
+      pageCssBoxes.push(`${box} { content: "${safeFooterCss}"; font-size: 9pt; color: #64748b; }`);
     }
     if (resolvedPrintNumPos !== 'none') {
       pageCssBoxes.push(`@${resolvedPrintNumPos} { content: ${cssCounterExpr}; font-size: 9pt; color: #64748b; }`);
@@ -2394,28 +2789,28 @@ export function buildIsolatedPrintDocument(
   const previewHeaderLeft =
     resolvedPrintNumPos === 'top-left'
       ? previewNumLabel
-      : titlePlacement === 'header'
-      ? escapeHtmlStrict(headerText || doc.title)
+      : effectiveHeaderLabel
+      ? escapeHtmlStrict(effectiveHeaderLabel)
       : '';
   const previewHeaderCenter = resolvedPrintNumPos === 'top-center' ? previewNumLabel : '';
   const previewHeaderRight =
     resolvedPrintNumPos === 'top-right'
       ? previewNumLabel
-      : resolvedPrintNumPos === 'top-left' && titlePlacement === 'header'
-      ? escapeHtmlStrict(headerText || doc.title)
+      : resolvedPrintNumPos === 'top-left' && effectiveHeaderLabel
+      ? escapeHtmlStrict(effectiveHeaderLabel)
       : '';
   const previewFooterLeft =
     resolvedPrintNumPos === 'bottom-left'
       ? previewNumLabel
-      : titlePlacement === 'footer'
-      ? escapeHtmlStrict(footerText || doc.title)
+      : effectiveFooterLabel
+      ? escapeHtmlStrict(effectiveFooterLabel)
       : '';
   const previewFooterCenter = resolvedPrintNumPos === 'bottom-center' ? previewNumLabel : '';
   const previewFooterRight =
     resolvedPrintNumPos === 'bottom-right'
       ? previewNumLabel
-      : resolvedPrintNumPos === 'bottom-left' && titlePlacement === 'footer'
-      ? escapeHtmlStrict(footerText || doc.title)
+      : resolvedPrintNumPos === 'bottom-left' && effectiveFooterLabel
+      ? escapeHtmlStrict(effectiveFooterLabel)
       : '';
 
   const previewHeaderBar =
@@ -2524,6 +2919,7 @@ export function buildIsolatedPrintDocument(
     .cover-sub { font-size: 13pt; color: #475569; margin-bottom: 16pt; }
     .cover-meta { margin-top: 14pt; font-size: 10.5pt; color: #334155; display: grid; gap: 4pt; }
     .cols-2 { column-count: 2; column-gap: 20pt; }
+    .cols-3 { column-count: 3; column-gap: 18pt; }
     .page-break-before { break-before: page; page-break-before: always; }
     .visual-frame { margin: 10pt 0 14pt; text-align: center; break-inside: avoid; }
     .visual-frame img { max-width: 100%; max-height: 120mm; border: 1px solid #e2e8f0; border-radius: 6px; }

@@ -1,7 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlignCenter,
+  AlignJustify,
+  AlignLeft,
+  AlignRight,
+  BarChart3,
   BookOpen,
   Bold,
+  ChevronDown,
+  ChevronUp,
   Code,
   Columns,
   Download,
@@ -11,30 +18,40 @@ import {
   FilePlus2,
   FileSpreadsheet,
   FileText,
+  Grid,
   Hash,
   Heading1,
   Heading2,
+  HelpCircle,
   Image as ImageIcon,
+  IndentDecrease,
+  IndentIncrease,
   Info,
   Italic,
   LayoutTemplate,
   Link2,
   List,
+  ListOrdered,
   ListTree,
   Lock,
   Mail,
+  MessageSquarePlus,
   PanelTop,
   PenLine,
   Plus,
   Quote,
   RefreshCw,
   Replace,
+  Ruler,
+  Save,
   Search,
   Sigma,
   SlidersHorizontal,
   Sparkles,
+  SpellCheck,
   Strikethrough,
   Table,
+  Type,
   Underline,
   X,
 } from 'lucide-react';
@@ -43,18 +60,23 @@ import { useBufferedTextEditor } from '../../hooks/useBufferedTextEditor';
 import type {
   ContactEntry,
   DeskDocument,
+  DocBulletStyle,
   DocCitationsConfig,
   DocCoverPageConfig,
+  DocCustomMarginsMm,
   DocEditorMode,
   DocMailMergeConfig,
   DocMarginPreset,
+  DocNumberingStyle,
   DocPageLayoutConfig,
   DocPageNumberFormat,
   DocPageNumberPosition,
   DocPageOrientation,
   DocPaperSize,
   DocProfileMode,
+  DocReviewComment,
   DocRichSettings,
+  DocSpellCheckLang,
   Language,
   UserCustomFont,
   WorkspaceAssetItem,
@@ -81,9 +103,14 @@ import {
   richDocToWordHtml,
 } from '../../utils/exportFormats';
 import {
+  scanDocumentSpellCheck,
+  transformTextCase,
+} from '../../utils/hunspellEngine';
+import {
   cleanDomElementToMarkdown,
   countCharacters,
   countWords,
+  exportCleanMarkdown,
   markdownToSafeHtml,
   stripMarkdownLiteralGuards,
 } from '../../utils/markdownEngine';
@@ -113,38 +140,79 @@ import {
   type TocHeadingItem,
 } from '../../utils/tocAndMetricsEngine';
 import { addWorkspaceAssetFile, getWorkspaceAssetUrl } from '../../utils/workspaceAssets';
+import {
+  ContextualPictureToolbar,
+  ContextualTableToolbar,
+  CrossAppEmbedModal,
+  HunspellSpellCheckModal,
+  InteractivePaperRuler,
+  ReviewCommentsSidebar,
+  TableGridPickerPopover,
+  type ImageTransformMode,
+} from './DocsAdvancedDrawers';
+
+const GLOBAL_DEFAULT_LAYOUT_STORAGE_KEY = 'vz_docs_global_default_page_layout_v1';
+
+function loadGlobalDefaultPageLayout(): Partial<DocPageLayoutConfig> {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = window.localStorage.getItem(GLOBAL_DEFAULT_LAYOUT_STORAGE_KEY);
+    return raw ? (JSON.parse(raw) as Partial<DocPageLayoutConfig>) : {};
+  } catch {
+    return {};
+  }
+}
 
 interface DocsEditorProps {
   doc: DeskDocument;
   lang: Language;
   contacts?: ContactEntry[];
+  allDocuments?: DeskDocument[];
+  canvasZoom?: number;
   historyRevision?: number;
+  remoteSyncRevision?: number;
   onChangeContent: (content: string) => void;
   onChangeDocSettings?: (docSettings: DocRichSettings) => void;
   onPatchDocument?: (patch: Partial<DeskDocument>) => void;
   onOpenPrintPreview?: (doc: DeskDocument, overrides?: Partial<PrintExportOptions>) => void;
+  onOpenAppHelp?: () => void;
 }
 
 type ViewMode = 'write' | 'split' | 'preview';
-type RibbonTab = 'home' | 'insert' | 'layout' | 'references' | 'mailings' | 'export';
+type RibbonTab =
+  | 'home'
+  | 'insert'
+  | 'layout'
+  | 'references'
+  | 'mailings'
+  | 'export'
+  | 'preferences'
+  | 'help';
 
 export function DocsEditor({
   doc,
   lang,
   contacts = [],
+  allDocuments = [],
+  canvasZoom = 100,
   historyRevision = 0,
+  remoteSyncRevision = 0,
   onChangeContent,
   onChangeDocSettings,
   onPatchDocument,
   onOpenPrintPreview,
+  onOpenAppHelp,
 }: DocsEditorProps) {
   const t = DESK_COPY[lang].editors.docs;
   const externalContent = doc.docContent ?? '';
   const settings: DocRichSettings = doc.docSettings ?? {};
+  const globalDefaultLayout = useMemo(() => loadGlobalDefaultPageLayout(), []);
   const pageLayout: DocPageLayoutConfig = {
     ...DEFAULT_DOC_PAGE_LAYOUT,
+    ...globalDefaultLayout,
     ...(settings.pageLayout || {}),
   };
+  const reviewComments: DocReviewComment[] = settings.reviewComments || [];
   const coverPage: DocCoverPageConfig = {
     ...DEFAULT_DOC_COVER_PAGE,
     title: doc.title,
@@ -171,7 +239,7 @@ export function DocsEditor({
     externalValue: externalContent,
     onCommit: onChangeContent,
     debounceMs: 140,
-    forceSyncVersion: historyRevision,
+    forceSyncVersion: historyRevision + remoteSyncRevision,
   });
 
   const docProfile: DocProfileMode = pageLayout.docProfile || 'flexi';
@@ -179,10 +247,7 @@ export function DocsEditor({
   const editorMode: DocEditorMode =
     docProfile === 'fixed_complex'
       ? 'clean'
-      : pageLayout.editorMode ||
-        (docProfile === 'fixed_md' || externalContent.trim().startsWith('#')
-          ? 'markdown'
-          : 'clean');
+      : pageLayout.editorMode || (docProfile === 'fixed_md' ? 'markdown' : 'clean');
   const autoMarkdownTagging: boolean =
     docProfile === 'fixed_complex'
       ? false
@@ -194,14 +259,31 @@ export function DocsEditor({
     typeof window !== 'undefined' && window.innerWidth < 768 ? 'write' : 'split'
   );
   const [activeRibbonTab, setActiveRibbonTab] = useState<RibbonTab>('home');
+  const [ribbonCollapsed, setRibbonCollapsed] = useState<boolean>(
+    () => Boolean(pageLayout.ribbonCollapsed)
+  );
   const [templatesModalOpen, setTemplatesModalOpen] = useState(false);
   const [citationModalOpen, setCitationModalOpen] = useState(false);
   const [assetsFontsModalOpen, setAssetsFontsModalOpen] = useState(false);
   const [assetsFontsInitialTab, setAssetsFontsInitialTab] = useState<'assets' | 'fonts'>('assets');
+  const [crossAppEmbedOpen, setCrossAppEmbedOpen] = useState(false);
+  const [spellCheckModalOpen, setSpellCheckModalOpen] = useState(false);
+  const [showReviewComments, setShowReviewComments] = useState(false);
+  const [preferenceSaveBanner, setPreferenceSaveBanner] = useState<string | null>(null);
   const [autoTagNotice, setAutoTagNotice] = useState<string | null>(null);
   const [customFonts, setCustomFonts] = useState<UserCustomFont[]>(() => loadUserCustomFonts());
   const cleanEditableRef = useRef<HTMLDivElement | null>(null);
   const headerInputRef = useRef<HTMLInputElement | null>(null);
+  const savedSelectionRangeRef = useRef<Range | null>(null);
+  const lastHighlightMarkRef = useRef<HTMLElement | null>(null);
+  const [selectedQuoteText, setSelectedQuoteText] = useState('');
+  const [floatingToolbarPos, setFloatingToolbarPos] = useState<{
+    top: number;
+    left: number;
+  } | null>(null);
+  const [activeTableCell, setActiveTableCell] = useState<HTMLTableCellElement | null>(null);
+  const [selectedFigureEl, setSelectedFigureEl] = useState<HTMLElement | null>(null);
+  const [imageTransformMode, setImageTransformMode] = useState<ImageTransformMode>('resize');
   const [cleanHydrateTick, setCleanHydrateTick] = useState(0);
   const [cleanHasDomContent, setCleanHasDomContent] = useState<boolean>(() => Boolean(externalContent.trim()));
   const [editingHeaderInline, setEditingHeaderInline] = useState(false);
@@ -209,6 +291,32 @@ export function DocsEditor({
   const isCleanLocalInputRef = useRef(false);
   const lastCleanDomMarkdownRef = useRef<string | null>(null);
   const lastHydratedContextRef = useRef<string>('');
+  const lastRemoteSyncRevRef = useRef<number>(remoteSyncRevision);
+
+  // Capture selection inside Clean Paper editor so clicking toolbar dropdowns or ColorPickerPopover never loses selection
+  const captureCleanEditorSelection = () => {
+    const root = cleanEditableRef.current;
+    if (!root || typeof window === 'undefined') return;
+    const sel = window.getSelection();
+    if (!sel || sel.rangeCount === 0) return;
+    const range = sel.getRangeAt(0);
+    if (!root.contains(range.commonAncestorContainer)) return;
+    savedSelectionRangeRef.current = range.cloneRange();
+    const text = range.toString().trim();
+    if (text) {
+      setSelectedQuoteText(text);
+      const rect = range.getBoundingClientRect();
+      const rootRect = root.getBoundingClientRect();
+      if (rect.width > 0 && rootRect.width > 0) {
+        setFloatingToolbarPos({
+          top: Math.max(0, rect.top - rootRect.top - 42),
+          left: Math.max(8, Math.min(rootRect.width - 260, rect.left - rootRect.left)),
+        });
+      }
+    } else {
+      setFloatingToolbarPos(null);
+    }
+  };
 
   // Keep Ribbon tab valid if user switches into Fixed Simplified (.md) while on hidden tabs
   useEffect(() => {
@@ -217,14 +325,16 @@ export function DocsEditor({
     }
   }, [isFixedMd, activeRibbonTab]);
 
-  // Hydrate Clean Paper rendered surface on doc switch, mode switch, explicit programmatic edit, OR Undo/Redo (historyRevision).
-  // Never overwrite innerHTML while the user is actively typing locally.
+  // Hydrate Clean Paper rendered surface on doc switch, mode switch, explicit programmatic edit, Undo/Redo (historyRevision), OR live remote collaboration (remoteSyncRevision).
   useEffect(() => {
     if (editorMode !== 'clean') return;
     const el = cleanEditableRef.current;
     if (!el) return;
 
-    const contextKey = `${doc.id}:${editorMode}:${docProfile}:${autoMarkdownTagging}:${cleanHydrateTick}:${historyRevision}`;
+    const isRemoteUpdate = remoteSyncRevision !== lastRemoteSyncRevRef.current;
+    lastRemoteSyncRevRef.current = remoteSyncRevision;
+
+    const contextKey = `${doc.id}:${editorMode}:${docProfile}:${autoMarkdownTagging}:${cleanHydrateTick}:${historyRevision}:${remoteSyncRevision}`;
     const isContextSwitch = lastHydratedContextRef.current !== contextKey;
 
     if (!isContextSwitch) {
@@ -251,10 +361,50 @@ export function DocsEditor({
     lastCleanDomMarkdownRef.current = normalizedSource;
     const html = normalizedSource.trim() ? markdownToSafeHtml(normalizedSource) : '';
     if (el.innerHTML !== html) {
+      // Save character offset if focused during live remote sync
+      let savedCharOffset: number | null = null;
+      if (isRemoteUpdate && typeof document !== 'undefined' && document.activeElement === el) {
+        const sel = window.getSelection();
+        if (sel && sel.rangeCount > 0 && el.contains(sel.anchorNode)) {
+          const preRange = sel.getRangeAt(0).cloneRange();
+          preRange.selectNodeContents(el);
+          preRange.setEnd(sel.anchorNode!, sel.anchorOffset);
+          savedCharOffset = preRange.toString().length;
+        }
+      }
       el.innerHTML = html;
+      if (savedCharOffset !== null && typeof window !== 'undefined') {
+        try {
+          const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+          let remaining = savedCharOffset;
+          let node = walker.nextNode() as Text | null;
+          let targetNode: Text | null = null;
+          let targetOffset = 0;
+          while (node) {
+            const len = node.data.length;
+            if (remaining <= len) {
+              targetNode = node;
+              targetOffset = remaining;
+              break;
+            }
+            remaining -= len;
+            node = walker.nextNode() as Text | null;
+          }
+          if (targetNode) {
+            const nextRange = document.createRange();
+            nextRange.setStart(targetNode, targetOffset);
+            nextRange.collapse(true);
+            const sel = window.getSelection();
+            sel?.removeAllRanges();
+            sel?.addRange(nextRange);
+          }
+        } catch {
+          // ignore caret restoration errors
+        }
+      }
     }
     setCleanHasDomContent(Boolean(normalizedSource.trim() || el.querySelector('img, figure, table, hr')));
-  }, [doc.id, editorMode, docProfile, autoMarkdownTagging, cleanHydrateTick, historyRevision, content]);
+  }, [doc.id, editorMode, docProfile, autoMarkdownTagging, cleanHydrateTick, historyRevision, remoteSyncRevision, content]);
 
   useEffect(() => {
     const syncFonts = () => setCustomFonts(loadUserCustomFonts());
@@ -457,6 +607,18 @@ export function DocsEditor({
         handleBufferedChange(md);
         return;
       }
+    }
+
+    // Tab / Shift+Tab inside lists for multi-level nested lists, or paragraph indent/outdent
+    if (e.key === 'Tab' && rootEditor) {
+      e.preventDefault();
+      if (e.shiftKey) {
+        document.execCommand('outdent');
+      } else {
+        document.execCommand('indent');
+      }
+      syncCleanDomNow(true);
+      return;
     }
 
     if (!autoMarkdownTagging) return;
@@ -741,11 +903,18 @@ export function DocsEditor({
       | 'strike'
       | 'doubleStrike'
       | 'ul'
+      | 'ol'
+      | 'bulletStyle'
+      | 'numberStyle'
       | 'blockquote'
       | 'code'
       | 'highlight'
       | 'color'
-      | 'fontSize',
+      | 'fontSize'
+      | 'fontFamily'
+      | 'align'
+      | 'indent'
+      | 'case',
     arg?: string | number
   ): boolean => {
     const root = cleanEditableRef.current;
@@ -753,14 +922,38 @@ export function DocsEditor({
     root.focus();
 
     const sel = window.getSelection();
+    // Restore saved selection range if clicking a toolbar dropdown/popover stole focus or collapsed selection
+    if (sel) {
+      const currentInRoot =
+        sel.rangeCount > 0 && root.contains(sel.getRangeAt(0).commonAncestorContainer);
+      const savedRange = savedSelectionRangeRef.current;
+      if (
+        savedRange &&
+        root.contains(savedRange.commonAncestorContainer) &&
+        (!currentInRoot || (sel.isCollapsed && !savedRange.collapsed))
+      ) {
+        try {
+          sel.removeAllRanges();
+          sel.addRange(savedRange.cloneRange());
+        } catch {
+          // ignore range restoration errors
+        }
+      }
+    }
+
     const hasSelectionInside = Boolean(
       sel &&
         sel.rangeCount > 0 &&
         root.contains(sel.getRangeAt(0).commonAncestorContainer)
     );
 
-    const wrapRangeWithElement = (tagName: string, attrs: Record<string, string>, fallbackText: string) => {
-      if (!sel) return;
+    const wrapRangeWithElement = (
+      tagName: string,
+      attrs: Record<string, string>,
+      fallbackText: string,
+      keepSelected = false
+    ): HTMLElement | null => {
+      if (!sel) return null;
       let range: Range;
       if (hasSelectionInside && sel.rangeCount > 0) {
         range = sel.getRangeAt(0);
@@ -775,21 +968,28 @@ export function DocsEditor({
       Object.entries(attrs).forEach(([k, v]) => el.setAttribute(k, v));
       if (!range.collapsed) {
         const extracted = range.extractContents();
-        // Avoid wrapping figures inside inline formatting tags
         if (extracted.querySelector('figure')) {
           range.insertNode(extracted);
-          return;
+          return null;
         }
         el.appendChild(extracted);
-      } else {
+      } else if (fallbackText) {
         el.textContent = fallbackText;
+      } else {
+        return null;
       }
       range.insertNode(el);
-      const after = document.createRange();
-      after.setStartAfter(el);
-      after.collapse(true);
+      const nextRange = document.createRange();
+      if (keepSelected) {
+        nextRange.selectNodeContents(el);
+      } else {
+        nextRange.setStartAfter(el);
+        nextRange.collapse(true);
+      }
       sel.removeAllRanges();
-      sel.addRange(after);
+      sel.addRange(nextRange);
+      savedSelectionRangeRef.current = nextRange.cloneRange();
+      return el;
     };
 
     if (kind === 'bold') {
@@ -844,18 +1044,60 @@ export function DocsEditor({
     }
     if (kind === 'highlight') {
       const safeHex = typeof arg === 'string' && /^#[0-9a-fA-F]{3,8}$/.test(arg) ? arg : '#fef08a';
-      wrapRangeWithElement(
-        'mark',
-        { 'data-vz-highlight': safeHex, style: `background:${safeHex};padding:0 3px;border-radius:3px` },
-        lang === 'id' ? 'sorotan' : 'highlight'
-      );
-      syncCleanDomNow(true);
+      // 1. If user is re-coloring an existing <mark> or active selection inside a <mark>, update its background in place!
+      if (
+        lastHighlightMarkRef.current &&
+        root.contains(lastHighlightMarkRef.current) &&
+        (!hasSelectionInside ||
+          (sel &&
+            sel.rangeCount > 0 &&
+            lastHighlightMarkRef.current.contains(sel.getRangeAt(0).commonAncestorContainer)))
+      ) {
+        const markEl = lastHighlightMarkRef.current;
+        markEl.setAttribute('data-vz-highlight', safeHex);
+        markEl.style.background = safeHex;
+        syncCleanDomNow(true);
+        return true;
+      }
+      // 2. If user has non-empty selected text, wrap it in <mark> and keep it tracked so changing swatch colors updates it without inserting "sorotan"!
+      if (hasSelectionInside && sel && !sel.isCollapsed) {
+        const created = wrapRangeWithElement(
+          'mark',
+          {
+            'data-vz-highlight': safeHex,
+            style: `background:${safeHex};padding:0 3px;border-radius:3px`,
+          },
+          '',
+          true
+        );
+        if (created) {
+          lastHighlightMarkRef.current = created;
+        }
+        syncCleanDomNow(true);
+        return true;
+      }
+      // 3. If cursor is inside an existing <mark>, update that <mark>
+      if (hasSelectionInside && sel && sel.rangeCount > 0) {
+        const anchorEl =
+          sel.anchorNode?.nodeType === Node.ELEMENT_NODE
+            ? (sel.anchorNode as HTMLElement)
+            : sel.anchorNode?.parentElement;
+        const parentMark = anchorEl?.closest('mark') as HTMLElement | null;
+        if (parentMark && root.contains(parentMark)) {
+          parentMark.setAttribute('data-vz-highlight', safeHex);
+          parentMark.style.background = safeHex;
+          lastHighlightMarkRef.current = parentMark;
+          syncCleanDomNow(true);
+          return true;
+        }
+      }
+      // Never insert dummy "sorotan" + newline when no text is selected
       return true;
     }
     if (kind === 'color') {
       const safeHex = typeof arg === 'string' && /^#[0-9a-fA-F]{3,8}$/.test(arg) ? arg : '#0f172a';
       if (hasSelectionInside && sel && !sel.isCollapsed) {
-        wrapRangeWithElement('span', { 'data-vz-color': safeHex, style: `color:${safeHex}` }, '');
+        wrapRangeWithElement('span', { 'data-vz-color': safeHex, style: `color:${safeHex}` }, '', true);
         syncCleanDomNow(true);
         return true;
       }
@@ -864,21 +1106,160 @@ export function DocsEditor({
     if (kind === 'fontSize') {
       const pt = Math.max(8, Math.min(72, Number(arg) || 12));
       if (hasSelectionInside && sel && !sel.isCollapsed) {
-        wrapRangeWithElement('span', { 'data-vz-fontsize': String(pt), style: `font-size:${pt}pt` }, '');
+        wrapRangeWithElement('span', { 'data-vz-fontsize': String(pt), style: `font-size:${pt}pt` }, '', true);
         syncCleanDomNow(true);
         return true;
       }
       return false;
     }
-    if (kind === 'ul') {
-      if (hasSelectionInside) {
-        document.execCommand('insertUnorderedList');
+    if (kind === 'fontFamily') {
+      const fontId = String(arg || 'sans').trim();
+      if (hasSelectionInside && sel && !sel.isCollapsed) {
+        const fontCss = resolveFontFamilyCss(fontId);
+        wrapRangeWithElement(
+          'span',
+          { 'data-vz-font': fontId, style: `font-family:${fontCss}` },
+          '',
+          true
+        );
+        syncCleanDomNow(true);
+        return true;
+      }
+      return false;
+    }
+    if (kind === 'align') {
+      const alignVal = (String(arg || 'left') as 'left' | 'center' | 'right' | 'justify');
+      if (hasSelectionInside && sel && sel.rangeCount > 0) {
+        const range = sel.getRangeAt(0);
+        const block = (
+          range.startContainer.nodeType === Node.ELEMENT_NODE
+            ? (range.startContainer as HTMLElement)
+            : range.startContainer.parentElement
+        )?.closest('p, div, h1, h2, h3, h4, blockquote, li') as HTMLElement | null;
+        if (block && block !== root && root.contains(block)) {
+          block.setAttribute('data-vz-align', alignVal);
+          block.style.textAlign = alignVal;
+          syncCleanDomNow(true);
+          return true;
+        }
+      }
+      updatePageLayout({ textAlign: alignVal });
+      return true;
+    }
+    if (kind === 'indent') {
+      const delta = Number(arg) || 1;
+      if (hasSelectionInside && sel && sel.rangeCount > 0) {
+        const range = sel.getRangeAt(0);
+        const block = (
+          range.startContainer.nodeType === Node.ELEMENT_NODE
+            ? (range.startContainer as HTMLElement)
+            : range.startContainer.parentElement
+        )?.closest('p, div, h1, h2, h3, h4, blockquote, li') as HTMLElement | null;
+        if (block && block !== root && root.contains(block)) {
+          const cur = Number(block.getAttribute('data-vz-indent') || 0);
+          const next = Math.max(0, Math.min(8, cur + delta));
+          if (next > 0) {
+            block.setAttribute('data-vz-indent', String(next));
+            block.style.marginLeft = `${next * 24}px`;
+          } else {
+            block.removeAttribute('data-vz-indent');
+            block.style.marginLeft = '';
+          }
+          syncCleanDomNow(true);
+          return true;
+        }
+      }
+      return false;
+    }
+    if (kind === 'case') {
+      const modeVal = String(arg || 'upper') as 'lower' | 'upper' | 'title' | 'toggle' | 'sentence';
+      if (hasSelectionInside && sel && !sel.isCollapsed && sel.rangeCount > 0) {
+        const range = sel.getRangeAt(0);
+        const rawText = range.toString();
+        const transformed = transformTextCase(rawText, modeVal);
+        range.deleteContents();
+        const textNode = document.createTextNode(transformed);
+        range.insertNode(textNode);
+        const nextRange = document.createRange();
+        nextRange.selectNodeContents(textNode);
+        sel.removeAllRanges();
+        sel.addRange(nextRange);
+        savedSelectionRangeRef.current = nextRange.cloneRange();
+        syncCleanDomNow(true);
+        return true;
+      }
+      return false;
+    }
+    if (kind === 'ul' || kind === 'bulletStyle') {
+      const bStyle = (typeof arg === 'string' ? arg : 'disc') as DocBulletStyle;
+      const markerMap: Record<DocBulletStyle, string> = {
+        disc: 'disc',
+        square: 'square',
+        arrow: "'→  '",
+        triangle: "'▸  '",
+        check: "'✓  '",
+        diamond: "'◆  '",
+      };
+      if (hasSelectionInside && sel && sel.rangeCount > 0) {
+        const anchorEl =
+          sel.anchorNode?.nodeType === Node.ELEMENT_NODE
+            ? (sel.anchorNode as HTMLElement)
+            : sel.anchorNode?.parentElement;
+        let ul = anchorEl?.closest('ul') as HTMLUListElement | null;
+        if (!ul) {
+          document.execCommand('insertUnorderedList');
+          const afterSel = window.getSelection();
+          const afterEl =
+            afterSel?.anchorNode?.nodeType === Node.ELEMENT_NODE
+              ? (afterSel.anchorNode as HTMLElement)
+              : afterSel?.anchorNode?.parentElement;
+          ul = afterEl?.closest('ul') as HTMLUListElement | null;
+        }
+        if (ul && root.contains(ul)) {
+          ul.setAttribute('data-vz-bullet', bStyle);
+          ul.style.listStyleType = markerMap[bStyle] || 'disc';
+        }
       } else {
         const ul = document.createElement('ul');
+        ul.setAttribute('data-vz-bullet', bStyle);
+        ul.style.listStyleType = markerMap[bStyle] || 'disc';
         const li = document.createElement('li');
         li.textContent = lang === 'id' ? 'Butir daftar' : 'List item';
         ul.appendChild(li);
         root.appendChild(ul);
+      }
+      syncCleanDomNow(true);
+      return true;
+    }
+    if (kind === 'ol' || kind === 'numberStyle') {
+      const nStyle = (typeof arg === 'string' ? arg : 'decimal') as DocNumberingStyle;
+      if (hasSelectionInside && sel && sel.rangeCount > 0) {
+        const anchorEl =
+          sel.anchorNode?.nodeType === Node.ELEMENT_NODE
+            ? (sel.anchorNode as HTMLElement)
+            : sel.anchorNode?.parentElement;
+        let ol = anchorEl?.closest('ol') as HTMLOListElement | null;
+        if (!ol) {
+          document.execCommand('insertOrderedList');
+          const afterSel = window.getSelection();
+          const afterEl =
+            afterSel?.anchorNode?.nodeType === Node.ELEMENT_NODE
+              ? (afterSel.anchorNode as HTMLElement)
+              : afterSel?.anchorNode?.parentElement;
+          ol = afterEl?.closest('ol') as HTMLOListElement | null;
+        }
+        if (ol && root.contains(ol)) {
+          ol.setAttribute('data-vz-num', nStyle);
+          ol.style.listStyleType = nStyle;
+        }
+      } else {
+        const ol = document.createElement('ol');
+        ol.setAttribute('data-vz-num', nStyle);
+        ol.style.listStyleType = nStyle;
+        const li = document.createElement('li');
+        li.textContent = lang === 'id' ? 'Butir bernomor' : 'Numbered item';
+        ol.appendChild(li);
+        root.appendChild(ol);
       }
       syncCleanDomNow(true);
       return true;
@@ -928,6 +1309,23 @@ export function DocsEditor({
       return true;
     }
     return false;
+  };
+
+  const insertRawHtmlIntoCleanDom = (rawHtml: string) => {
+    const root = cleanEditableRef.current;
+    if (!root) {
+      insertSnippet(`\n${rawHtml}\n`, '', '');
+      return;
+    }
+    root.focus();
+    const wrapper = document.createElement('div');
+    wrapper.innerHTML = rawHtml;
+    const frag = document.createDocumentFragment();
+    while (wrapper.firstChild) {
+      frag.appendChild(wrapper.firstChild);
+    }
+    root.appendChild(frag);
+    syncCleanDomNow(true);
   };
 
   const insertSnippet = (prefix: string, suffix = '', fallback = 'Teks') => {
@@ -1224,10 +1622,10 @@ export function DocsEditor({
   };
 
   const handleExportMd = () => {
-    if (complexity.isComplexLockMd) return;
+    const cleanMd = exportCleanMarkdown(content);
     downloadTextFile(
       slugifyFilename(doc.title, 'md'),
-      content,
+      cleanMd,
       'text/markdown;charset=utf-8'
     );
   };
@@ -1248,13 +1646,41 @@ export function DocsEditor({
 
   const activeFontCss = resolveFontFamilyCss(pageLayout.fontFamily || 'sans');
   const activeFontSizePt = pageLayout.fontSizePt || 12;
+  const spellCheckLang: DocSpellCheckLang = pageLayout.spellCheckLang || 'id';
+  const spellCheckEnabled = pageLayout.spellCheckEnabled !== false;
+  const multiPageGridCols = (pageLayout.multiPageGridCols || 1) as 1 | 2 | 4 | 6 | 8;
+
+  const spellIssues = useMemo(
+    () => (spellCheckEnabled ? scanDocumentSpellCheck(content, spellCheckLang, 25) : []),
+    [content, spellCheckEnabled, spellCheckLang]
+  );
+
+  const customMargins: DocCustomMarginsMm = pageLayout.customMarginsMm || {
+    top: 25.4,
+    bottom: 25.4,
+    left: 25.4,
+    right: 25.4,
+    unit: 'mm',
+  };
 
   const marginPaddingClass =
     pageLayout.margins === 'narrow'
       ? 'p-4 sm:p-6'
       : pageLayout.margins === 'wide'
       ? 'p-7 sm:p-14'
+      : pageLayout.margins === 'custom'
+      ? ''
       : 'p-5 sm:p-10';
+
+  const customMarginPaddingStyle: React.CSSProperties | undefined =
+    pageLayout.margins === 'custom'
+      ? {
+          paddingTop: `${Math.max(8, customMargins.top * 2.4)}px`,
+          paddingBottom: `${Math.max(8, customMargins.bottom * 2.4)}px`,
+          paddingLeft: `${Math.max(8, customMargins.left * 2.4)}px`,
+          paddingRight: `${Math.max(8, customMargins.right * 2.4)}px`,
+        }
+      : undefined;
 
   const paperMaxWidthClass =
     pageLayout.orientation === 'landscape'
@@ -1268,8 +1694,115 @@ export function DocsEditor({
       ? { maxWidth: `${Math.max(120, Math.min(420, pageLayout.customWidthMm)) * 3.2}px` }
       : undefined;
 
+  const paperZoomFactor = Math.max(0.5, Math.min(2.0, (canvasZoom || 100) / 100));
+
+  const handleSavePreferenceScope = (scope: 'document' | 'global') => {
+    if (scope === 'global' && typeof window !== 'undefined') {
+      try {
+        window.localStorage.setItem(
+          GLOBAL_DEFAULT_LAYOUT_STORAGE_KEY,
+          JSON.stringify(pageLayout)
+        );
+      } catch {
+        // ignore storage quota errors
+      }
+      updatePageLayout({ preferenceScope: 'global' });
+      const msg =
+        lang === 'id'
+          ? '✓ Disimpan sebagai Standar Bawaan Akun (Global Default) untuk semua dokumen VZ Docs baru.'
+          : '✓ Saved as Global Account Default for all new VZ Docs documents.';
+      setPreferenceSaveBanner(msg);
+    } else {
+      updatePageLayout({ preferenceScope: 'document' });
+      const msg =
+        lang === 'id'
+          ? '✓ Pengaturan disimpan khusus untuk dokumen aktif ini saja.'
+          : '✓ Settings saved for this active document only.';
+      setPreferenceSaveBanner(msg);
+    }
+    setTimeout(() => setPreferenceSaveBanner(null), 3200);
+  };
+
+  const handleFigure8HandleDrag = (
+    handlePos: 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w',
+    e: React.MouseEvent<HTMLButtonElement>
+  ) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const fig = selectedFigureEl;
+    const img = fig?.querySelector('img') as HTMLImageElement | null;
+    if (!fig || !img) return;
+
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const startW = Number(fig.getAttribute('data-vz-img-w') || img.clientWidth || 420);
+    const startH = Number(fig.getAttribute('data-vz-img-h') || img.clientHeight || 260);
+    const startSkewX = Number(fig.getAttribute('data-vz-img-skewx') || 0);
+    const startSkewY = Number(fig.getAttribute('data-vz-img-skewy') || 0);
+    const rawDistort = fig.getAttribute('data-vz-img-distort') || '0,0,100,0,100,100,0,100';
+    const startDistort =
+      rawDistort.split(',').map(Number).length === 8
+        ? rawDistort.split(',').map(Number)
+        : [0, 0, 100, 0, 100, 100, 0, 100];
+
+    const onMove = (ev: MouseEvent) => {
+      const dx = ev.clientX - startX;
+      const dy = ev.clientY - startY;
+
+      // Mode 2: Skew / Trapezoid / Parallelogram
+      if (imageTransformMode === 'skew_trapezoid') {
+        const nextSkewX = Math.max(-40, Math.min(40, Math.round(startSkewX + dx * 0.15)));
+        const nextSkewY = Math.max(-40, Math.min(40, Math.round(startSkewY + dy * 0.15)));
+        fig.setAttribute('data-vz-img-skewx', String(nextSkewX));
+        fig.setAttribute('data-vz-img-skewy', String(nextSkewY));
+        img.style.transform = `skew(${nextSkewX}deg, ${nextSkewY}deg)`;
+        return;
+      }
+
+      // Mode 3: Free Corner Distortion when dragging corner handles (nw, ne, se, sw)
+      if (
+        imageTransformMode === 'free_corner' &&
+        (handlePos === 'nw' || handlePos === 'ne' || handlePos === 'se' || handlePos === 'sw')
+      ) {
+        const next = [...startDistort];
+        const pctDx = Math.round((dx / Math.max(120, startW)) * 100);
+        const pctDy = Math.round((dy / Math.max(120, startH)) * 100);
+        const cornerIdx =
+          handlePos === 'nw' ? 0 : handlePos === 'ne' ? 2 : handlePos === 'se' ? 4 : 6;
+        next[cornerIdx] = Math.max(0, Math.min(100, startDistort[cornerIdx] + pctDx));
+        next[cornerIdx + 1] = Math.max(0, Math.min(100, startDistort[cornerIdx + 1] + pctDy));
+        fig.setAttribute('data-vz-img-distort', next.join(','));
+        img.style.clipPath = `polygon(${next[0]}% ${next[1]}%, ${next[2]}% ${next[3]}%, ${next[4]}% ${next[5]}%, ${next[6]}% ${next[7]}%)`;
+        return;
+      }
+
+      // Mode 1: Normal 8-Handle Resize
+      let nextW = startW;
+      let nextH = startH;
+      if (handlePos.includes('e')) nextW = Math.max(80, Math.min(760, startW + dx));
+      if (handlePos.includes('w')) nextW = Math.max(80, Math.min(760, startW - dx));
+      if (handlePos.includes('s')) nextH = Math.max(60, Math.min(760, startH + dy));
+      if (handlePos.includes('n')) nextH = Math.max(60, Math.min(760, startH - dy));
+
+      fig.setAttribute('data-vz-img-w', String(Math.round(nextW)));
+      fig.setAttribute('data-vz-img-h', String(Math.round(nextH)));
+      img.style.width = `${Math.round(nextW)}px`;
+      img.style.height = `${Math.round(nextH)}px`;
+      img.style.objectFit = 'cover';
+    };
+
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+      syncCleanDomNow(true);
+    };
+
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
+
   return (
-    <div className="flex flex-col h-[calc(100dvh-3.5rem)] max-w-full overflow-x-hidden">
+    <div className="flex flex-col flex-1 min-h-0 h-full max-w-full overflow-x-hidden">
       {/* Categorized Office / Google Docs Ribbon Tabs */}
       <div className="px-3 sm:px-6 pt-1.5 bg-white dark:bg-[#13161C] border-b border-slate-200 dark:border-[#232732] flex flex-wrap items-center justify-between gap-2 no-print">
         <div className="flex flex-wrap items-center gap-1">
@@ -1281,6 +1814,8 @@ export function DocsEditor({
               { id: 'references', idLabel: 'Referensi', enLabel: 'References', hideInFixedMd: false },
               { id: 'mailings', idLabel: 'Surat Massal', enLabel: 'Mailings', hideInFixedMd: true },
               { id: 'export', idLabel: 'Ekspor & Cetak', enLabel: 'Export & Print', hideInFixedMd: false },
+              { id: 'preferences', idLabel: 'Preferensi', enLabel: 'Preferences', hideInFixedMd: false },
+              { id: 'help', idLabel: 'Bantuan', enLabel: 'Help & Guide', hideInFixedMd: false },
             ] as const
           )
             .filter((tabItem) => !(isFixedMd && tabItem.hideInFixedMd))
@@ -1289,9 +1824,15 @@ export function DocsEditor({
                 key={tabItem.id}
                 type="button"
                 data-testid={`docs-ribbon-tab-${tabItem.id}`}
-                onClick={() => setActiveRibbonTab(tabItem.id)}
+                onClick={() => {
+                  setActiveRibbonTab(tabItem.id);
+                  if (ribbonCollapsed) {
+                    setRibbonCollapsed(false);
+                    updatePageLayout({ ribbonCollapsed: false });
+                  }
+                }}
                 className={`px-3 py-1.5 text-xs font-semibold rounded-t-lg border-b-2 transition-colors whitespace-nowrap cursor-pointer ${
-                  activeRibbonTab === tabItem.id
+                  activeRibbonTab === tabItem.id && !ribbonCollapsed
                     ? 'border-blue-600 text-blue-600 dark:text-blue-400 bg-blue-50/40 dark:bg-blue-500/10'
                     : 'border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                 }`}
@@ -1299,6 +1840,33 @@ export function DocsEditor({
                 {lang === 'id' ? tabItem.idLabel : tabItem.enLabel}
               </button>
             ))}
+
+          {/* Collapsible Ribbon Toggle (MS Word / Google Docs style) */}
+          <button
+            type="button"
+            data-testid="docs-collapse-ribbon-btn"
+            onClick={() => {
+              const next = !ribbonCollapsed;
+              setRibbonCollapsed(next);
+              updatePageLayout({ ribbonCollapsed: next });
+            }}
+            title={
+              ribbonCollapsed
+                ? lang === 'id'
+                  ? 'Tampilkan Pita Alat (Expand Ribbon)'
+                  : 'Expand Ribbon'
+                : lang === 'id'
+                ? 'Sembunyikan Pita Alat agar Kertas Lebih Luas (Collapse Ribbon)'
+                : 'Collapse Ribbon'
+            }
+            className="ml-1 p-1.5 rounded-lg text-slate-500 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer"
+          >
+            {ribbonCollapsed ? (
+              <ChevronDown className="w-3.5 h-3.5" />
+            ) : (
+              <ChevronUp className="w-3.5 h-3.5" />
+            )}
+          </button>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 pb-1.5 shrink-0">
@@ -1493,18 +2061,20 @@ export function DocsEditor({
             <span>{chars} {t.chars}</span>
           </div>
 
-          {!complexity.isComplexLockMd && (
-            <button
-              type="button"
-              data-testid="docs-toolbar-save-md-btn"
-              onClick={handleExportMd}
-              title={lang === 'id' ? 'Simpan sebagai berkas Markdown (.md)' : 'Save as Markdown (.md)'}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-500/40 bg-emerald-50/80 dark:bg-emerald-500/15 hover:bg-emerald-100 dark:hover:bg-emerald-500/25 text-emerald-800 dark:text-emerald-200 text-xs font-semibold cursor-pointer whitespace-nowrap"
-            >
-              <Download className="w-3.5 h-3.5" />
-              <span>{lang === 'id' ? 'Simpan .md' : 'Save .md'}</span>
-            </button>
-          )}
+          <button
+            type="button"
+            data-testid="docs-toolbar-save-md-btn"
+            onClick={handleExportMd}
+            title={
+              lang === 'id'
+                ? 'Simpan sebagai berkas Markdown (.md) bersih'
+                : 'Save as clean Markdown (.md)'
+            }
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-500/40 bg-emerald-50/80 dark:bg-emerald-500/15 hover:bg-emerald-100 dark:hover:bg-emerald-500/25 text-emerald-800 dark:text-emerald-200 text-xs font-semibold cursor-pointer whitespace-nowrap"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>{lang === 'id' ? 'Simpan .md' : 'Save .md'}</span>
+          </button>
 
           <PrintExportButtons
             doc={{ ...doc, docContent: content }}
@@ -1514,864 +2084,1281 @@ export function DocsEditor({
         </div>
       </div>
 
-      {/* Active Ribbon Tab Controls */}
-      <div className="px-3 sm:px-6 py-2 bg-[#FAFAFA] dark:bg-[#0E1117] border-b border-slate-200 dark:border-[#232732] text-xs no-print">
-        {activeRibbonTab === 'home' && (
-          <div className="space-y-2">
-            {isFixedMd && (
-              <div
-                data-testid="docs-fixed-md-profile-banner"
-                className="flex items-center gap-2 px-2.5 py-1 rounded-lg bg-indigo-50/80 dark:bg-indigo-950/40 border border-indigo-200/80 dark:border-indigo-800/60 text-[11px] text-indigo-800 dark:text-indigo-200"
-              >
-                <Info className="w-3.5 h-3.5 shrink-0 text-indigo-600 dark:text-indigo-400" />
-                <span>
-                  {lang === 'id'
-                    ? 'Profil Fixed Simplified (.md) aktif — fitur tata letak & gaya non-Markdown (font, warna, garis bawah, coret ganda, sampul, surat massal) disembunyikan agar sintaks .md tetap bersih.'
-                    : 'Fixed Simplified (.md) profile active — non-Markdown styling & layout controls are hidden to keep pure .md clean.'}
-                </span>
-              </div>
-            )}
-            <div className="flex flex-wrap items-center gap-1.5">
-              {!isFixedMd && (
-                <>
-                  {/* Font Family (Built-in + Shared Custom Fonts) */}
-                  <select
-                    aria-label="Jenis Font"
-                    value={pageLayout.fontFamily || 'sans'}
-                    onChange={(e) => updatePageLayout({ fontFamily: e.target.value })}
-                    className="px-2 py-1 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] text-xs max-w-[140px]"
-                  >
-                    <optgroup label="Font Bawaan">
-                      {BUILTIN_DESK_FONTS.map((f) => (
-                        <option key={f.id} value={f.id}>
-                          {f.label}
-                        </option>
-                      ))}
-                    </optgroup>
-                    {customFonts.length > 0 && (
-                      <optgroup label="Font Kustom Saya">
-                        {customFonts.map((f) => (
-                          <option key={f.id} value={f.familyName}>
-                            {f.familyName} (.{f.format})
+      {/* Active Ribbon Tab Controls (Hidden when ribbonCollapsed is true) */}
+      {!ribbonCollapsed && (
+        <div className="px-3 sm:px-6 py-2 bg-[#FAFAFA] dark:bg-[#0E1117] border-b border-slate-200 dark:border-[#232732] text-xs no-print">
+          {activeRibbonTab === 'home' && (
+            <div className="space-y-2">
+              {isFixedMd && (
+                <div
+                  data-testid="docs-fixed-md-profile-banner"
+                  className="flex items-center gap-2 px-2.5 py-1 rounded-lg bg-indigo-50/80 dark:bg-indigo-950/40 border border-indigo-200/80 dark:border-indigo-800/60 text-[11px] text-indigo-800 dark:text-indigo-200"
+                >
+                  <Info className="w-3.5 h-3.5 shrink-0 text-indigo-600 dark:text-indigo-400" />
+                  <span>
+                    {lang === 'id'
+                      ? 'Profil Fixed Simplified (.md) aktif — fitur tata letak & gaya non-Markdown (font, warna, garis bawah, coret ganda, sampul, surat massal) disembunyikan agar sintaks .md tetap bersih.'
+                      : 'Fixed Simplified (.md) profile active — non-Markdown styling & layout controls are hidden to keep pure .md clean.'}
+                  </span>
+                </div>
+              )}
+              <div className="flex flex-wrap items-center gap-1.5">
+                {!isFixedMd && (
+                  <>
+                    {/* Font Family (Applies to selected text range if highlighted, or document base font) */}
+                    <select
+                      aria-label="Jenis Font"
+                      data-testid="docs-font-family-select"
+                      value={pageLayout.fontFamily || 'sans'}
+                      onChange={(e) => {
+                        const nextFont = e.target.value;
+                        if (
+                          editorMode === 'clean' &&
+                          applyCleanInlineOrBlockFormat('fontFamily', nextFont)
+                        ) {
+                          return;
+                        }
+                        updatePageLayout({ fontFamily: nextFont });
+                      }}
+                      className="px-2 py-1 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] text-xs max-w-[148px]"
+                    >
+                      <optgroup label="Font Bawaan (18 Font)">
+                        {BUILTIN_DESK_FONTS.map((f) => (
+                          <option key={f.id} value={f.id}>
+                            {f.label}
                           </option>
                         ))}
                       </optgroup>
-                    )}
-                  </select>
+                      {customFonts.length > 0 && (
+                        <optgroup label="Font Kustom Saya">
+                          {customFonts.map((f) => (
+                            <option key={f.id} value={f.familyName}>
+                              {f.familyName} (.{f.format})
+                            </option>
+                          ))}
+                        </optgroup>
+                      )}
+                    </select>
 
+                    <button
+                      type="button"
+                      data-testid="docs-open-fonts-manager-btn"
+                      onClick={() => {
+                        setAssetsFontsInitialTab('fonts');
+                        setAssetsFontsModalOpen(true);
+                      }}
+                      title={
+                        lang === 'id'
+                          ? 'Kelola & Jelajahi Koleksi Font Kustom (/fonts) serta Aset (/assets)'
+                          : 'Browse & Manage Custom Fonts (/fonts) and Assets (/assets)'
+                      }
+                      className="px-2 py-1 rounded-lg border border-indigo-200 dark:border-indigo-800/70 bg-indigo-50/70 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 text-[11px] font-semibold hover:bg-indigo-100 whitespace-nowrap cursor-pointer"
+                    >
+                      {lang === 'id' ? '+ Font / Aset' : '+ Fonts / Assets'}
+                    </button>
+
+                    {/* Font Size (applies to selected text in Clean Paper, or document base size) */}
+                    <select
+                      aria-label="Ukuran Font"
+                      value={activeFontSizePt}
+                      onChange={(e) => {
+                        const nextPt = Number(e.target.value);
+                        if (editorMode === 'clean' && applyCleanInlineOrBlockFormat('fontSize', nextPt)) {
+                          return;
+                        }
+                        updatePageLayout({ fontSizePt: nextPt });
+                      }}
+                      className="px-2 py-1 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] text-xs font-mono"
+                    >
+                      {[8, 9, 10, 11, 12, 13, 14, 16, 18, 20, 24, 28, 36, 48].map((pt) => (
+                        <option key={pt} value={pt}>
+                          {pt}pt
+                        </option>
+                      ))}
+                    </select>
+
+                    <div className="h-4 w-px bg-slate-200 dark:bg-[#232732] mx-0.5" />
+                  </>
+                )}
+
+                <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => insertSnippet('# ', '', 'Judul Utama')} title="Heading 1" className="p-1.5 rounded-md text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-[#1C202B] cursor-pointer"><Heading1 className="w-3.5 h-3.5" /></button>
+                <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => insertSnippet('## ', '', 'Subjudul')} title="Heading 2" className="p-1.5 rounded-md text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-[#1C202B] cursor-pointer"><Heading2 className="w-3.5 h-3.5" /></button>
+                <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => insertSnippet('**', '**', 'teks tebal')} title="Tebal (Bold)" className="p-1.5 rounded-md text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-[#1C202B] cursor-pointer"><Bold className="w-3.5 h-3.5" /></button>
+                <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => insertSnippet('*', '*', 'teks miring')} title="Miring (Italic)" className="p-1.5 rounded-md text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-[#1C202B] cursor-pointer"><Italic className="w-3.5 h-3.5" /></button>
+                {!isFixedMd && (
+                  <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => insertSnippet('<u>', '</u>', 'garis bawah')} title="Garis Bawah (Underline)" className="p-1.5 rounded-md text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-[#1C202B] cursor-pointer"><Underline className="w-3.5 h-3.5" /></button>
+                )}
+                <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => insertSnippet('~~', '~~', 'coret')} title="Coret (Strikethrough)" className="p-1.5 rounded-md text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-[#1C202B] cursor-pointer"><Strikethrough className="w-3.5 h-3.5" /></button>
+                {!isFixedMd && (
                   <button
                     type="button"
-                    data-testid="docs-open-fonts-manager-btn"
-                    onClick={() => {
-                      setAssetsFontsInitialTab('fonts');
-                      setAssetsFontsModalOpen(true);
-                    }}
-                    title={
-                      lang === 'id'
-                        ? 'Kelola & Jelajahi Koleksi Font Kustom (/fonts) serta Aset (/assets)'
-                        : 'Browse & Manage Custom Fonts (/fonts) and Assets (/assets)'
-                    }
-                    className="px-2 py-1 rounded-lg border border-indigo-200 dark:border-indigo-800/70 bg-indigo-50/70 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 text-[11px] font-semibold hover:bg-indigo-100 whitespace-nowrap cursor-pointer"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => insertSnippet('<span style="text-decoration:line-through double">', '</span>', 'coret ganda')}
+                    title={lang === 'id' ? 'Coret Ganda (Double Strikethrough)' : 'Double Strikethrough'}
+                    className="px-1.5 py-1 rounded-md text-[11px] font-mono font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-[#1C202B] cursor-pointer line-through decoration-double"
                   >
-                    {lang === 'id' ? '+ Font / Aset' : '+ Fonts / Assets'}
+                    S═
                   </button>
+                )}
 
-                  {/* Font Size (applies to selected text in Clean Paper, or document base size) */}
-                  <select
-                    aria-label="Ukuran Font"
-                    value={activeFontSizePt}
-                    onChange={(e) => {
-                      const nextPt = Number(e.target.value);
-                      if (editorMode === 'clean' && applyCleanInlineOrBlockFormat('fontSize', nextPt)) {
-                        return;
-                      }
-                      updatePageLayout({ fontSizePt: nextPt });
-                    }}
-                    className="px-2 py-1 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] text-xs font-mono"
-                  >
-                    {[10, 11, 12, 13, 14, 16, 18, 20, 24, 28, 36].map((pt) => (
-                      <option key={pt} value={pt}>
-                        {pt}pt
-                      </option>
-                    ))}
-                  </select>
+                {!isFixedMd && (
+                  <>
+                    {/* Text Case Transformation (Kapitalisasi: lowercase, UPPERCASE, Title Case, tOGGLE cASE, Sentence case) */}
+                    <select
+                      aria-label={lang === 'id' ? 'Kapitalisasi Teks' : 'Text Case'}
+                      data-testid="docs-text-case-select"
+                      defaultValue=""
+                      onChange={(e) => {
+                        const val = e.target.value as
+                          | 'lower'
+                          | 'upper'
+                          | 'title'
+                          | 'toggle'
+                          | 'sentence';
+                        if (!val) return;
+                        if (editorMode === 'clean') {
+                          applyCleanInlineOrBlockFormat('case', val);
+                        } else if (textareaRef.current) {
+                          const ta = textareaRef.current;
+                          const s = ta.selectionStart;
+                          const end = ta.selectionEnd;
+                          if (end > s) {
+                            const next =
+                              content.slice(0, s) +
+                              transformTextCase(content.slice(s, end), val) +
+                              content.slice(end);
+                            applyProgrammaticEdit(next, end);
+                          }
+                        }
+                        e.target.value = '';
+                      }}
+                      className="px-1.5 py-1 rounded-md bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] text-[11px] font-semibold cursor-pointer"
+                    >
+                      <option value="">Aa</option>
+                      <option value="lower">huruf kecil semua (lowercase)</option>
+                      <option value="upper">HURUF BESAR SEMUA (UPPERCASE)</option>
+                      <option value="title">Kapital Setiap Kata (Title Case)</option>
+                      <option value="sentence">Kapital awal kalimat (Sentence case)</option>
+                      <option value="toggle">kEBALIKAN kAPITAL (tOGGLE cASE)</option>
+                    </select>
 
-                  <div className="h-4 w-px bg-slate-200 dark:bg-[#232732] mx-0.5" />
-                </>
-              )}
+                    {/* Text Alignment (Left, Center, Right, Justify) & Manual Indent */}
+                    <div className="h-4 w-px bg-slate-200 dark:bg-[#232732] mx-0.5" />
+                    <button
+                      type="button"
+                      data-testid="docs-align-left-btn"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => applyCleanInlineOrBlockFormat('align', 'left')}
+                      title={lang === 'id' ? 'Rata Kiri' : 'Align Left'}
+                      className="p-1.5 rounded-md text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-[#1C202B] cursor-pointer"
+                    >
+                      <AlignLeft className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="docs-align-center-btn"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => applyCleanInlineOrBlockFormat('align', 'center')}
+                      title={lang === 'id' ? 'Rata Tengah' : 'Align Center'}
+                      className="p-1.5 rounded-md text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-[#1C202B] cursor-pointer"
+                    >
+                      <AlignCenter className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="docs-align-right-btn"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => applyCleanInlineOrBlockFormat('align', 'right')}
+                      title={lang === 'id' ? 'Rata Kanan' : 'Align Right'}
+                      className="p-1.5 rounded-md text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-[#1C202B] cursor-pointer"
+                    >
+                      <AlignRight className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="docs-align-justify-btn"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => applyCleanInlineOrBlockFormat('align', 'justify')}
+                      title={lang === 'id' ? 'Rata Kiri-Kanan (Justify)' : 'Justify'}
+                      className="p-1.5 rounded-md text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-[#1C202B] cursor-pointer"
+                    >
+                      <AlignJustify className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => applyCleanInlineOrBlockFormat('indent', -1)}
+                      title={lang === 'id' ? 'Kurangi Inden (Shift+Tab)' : 'Decrease Indent'}
+                      className="p-1.5 rounded-md text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-[#1C202B] cursor-pointer"
+                    >
+                      <IndentDecrease className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => applyCleanInlineOrBlockFormat('indent', 1)}
+                      title={lang === 'id' ? 'Tambah Inden (Tab)' : 'Increase Indent'}
+                      className="p-1.5 rounded-md text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-[#1C202B] cursor-pointer"
+                    >
+                      <IndentIncrease className="w-3.5 h-3.5" />
+                    </button>
+                  </>
+                )}
 
-              <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => insertSnippet('# ', '', 'Judul Utama')} title="Heading 1" className="p-1.5 rounded-md text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-[#1C202B] cursor-pointer"><Heading1 className="w-3.5 h-3.5" /></button>
-              <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => insertSnippet('## ', '', 'Subjudul')} title="Heading 2" className="p-1.5 rounded-md text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-[#1C202B] cursor-pointer"><Heading2 className="w-3.5 h-3.5" /></button>
-              <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => insertSnippet('**', '**', 'teks tebal')} title="Tebal (Bold)" className="p-1.5 rounded-md text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-[#1C202B] cursor-pointer"><Bold className="w-3.5 h-3.5" /></button>
-              <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => insertSnippet('*', '*', 'teks miring')} title="Miring (Italic)" className="p-1.5 rounded-md text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-[#1C202B] cursor-pointer"><Italic className="w-3.5 h-3.5" /></button>
-              {!isFixedMd && (
-                <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => insertSnippet('<u>', '</u>', 'garis bawah')} title="Garis Bawah (Underline)" className="p-1.5 rounded-md text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-[#1C202B] cursor-pointer"><Underline className="w-3.5 h-3.5" /></button>
-              )}
-              <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => insertSnippet('~~', '~~', 'coret')} title="Coret (Strikethrough)" className="p-1.5 rounded-md text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-[#1C202B] cursor-pointer"><Strikethrough className="w-3.5 h-3.5" /></button>
-              {!isFixedMd && (
+                {/* Rich Bullets & Numbering Selectors */}
+                <select
+                  aria-label={lang === 'id' ? 'Gaya Daftar Poin (Bullets)' : 'Bullet List Style'}
+                  data-testid="docs-bullet-style-select"
+                  defaultValue=""
+                  onChange={(e) => {
+                    const bStyle = e.target.value as DocBulletStyle;
+                    if (!bStyle) return;
+                    if (editorMode === 'clean') {
+                      applyCleanInlineOrBlockFormat('bulletStyle', bStyle);
+                    } else {
+                      insertSnippet('- ', '', 'Butir daftar');
+                    }
+                    e.target.value = '';
+                  }}
+                  className="px-1.5 py-1 rounded-md bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] text-[11px] cursor-pointer"
+                >
+                  <option value="">• Poin</option>
+                  <option value="disc">• Bulat (Disc)</option>
+                  <option value="arrow">→ Panah (Arrow)</option>
+                  <option value="square">■ Kotak (Square)</option>
+                  <option value="triangle">▸ Segitiga (Triangle)</option>
+                  <option value="check">✓ Centang (Check)</option>
+                  <option value="diamond">◆ Berlian (Diamond)</option>
+                </select>
+
+                <select
+                  aria-label={lang === 'id' ? 'Gaya Daftar Bernomor (Numbering)' : 'Numbering Style'}
+                  data-testid="docs-numbering-style-select"
+                  defaultValue=""
+                  onChange={(e) => {
+                    const nStyle = e.target.value as DocNumberingStyle;
+                    if (!nStyle) return;
+                    if (editorMode === 'clean') {
+                      applyCleanInlineOrBlockFormat('numberStyle', nStyle);
+                    } else {
+                      insertSnippet('1. ', '', 'Butir bernomor');
+                    }
+                    e.target.value = '';
+                  }}
+                  className="px-1.5 py-1 rounded-md bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] text-[11px] cursor-pointer"
+                >
+                  <option value="">1. Nomor</option>
+                  <option value="decimal">1, 2, 3 (Angka)</option>
+                  <option value="lower-alpha">a, b, c (Huruf Kecil)</option>
+                  <option value="upper-alpha">A, B, C (Huruf Besar)</option>
+                  <option value="lower-roman">i, ii, iii (Romawi Kecil)</option>
+                  <option value="upper-roman">I, II, III (Romawi Besar)</option>
+                </select>
+
+                <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => insertSnippet('> ', '', 'Kutipan penting')} title="Kutipan" className="p-1.5 rounded-md text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-[#1C202B] cursor-pointer"><Quote className="w-3.5 h-3.5" /></button>
+                <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => insertSnippet('`', '`', 'kode')} title="Kode Inline" className="p-1.5 rounded-md text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-[#1C202B] cursor-pointer"><Code className="w-3.5 h-3.5" /></button>
+
+                {!isFixedMd && (
+                  <>
+                    <div className="h-4 w-px bg-slate-200 dark:bg-[#232732] mx-0.5" />
+
+                    {/* Text Color & Highlight Color (HEX/RGB/CMYK + Eyedropper) */}
+                    <ColorPickerPopover
+                      label={lang === 'id' ? 'Teks' : 'Text'}
+                      value={pageLayout.textColor || '#0f172a'}
+                      onChange={(color) => {
+                        if (editorMode === 'clean' && applyCleanInlineOrBlockFormat('color', color)) {
+                          return;
+                        }
+                        updatePageLayout({ textColor: color });
+                      }}
+                      compact
+                    />
+                    <ColorPickerPopover
+                      label={lang === 'id' ? 'Sorot' : 'Highlight'}
+                      value={pageLayout.highlightColor || '#fef08a'}
+                      onChange={(color) => {
+                        updatePageLayout({ highlightColor: color });
+                        if (editorMode === 'clean') {
+                          applyCleanInlineOrBlockFormat('highlight', color);
+                        } else {
+                          insertSnippet(`<mark style="background:${color};padding:0 3px;border-radius:3px">`, '</mark>', 'sorotan');
+                        }
+                      }}
+                      compact
+                    />
+                  </>
+                )}
+
+                <div className="h-4 w-px bg-slate-200 dark:bg-[#232732] mx-0.5" />
+
                 <button
                   type="button"
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => insertSnippet('<span style="text-decoration:line-through double">', '</span>', 'coret ganda')}
-                  title={lang === 'id' ? 'Coret Ganda (Double Strikethrough)' : 'Double Strikethrough'}
-                  className="px-1.5 py-1 rounded-md text-[11px] font-mono font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-[#1C202B] cursor-pointer line-through decoration-double"
+                  data-testid="docs-toggle-toc-btn"
+                  onClick={() => setShowOutline((v) => !v)}
+                  aria-pressed={showOutline}
+                  title={lang === 'id' ? 'Daftar Isi Dinamis (TOC)' : 'Dynamic Table of Contents (TOC)'}
+                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium cursor-pointer ${
+                    showOutline
+                      ? 'bg-blue-100 dark:bg-blue-500/20 text-blue-700 dark:text-blue-300'
+                      : 'text-slate-600 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-[#1C202B]'
+                  }`}
                 >
-                  S═
+                  <ListTree className="w-3.5 h-3.5" />
+                  <span>{lang === 'id' ? 'TOC' : 'TOC'}</span>
+                  <span className="font-mono text-[10px] tabular-nums opacity-75">
+                    ({headingsOutline.length})
+                  </span>
                 </button>
-              )}
-              <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => insertSnippet('- ', '', 'Butir daftar')} title="Daftar Poin" className="p-1.5 rounded-md text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-[#1C202B] cursor-pointer"><List className="w-3.5 h-3.5" /></button>
-              <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => insertSnippet('> ', '', 'Kutipan penting')} title="Kutipan" className="p-1.5 rounded-md text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-[#1C202B] cursor-pointer"><Quote className="w-3.5 h-3.5" /></button>
-              <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => insertSnippet('`', '`', 'kode')} title="Kode Inline" className="p-1.5 rounded-md text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-[#1C202B] cursor-pointer"><Code className="w-3.5 h-3.5" /></button>
-
-              {!isFixedMd && (
-                <>
-                  <div className="h-4 w-px bg-slate-200 dark:bg-[#232732] mx-0.5" />
-
-                  {/* Text Color & Highlight Color (HEX/RGB/CMYK + Eyedropper) */}
-                  <ColorPickerPopover
-                    label={lang === 'id' ? 'Teks' : 'Text'}
-                    value={pageLayout.textColor || '#0f172a'}
-                    onChange={(color) => {
-                      if (editorMode === 'clean' && applyCleanInlineOrBlockFormat('color', color)) {
-                        return;
-                      }
-                      updatePageLayout({ textColor: color });
-                    }}
-                    compact
-                  />
-                  <ColorPickerPopover
-                    label={lang === 'id' ? 'Sorot' : 'Highlight'}
-                    value={pageLayout.highlightColor || '#fef08a'}
-                    onChange={(color) => {
-                      updatePageLayout({ highlightColor: color });
-                      if (editorMode === 'clean') {
-                        applyCleanInlineOrBlockFormat('highlight', color);
-                      } else {
-                        insertSnippet(`<mark style="background:${color};padding:0 3px;border-radius:3px">`, '</mark>', 'sorotan');
-                      }
-                    }}
-                    compact
-                  />
-                </>
-              )}
-
-              <div className="h-4 w-px bg-slate-200 dark:bg-[#232732] mx-0.5" />
-
-              <button
-                type="button"
-                data-testid="docs-toggle-toc-btn"
-                onClick={() => setShowOutline((v) => !v)}
-                aria-pressed={showOutline}
-                title={lang === 'id' ? 'Daftar Isi Dinamis (TOC)' : 'Dynamic Table of Contents (TOC)'}
-                className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium cursor-pointer ${
-                  showOutline
-                    ? 'bg-blue-100 dark:bg-blue-500/20 text-blue-700 dark:text-blue-300'
-                    : 'text-slate-600 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-[#1C202B]'
-                }`}
-              >
-                <ListTree className="w-3.5 h-3.5" />
-                <span>{lang === 'id' ? 'Daftar Isi (TOC)' : 'TOC'}</span>
-                <span className="font-mono text-[10px] tabular-nums opacity-75">
-                  ({headingsOutline.length})
-                </span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowFindReplace((v) => !v)}
-                title={lang === 'id' ? 'Cari & Ganti' : 'Find & Replace'}
-                className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium cursor-pointer ${
-                  showFindReplace
-                    ? 'bg-blue-100 dark:bg-blue-500/20 text-blue-700 dark:text-blue-300'
-                    : 'text-slate-600 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-[#1C202B]'
-                }`}
-              >
-                <Replace className="w-3.5 h-3.5" />
-                <span>{lang === 'id' ? 'Cari & Ganti' : 'Find'}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setTemplatesModalOpen(true)}
-                data-testid="open-templates-modal-btn"
-                className="ml-auto inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium cursor-pointer whitespace-nowrap"
-              >
-                <LayoutTemplate className="w-3.5 h-3.5" />
-                <span>{lang === 'id' ? 'Galeri Template' : 'Templates'}</span>
-              </button>
-            </div>
-          </div>
-        )}
-
-        {activeRibbonTab === 'insert' && (
-          <div className="space-y-2.5">
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() =>
-                  insertSnippet(
-                    '\n| Kolom A | Kolom B | Kolom C |\n| :--- | :--- | :--- |\n| Data 1 | Data 2 | Data 3 |\n',
-                    '',
-                    ''
-                  )
-                }
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] hover:border-blue-500 cursor-pointer"
-              >
-                <Table className="w-3.5 h-3.5 text-blue-600" />
-                <span>{lang === 'id' ? 'Tabel' : 'Table'}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => insertSnippet('\n$$\n', '\n$$\n', '\\int_{0}^{\\infty} e^{-x^2} dx = \\frac{\\sqrt{\\pi}}{2}')}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] hover:border-blue-500 cursor-pointer"
-              >
-                <Sigma className="w-3.5 h-3.5 text-indigo-600" />
-                <span>{lang === 'id' ? 'Rumus LaTeX (Math)' : 'LaTeX Math Box'}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => insertSnippet('\\cite{', '}', citations.items[0]?.bibtexKey || 'yuwana2026')}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50/70 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 cursor-pointer"
-              >
-                <BookOpen className="w-3.5 h-3.5" />
-                <span>LaTeX \cite{'{key}'}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => insertSnippet('[^1]\n\n[^1]: ', '', lang === 'id' ? 'Catatan kaki' : 'Footnote')}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] hover:border-blue-500 font-mono cursor-pointer"
-              >
-                fn¹ {lang === 'id' ? 'Catatan Kaki' : 'Footnote'}
-              </button>
-              {!isFixedMd && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => insertSnippet('\n\n<!-- pagebreak -->\n\n', '', '')}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] hover:border-blue-500 cursor-pointer"
-                  >
-                    + Page Break
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="docs-insert-header-footer-btn"
-                    onClick={() => {
-                      setActiveRibbonTab('layout');
-                      setEditingHeaderInline(true);
-                      setTimeout(() => headerInputRef.current?.focus(), 60);
-                    }}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-blue-200 dark:border-blue-500/30 bg-blue-50/70 dark:bg-blue-500/10 text-blue-700 dark:text-blue-300 hover:bg-blue-100 cursor-pointer font-medium"
-                  >
-                    <PanelTop className="w-3.5 h-3.5" />
-                    <span>{lang === 'id' ? 'Header & Footer' : 'Header & Footer'}</span>
-                  </button>
-                </>
-              )}
-              <EmojiSymbolPicker
-                initialTab="emoji"
-                buttonLabel="Emoji"
-                onInsert={(txt) => insertSnippet(txt, '', '')}
-              />
-              <EmojiSymbolPicker
-                initialTab="symbol"
-                buttonLabel={lang === 'id' ? 'Simbol & ASCII' : 'Symbols & ASCII'}
-                onInsert={(txt) => insertSnippet(txt, '', '')}
-              />
-            </div>
-
-            {/* R2 Compressed Media Upload Bar (10 MB -> <=450 KB) */}
-            <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-200/80 dark:border-[#232732]">
-              <span className="font-semibold text-slate-800 dark:text-slate-200">
-                {lang === 'id'
-                  ? 'Media Hemat R2 (Maks 10 MB → ≤450 KB):'
-                  : 'R2 Compressed Media (Max 10 MB → ≤450 KB):'}
-              </span>
-              <select
-                value={targetImageFormat}
-                onChange={(e) => setTargetImageFormat(e.target.value as NextGenImageFormat)}
-                className="px-2 py-1 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] font-mono text-[11px]"
-              >
-                <option value="avif">AVIF (.avif)</option>
-                <option value="webp">WebP (.webp)</option>
-                <option value="jxl">JPEG XL (.jxl)</option>
-              </select>
-              <label className="px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-medium inline-flex items-center gap-1.5 cursor-pointer">
-                <ImageIcon className="w-3.5 h-3.5" />
-                <span>{compressingMedia ? 'Mengompresi...' : lang === 'id' ? 'Unggah Gambar Baru' : 'Upload New Image'}</span>
-                <input
-                  type="file"
-                  accept="image/png,image/jpeg,image/webp,image/avif,image/jxl,image/gif"
-                  onChange={handleUploadCompressedImage}
-                  className="hidden"
-                />
-              </label>
-              <button
-                type="button"
-                data-testid="docs-pick-workspace-asset-btn"
-                onClick={() => {
-                  setAssetsFontsInitialTab('assets');
-                  setAssetsFontsModalOpen(true);
-                }}
-                className="px-2.5 py-1 rounded-lg border border-emerald-300 dark:border-emerald-700 bg-emerald-50/80 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 font-semibold inline-flex items-center gap-1.5 hover:bg-emerald-100 cursor-pointer whitespace-nowrap"
-              >
-                <ImageIcon className="w-3.5 h-3.5" />
-                <span>
-                  {lang === 'id'
-                    ? 'Sisipkan dari Galeri Aset (/assets)'
-                    : 'Insert from Assets Gallery (/assets)'}
-                </span>
-              </button>
-              {mediaCompressionBadge && (
-                <span
-                  data-testid="docs-compression-badge"
-                  className="inline-flex items-center gap-1.5 font-mono text-[11px] pl-2 pr-1 py-0.5 rounded bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-200/80 dark:border-emerald-500/30"
+                <button
+                  type="button"
+                  data-testid="docs-toggle-review-comments-btn"
+                  onClick={() => setShowReviewComments((v) => !v)}
+                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium cursor-pointer ${
+                    showReviewComments
+                      ? 'bg-amber-100 dark:bg-amber-500/20 text-amber-800 dark:text-amber-300'
+                      : 'text-slate-600 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-[#1C202B]'
+                  }`}
                 >
-                  <span>✓ {mediaCompressionBadge}</span>
-                  <button
-                    type="button"
-                    data-testid="docs-dismiss-compression-badge-btn"
-                    onClick={() => setMediaCompressionBadge(null)}
-                    aria-label={lang === 'id' ? 'Tutup notifikasi kompresi' : 'Dismiss compression notice'}
-                    title={lang === 'id' ? 'Tutup' : 'Dismiss'}
-                    className="p-0.5 rounded hover:bg-emerald-200/70 dark:hover:bg-emerald-500/30 text-emerald-700 dark:text-emerald-200 cursor-pointer"
-                  >
-                    <X className="w-3 h-3" />
-                  </button>
-                </span>
-              )}
-              {mediaError && <span className="text-rose-600">{mediaError}</span>}
+                  <MessageSquarePlus className="w-3.5 h-3.5" />
+                  <span>
+                    {lang === 'id'
+                      ? `Revisi (${reviewComments.length})`
+                      : `Comments (${reviewComments.length})`}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowFindReplace((v) => !v)}
+                  title={lang === 'id' ? 'Cari & Ganti' : 'Find & Replace'}
+                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium cursor-pointer ${
+                    showFindReplace
+                      ? 'bg-blue-100 dark:bg-blue-500/20 text-blue-700 dark:text-blue-300'
+                      : 'text-slate-600 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-[#1C202B]'
+                  }`}
+                >
+                  <Replace className="w-3.5 h-3.5" />
+                  <span>{lang === 'id' ? 'Cari & Ganti' : 'Find'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTemplatesModalOpen(true)}
+                  data-testid="open-templates-modal-btn"
+                  className="ml-auto inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium cursor-pointer whitespace-nowrap"
+                >
+                  <LayoutTemplate className="w-3.5 h-3.5" />
+                  <span>{lang === 'id' ? 'Galeri Template' : 'Templates'}</span>
+                </button>
+              </div>
             </div>
-          </div>
-        )}
+          )}
 
-        {activeRibbonTab === 'layout' && (
-          <div className="space-y-3">
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-end">
-              <div>
-                <label className="block text-[11px] font-medium text-slate-500 mb-1">
-                  {lang === 'id' ? 'Ukuran Kertas & Orientasi' : 'Paper Size & Orientation'}
+          {activeRibbonTab === 'insert' && (
+            <div className="space-y-2.5">
+              <div className="flex flex-wrap items-center gap-2">
+                {/* 20 x 20 Interactive Grid Table Picker */}
+                <TableGridPickerPopover
+                  lang={lang}
+                  onInsertTableHtml={(tableHtml) => {
+                    if (editorMode === 'clean') {
+                      insertRawHtmlIntoCleanDom(tableHtml);
+                    } else {
+                      insertSnippet(
+                        '\n| Kolom A | Kolom B | Kolom C |\n| :--- | :--- | :--- |\n| Data 1 | Data 2 | Data 3 |\n',
+                        '',
+                        ''
+                      );
+                    }
+                  }}
+                />
+                <button
+                  type="button"
+                  data-testid="docs-open-cross-app-embed-btn"
+                  onClick={() => setCrossAppEmbedOpen(true)}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-blue-200 dark:border-blue-500/30 bg-blue-50/70 dark:bg-blue-500/10 text-blue-700 dark:text-blue-300 hover:bg-blue-100 font-semibold cursor-pointer"
+                >
+                  <BarChart3 className="w-3.5 h-3.5" />
+                  <span>
+                    {lang === 'id'
+                      ? 'Diagram & Grafik (VZ Suite)'
+                      : 'Diagrams & Charts (VZ Suite)'}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => insertSnippet('\n$$\n', '\n$$\n', '\\int_{0}^{\\infty} e^{-x^2} dx = \\frac{\\sqrt{\\pi}}{2}')}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] hover:border-blue-500 cursor-pointer"
+                >
+                  <Sigma className="w-3.5 h-3.5 text-indigo-600" />
+                  <span>{lang === 'id' ? 'Rumus LaTeX (Math)' : 'LaTeX Math Box'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => insertSnippet('\\cite{', '}', citations.items[0]?.bibtexKey || 'yuwana2026')}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50/70 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 cursor-pointer"
+                >
+                  <BookOpen className="w-3.5 h-3.5" />
+                  <span>LaTeX \cite{'{key}'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => insertSnippet('[^1]\n\n[^1]: ', '', lang === 'id' ? 'Catatan kaki' : 'Footnote')}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] hover:border-blue-500 font-mono cursor-pointer"
+                >
+                  fn¹ {lang === 'id' ? 'Catatan Kaki' : 'Footnote'}
+                </button>
+                {!isFixedMd && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => insertSnippet('\n\n<!-- pagebreak -->\n\n', '', '')}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] hover:border-blue-500 cursor-pointer"
+                    >
+                      + Page Break
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="docs-insert-header-footer-btn"
+                      onClick={() => {
+                        setActiveRibbonTab('layout');
+                        setEditingHeaderInline(true);
+                        setTimeout(() => headerInputRef.current?.focus(), 60);
+                      }}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-blue-200 dark:border-blue-500/30 bg-blue-50/70 dark:bg-blue-500/10 text-blue-700 dark:text-blue-300 hover:bg-blue-100 cursor-pointer font-medium"
+                    >
+                      <PanelTop className="w-3.5 h-3.5" />
+                      <span>{lang === 'id' ? 'Header & Footer' : 'Header & Footer'}</span>
+                    </button>
+                  </>
+                )}
+                <EmojiSymbolPicker
+                  initialTab="emoji"
+                  buttonLabel="Emoji"
+                  onInsert={(txt) => insertSnippet(txt, '', '')}
+                />
+                <EmojiSymbolPicker
+                  initialTab="symbol"
+                  buttonLabel={lang === 'id' ? 'Simbol & ASCII' : 'Symbols & ASCII'}
+                  onInsert={(txt) => insertSnippet(txt, '', '')}
+                />
+              </div>
+
+              {/* R2 Compressed Media Upload Bar (10 MB -> <=450 KB) */}
+              <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-200/80 dark:border-[#232732]">
+                <span className="font-semibold text-slate-800 dark:text-slate-200">
+                  {lang === 'id'
+                    ? 'Media Hemat R2 (Maks 10 MB → ≤450 KB):'
+                    : 'R2 Compressed Media (Max 10 MB → ≤450 KB):'}
+                </span>
+                <select
+                  value={targetImageFormat}
+                  onChange={(e) => setTargetImageFormat(e.target.value as NextGenImageFormat)}
+                  className="px-2 py-1 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] font-mono text-[11px]"
+                >
+                  <option value="avif">AVIF (.avif)</option>
+                  <option value="webp">WebP (.webp)</option>
+                  <option value="jxl">JPEG XL (.jxl)</option>
+                </select>
+                <label className="px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-medium inline-flex items-center gap-1.5 cursor-pointer">
+                  <ImageIcon className="w-3.5 h-3.5" />
+                  <span>{compressingMedia ? 'Mengompresi...' : lang === 'id' ? 'Unggah Gambar Baru' : 'Upload New Image'}</span>
+                  <input
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp,image/avif,image/jxl,image/gif"
+                    onChange={handleUploadCompressedImage}
+                    className="hidden"
+                  />
                 </label>
-                <div className="flex gap-1.5">
-                  <select
-                    value={pageLayout.paperSize}
-                    onChange={(e) =>
-                      updatePageLayout({ paperSize: e.target.value as DocPaperSize })
-                    }
-                    className="flex-1 px-2 py-1.5 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732]"
+                <button
+                  type="button"
+                  data-testid="docs-pick-workspace-asset-btn"
+                  onClick={() => {
+                    setAssetsFontsInitialTab('assets');
+                    setAssetsFontsModalOpen(true);
+                  }}
+                  className="px-2.5 py-1 rounded-lg border border-emerald-300 dark:border-emerald-700 bg-emerald-50/80 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 font-semibold inline-flex items-center gap-1.5 hover:bg-emerald-100 cursor-pointer whitespace-nowrap"
+                >
+                  <ImageIcon className="w-3.5 h-3.5" />
+                  <span>
+                    {lang === 'id'
+                      ? 'Sisipkan dari Galeri Aset (/assets)'
+                      : 'Insert from Assets Gallery (/assets)'}
+                  </span>
+                </button>
+                {mediaCompressionBadge && (
+                  <span
+                    data-testid="docs-compression-badge"
+                    className="inline-flex items-center gap-1.5 font-mono text-[11px] pl-2 pr-1 py-0.5 rounded bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-200/80 dark:border-emerald-500/30"
                   >
-                    <option value="a4">A4 (210 × 297 mm)</option>
-                    <option value="f4">F4 / Folio (215 × 330 mm)</option>
-                    <option value="letter">Letter (216 × 279 mm)</option>
-                    <option value="legal">Legal (216 × 356 mm)</option>
-                    <option value="a3">A3 (297 × 420 mm)</option>
-                    <option value="a5">A5 (148 × 210 mm)</option>
-                    <option value="b5">B5 (176 × 250 mm)</option>
-                    <option value="custom">{lang === 'id' ? 'Custom (mm)' : 'Custom (mm)'}</option>
-                  </select>
+                    <span>✓ {mediaCompressionBadge}</span>
+                    <button
+                      type="button"
+                      data-testid="docs-dismiss-compression-badge-btn"
+                      onClick={() => setMediaCompressionBadge(null)}
+                      aria-label={lang === 'id' ? 'Tutup notifikasi kompresi' : 'Dismiss compression notice'}
+                      title={lang === 'id' ? 'Tutup' : 'Dismiss'}
+                      className="p-0.5 rounded hover:bg-emerald-200/70 dark:hover:bg-emerald-500/30 text-emerald-700 dark:text-emerald-200 cursor-pointer"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </span>
+                )}
+                {mediaError && <span className="text-rose-600">{mediaError}</span>}
+              </div>
+            </div>
+          )}
+
+          {activeRibbonTab === 'layout' && (
+            <div className="space-y-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-end">
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                    {lang === 'id' ? 'Ukuran Kertas & Orientasi' : 'Paper Size & Orientation'}
+                  </label>
+                  <div className="flex gap-1.5">
+                    <select
+                      value={pageLayout.paperSize}
+                      onChange={(e) =>
+                        updatePageLayout({ paperSize: e.target.value as DocPaperSize })
+                      }
+                      className="flex-1 px-2 py-1.5 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732]"
+                    >
+                      <option value="a4">A4 (210 × 297 mm)</option>
+                      <option value="f4">F4 / Folio (215 × 330 mm)</option>
+                      <option value="letter">Letter (216 × 279 mm)</option>
+                      <option value="legal">Legal (216 × 356 mm)</option>
+                      <option value="a3">A3 (297 × 420 mm)</option>
+                      <option value="a5">A5 (148 × 210 mm)</option>
+                      <option value="b5">B5 (176 × 250 mm)</option>
+                      <option value="custom">{lang === 'id' ? 'Custom (mm)' : 'Custom (mm)'}</option>
+                    </select>
+                    <select
+                      value={pageLayout.orientation}
+                      onChange={(e) =>
+                        updatePageLayout({ orientation: e.target.value as DocPageOrientation })
+                      }
+                      className="px-2 py-1.5 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732]"
+                    >
+                      <option value="portrait">Portrait</option>
+                      <option value="landscape">Landscape</option>
+                    </select>
+                  </div>
+                  {pageLayout.paperSize === 'custom' && (
+                    <div className="mt-1.5 flex items-center gap-1.5 text-[11px]">
+                      <input
+                        type="number"
+                        min={100}
+                        max={420}
+                        value={pageLayout.customWidthMm || 210}
+                        onChange={(e) => updatePageLayout({ customWidthMm: Number(e.target.value) })}
+                        className="w-16 px-2 py-1 rounded border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] font-mono"
+                        title="Lebar (mm)"
+                      />
+                      <span>×</span>
+                      <input
+                        type="number"
+                        min={120}
+                        max={594}
+                        value={pageLayout.customHeightMm || 297}
+                        onChange={(e) => updatePageLayout({ customHeightMm: Number(e.target.value) })}
+                        className="w-16 px-2 py-1 rounded border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] font-mono"
+                        title="Tinggi (mm)"
+                      />
+                      <span className="font-mono text-slate-400">mm</span>
+                    </div>
+                  )}
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                    {lang === 'id' ? 'Margin (Termasuk Custom), Kolom (1–3) & Spasi' : 'Margins (with Custom), Columns (1–3) & Spacing'}
+                  </label>
+                  <div className="flex gap-1.5">
+                    <select
+                      data-testid="docs-margin-preset-select"
+                      value={pageLayout.margins}
+                      onChange={(e) =>
+                        updatePageLayout({ margins: e.target.value as DocMarginPreset })
+                      }
+                      className="flex-1 px-2 py-1.5 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732]"
+                    >
+                      <option value="normal">Normal (2.54 cm)</option>
+                      <option value="narrow">Sempit (1.27 cm)</option>
+                      <option value="wide">Lebar (3.18 cm)</option>
+                      <option value="custom">{lang === 'id' ? 'Kustom (Atas/Bawah/Kiri/Kanan)' : 'Custom Margins'}</option>
+                    </select>
+                    <select
+                      data-testid="docs-columns-select"
+                      value={pageLayout.columns}
+                      onChange={(e) => {
+                        const cols = Number(e.target.value);
+                        updatePageLayout({ columns: cols === 3 ? 3 : cols === 2 ? 2 : 1 });
+                      }}
+                      className="px-2 py-1.5 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732]"
+                    >
+                      <option value={1}>1 Kol</option>
+                      <option value={2}>2 Kol</option>
+                      <option value={3}>3 Kol</option>
+                    </select>
+                    <select
+                      value={pageLayout.lineSpacing || '1.5'}
+                      onChange={(e) =>
+                        updatePageLayout({
+                          lineSpacing: e.target.value as '1.0' | '1.15' | '1.5' | '2.0',
+                        })
+                      }
+                      className="px-2 py-1.5 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732]"
+                    >
+                      <option value="1.0">1.0</option>
+                      <option value="1.15">1.15</option>
+                      <option value="1.5">1.5</option>
+                      <option value="2.0">2.0</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                    {lang === 'id'
+                      ? 'Nomor Halaman (6 Gaya Penomoran)'
+                      : 'Page Numbers (6 Formats)'}
+                  </label>
+                  <div className="flex gap-1.5">
+                    <select
+                      data-testid="toggle-page-numbers-select"
+                      value={pageLayout.pageNumberPosition}
+                      onChange={(e) =>
+                        updatePageLayout({
+                          pageNumberPosition: e.target.value as DocPageNumberPosition,
+                        })
+                      }
+                      className="flex-1 px-2 py-1.5 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732]"
+                    >
+                      <option value="none">{lang === 'id' ? 'Tanpa Nomor' : 'None'}</option>
+                      <option value="top-left">{lang === 'id' ? 'Kiri Atas' : 'Top Left'}</option>
+                      <option value="top-center">{lang === 'id' ? 'Tengah Atas' : 'Top Center'}</option>
+                      <option value="top-right">{lang === 'id' ? 'Kanan Atas' : 'Top Right'}</option>
+                      <option value="bottom-left">{lang === 'id' ? 'Kiri Bawah' : 'Bottom Left'}</option>
+                      <option value="bottom-center">{lang === 'id' ? 'Tengah Bawah' : 'Bottom Center'}</option>
+                      <option value="bottom-right">{lang === 'id' ? 'Kanan Bawah' : 'Bottom Right'}</option>
+                    </select>
+                    <select
+                      aria-label="Format penomoran halaman"
+                      value={pageLayout.pageNumberFormat}
+                      onChange={(e) =>
+                        updatePageLayout({
+                          pageNumberFormat: e.target.value as DocPageNumberFormat,
+                        })
+                      }
+                      className="px-2 py-1.5 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732]"
+                    >
+                      <option value="page_x_of_y">Hal 1 dari N</option>
+                      <option value="x_slash_y">1 / N</option>
+                      <option value="number">1, 2, 3</option>
+                      <option value="roman">i, ii, iii</option>
+                      <option value="dash_x_dash">- 1 -</option>
+                      <option value="alpha">A, B, C</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    {lang === 'id' ? 'Header, Footer & Judul Ekspor (Kosong Bawaan)' : 'Header, Footer & Export Title'}
+                  </label>
+                  <div className="flex flex-wrap gap-1.5">
+                    <input
+                      ref={headerInputRef}
+                      type="text"
+                      aria-label={lang === 'id' ? 'Teks Header Halaman' : 'Page Header Text'}
+                      data-testid="docs-header-text-input"
+                      value={pageLayout.headerText}
+                      onChange={(e) => updatePageLayout({ headerText: e.target.value })}
+                      placeholder={lang === 'id' ? 'Teks Header...' : 'Header text...'}
+                      className="flex-1 min-w-[110px] px-2 py-1.5 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] focus:outline-none focus:ring-2 focus:ring-blue-500/30"
+                    />
+                    <input
+                      type="text"
+                      aria-label={lang === 'id' ? 'Teks Footer Halaman' : 'Page Footer Text'}
+                      data-testid="docs-footer-text-input"
+                      value={pageLayout.footerText}
+                      onChange={(e) => updatePageLayout({ footerText: e.target.value })}
+                      placeholder={lang === 'id' ? 'Teks Footer...' : 'Footer text...'}
+                      className="flex-1 min-w-[110px] px-2 py-1.5 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] focus:outline-none focus:ring-2 focus:ring-blue-500/30"
+                    />
+                    <select
+                      aria-label={lang === 'id' ? 'Posisi Judul saat Ekspor/Cetak' : 'Export Title Placement'}
+                      value={pageLayout.printTitlePlacement || 'none'}
+                      onChange={(e) =>
+                        updatePageLayout({
+                          printTitlePlacement: e.target.value as 'none' | 'header' | 'footer',
+                        })
+                      }
+                      className="px-2 py-1.5 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732]"
+                    >
+                      <option value="none">{lang === 'id' ? 'Tanpa Judul Otomatis' : 'No Auto Title'}</option>
+                      <option value="header">{lang === 'id' ? 'Judul: Header' : 'Title: Header'}</option>
+                      <option value="footer">{lang === 'id' ? 'Judul: Footer' : 'Title: Footer'}</option>
+                    </select>
+                  </div>
+                </div>
+              </div>
+
+              {/* Custom Margin Inputs (Top, Bottom, Left, Right + Unit selector mm/cm/px) */}
+              {pageLayout.margins === 'custom' && (
+                <div
+                  data-testid="docs-custom-margins-row"
+                  className="p-2.5 rounded-xl bg-blue-50/60 dark:bg-blue-950/20 border border-blue-200/80 dark:border-blue-800/40 flex flex-wrap items-center gap-3 text-[11px]"
+                >
+                  <span className="font-semibold text-blue-900 dark:text-blue-200">
+                    {lang === 'id' ? 'Ukuran Margin Kustom:' : 'Custom Margin Sizes:'}
+                  </span>
+                  {(['top', 'bottom', 'left', 'right'] as const).map((side) => (
+                    <label key={side} className="inline-flex items-center gap-1 font-mono">
+                      <span className="uppercase">{side}:</span>
+                      <input
+                        type="number"
+                        min={0}
+                        max={100}
+                        step={0.5}
+                        data-testid={`docs-custom-margin-${side}`}
+                        value={customMargins[side]}
+                        onChange={(e) =>
+                          updatePageLayout({
+                            customMarginsMm: {
+                              ...customMargins,
+                              [side]: Math.max(0, Number(e.target.value)),
+                            },
+                          })
+                        }
+                        className="w-16 px-1.5 py-0.5 rounded bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732]"
+                      />
+                    </label>
+                  ))}
                   <select
-                    value={pageLayout.orientation}
+                    value={customMargins.unit || 'mm'}
                     onChange={(e) =>
-                      updatePageLayout({ orientation: e.target.value as DocPageOrientation })
+                      updatePageLayout({
+                        customMarginsMm: {
+                          ...customMargins,
+                          unit: e.target.value as 'mm' | 'cm' | 'px',
+                        },
+                      })
                     }
-                    className="px-2 py-1.5 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732]"
+                    className="px-2 py-0.5 rounded bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] font-mono"
                   >
-                    <option value="portrait">Portrait</option>
-                    <option value="landscape">Landscape</option>
+                    <option value="mm">mm</option>
+                    <option value="cm">cm</option>
+                    <option value="px">px</option>
                   </select>
                 </div>
-                {pageLayout.paperSize === 'custom' && (
-                  <div className="mt-1.5 flex items-center gap-1.5 text-[11px]">
+              )}
+
+              {/* Typography Spacing, Ruler Toggle & Cosmetic Non-Printing Gridlines */}
+              <div className="pt-2 border-t border-slate-200/80 dark:border-[#232732] flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                <div className="flex flex-wrap items-center gap-3">
+                  <label className="inline-flex items-center gap-1 font-mono">
+                    <span>{lang === 'id' ? 'Jarak Huruf:' : 'Letter Spacing:'}</span>
                     <input
                       type="number"
-                      min={100}
-                      max={420}
-                      value={pageLayout.customWidthMm || 210}
-                      onChange={(e) => updatePageLayout({ customWidthMm: Number(e.target.value) })}
-                      className="w-16 px-2 py-1 rounded border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] font-mono"
-                      title="Lebar (mm)"
+                      step={0.01}
+                      min={-0.05}
+                      max={0.5}
+                      value={pageLayout.letterSpacingEm || 0}
+                      onChange={(e) => updatePageLayout({ letterSpacingEm: Number(e.target.value) })}
+                      className="w-14 px-1.5 py-0.5 rounded bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732]"
                     />
-                    <span>×</span>
+                    <span className="text-slate-400">em</span>
+                  </label>
+
+                  <label className="inline-flex items-center gap-1 font-mono">
+                    <span>{lang === 'id' ? 'Spasi Antar-Paragraf:' : 'Paragraph Gap:'}</span>
                     <input
                       type="number"
-                      min={120}
-                      max={594}
-                      value={pageLayout.customHeightMm || 297}
-                      onChange={(e) => updatePageLayout({ customHeightMm: Number(e.target.value) })}
-                      className="w-16 px-2 py-1 rounded border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] font-mono"
-                      title="Tinggi (mm)"
+                      min={0}
+                      max={48}
+                      value={pageLayout.paragraphSpacingPx ?? 10}
+                      onChange={(e) =>
+                        updatePageLayout({ paragraphSpacingPx: Number(e.target.value) })
+                      }
+                      className="w-14 px-1.5 py-0.5 rounded bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732]"
                     />
-                    <span className="font-mono text-slate-400">mm</span>
+                    <span className="text-slate-400">{pageLayout.spacingUnit || 'px'}</span>
+                  </label>
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updatePageLayout({
+                        spaceBeforePt: (pageLayout.spaceBeforePt || 0) > 0 ? 0 : 8,
+                        spaceAfterPt: (pageLayout.spaceAfterPt || 0) > 0 ? 0 : 8,
+                      })
+                    }
+                    className="px-2 py-0.5 rounded border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] hover:border-blue-500 cursor-pointer"
+                  >
+                    {(pageLayout.spaceBeforePt || 0) > 0
+                      ? lang === 'id'
+                        ? '- Hapus Spasi Sebelum/Sesudah Paragraf'
+                        : '- Remove Space Before/After Paragraph'
+                      : lang === 'id'
+                      ? '+ Tambah Spasi Sebelum/Sesudah Paragraf'
+                      : '+ Add Space Before/After Paragraph'}
+                  </button>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    data-testid="docs-toggle-ruler-btn"
+                    onClick={() => updatePageLayout({ showRuler: pageLayout.showRuler === false })}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-xs font-medium cursor-pointer ${
+                      pageLayout.showRuler !== false
+                        ? 'border-blue-500 bg-blue-50/80 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300'
+                        : 'border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C]'
+                    }`}
+                  >
+                    <Ruler className="w-3.5 h-3.5" />
+                    <span>{lang === 'id' ? 'Mistar (Ruler)' : 'Ruler'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    data-testid="docs-toggle-gridlines-btn"
+                    onClick={() => updatePageLayout({ showGridlines: !pageLayout.showGridlines })}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-xs font-medium cursor-pointer ${
+                      pageLayout.showGridlines
+                        ? 'border-indigo-500 bg-indigo-50/80 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300'
+                        : 'border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C]'
+                    }`}
+                  >
+                    <Grid className="w-3.5 h-3.5" />
+                    <span>
+                      {lang === 'id'
+                        ? 'Garis Bantu Kertas (Non-Cetak)'
+                        : 'Cosmetic Gridlines (Non-Print)'}
+                    </span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Cover Page Quick Toggle & Inputs */}
+              <div className="pt-2 border-t border-slate-200/80 dark:border-[#232732] space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="inline-flex items-center gap-2 font-semibold text-slate-900 dark:text-white cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={coverPage.enabled}
+                      onChange={(e) => updateCoverPage({ enabled: e.target.checked })}
+                      className="rounded border-slate-300 text-blue-600"
+                    />
+                    <Sparkles className="w-3.5 h-3.5 text-blue-600" />
+                    <span>{lang === 'id' ? 'Aktifkan Halaman Sampul (Cover Page)' : 'Enable Cover Page'}</span>
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updatePageLayout({
+                        pageNumberPosition:
+                          pageLayout.pageNumberPosition === 'none' ? 'bottom-right' : 'none',
+                      })
+                    }
+                    data-testid="toggle-page-numbers-btn"
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-xs font-medium cursor-pointer"
+                  >
+                    <Hash className="w-3.5 h-3.5 text-emerald-600" />
+                    <span>
+                      {pageLayout.pageNumberPosition !== 'none'
+                        ? lang === 'id' ? 'Matikan Nomor Halaman' : 'Disable Page Numbers'
+                        : lang === 'id' ? 'Aktifkan Nomor Halaman' : 'Enable Page Numbers'}
+                    </span>
+                  </button>
+                </div>
+                {coverPage.enabled && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2">
+                    <input type="text" value={coverPage.title} onChange={(e) => updateCoverPage({ title: e.target.value })} placeholder="Judul Sampul" className="px-2.5 py-1 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732]" />
+                    <input type="text" value={coverPage.subtitle} onChange={(e) => updateCoverPage({ subtitle: e.target.value })} placeholder="Subjudul" className="px-2.5 py-1 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732]" />
+                    <input type="text" value={coverPage.author} onChange={(e) => updateCoverPage({ author: e.target.value })} placeholder="Penulis / NIM" className="px-2.5 py-1 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732]" />
+                    <input type="text" value={coverPage.institution} onChange={(e) => updateCoverPage({ institution: e.target.value })} placeholder="Instansi" className="px-2.5 py-1 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732]" />
+                    <input type="date" value={coverPage.date} onChange={(e) => updateCoverPage({ date: e.target.value })} className="px-2.5 py-1 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] font-mono" />
                   </div>
                 )}
               </div>
-
-              <div>
-                <label className="block text-[11px] font-medium text-slate-500 mb-1">
-                  {lang === 'id' ? 'Margin, Kolom & Spasi' : 'Margins, Columns & Spacing'}
-                </label>
-                <div className="flex gap-1.5">
-                  <select
-                    value={pageLayout.margins}
-                    onChange={(e) =>
-                      updatePageLayout({ margins: e.target.value as DocMarginPreset })
-                    }
-                    className="flex-1 px-2 py-1.5 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732]"
-                  >
-                    <option value="normal">Normal (2.54 cm)</option>
-                    <option value="narrow">Sempit (1.27 cm)</option>
-                    <option value="wide">Lebar (3.18 cm)</option>
-                  </select>
-                  <select
-                    value={pageLayout.columns}
-                    onChange={(e) =>
-                      updatePageLayout({ columns: Number(e.target.value) === 2 ? 2 : 1 })
-                    }
-                    className="px-2 py-1.5 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732]"
-                  >
-                    <option value={1}>1 Kol</option>
-                    <option value={2}>2 Kol</option>
-                  </select>
-                  <select
-                    value={pageLayout.lineSpacing || '1.5'}
-                    onChange={(e) =>
-                      updatePageLayout({
-                        lineSpacing: e.target.value as '1.0' | '1.15' | '1.5' | '2.0',
-                      })
-                    }
-                    className="px-2 py-1.5 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732]"
-                  >
-                    <option value="1.0">1.0</option>
-                    <option value="1.15">1.15</option>
-                    <option value="1.5">1.5</option>
-                    <option value="2.0">2.0</option>
-                  </select>
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-medium text-slate-500 mb-1">
-                  {lang === 'id'
-                    ? 'Nomor Halaman (6 Gaya Penomoran)'
-                    : 'Page Numbers (6 Formats)'}
-                </label>
-                <div className="flex gap-1.5">
-                  <select
-                    data-testid="toggle-page-numbers-select"
-                    value={pageLayout.pageNumberPosition}
-                    onChange={(e) =>
-                      updatePageLayout({
-                        pageNumberPosition: e.target.value as DocPageNumberPosition,
-                      })
-                    }
-                    className="flex-1 px-2 py-1.5 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732]"
-                  >
-                    <option value="none">{lang === 'id' ? 'Tanpa Nomor' : 'None'}</option>
-                    <option value="top-left">{lang === 'id' ? 'Kiri Atas' : 'Top Left'}</option>
-                    <option value="top-center">{lang === 'id' ? 'Tengah Atas' : 'Top Center'}</option>
-                    <option value="top-right">{lang === 'id' ? 'Kanan Atas' : 'Top Right'}</option>
-                    <option value="bottom-left">{lang === 'id' ? 'Kiri Bawah' : 'Bottom Left'}</option>
-                    <option value="bottom-center">{lang === 'id' ? 'Tengah Bawah' : 'Bottom Center'}</option>
-                    <option value="bottom-right">{lang === 'id' ? 'Kanan Bawah' : 'Bottom Right'}</option>
-                  </select>
-                  <select
-                    aria-label="Format penomoran halaman"
-                    value={pageLayout.pageNumberFormat}
-                    onChange={(e) =>
-                      updatePageLayout({
-                        pageNumberFormat: e.target.value as DocPageNumberFormat,
-                      })
-                    }
-                    className="px-2 py-1.5 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732]"
-                  >
-                    <option value="page_x_of_y">Hal 1 dari N</option>
-                    <option value="x_slash_y">1 / N</option>
-                    <option value="number">1, 2, 3</option>
-                    <option value="roman">i, ii, iii</option>
-                    <option value="dash_x_dash">- 1 -</option>
-                    <option value="alpha">A, B, C</option>
-                  </select>
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  {lang === 'id' ? 'Header, Footer & Judul Ekspor' : 'Header, Footer & Export Title'}
-                </label>
-                <div className="flex flex-wrap gap-1.5">
-                  <input
-                    ref={headerInputRef}
-                    type="text"
-                    aria-label={lang === 'id' ? 'Teks Header Halaman' : 'Page Header Text'}
-                    data-testid="docs-header-text-input"
-                    value={pageLayout.headerText}
-                    onChange={(e) => updatePageLayout({ headerText: e.target.value })}
-                    placeholder={lang === 'id' ? 'Teks Header...' : 'Header text...'}
-                    className="flex-1 min-w-[110px] px-2 py-1.5 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] focus:outline-none focus:ring-2 focus:ring-blue-500/30"
-                  />
-                  <input
-                    type="text"
-                    aria-label={lang === 'id' ? 'Teks Footer Halaman' : 'Page Footer Text'}
-                    data-testid="docs-footer-text-input"
-                    value={pageLayout.footerText}
-                    onChange={(e) => updatePageLayout({ footerText: e.target.value })}
-                    placeholder={lang === 'id' ? 'Teks Footer...' : 'Footer text...'}
-                    className="flex-1 min-w-[110px] px-2 py-1.5 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] focus:outline-none focus:ring-2 focus:ring-blue-500/30"
-                  />
-                  <select
-                    aria-label={lang === 'id' ? 'Posisi Judul saat Ekspor/Cetak' : 'Export Title Placement'}
-                    value={pageLayout.printTitlePlacement || 'footer'}
-                    onChange={(e) =>
-                      updatePageLayout({
-                        printTitlePlacement: e.target.value as 'none' | 'header' | 'footer',
-                      })
-                    }
-                    className="px-2 py-1.5 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732]"
-                  >
-                    <option value="footer">{lang === 'id' ? 'Judul: Footer' : 'Title: Footer'}</option>
-                    <option value="header">{lang === 'id' ? 'Judul: Header' : 'Title: Header'}</option>
-                    <option value="none">{lang === 'id' ? 'Tanpa Judul' : 'No Title'}</option>
-                  </select>
-                </div>
-              </div>
             </div>
+          )}
 
-            {/* Cover Page Quick Toggle & Inputs */}
-            <div className="pt-2 border-t border-slate-200/80 dark:border-[#232732] space-y-2">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <label className="inline-flex items-center gap-2 font-semibold text-slate-900 dark:text-white cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={coverPage.enabled}
-                    onChange={(e) => updateCoverPage({ enabled: e.target.checked })}
-                    className="rounded border-slate-300 text-blue-600"
-                  />
-                  <Sparkles className="w-3.5 h-3.5 text-blue-600" />
-                  <span>{lang === 'id' ? 'Aktifkan Halaman Sampul (Cover Page)' : 'Enable Cover Page'}</span>
-                </label>
+          {activeRibbonTab === 'references' && (
+            <div className="space-y-2.5">
+              {/* Table of Contents (Insert Auto / Manual into Page + Toggle Live TOC Viewer + Hunspell SpellCheck + Review Comments) */}
+              <div className="flex flex-wrap items-center gap-2 pb-2 border-b border-slate-200/80 dark:border-[#232732]">
+                <span className="font-semibold text-slate-800 dark:text-slate-200">
+                  {lang === 'id' ? 'Daftar Isi & Pemeriksa:' : 'TOC & Proofing:'}
+                </span>
                 <button
                   type="button"
-                  onClick={() =>
-                    updatePageLayout({
-                      pageNumberPosition:
-                        pageLayout.pageNumberPosition === 'none' ? 'bottom-right' : 'none',
-                    })
-                  }
-                  data-testid="toggle-page-numbers-btn"
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-xs font-medium cursor-pointer"
+                  data-testid="docs-insert-auto-toc-btn"
+                  onClick={handleInsertAutoToc}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold cursor-pointer"
                 >
-                  <Hash className="w-3.5 h-3.5 text-emerald-600" />
+                  <RefreshCw className="w-3.5 h-3.5" />
                   <span>
-                    {pageLayout.pageNumberPosition !== 'none'
-                      ? lang === 'id' ? 'Matikan Nomor Halaman' : 'Disable Page Numbers'
-                      : lang === 'id' ? 'Aktifkan Nomor Halaman' : 'Enable Page Numbers'}
+                    {hasAutoTocBlock(content)
+                      ? lang === 'id'
+                        ? 'Perbarui Daftar Isi Otomatis'
+                        : 'Update Auto TOC'
+                      : lang === 'id'
+                      ? 'Sisipkan Daftar Isi Otomatis (H1–H4)'
+                      : 'Insert Automatic TOC (H1–H4)'}
                   </span>
                 </button>
-              </div>
-              {coverPage.enabled && (
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2">
-                  <input type="text" value={coverPage.title} onChange={(e) => updateCoverPage({ title: e.target.value })} placeholder="Judul Sampul" className="px-2.5 py-1 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732]" />
-                  <input type="text" value={coverPage.subtitle} onChange={(e) => updateCoverPage({ subtitle: e.target.value })} placeholder="Subjudul" className="px-2.5 py-1 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732]" />
-                  <input type="text" value={coverPage.author} onChange={(e) => updateCoverPage({ author: e.target.value })} placeholder="Penulis / NIM" className="px-2.5 py-1 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732]" />
-                  <input type="text" value={coverPage.institution} onChange={(e) => updateCoverPage({ institution: e.target.value })} placeholder="Instansi" className="px-2.5 py-1 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732]" />
-                  <input type="date" value={coverPage.date} onChange={(e) => updateCoverPage({ date: e.target.value })} className="px-2.5 py-1 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] font-mono" />
-                </div>
-              )}
-            </div>
-          </div>
-        )}
-
-        {activeRibbonTab === 'references' && (
-          <div className="space-y-2.5">
-            {/* Table of Contents (Insert Auto / Manual into Page + Toggle Live TOC Viewer) */}
-            <div className="flex flex-wrap items-center gap-2 pb-2 border-b border-slate-200/80 dark:border-[#232732]">
-              <span className="font-semibold text-slate-800 dark:text-slate-200">
-                {lang === 'id' ? 'Daftar Isi Halaman:' : 'Page Table of Contents:'}
-              </span>
-              <button
-                type="button"
-                data-testid="docs-insert-auto-toc-btn"
-                onClick={handleInsertAutoToc}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold cursor-pointer"
-              >
-                <RefreshCw className="w-3.5 h-3.5" />
-                <span>
-                  {hasAutoTocBlock(content)
-                    ? lang === 'id'
-                      ? 'Perbarui Daftar Isi Otomatis'
-                      : 'Update Auto TOC'
-                    : lang === 'id'
-                    ? 'Sisipkan Daftar Isi Otomatis (H1–H4)'
-                    : 'Insert Automatic TOC (H1–H4)'}
-                </span>
-              </button>
-              <button
-                type="button"
-                data-testid="docs-insert-manual-toc-btn"
-                onClick={handleInsertManualToc}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] hover:border-blue-500 text-slate-800 dark:text-slate-200 font-medium cursor-pointer"
-              >
-                <FilePlus2 className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
-                <span>{lang === 'id' ? 'Sisipkan Daftar Isi Manual' : 'Insert Manual TOC'}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowOutline((v) => !v)}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] hover:border-blue-500 text-slate-700 dark:text-slate-300 cursor-pointer"
-              >
-                <ListTree className="w-3.5 h-3.5" />
-                <span>
-                  {showOutline
-                    ? lang === 'id'
-                      ? 'Tutup Panel Navigasi TOC'
-                      : 'Hide TOC Sidebar'
-                    : lang === 'id'
-                    ? `Buka Panel Navigasi TOC (${headingsOutline.length})`
-                    : `Open TOC Sidebar (${headingsOutline.length})`}
-                </span>
-              </button>
-            </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => setCitationModalOpen(true)}
-                  data-testid="open-citation-modal-btn"
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold cursor-pointer"
+                  data-testid="docs-insert-manual-toc-btn"
+                  onClick={handleInsertManualToc}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] hover:border-blue-500 text-slate-800 dark:text-slate-200 font-medium cursor-pointer"
                 >
-                  <BookOpen className="w-3.5 h-3.5" />
+                  <FilePlus2 className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                  <span>{lang === 'id' ? 'Sisipkan Daftar Isi Manual' : 'Insert Manual TOC'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSpellCheckModalOpen(true)}
+                  data-testid="docs-open-hunspell-modal-btn"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-emerald-500/40 bg-emerald-50/80 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 font-semibold cursor-pointer"
+                >
+                  <SpellCheck className="w-3.5 h-3.5" />
                   <span>
                     {lang === 'id'
-                      ? `Buka Manajer Sitasi VZ Cite / Mendeley (${citations.items.length})`
-                      : `Open VZ Cite / Mendeley Manager (${citations.items.length})`}
+                      ? `Kamus Hunspell 12 Bahasa (${spellCheckLang.toUpperCase()})`
+                      : `Hunspell 12-Language Spell Check (${spellCheckLang.toUpperCase()})`}
                   </span>
                 </button>
                 <button
                   type="button"
-                  onClick={() =>
-                    insertSnippet('\\cite{', '}', citations.items[0]?.bibtexKey || 'yuwana2026')
-                  }
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] font-mono hover:border-blue-500 cursor-pointer"
+                  onClick={() => setShowReviewComments((v) => !v)}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-amber-500/40 bg-amber-50/80 dark:bg-amber-500/10 text-amber-800 dark:text-amber-300 font-semibold cursor-pointer"
                 >
-                  + Sisipkan \cite{'{key}'}
+                  <MessageSquarePlus className="w-3.5 h-3.5" />
+                  <span>
+                    {lang === 'id'
+                      ? `Catatan Revisi (${reviewComments.length})`
+                      : `Review Notes (${reviewComments.length})`}
+                  </span>
                 </button>
-                <label className="inline-flex items-center gap-1.5 text-slate-600 dark:text-slate-300 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={citations.autoAppendBibliography}
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setCitationModalOpen(true)}
+                    data-testid="open-citation-modal-btn"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold cursor-pointer"
+                  >
+                    <BookOpen className="w-3.5 h-3.5" />
+                    <span>
+                      {lang === 'id'
+                        ? `Buka Manajer Sitasi VZ Cite / Mendeley (${citations.items.length})`
+                        : `Open VZ Cite / Mendeley Manager (${citations.items.length})`}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      insertSnippet('\\cite{', '}', citations.items[0]?.bibtexKey || 'yuwana2026')
+                    }
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] font-mono hover:border-blue-500 cursor-pointer"
+                  >
+                    + Sisipkan \cite{'{key}'}
+                  </button>
+                  <label className="inline-flex items-center gap-1.5 text-slate-600 dark:text-slate-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={citations.autoAppendBibliography}
+                      onChange={(e) =>
+                        updateSettings({
+                          citations: { ...citations, autoAppendBibliography: e.target.checked },
+                        })
+                      }
+                      className="rounded border-slate-300 text-blue-600"
+                    />
+                    <span>{lang === 'id' ? 'Lampirkan Daftar Pustaka Otomatis' : 'Auto-append Bibliography'}</span>
+                  </label>
+                </div>
+                <span className="font-mono text-[11px] text-slate-500">
+                  cite.vz.gay · Gaya aktif: {citations.style.toUpperCase()}
+                </span>
+              </div>
+            </div>
+          )}
+
+          {activeRibbonTab === 'mailings' && (
+            <div className="space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <label className="inline-flex items-center gap-2 font-semibold text-slate-900 dark:text-white cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={mailMerge.enabled}
+                      onChange={(e) => updateMailMerge({ enabled: e.target.checked })}
+                      className="rounded border-slate-300 text-blue-600"
+                    />
+                    <Mail className="w-3.5 h-3.5 text-blue-600" />
+                    <span>{lang === 'id' ? 'Aktifkan Surat Massal (Mail Merge)' : 'Enable Mail Merge'}</span>
+                  </label>
+                  {mailMerge.fields.map((f) => (
+                    <button
+                      key={f}
+                      type="button"
+                      onClick={() => {
+                        updateMailMerge({ enabled: true });
+                        insertSnippet(`{{${f}}}`, '', '');
+                      }}
+                      className="px-2 py-0.5 rounded bg-blue-50 dark:bg-blue-500/15 border border-blue-200 dark:border-blue-500/30 font-mono text-[11px] text-blue-700 dark:text-blue-300 cursor-pointer"
+                    >
+                      {`{{${f}}}`}
+                    </button>
+                  ))}
+                </div>
+                <div className="flex items-center gap-2">
+                  {contacts.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={handleImportContactsToMailMerge}
+                      className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] hover:border-blue-500 font-medium cursor-pointer"
+                    >
+                      Tarik VZ Contacts ({contacts.length})
+                    </button>
+                  )}
+                  <select
+                    value={mailMerge.activeRecipientIndex}
                     onChange={(e) =>
-                      updateSettings({
-                        citations: { ...citations, autoAppendBibliography: e.target.checked },
+                      updateMailMerge({
+                        activeRecipientIndex: Number(e.target.value),
+                        enabled: true,
                       })
                     }
-                    className="rounded border-slate-300 text-blue-600"
-                  />
-                  <span>{lang === 'id' ? 'Lampirkan Daftar Pustaka Otomatis' : 'Auto-append Bibliography'}</span>
-                </label>
+                    className="px-2 py-1 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732]"
+                  >
+                    {mailMerge.recipients.map((r, idx) => (
+                      <option key={idx} value={idx}>
+                        #{idx + 1} — {r.Nama || r.Email || `Penerima ${idx + 1}`}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updateMailMerge({
+                        enabled: true,
+                        recipients: [
+                          ...mailMerge.recipients,
+                          {
+                            Nama: `Penerima ${mailMerge.recipients.length + 1}`,
+                            Email: `mitra${mailMerge.recipients.length + 1}@imy.li`,
+                            Instansi: 'Instansi Mitra',
+                            Jabatan: 'Peserta',
+                          },
+                        ],
+                        activeRecipientIndex: mailMerge.recipients.length,
+                      })
+                    }
+                    className="px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-medium inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Penerima</span>
+                  </button>
+                </div>
               </div>
-              <span className="font-mono text-[11px] text-slate-500">
-                cite.vz.gay · Gaya aktif: {citations.style.toUpperCase()}
-              </span>
+              {mailMerge.recipients[mailMerge.activeRecipientIndex] && (
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  {mailMerge.fields.map((fieldKey) => {
+                    const currentRec = mailMerge.recipients[mailMerge.activeRecipientIndex] || {};
+                    return (
+                      <input
+                        key={fieldKey}
+                        type="text"
+                        placeholder={`{{${fieldKey}}}`}
+                        value={currentRec[fieldKey] || ''}
+                        onChange={(e) => {
+                          const nextRecipients = mailMerge.recipients.map((r, i) =>
+                            i === mailMerge.activeRecipientIndex ? { ...r, [fieldKey]: e.target.value } : r
+                          );
+                          updateMailMerge({ recipients: nextRecipients, enabled: true });
+                        }}
+                        className="px-2.5 py-1 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732]"
+                      />
+                    );
+                  })}
+                </div>
+              )}
             </div>
-          </div>
-        )}
+          )}
 
-        {activeRibbonTab === 'mailings' && (
-          <div className="space-y-2.5">
+          {activeRibbonTab === 'export' && (
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2 flex-wrap">
-                <label className="inline-flex items-center gap-2 font-semibold text-slate-900 dark:text-white cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={mailMerge.enabled}
-                    onChange={(e) => updateMailMerge({ enabled: e.target.checked })}
-                    className="rounded border-slate-300 text-blue-600"
-                  />
-                  <Mail className="w-3.5 h-3.5 text-blue-600" />
-                  <span>{lang === 'id' ? 'Aktifkan Surat Massal (Mail Merge)' : 'Enable Mail Merge'}</span>
-                </label>
-                {mailMerge.fields.map((f) => (
-                  <button
-                    key={f}
-                    type="button"
-                    onClick={() => {
-                      updateMailMerge({ enabled: true });
-                      insertSnippet(`{{${f}}}`, '', '');
-                    }}
-                    className="px-2 py-0.5 rounded bg-blue-50 dark:bg-blue-500/15 border border-blue-200 dark:border-blue-500/30 font-mono text-[11px] text-blue-700 dark:text-blue-300 cursor-pointer"
-                  >
-                    {`{{${f}}}`}
-                  </button>
-                ))}
-              </div>
-              <div className="flex items-center gap-2">
-                {contacts.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={handleImportContactsToMailMerge}
-                    className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] hover:border-blue-500 font-medium cursor-pointer"
-                  >
-                    Tarik VZ Contacts ({contacts.length})
-                  </button>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {!isFixedMd && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => downloadOdt(doc.title, content, settings)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50/70 dark:bg-emerald-500/10 text-xs font-medium text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 cursor-pointer"
+                    >
+                      <FileSpreadsheet className="w-3.5 h-3.5" />
+                      <span>LibreOffice (.odt)</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleExportWordDoc}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-blue-200 dark:border-blue-500/30 bg-blue-50/70 dark:bg-blue-500/10 text-xs font-medium text-blue-700 dark:text-blue-300 hover:bg-blue-100 cursor-pointer"
+                    >
+                      <FileText className="w-3.5 h-3.5" />
+                      <span>MS Word (.doc)</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => downloadRtf(doc.title, content, settings)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-xs font-medium hover:bg-slate-100 cursor-pointer"
+                    >
+                      <FileCode2 className="w-3.5 h-3.5" />
+                      <span>Rich Text (.rtf)</span>
+                    </button>
+                  </>
                 )}
-                <select
-                  value={mailMerge.activeRecipientIndex}
-                  onChange={(e) =>
-                    updateMailMerge({
-                      activeRecipientIndex: Number(e.target.value),
-                      enabled: true,
-                    })
-                  }
-                  className="px-2 py-1 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732]"
-                >
-                  {mailMerge.recipients.map((r, idx) => (
-                    <option key={idx} value={idx}>
-                      #{idx + 1} — {r.Nama || r.Email || `Penerima ${idx + 1}`}
-                    </option>
-                  ))}
-                </select>
                 <button
                   type="button"
+                  onClick={handleExportMd}
+                  data-testid="docs-export-md-btn"
+                  title="Ekspor Markdown (.md) bersih"
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-emerald-300 dark:border-emerald-500/40 bg-emerald-50/80 dark:bg-emerald-500/15 text-emerald-800 dark:text-emerald-200 hover:bg-emerald-100 text-xs font-medium cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Markdown (.md)</span>
+                </button>
+                <span className="hidden sm:inline-block w-px h-5 bg-slate-200 dark:bg-[#232732] mx-0.5" />
+                <button
+                  type="button"
+                  data-testid="docs-export-vzdoc-btn"
                   onClick={() =>
-                    updateMailMerge({
-                      enabled: true,
-                      recipients: [
-                        ...mailMerge.recipients,
-                        {
-                          Nama: `Penerima ${mailMerge.recipients.length + 1}`,
-                          Email: `mitra${mailMerge.recipients.length + 1}@imy.li`,
-                          Instansi: 'Instansi Mitra',
-                          Jabatan: 'Peserta',
-                        },
-                      ],
-                      activeRecipientIndex: mailMerge.recipients.length,
+                    void downloadDeskNativePackage({
+                      ...doc,
+                      docContent: content,
+                      docSettings: settings,
                     })
                   }
-                  className="px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-medium inline-flex items-center gap-1 cursor-pointer"
+                  title={
+                    lang === 'id'
+                      ? 'Unduh salinan offline utuh format asli VZ Docs (.vzdoc ZIP v2 beserta aset tertanam)'
+                      : 'Download full offline VZ Docs native package (.vzdoc ZIP v2 with embedded assets)'
+                  }
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-sky-300 dark:border-sky-500/40 bg-sky-50/80 dark:bg-sky-500/15 text-sky-800 dark:text-sky-200 text-xs font-semibold hover:bg-sky-100 dark:hover:bg-sky-500/25 cursor-pointer"
                 >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>Penerima</span>
+                  <FileArchive className="w-3.5 h-3.5" />
+                  <span>{lang === 'id' ? 'Offline (.vzdoc)' : 'Offline (.vzdoc)'}</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="docs-export-vzdesk-shortcut-btn"
+                  onClick={() => downloadDeskCloudShortcut(doc)}
+                  title={
+                    lang === 'id'
+                      ? 'Unduh pintasan cloud ringan (.vzdesk) yang langsung membuka docs.vz.gay'
+                      : 'Download lightweight cloud shortcut (.vzdesk) pointing directly to docs.vz.gay'
+                  }
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-slate-700 dark:text-slate-200 text-xs font-medium hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer"
+                >
+                  <Link2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                  <span>{lang === 'id' ? 'Pintasan (.vzdesk)' : 'Shortcut (.vzdesk)'}</span>
                 </button>
               </div>
-            </div>
-            {mailMerge.recipients[mailMerge.activeRecipientIndex] && (
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                {mailMerge.fields.map((fieldKey) => {
-                  const currentRec = mailMerge.recipients[mailMerge.activeRecipientIndex] || {};
-                  return (
-                    <input
-                      key={fieldKey}
-                      type="text"
-                      placeholder={`{{${fieldKey}}}`}
-                      value={currentRec[fieldKey] || ''}
-                      onChange={(e) => {
-                        const nextRecipients = mailMerge.recipients.map((r, i) =>
-                          i === mailMerge.activeRecipientIndex ? { ...r, [fieldKey]: e.target.value } : r
-                        );
-                        updateMailMerge({ recipients: nextRecipients, enabled: true });
-                      }}
-                      className="px-2.5 py-1 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732]"
-                    />
-                  );
-                })}
-              </div>
-            )}
-          </div>
-        )}
-
-        {activeRibbonTab === 'export' && (
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-1.5">
-              {!isFixedMd && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => downloadOdt(doc.title, content, settings)}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50/70 dark:bg-emerald-500/10 text-xs font-medium text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 cursor-pointer"
-                  >
-                    <FileSpreadsheet className="w-3.5 h-3.5" />
-                    <span>LibreOffice (.odt)</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleExportWordDoc}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-blue-200 dark:border-blue-500/30 bg-blue-50/70 dark:bg-blue-500/10 text-xs font-medium text-blue-700 dark:text-blue-300 hover:bg-blue-100 cursor-pointer"
-                  >
-                    <FileText className="w-3.5 h-3.5" />
-                    <span>MS Word (.doc)</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => downloadRtf(doc.title, content, settings)}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-xs font-medium hover:bg-slate-100 cursor-pointer"
-                  >
-                    <FileCode2 className="w-3.5 h-3.5" />
-                    <span>Rich Text (.rtf)</span>
-                  </button>
-                </>
-              )}
-              <button
-                type="button"
-                disabled={complexity.isComplexLockMd}
-                onClick={handleExportMd}
-                data-testid="docs-export-md-btn"
-                title={
-                  complexity.isComplexLockMd
-                    ? `Dikunci: ${complexity.reasonsId.join(', ')}`
-                    : 'Markdown (.md)'
-                }
-                className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs font-medium ${
-                  complexity.isComplexLockMd
-                    ? 'border-amber-300 bg-amber-50/70 text-amber-800 opacity-75 cursor-not-allowed'
-                    : 'border-emerald-300 dark:border-emerald-500/40 bg-emerald-50/80 dark:bg-emerald-500/15 text-emerald-800 dark:text-emerald-200 hover:bg-emerald-100 cursor-pointer'
-                }`}
-              >
-                {complexity.isComplexLockMd ? <Lock className="w-3.5 h-3.5 text-amber-600" /> : <Download className="w-3.5 h-3.5" />}
-                <span>Markdown (.md)</span>
-              </button>
-              <span className="hidden sm:inline-block w-px h-5 bg-slate-200 dark:bg-[#232732] mx-0.5" />
-              <button
-                type="button"
-                data-testid="docs-export-vzdoc-btn"
-                onClick={() =>
-                  void downloadDeskNativePackage({
-                    ...doc,
-                    docContent: content,
-                    docSettings: settings,
-                  })
-                }
-                title={
-                  lang === 'id'
-                    ? 'Unduh salinan offline utuh format asli VZ Docs (.vzdoc ZIP v2 beserta aset tertanam)'
-                    : 'Download full offline VZ Docs native package (.vzdoc ZIP v2 with embedded assets)'
-                }
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-sky-300 dark:border-sky-500/40 bg-sky-50/80 dark:bg-sky-500/15 text-sky-800 dark:text-sky-200 text-xs font-semibold hover:bg-sky-100 dark:hover:bg-sky-500/25 cursor-pointer"
-              >
-                <FileArchive className="w-3.5 h-3.5" />
-                <span>{lang === 'id' ? 'Offline (.vzdoc)' : 'Offline (.vzdoc)'}</span>
-              </button>
-              <button
-                type="button"
-                data-testid="docs-export-vzdesk-shortcut-btn"
-                onClick={() => downloadDeskCloudShortcut(doc)}
-                title={
-                  lang === 'id'
-                    ? 'Unduh pintasan cloud ringan (.vzdesk) yang langsung membuka docs.vz.gay'
-                    : 'Download lightweight cloud shortcut (.vzdesk) pointing directly to docs.vz.gay'
-                }
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-slate-700 dark:text-slate-200 text-xs font-medium hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer"
-              >
-                <Link2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                <span>{lang === 'id' ? 'Pintasan (.vzdesk)' : 'Shortcut (.vzdesk)'}</span>
-              </button>
-            </div>
-            {complexity.isComplexLockMd && (
-              <span className="font-mono text-[11px] text-amber-700 dark:text-amber-300">
-                <SlidersHorizontal className="w-3 h-3 inline mr-1" />
-                .md dikunci karena format kaya aktif → gunakan .odt / .doc / .rtf / PDF
+              <span className="font-mono text-[11px] text-emerald-700 dark:text-emerald-300">
+                ✓ Format kaya tersimpan utuh di .vzdoc · Ekspor .md bersih selalu aktif
               </span>
-            )}
-          </div>
-        )}
-      </div>
+            </div>
+          )}
+
+          {activeRibbonTab === 'preferences' && (
+            <div
+              data-testid="docs-ribbon-preferences-panel"
+              className="flex flex-wrap items-center justify-between gap-3"
+            >
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-semibold text-slate-800 dark:text-slate-200">
+                  {lang === 'id'
+                    ? 'Cakupan Penyimpanan Preferensi Editor (Font, Margin, Spasi, Mistar, Kamus Hunspell):'
+                    : 'Editor Preferences Storage Scope:'}
+                </span>
+                <button
+                  type="button"
+                  data-testid="docs-pref-save-doc-only-btn"
+                  onClick={() => handleSavePreferenceScope('document')}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-[#232732] bg-white dark:bg-[#13161C] hover:border-blue-500 font-semibold cursor-pointer"
+                >
+                  <Save className="w-3.5 h-3.5 text-blue-600" />
+                  <span>
+                    {lang === 'id'
+                      ? 'Simpan untuk Dokumen Aktif Saja'
+                      : 'Save for Active Document Only'}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="docs-pref-save-global-default-btn"
+                  onClick={() => handleSavePreferenceScope('global')}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold cursor-pointer"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>
+                    {lang === 'id'
+                      ? 'Jadikan Standar Bawaan Akun (Global Default)'
+                      : 'Set as Global Account Default'}
+                  </span>
+                </button>
+              </div>
+              {preferenceSaveBanner && (
+                <span
+                  data-testid="docs-pref-save-banner"
+                  className="font-mono text-[11px] text-emerald-700 dark:text-emerald-300 font-semibold"
+                >
+                  {preferenceSaveBanner}
+                </span>
+              )}
+            </div>
+          )}
+
+          {activeRibbonTab === 'help' && (
+            <div
+              data-testid="docs-ribbon-help-panel"
+              className="flex flex-wrap items-center justify-between gap-3"
+            >
+              <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-600 dark:text-slate-300">
+                <span className="font-semibold text-slate-900 dark:text-white">
+                  {lang === 'id' ? 'Panduan Cepat VZ Docs:' : 'VZ Docs Quick Guide:'}
+                </span>
+                <span>• Sorot teks untuk mengganti Font/Warna/Sorotan per kata</span>
+                <span>• Klik gambar untuk 8-Titik Resize, Miring/Trapesium, Distorsi Sudut & Link</span>
+                <span>• Klik di dalam Tabel untuk warna sel/baris/kolom</span>
+                <span>• Cek Ejaan Hunspell 12 Bahasa (.dic + .aff) di bar bawah</span>
+              </div>
+              {onOpenAppHelp && (
+                <button
+                  type="button"
+                  data-testid="docs-open-17app-help-modal-btn"
+                  onClick={onOpenAppHelp}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold cursor-pointer shrink-0"
+                >
+                  <HelpCircle className="w-3.5 h-3.5" />
+                  <span>
+                    {lang === 'id'
+                      ? 'Buka Panduan Lengkap 17 Aplikasi'
+                      : 'Open Full 17-App Guide'}
+                  </span>
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Optional Find & Replace Bar (Google Docs / LibreOffice Writer style) */}
       {showFindReplace && (
@@ -2434,189 +3421,407 @@ export function DocsEditor({
         )}
 
         {editorMode === 'clean' ? (
-          /* Clean Paper Mode: Google Docs-style rendered paper canvas — blank by default, renders Markdown seamlessly without losing content */
-          <div className="flex-1 min-w-0 overflow-y-auto editor-scroll-guard bg-[#F1F5F9] dark:bg-[#0E1117] p-4 sm:p-8">
-            <article
-              style={{
-                ...customPaperStyle,
-                fontFamily: activeFontCss,
-                fontSize: `${activeFontSizePt}pt`,
-                color: pageLayout.textColor || undefined,
-              }}
-              className={`relative ${paperMaxWidthClass} mx-auto min-h-[760px] rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] ${marginPaddingClass} flex flex-col justify-between shadow-xs`}
-            >
-              {/* Interactive Header Zone (always discoverable & clickable on Clean Paper) */}
-              {!isFixedMd && (
-                <header
-                  data-testid="docs-clean-header-zone"
-                  onClick={() => setEditingHeaderInline(true)}
-                  className={`pb-2.5 mb-3 border-b transition-colors grid grid-cols-3 items-center gap-2 text-[11px] font-mono ${
-                    editingHeaderInline ||
-                    pageLayout.headerText.trim() ||
-                    pageLayout.printTitlePlacement === 'header' ||
-                    pageLayout.pageNumberPosition.startsWith('top-')
-                      ? 'border-slate-200 dark:border-[#232732] text-slate-500'
-                      : 'border-dashed border-transparent hover:border-slate-200 dark:hover:border-[#232732] text-slate-400/70 hover:text-slate-500 cursor-text no-print'
-                  }`}
-                >
-                  <div className="truncate text-left col-span-2">
-                    {editingHeaderInline ? (
-                      <input
-                        type="text"
-                        autoFocus
-                        value={pageLayout.headerText}
-                        onChange={(e) => updatePageLayout({ headerText: e.target.value })}
-                        onBlur={() => setEditingHeaderInline(false)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter' || e.key === 'Escape') setEditingHeaderInline(false);
-                        }}
-                        placeholder={lang === 'id' ? 'Ketik teks Header halaman...' : 'Type page Header...'}
-                        className="w-full px-1.5 py-0.5 rounded bg-slate-50 dark:bg-[#0E1117] border border-blue-400 text-slate-700 dark:text-slate-200 text-[11px] font-mono focus:outline-none"
-                      />
-                    ) : pageLayout.pageNumberPosition === 'top-left' ? (
-                      <span data-testid="page-number-badge-1" className="font-semibold text-slate-700 dark:text-slate-200">
-                        {formatPageNumberLabel(1, Math.max(1, pages.length))}
-                      </span>
-                    ) : (
-                      <span>
-                        {pageLayout.headerText.trim() ||
-                          (pageLayout.printTitlePlacement === 'header'
-                            ? doc.title
-                            : lang === 'id'
-                            ? 'Header (klik untuk mengisi)'
-                            : 'Header (click to edit)')}
-                      </span>
-                    )}
-                  </div>
-                  <div className="truncate text-right">
-                    {pageLayout.pageNumberPosition === 'top-right' ||
-                    pageLayout.pageNumberPosition === 'top-center' ? (
-                      <span data-testid="page-number-badge-1" className="font-semibold text-slate-700 dark:text-slate-200">
-                        {formatPageNumberLabel(1, Math.max(1, pages.length))}
-                      </span>
-                    ) : pageLayout.pageNumberPosition === 'top-left' ? (
-                      <span>
-                        {pageLayout.headerText.trim() ||
-                          (pageLayout.printTitlePlacement === 'header' ? doc.title : '')}
-                      </span>
-                    ) : null}
-                  </div>
-                </header>
-              )}
+          /* Clean Paper Mode: Google Docs-style rendered paper canvas — supports Interactive Ruler, Contextual Table/Picture toolbars, Paper-only Zoom, Multi-page Grid, and Marginal Review Comments */
+          <div className="flex-1 min-w-0 overflow-y-auto editor-scroll-guard bg-[#F1F5F9] dark:bg-[#0E1117] px-3 sm:px-8 py-4">
+            {/* Interactive Horizontal Ruler (Toggleable) */}
+            {!isFixedMd && pageLayout.showRuler !== false && (
+              <InteractivePaperRuler
+                lang={lang}
+                pageLayout={pageLayout}
+                onUpdatePageLayout={updatePageLayout}
+              />
+            )}
 
-              <div className="relative flex-1 flex flex-col">
-                {autoTagNotice && (
-                  <div
-                    data-testid="docs-autotag-toast"
-                    className="mb-2 self-end px-2.5 py-1 rounded-md bg-blue-50 dark:bg-blue-950/60 border border-blue-200 dark:border-blue-800 text-[11px] font-mono text-blue-700 dark:text-blue-300"
-                  >
-                    {autoTagNotice}
-                  </div>
+            {/* Contextual Table Settings Bar when cursor is inside a <table> */}
+            {activeTableCell && (
+              <ContextualTableToolbar
+                lang={lang}
+                activeCell={activeTableCell}
+                onMutateDom={() => syncCleanDomNow(true)}
+                onClose={() => setActiveTableCell(null)}
+              />
+            )}
+
+            {/* Contextual Pictures / Image 8-Handle Transform & Hyperlink Toolbar */}
+            {selectedFigureEl && (
+              <ContextualPictureToolbar
+                lang={lang}
+                figureEl={selectedFigureEl}
+                transformMode={imageTransformMode}
+                onChangeTransformMode={setImageTransformMode}
+                onMutateDom={() => syncCleanDomNow(true)}
+                onClose={() => setSelectedFigureEl(null)}
+              />
+            )}
+
+            {/* Multi-Page Grid Preview if multiPageGridCols > 1 and document has multiple pages */}
+            {multiPageGridCols > 1 ? (
+              <div
+                data-testid="docs-multipage-grid-container"
+                style={{ zoom: paperZoomFactor }}
+                className={`grid gap-4 mx-auto ${
+                  multiPageGridCols === 2
+                    ? 'grid-cols-1 md:grid-cols-2 max-w-6xl'
+                    : multiPageGridCols === 4
+                    ? 'grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 max-w-7xl'
+                    : 'grid-cols-2 sm:grid-cols-3 xl:grid-cols-4 max-w-7xl'
+                }`}
+              >
+                {(pages.length > 1 ? pages : [mergedMarkdown, ...Array.from({ length: multiPageGridCols - 1 }, () => '')]).map(
+                  (pageMd, idx) => (
+                    <article
+                      key={idx}
+                      onClick={() => updatePageLayout({ multiPageGridCols: 1 })}
+                      style={{
+                        fontFamily: activeFontCss,
+                        fontSize: `${Math.max(9, activeFontSizePt - 1)}pt`,
+                      }}
+                      className="relative min-h-[420px] rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] p-5 flex flex-col justify-between shadow-xs cursor-pointer hover:border-blue-500 transition-colors"
+                    >
+                      <div className="text-[10px] font-mono text-slate-400 flex items-center justify-between border-b border-slate-100 dark:border-[#232732] pb-1.5 mb-2">
+                        <span>{pageLayout.headerText}</span>
+                        <span>Hal {idx + 1}</span>
+                      </div>
+                      <div
+                        className="vz-doc-preview flex-1 overflow-hidden"
+                        dangerouslySetInnerHTML={{
+                          __html: pageMd.trim()
+                            ? markdownToSafeHtml(pageMd)
+                            : `<p class="text-slate-400 italic">${
+                                lang === 'id'
+                                  ? `Halaman ${idx + 1} (Klik untuk fokus menyunting)`
+                                  : `Page ${idx + 1} (Click to focus editing)`
+                              }</p>`,
+                        }}
+                      />
+                      <div className="text-[10px] font-mono text-slate-400 text-right pt-1.5 mt-2 border-t border-slate-100 dark:border-[#232732]">
+                        {formatPageNumberLabel(idx + 1, Math.max(pages.length, multiPageGridCols))}
+                      </div>
+                    </article>
+                  )
                 )}
-                {!content.trim() && !cleanHasDomContent && (
-                  <div
-                    aria-hidden="true"
-                    data-testid="docs-clean-paper-placeholder"
-                    className="pointer-events-none absolute top-0 left-0 text-slate-400 dark:text-slate-500 select-none"
-                  >
-                    {autoMarkdownTagging
-                      ? lang === 'id'
-                        ? 'Kertas Pintar Auto-MD aktif: ketik # + Spasi untuk Heading 1, ## untuk Subheading, - untuk Daftar Poin, atau **teks** untuk Tebal…'
-                        : 'Smart Auto-MD Paper active: type # + Space for Heading 1, ## for Subheading, - for Bullet List, or **text** for Bold…'
-                      : lang === 'id'
-                      ? 'Kertas Bersih Murni aktif (Auto-Tagging .md Nonaktif): mulai mengetik dokumen kompleks Anda, simbol # dan * akan tertulis apa adanya…'
-                      : 'Pure Clean Paper active (Auto-Tagging .md Off): start typing your rich document, # and * will stay literal…'}
-                  </div>
-                )}
-                <div
-                  ref={cleanEditableRef}
-                  data-testid="docs-clean-paper-editor"
-                  contentEditable
-                  suppressContentEditableWarning
-                  role="textbox"
-                  aria-multiline="true"
-                  aria-label={doc.title}
-                  onKeyDown={handleCleanPaperAutoMarkdownKeyDown}
-                  onInput={(e) => {
-                    isCleanLocalInputRef.current = true;
-                    const target = e.currentTarget;
-                    const md = cleanDomElementToMarkdown(target, {
-                      preserveLiteralParagraphPrefixes: !autoMarkdownTagging,
-                    });
-                    const rawText = (target.textContent || '').replace(/\u200B/g, '').trim();
-                    const hasMedia = Boolean(target.querySelector('img, figure, table, hr'));
-                    setCleanHasDomContent(Boolean(md.trim() || rawText || hasMedia));
-                    lastCleanDomMarkdownRef.current = md;
-                    handleBufferedChange(md);
-                  }}
+              </div>
+            ) : (
+              /* Primary Editable Paper Surface (Scaled ONLY by paperZoomFactor, keeping Ribbon at 100%) */
+              <div style={{ zoom: paperZoomFactor }}>
+                <article
                   style={{
+                    ...customPaperStyle,
+                    ...customMarginPaddingStyle,
                     fontFamily: activeFontCss,
                     fontSize: `${activeFontSizePt}pt`,
-                    lineHeight: pageLayout.lineSpacing || '1.5',
+                    color: pageLayout.textColor || undefined,
+                    backgroundImage: pageLayout.showGridlines
+                      ? 'linear-gradient(to right, rgba(148,163,184,0.14) 1px, transparent 1px), linear-gradient(to bottom, rgba(148,163,184,0.14) 1px, transparent 1px)'
+                      : undefined,
+                    backgroundSize: pageLayout.showGridlines ? '24px 24px' : undefined,
                   }}
-                  className="vz-doc-preview flex-1 w-full min-h-[600px] bg-transparent text-slate-900 dark:text-slate-100 focus:outline-none editor-scroll-guard"
-                />
-              </div>
-
-              {/* Interactive Footer Zone (always discoverable & clickable on Clean Paper) */}
-              {!isFixedMd && (
-                <footer
-                  data-testid="docs-clean-footer-zone"
-                  onClick={() => setEditingFooterInline(true)}
-                  className={`pt-2.5 mt-3 border-t transition-colors grid grid-cols-3 items-center gap-2 text-[11px] font-mono ${
-                    editingFooterInline ||
-                    pageLayout.footerText.trim() ||
-                    (pageLayout.printTitlePlacement ?? 'footer') === 'footer' ||
-                    pageLayout.pageNumberPosition.startsWith('bottom-')
-                      ? 'border-slate-200 dark:border-[#232732] text-slate-500'
-                      : 'border-dashed border-transparent hover:border-slate-200 dark:hover:border-[#232732] text-slate-400/70 hover:text-slate-500 cursor-text no-print'
-                  }`}
+                  className={`relative ${paperMaxWidthClass} mx-auto min-h-[720px] rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] ${marginPaddingClass} flex flex-col justify-between shadow-xs`}
                 >
-                  <div className="truncate text-left col-span-2">
-                    {editingFooterInline ? (
-                      <input
-                        type="text"
-                        autoFocus
-                        value={pageLayout.footerText}
-                        onChange={(e) => updatePageLayout({ footerText: e.target.value })}
-                        onBlur={() => setEditingFooterInline(false)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter' || e.key === 'Escape') setEditingFooterInline(false);
+                  {/* Interactive Header Zone (Empty by default unless hovered/clicked or filled) */}
+                  {!isFixedMd && (
+                    <header
+                      data-testid="docs-clean-header-zone"
+                      onClick={() => setEditingHeaderInline(true)}
+                      className={`pb-2 mb-2 border-b transition-colors grid grid-cols-3 items-center gap-2 text-[11px] font-mono ${
+                        editingHeaderInline ||
+                        pageLayout.headerText.trim() ||
+                        pageLayout.printTitlePlacement === 'header' ||
+                        pageLayout.pageNumberPosition.startsWith('top-')
+                          ? 'border-slate-200 dark:border-[#232732] text-slate-500'
+                          : 'border-dashed border-transparent hover:border-slate-200 dark:hover:border-[#232732] text-transparent hover:text-slate-400 cursor-text no-print'
+                      }`}
+                    >
+                      <div className="truncate text-left col-span-2">
+                        {editingHeaderInline ? (
+                          <input
+                            type="text"
+                            autoFocus
+                            value={pageLayout.headerText}
+                            onChange={(e) => updatePageLayout({ headerText: e.target.value })}
+                            onBlur={() => setEditingHeaderInline(false)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' || e.key === 'Escape') setEditingHeaderInline(false);
+                            }}
+                            placeholder={lang === 'id' ? 'Ketik teks Header halaman...' : 'Type page Header...'}
+                            className="w-full px-1.5 py-0.5 rounded bg-slate-50 dark:bg-[#0E1117] border border-blue-400 text-slate-700 dark:text-slate-200 text-[11px] font-mono focus:outline-none"
+                          />
+                        ) : pageLayout.pageNumberPosition === 'top-left' ? (
+                          <span data-testid="page-number-badge-1" className="font-semibold text-slate-700 dark:text-slate-200">
+                            {formatPageNumberLabel(1, Math.max(1, pages.length))}
+                          </span>
+                        ) : (
+                          <span>
+                            {pageLayout.headerText.trim() ||
+                              (pageLayout.printTitlePlacement === 'header'
+                                ? doc.title
+                                : lang === 'id'
+                                ? 'Header (klik untuk mengisi)'
+                                : 'Header (click to edit)')}
+                          </span>
+                        )}
+                      </div>
+                      <div className="truncate text-right">
+                        {pageLayout.pageNumberPosition === 'top-right' ||
+                        pageLayout.pageNumberPosition === 'top-center' ? (
+                          <span data-testid="page-number-badge-1" className="font-semibold text-slate-700 dark:text-slate-200">
+                            {formatPageNumberLabel(1, Math.max(1, pages.length))}
+                          </span>
+                        ) : pageLayout.pageNumberPosition === 'top-left' ? (
+                          <span>
+                            {pageLayout.headerText.trim() ||
+                              (pageLayout.printTitlePlacement === 'header' ? doc.title : '')}
+                          </span>
+                        ) : null}
+                      </div>
+                    </header>
+                  )}
+
+                  <div className="relative flex-1 flex flex-col">
+                    {/* Floating Quick-Format Selection Toolbar */}
+                    {floatingToolbarPos && (
+                      <div
+                        data-testid="docs-floating-selection-toolbar"
+                        style={{
+                          top: `${floatingToolbarPos.top}px`,
+                          left: `${floatingToolbarPos.left}px`,
                         }}
-                        placeholder={lang === 'id' ? 'Ketik teks Footer halaman...' : 'Type page Footer...'}
-                        className="w-full px-1.5 py-0.5 rounded bg-slate-50 dark:bg-[#0E1117] border border-blue-400 text-slate-700 dark:text-slate-200 text-[11px] font-mono focus:outline-none"
-                      />
-                    ) : pageLayout.pageNumberPosition === 'bottom-left' ? (
-                      <span data-testid="page-number-badge-1" className="font-semibold text-slate-700 dark:text-slate-200">
-                        {formatPageNumberLabel(1, Math.max(1, pages.length))}
-                      </span>
-                    ) : (
-                      <span>
-                        {pageLayout.footerText.trim() ||
-                          ((pageLayout.printTitlePlacement ?? 'footer') === 'footer'
-                            ? doc.title
-                            : lang === 'id'
-                            ? 'Footer (klik untuk mengisi)'
-                            : 'Footer (click to edit)')}
-                      </span>
+                        onMouseDown={(e) => e.preventDefault()}
+                        className="absolute z-30 inline-flex items-center gap-1 px-2 py-1 rounded-xl bg-slate-900 text-white shadow-xl border border-slate-700 text-[11px] no-print"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => applyCleanInlineOrBlockFormat('bold')}
+                          className="p-1 rounded hover:bg-slate-800 cursor-pointer"
+                          title="Bold"
+                        >
+                          <Bold className="w-3 h-3" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => applyCleanInlineOrBlockFormat('italic')}
+                          className="p-1 rounded hover:bg-slate-800 cursor-pointer"
+                          title="Italic"
+                        >
+                          <Italic className="w-3 h-3" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => applyCleanInlineOrBlockFormat('underline')}
+                          className="p-1 rounded hover:bg-slate-800 cursor-pointer"
+                          title="Underline"
+                        >
+                          <Underline className="w-3 h-3" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            applyCleanInlineOrBlockFormat(
+                              'highlight',
+                              pageLayout.highlightColor || '#fef08a'
+                            )
+                          }
+                          className="px-1.5 py-0.5 rounded bg-yellow-400/20 text-yellow-300 hover:bg-yellow-400/30 font-semibold cursor-pointer"
+                        >
+                          Sorot
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => applyCleanInlineOrBlockFormat('case', 'upper')}
+                          className="px-1.5 py-0.5 rounded hover:bg-slate-800 font-mono cursor-pointer"
+                          title="UPPERCASE"
+                        >
+                          AA
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowReviewComments(true);
+                            setFloatingToolbarPos(null);
+                          }}
+                          className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 hover:bg-amber-500/30 font-semibold cursor-pointer"
+                        >
+                          + Revisi
+                        </button>
+                      </div>
                     )}
+
+                    {/* 8-Handle Overlay around Selected Picture / Figure */}
+                    {selectedFigureEl && cleanEditableRef.current?.contains(selectedFigureEl) && (
+                      <div
+                        data-testid="docs-figure-8handle-overlay"
+                        style={{
+                          top: `${selectedFigureEl.offsetTop}px`,
+                          left: `${selectedFigureEl.offsetLeft}px`,
+                          width: `${selectedFigureEl.offsetWidth}px`,
+                          height: `${selectedFigureEl.offsetHeight}px`,
+                        }}
+                        className="pointer-events-none absolute z-20 border-2 border-indigo-500 rounded-lg no-print"
+                      >
+                        {(
+                          [
+                            { id: 'nw', cls: '-top-1.5 -left-1.5 cursor-nwse-resize' },
+                            { id: 'n', cls: '-top-1.5 left-1/2 -translate-x-1/2 cursor-ns-resize' },
+                            { id: 'ne', cls: '-top-1.5 -right-1.5 cursor-nesw-resize' },
+                            { id: 'e', cls: 'top-1/2 -translate-y-1/2 -right-1.5 cursor-ew-resize' },
+                            { id: 'se', cls: '-bottom-1.5 -right-1.5 cursor-nwse-resize' },
+                            { id: 's', cls: '-bottom-1.5 left-1/2 -translate-x-1/2 cursor-ns-resize' },
+                            { id: 'sw', cls: '-bottom-1.5 -left-1.5 cursor-nesw-resize' },
+                            { id: 'w', cls: 'top-1/2 -translate-y-1/2 -left-1.5 cursor-ew-resize' },
+                          ] as const
+                        ).map((h) => (
+                          <button
+                            key={h.id}
+                            type="button"
+                            data-testid={`docs-img-handle-${h.id}`}
+                            onMouseDown={(e) => handleFigure8HandleDrag(h.id, e)}
+                            className={`pointer-events-auto absolute w-3.5 h-3.5 rounded-full bg-indigo-600 border-2 border-white shadow ${h.cls}`}
+                            aria-label={`Handle ${h.id}`}
+                          />
+                        ))}
+                      </div>
+                    )}
+
+                    {autoTagNotice && (
+                      <div
+                        data-testid="docs-autotag-toast"
+                        className="mb-2 self-end px-2.5 py-1 rounded-md bg-blue-50 dark:bg-blue-950/60 border border-blue-200 dark:border-blue-800 text-[11px] font-mono text-blue-700 dark:text-blue-300"
+                      >
+                        {autoTagNotice}
+                      </div>
+                    )}
+                    {!content.trim() && !cleanHasDomContent && (
+                      <div
+                        aria-hidden="true"
+                        data-testid="docs-clean-paper-placeholder"
+                        className="pointer-events-none absolute top-0 left-0 text-slate-400 dark:text-slate-500 select-none"
+                      >
+                        {autoMarkdownTagging
+                          ? lang === 'id'
+                            ? 'Kertas Pintar Auto-MD aktif: ketik # + Spasi untuk Heading 1, ## untuk Subheading, - untuk Daftar Poin, atau **teks** untuk Tebal…'
+                            : 'Smart Auto-MD Paper active: type # + Space for Heading 1, ## for Subheading, - for Bullet List, or **text** for Bold…'
+                          : lang === 'id'
+                          ? 'Kertas Bersih Murni aktif (Auto-Tagging .md Nonaktif): mulai mengetik dokumen kompleks Anda, simbol # dan * akan tertulis apa adanya…'
+                          : 'Pure Clean Paper active (Auto-Tagging .md Off): start typing your rich document, # and * will stay literal…'}
+                      </div>
+                    )}
+                    <div
+                      ref={cleanEditableRef}
+                      data-testid="docs-clean-paper-editor"
+                      contentEditable
+                      suppressContentEditableWarning
+                      spellCheck={spellCheckEnabled}
+                      lang={spellCheckLang}
+                      role="textbox"
+                      aria-multiline="true"
+                      aria-label={doc.title}
+                      onKeyDown={handleCleanPaperAutoMarkdownKeyDown}
+                      onMouseUp={captureCleanEditorSelection}
+                      onKeyUp={captureCleanEditorSelection}
+                      onTouchEnd={captureCleanEditorSelection}
+                      onClick={(e) => {
+                        const target = e.target as HTMLElement;
+                        const cell = target.closest('td, th') as HTMLTableCellElement | null;
+                        setActiveTableCell(cell);
+                        const fig = target.closest('figure[data-vz-img-src]') as HTMLElement | null;
+                        setSelectedFigureEl(fig);
+                      }}
+                      onInput={(e) => {
+                        isCleanLocalInputRef.current = true;
+                        const target = e.currentTarget;
+                        const md = cleanDomElementToMarkdown(target, {
+                          preserveLiteralParagraphPrefixes: !autoMarkdownTagging,
+                        });
+                        const rawText = (target.textContent || '').replace(/\u200B/g, '').trim();
+                        const hasMedia = Boolean(target.querySelector('img, figure, table, hr'));
+                        setCleanHasDomContent(Boolean(md.trim() || rawText || hasMedia));
+                        lastCleanDomMarkdownRef.current = md;
+                        handleBufferedChange(md);
+                      }}
+                      style={{
+                        fontFamily: activeFontCss,
+                        fontSize: `${activeFontSizePt}pt`,
+                        lineHeight: pageLayout.lineSpacing || '1.5',
+                        letterSpacing: pageLayout.letterSpacingEm
+                          ? `${pageLayout.letterSpacingEm}em`
+                          : undefined,
+                        textAlign: pageLayout.textAlign || undefined,
+                        textIndent: pageLayout.firstLineIndentMm
+                          ? `${pageLayout.firstLineIndentMm}mm`
+                          : undefined,
+                        columnCount:
+                          pageLayout.columns === 3
+                            ? 3
+                            : pageLayout.columns === 2
+                            ? 2
+                            : undefined,
+                        columnGap: pageLayout.columns > 1 ? '28px' : undefined,
+                      }}
+                      className="vz-doc-preview flex-1 w-full min-h-[580px] bg-transparent text-slate-900 dark:text-slate-100 focus:outline-none editor-scroll-guard"
+                    />
                   </div>
-                  <div className="truncate text-right">
-                    {pageLayout.pageNumberPosition === 'bottom-right' ||
-                    pageLayout.pageNumberPosition === 'bottom-center' ? (
-                      <span data-testid="page-number-badge-1" className="font-semibold text-slate-700 dark:text-slate-200">
-                        {formatPageNumberLabel(1, Math.max(1, pages.length))}
-                      </span>
-                    ) : pageLayout.pageNumberPosition === 'bottom-left' ? (
-                      <span>
-                        {pageLayout.footerText.trim() ||
-                          ((pageLayout.printTitlePlacement ?? 'footer') === 'footer' ? doc.title : '')}
-                      </span>
-                    ) : null}
-                  </div>
-                </footer>
-              )}
-            </article>
+
+                  {/* Interactive Footer Zone (Empty by default unless hovered/clicked or explicitly configured) */}
+                  {!isFixedMd && (
+                    <footer
+                      data-testid="docs-clean-footer-zone"
+                      onClick={() => setEditingFooterInline(true)}
+                      className={`pt-2 mt-2 border-t transition-colors grid grid-cols-3 items-center gap-2 text-[11px] font-mono ${
+                        editingFooterInline ||
+                        pageLayout.footerText.trim() ||
+                        pageLayout.printTitlePlacement === 'footer' ||
+                        pageLayout.pageNumberPosition.startsWith('bottom-')
+                          ? 'border-slate-200 dark:border-[#232732] text-slate-500'
+                          : 'border-dashed border-transparent hover:border-slate-200 dark:hover:border-[#232732] text-transparent hover:text-slate-400 cursor-text no-print'
+                      }`}
+                    >
+                      <div className="truncate text-left col-span-2">
+                        {editingFooterInline ? (
+                          <input
+                            type="text"
+                            autoFocus
+                            value={pageLayout.footerText}
+                            onChange={(e) => updatePageLayout({ footerText: e.target.value })}
+                            onBlur={() => setEditingFooterInline(false)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' || e.key === 'Escape') setEditingFooterInline(false);
+                            }}
+                            placeholder={lang === 'id' ? 'Ketik teks Footer halaman...' : 'Type page Footer...'}
+                            className="w-full px-1.5 py-0.5 rounded bg-slate-50 dark:bg-[#0E1117] border border-blue-400 text-slate-700 dark:text-slate-200 text-[11px] font-mono focus:outline-none"
+                          />
+                        ) : pageLayout.pageNumberPosition === 'bottom-left' ? (
+                          <span data-testid="page-number-badge-1" className="font-semibold text-slate-700 dark:text-slate-200">
+                            {formatPageNumberLabel(1, Math.max(1, pages.length))}
+                          </span>
+                        ) : (
+                          <span>
+                            {pageLayout.footerText.trim() ||
+                              (pageLayout.printTitlePlacement === 'footer'
+                                ? doc.title
+                                : lang === 'id'
+                                ? 'Footer (klik untuk mengisi)'
+                                : 'Footer (click to edit)')}
+                          </span>
+                        )}
+                      </div>
+                      <div className="truncate text-right">
+                        {pageLayout.pageNumberPosition === 'bottom-right' ||
+                        pageLayout.pageNumberPosition === 'bottom-center' ? (
+                          <span data-testid="page-number-badge-1" className="font-semibold text-slate-700 dark:text-slate-200">
+                            {formatPageNumberLabel(1, Math.max(1, pages.length))}
+                          </span>
+                        ) : pageLayout.pageNumberPosition === 'bottom-left' ? (
+                          <span>
+                            {pageLayout.footerText.trim() ||
+                              (pageLayout.printTitlePlacement === 'footer' ? doc.title : '')}
+                          </span>
+                        ) : null}
+                      </div>
+                    </footer>
+                  )}
+                </article>
+              </div>
+            )}
           </div>
         ) : (
           <>
@@ -2650,7 +3855,8 @@ export function DocsEditor({
                       ? 'Tulis dokumen Markdown (# Heading 1, ## Subheading, - Daftar Poin, **Tebal**), sisipkan sitasi ilmiah cite.vz.gay, rumus LaTeX $$...$$, atau variabel {{Nama}}...'
                       : 'Write Markdown document (# Heading 1, ## Subheading, - List, **Bold**), insert cite.vz.gay citations, LaTeX $$...$$, or {{Nama}} mail merge variables...'
                   }
-                  spellCheck={false}
+                  spellCheck={spellCheckEnabled}
+                  lang={spellCheckLang}
                   aria-label={doc.title}
                   className="flex-1 w-full p-5 sm:p-8 bg-transparent text-slate-900 dark:text-slate-100 font-mono text-sm leading-relaxed resize-none focus:outline-none editor-scroll-guard"
                 />
@@ -2676,7 +3882,7 @@ export function DocsEditor({
                     {lang === 'id' ? 'Sinkron dengan Cetak / PDF' : 'Synced with Print / PDF'}
                   </span>
                 </div>
-                <div className="p-4 sm:p-8 space-y-6">
+                <div style={{ zoom: paperZoomFactor }} className="p-4 sm:p-8 space-y-6">
                   {coverPage.enabled && (
                     <div
                       style={customPaperStyle}
@@ -2722,6 +3928,7 @@ export function DocsEditor({
                         data-page-number={idx + 1}
                         style={{
                           ...customPaperStyle,
+                          ...customMarginPaddingStyle,
                           fontFamily: activeFontCss,
                           fontSize: `${activeFontSizePt}pt`,
                         }}
@@ -2787,13 +3994,17 @@ export function DocsEditor({
 
                         <div
                           className={`relative z-10 vz-doc-preview flex-1 ${leadingClass} ${
-                            pageLayout.columns === 2 ? 'sm:columns-2 sm:gap-8' : ''
+                            pageLayout.columns === 3
+                              ? 'sm:columns-3 sm:gap-7'
+                              : pageLayout.columns === 2
+                              ? 'sm:columns-2 sm:gap-8'
+                              : ''
                           }`}
                           dangerouslySetInnerHTML={{ __html: pageHtml }}
                         />
 
                         {(pageLayout.footerText.trim() ||
-                          (pageLayout.printTitlePlacement ?? 'footer') === 'footer' ||
+                          pageLayout.printTitlePlacement === 'footer' ||
                           pageLayout.pageNumberPosition.startsWith('bottom-')) && (
                           <footer className="relative z-10 pt-2.5 border-t border-slate-200 dark:border-[#232732] grid grid-cols-3 items-center gap-2 text-[11px] font-mono text-slate-500 dark:text-slate-400">
                             <div className="truncate text-left">
@@ -2807,9 +4018,7 @@ export function DocsEditor({
                               ) : (
                                 <span>
                                   {pageLayout.footerText.trim() ||
-                                    ((pageLayout.printTitlePlacement ?? 'footer') === 'footer'
-                                      ? doc.title
-                                      : '')}
+                                    (pageLayout.printTitlePlacement === 'footer' ? doc.title : '')}
                                 </span>
                               )}
                             </div>
@@ -2834,9 +4043,7 @@ export function DocsEditor({
                               ) : pageLayout.pageNumberPosition === 'bottom-left' ? (
                                 <span>
                                   {pageLayout.footerText.trim() ||
-                                    ((pageLayout.printTitlePlacement ?? 'footer') === 'footer'
-                                      ? doc.title
-                                      : '')}
+                                    (pageLayout.printTitlePlacement === 'footer' ? doc.title : '')}
                                 </span>
                               ) : null}
                             </div>
@@ -2850,13 +4057,60 @@ export function DocsEditor({
             )}
           </>
         )}
+
+        {/* Marginal Review Comments Sidebar (Catatan Revisi Dosen / Reviewer) */}
+        {showReviewComments && (
+          <ReviewCommentsSidebar
+            lang={lang}
+            comments={reviewComments}
+            selectedQuote={selectedQuoteText}
+            onAddComment={(quote, body, author) => {
+              const newComment: DocReviewComment = {
+                id: `rev_${Date.now()}`,
+                authorName: author,
+                selectedQuote: quote,
+                body,
+                createdAt: new Date().toISOString(),
+                resolved: false,
+              };
+              updateSettings({
+                reviewComments: [newComment, ...reviewComments],
+              });
+            }}
+            onToggleResolve={(id) => {
+              updateSettings({
+                reviewComments: reviewComments.map((c) =>
+                  c.id === id ? { ...c, resolved: !c.resolved } : c
+                ),
+              });
+            }}
+            onDeleteComment={(id) => {
+              updateSettings({
+                reviewComments: reviewComments.filter((c) => c.id !== id),
+              });
+            }}
+            onClose={() => setShowReviewComments(false)}
+          />
+        )}
       </div>
 
-      {/* Real-Time Word, Character, Paragraph & Reading Time Status Bar */}
+      {/* Real-Time Word, Character, Paragraph, Reading Time, Hunspell 12-Language Spell Check & Multi-Page Grid Status Bar */}
       <EditorTextStatusBar
         doc={doc}
         lang={lang}
         liveDocContentOverride={content}
+        multiPageGridCols={multiPageGridCols}
+        onChangeMultiPageGridCols={(cols) => updatePageLayout({ multiPageGridCols: cols })}
+        spellCheckEnabled={spellCheckEnabled}
+        spellCheckLang={spellCheckLang}
+        spellIssueCount={spellIssues.length}
+        onToggleSpellCheck={() =>
+          updatePageLayout({ spellCheckEnabled: !spellCheckEnabled })
+        }
+        onChangeSpellCheckLang={(nextLang) =>
+          updatePageLayout({ spellCheckLang: nextLang })
+        }
+        onOpenManualSpellCheck={() => setSpellCheckModalOpen(true)}
         contextLabel={
           docProfile === 'fixed_md'
             ? 'Profil: Fixed Simplified (.md)'
@@ -2868,6 +4122,43 @@ export function DocsEditor({
             ? 'Flexi · Kertas Murni'
             : 'Flexi · Kode .md'
         }
+      />
+
+      {/* Cross-App Diagram, Chart & Statistics Embed Modal */}
+      <CrossAppEmbedModal
+        open={crossAppEmbedOpen}
+        lang={lang}
+        allDocuments={allDocuments}
+        onInsertEmbedHtml={(embedHtml) => {
+          if (editorMode === 'clean') {
+            insertRawHtmlIntoCleanDom(embedHtml);
+          } else {
+            insertSnippet(`\n${embedHtml}\n`, '', '');
+          }
+        }}
+        onClose={() => setCrossAppEmbedOpen(false)}
+      />
+
+      {/* Hunspell 12-Language Spell Check & Dictionary (.dic / .aff / .oxt) Modal */}
+      <HunspellSpellCheckModal
+        open={spellCheckModalOpen}
+        lang={lang}
+        content={content}
+        spellCheckLang={spellCheckLang}
+        onChangeSpellCheckLang={(nextLang) =>
+          updatePageLayout({ spellCheckLang: nextLang })
+        }
+        onReplaceWordInDoc={(oldWord, newWord) => {
+          const escaped = oldWord.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          const regex = new RegExp(`\\b${escaped}\\b`, 'g');
+          const next = content.replace(regex, newWord);
+          applyProgrammaticEdit(next);
+          if (editorMode === 'clean' && cleanEditableRef.current) {
+            isCleanLocalInputRef.current = false;
+            setCleanHydrateTick((n) => n + 1);
+          }
+        }}
+        onClose={() => setSpellCheckModalOpen(false)}
       />
 
       {/* Dedicated Template Gallery Popup Modal */}

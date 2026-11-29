@@ -56,6 +56,9 @@ export interface UniversalDocumentEditorProps {
   collaborators: CollaboratorPresence[];
   clientId: string;
   historyRevision?: number;
+  remoteSyncRevision?: number;
+  canvasZoom?: number;
+  onOpenAppHelp?: (appType: DeskDocument['type']) => void;
   onPatchDocument: (patch: Partial<DeskDocument>) => void;
   onSendPresence?: (meta: {
     activeCell?: string;
@@ -95,6 +98,9 @@ export function UniversalDocumentEditor({
   collaborators,
   clientId,
   historyRevision = 0,
+  remoteSyncRevision = 0,
+  canvasZoom = 100,
+  onOpenAppHelp,
   onPatchDocument,
   onSendPresence,
   onOpenPrintPreview,
@@ -129,11 +135,15 @@ export function UniversalDocumentEditor({
           doc={doc}
           lang={lang}
           contacts={safeContacts}
+          allDocuments={safeDocuments}
           historyRevision={historyRevision}
+          remoteSyncRevision={remoteSyncRevision}
+          canvasZoom={canvasZoom}
           onChangeContent={(docContent) => onPatchDocument({ docContent })}
           onChangeDocSettings={(docSettings) => onPatchDocument({ docSettings })}
           onPatchDocument={onPatchDocument}
           onOpenPrintPreview={fallbackPrint}
+          onOpenAppHelp={() => onOpenAppHelp?.('docs')}
         />
       )}
 

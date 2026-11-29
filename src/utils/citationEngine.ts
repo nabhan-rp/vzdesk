@@ -24,9 +24,15 @@ export const DEFAULT_DOC_PAGE_LAYOUT: DocPageLayoutConfig = {
   pageNumberFormat: 'page_x_of_y',
   headerText: '',
   footerText: '',
+  printTitlePlacement: 'none',
   lineSpacing: '1.5',
   fontFamily: 'sans',
   watermarkText: '',
+  showRuler: true,
+  showCosmeticGridlines: false,
+  multiPageGridCols: 1,
+  spellCheckEnabled: false,
+  spellCheckLang: 'id',
 };
 
 export const DEFAULT_DOC_COVER_PAGE: DocCoverPageConfig = {
@@ -69,6 +75,7 @@ export const DEFAULT_DOC_RICH_SETTINGS: Required<DocRichSettings> = {
     items: [],
   },
   mailMerge: { ...DEFAULT_DOC_MAIL_MERGE },
+  reviewComments: [],
 };
 
 export function createDefaultDocRichSettings(): Required<DocRichSettings> {
@@ -81,6 +88,7 @@ export function createDefaultDocRichSettings(): Required<DocRichSettings> {
       items: [],
     },
     mailMerge: { ...DEFAULT_DOC_MAIL_MERGE },
+    reviewComments: [],
   };
 }
 

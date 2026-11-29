@@ -2,9 +2,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AbuseInboxView } from './components/AbuseInboxView';
 import { AiThinkPanel } from './components/AiThinkPanel';
 import { AnfVaultView } from './components/AnfVaultView';
+import { AppHelpGuideModal } from './components/AppHelpGuideModal';
 import { Auth0Gate } from './components/Auth0Gate';
 import { Auth0Modal } from './components/Auth0Modal';
 import { BlockConfirmModal, type BlockUserTarget } from './components/BlockConfirmModal';
+import { GetStartedTourModal } from './components/GetStartedTourModal';
 import { BrandFooter } from './components/BrandFooter';
 import { BugReportModal } from './components/BugReportModal';
 import { ChangelogView } from './components/ChangelogView';
@@ -439,7 +441,24 @@ export default function App() {
     doc: DeskDocument;
     overrides?: Partial<PrintExportOptions>;
   } | null>(null);
+  const [remoteSyncRevision, setRemoteSyncRevision] = useState(0);
+  const [helpGuideOpen, setHelpGuideOpen] = useState(false);
+  const [helpGuideApp, setHelpGuideApp] = useState<DeskDocType>('docs');
+  const [onboardingTourOpen, setOnboardingTourOpen] = useState(false);
+  const pendingLaunchFilesRef = useRef<File[]>([]);
   const toastTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (!auth0Authenticated || loading || hostContext.mode !== 'hub') return;
+    try {
+      const done = window.localStorage.getItem('vz_desk_onboarding_tour_done_v1');
+      if (!done) {
+        setOnboardingTourOpen(true);
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, [auth0Authenticated, loading, hostContext.mode]);
 
   const handleOpenPrintPreview = useCallback(
     (docToPrint: DeskDocument, overrides?: Partial<PrintExportOptions>) => {
@@ -1252,6 +1271,9 @@ export default function App() {
           return prev;
         }
       }
+      if (isActive) {
+        setRemoteSyncRevision((r) => r + 1);
+      }
       return prev.map((d) =>
         d.id === remoteDoc.id
           ? {
@@ -1296,7 +1318,7 @@ export default function App() {
     [activeDocId]
   );
 
-  const { status: realtimeStatus, collaborators, clientId, sendPresence } =
+  const { status: realtimeStatus, collaborators, clientId, sendPatch, sendPresence } =
     useRealtimeRoom({
       docId:
         activeView === 'editor' &&
@@ -1372,6 +1394,9 @@ export default function App() {
         prev.map((d) => (d.id === docId ? { ...d, ...patch, updatedAt: nowIso } : d))
       );
 
+      // Immediately broadcast patch to active WebSocket room peers for sub-second collaborative editing
+      sendPatch(patch);
+
       const existingTimer = saveTimersRef.current.get(docId);
       if (existingTimer !== undefined) {
         window.clearTimeout(existingTimer);
@@ -1383,7 +1408,7 @@ export default function App() {
       }, 650);
       saveTimersRef.current.set(docId, timerId);
     },
-    [activeDocId, flushDocumentSave, lang, localReadOnlyState, persistDraftToLocalStorage, showActionToast]
+    [activeDocId, flushDocumentSave, lang, localReadOnlyState, persistDraftToLocalStorage, sendPatch, showActionToast]
   );
 
   const handleUndo = useCallback(() => {
@@ -1995,10 +2020,22 @@ export default function App() {
         }
       }
       if (loadedFiles.length > 0) {
-        await handleImportVzEcosystemFiles(loadedFiles);
+        if (loading) {
+          pendingLaunchFilesRef.current.push(...loadedFiles);
+        } else {
+          await handleImportVzEcosystemFiles(loadedFiles);
+        }
       }
     });
-  }, [handleImportVzEcosystemFiles]);
+  }, [handleImportVzEcosystemFiles, loading]);
+
+  // Drain any OS launchQueue files that arrived while workspace auth/documents were still initializing
+  useEffect(() => {
+    if (loading || pendingLaunchFilesRef.current.length === 0) return;
+    const queued = [...pendingLaunchFilesRef.current];
+    pendingLaunchFilesRef.current = [];
+    void handleImportVzEcosystemFiles(queued);
+  }, [loading, documents.length, handleImportVzEcosystemFiles]);
 
   // Global drag-and-drop overlay for .vz* / .vzdesk / .vzdoc.json files
   useEffect(() => {
@@ -3027,6 +3064,10 @@ export default function App() {
           onChangeCanvasZoom={setCanvasZoom}
           isFullscreen={isFullscreen}
           onToggleFullscreen={() => void handleToggleFullscreen()}
+          onOpenHelpGuide={() => {
+            setHelpGuideApp(activeDoc?.type || (hostContext.appType as DeskDocType) || 'docs');
+            setHelpGuideOpen(true);
+          }}
           onNotify={showActionToast}
         />
 
@@ -3345,7 +3386,13 @@ export default function App() {
                   {lang === 'id' ? 'Memuat isi dokumen penuh...' : 'Loading full document content...'}
                 </div>
               ) : (
-            <div style={canvasZoom !== 100 ? { zoom: canvasZoom / 100 } : undefined}>
+            <div
+              style={
+                canvasZoom !== 100 && activeDoc.type !== 'docs'
+                  ? { zoom: canvasZoom / 100 }
+                  : undefined
+              }
+            >
               <UniversalDocumentEditor
                 doc={activeDoc}
                 lang={lang}
@@ -3364,6 +3411,12 @@ export default function App() {
                 collaborators={collaborators}
                 clientId={clientId}
                 historyRevision={historyRevision}
+                remoteSyncRevision={remoteSyncRevision}
+                canvasZoom={canvasZoom}
+                onOpenAppHelp={(appType) => {
+                  setHelpGuideApp(appType);
+                  setHelpGuideOpen(true);
+                }}
                 onPatchDocument={patchActiveDocument}
                 onSendPresence={sendPresence}
                 onOpenPrintPreview={handleOpenPrintPreview}
@@ -3731,6 +3784,25 @@ export default function App() {
         }}
         onClose={() => setBlockModalTarget(null)}
       />
+
+      <AppHelpGuideModal
+        open={helpGuideOpen}
+        lang={lang}
+        initialDocType={helpGuideApp}
+        onClose={() => setHelpGuideOpen(false)}
+        onOpenOnboardingTour={() => {
+          setHelpGuideOpen(false);
+          setOnboardingTourOpen(true);
+        }}
+      />
+
+      <GetStartedTourModal
+        open={onboardingTourOpen}
+        lang={lang}
+        userName={user?.name}
+        onClose={() => setOnboardingTourOpen(false)}
+      />
+
       <OfflineIndicator lang={lang} />
       {vzDragActive && (
         <div

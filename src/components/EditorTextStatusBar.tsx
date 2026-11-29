@@ -1,5 +1,7 @@
 import { useMemo } from 'react';
-import type { DeskDocument, Language } from '../types/desk';
+import { LayoutGrid, SpellCheck } from 'lucide-react';
+import type { DeskDocument, DocSpellCheckLang, Language } from '../types/desk';
+import { HUNSPELL_12_LANGUAGES } from '../utils/hunspellEngine';
 import { getDocumentRealtimeTextMetrics } from '../utils/tocAndMetricsEngine';
 
 interface EditorTextStatusBarProps {
@@ -9,6 +11,16 @@ interface EditorTextStatusBarProps {
   liveDocContentOverride?: string;
   /** Optional extra context label (e.g. current mode or active entry/section info) */
   contextLabel?: string;
+  /** Optional multi-page grid view columns (1, 2, 4, 6, 8 pages side-by-side) */
+  multiPageGridCols?: 1 | 2 | 4 | 6 | 8;
+  onChangeMultiPageGridCols?: (cols: 1 | 2 | 4 | 6 | 8) => void;
+  /** Optional Hunspell 12-language spellcheck status bar controls */
+  spellCheckEnabled?: boolean;
+  spellCheckLang?: DocSpellCheckLang;
+  spellIssueCount?: number;
+  onToggleSpellCheck?: () => void;
+  onChangeSpellCheckLang?: (lang: DocSpellCheckLang) => void;
+  onOpenManualSpellCheck?: () => void;
 }
 
 export function EditorTextStatusBar({
@@ -16,6 +28,14 @@ export function EditorTextStatusBar({
   lang,
   liveDocContentOverride,
   contextLabel,
+  multiPageGridCols,
+  onChangeMultiPageGridCols,
+  spellCheckEnabled,
+  spellCheckLang = 'id',
+  spellIssueCount = 0,
+  onToggleSpellCheck,
+  onChangeSpellCheckLang,
+  onOpenManualSpellCheck,
 }: EditorTextStatusBarProps) {
   const metrics = useMemo(
     () => getDocumentRealtimeTextMetrics(doc, liveDocContentOverride),
@@ -64,11 +84,97 @@ export function EditorTextStatusBar({
         </span>
       </div>
 
-      {contextLabel && (
-        <div className="font-mono text-[11px] text-slate-500 dark:text-slate-400 truncate">
-          {contextLabel}
-        </div>
-      )}
+      <div className="flex flex-wrap items-center gap-2">
+        {/* Hunspell 12-Language Spell Check Controls */}
+        {(onToggleSpellCheck || onOpenManualSpellCheck) && (
+          <div className="inline-flex items-center gap-1 rounded-md bg-slate-100 dark:bg-[#1C202B] px-1.5 py-0.5 border border-slate-200/80 dark:border-[#232732]">
+            {onToggleSpellCheck && (
+              <button
+                type="button"
+                data-testid="status-bar-spellcheck-toggle"
+                onClick={onToggleSpellCheck}
+                title={
+                  lang === 'id'
+                    ? 'Aktif/Nonaktifkan Pemeriksa Ejaan Otomatis (Hunspell .dic + .aff)'
+                    : 'Toggle Automatic Hunspell Spell Check (.dic + .aff)'
+                }
+                className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-semibold cursor-pointer transition-colors ${
+                  spellCheckEnabled
+                    ? 'bg-emerald-600 text-white'
+                    : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-white'
+                }`}
+              >
+                <SpellCheck className="w-3 h-3" />
+                <span>{spellCheckEnabled ? 'Hunspell ON' : 'Hunspell OFF'}</span>
+              </button>
+            )}
+            {onChangeSpellCheckLang && (
+              <select
+                aria-label={lang === 'id' ? 'Bahasa Kamus Hunspell' : 'Hunspell Dictionary Language'}
+                data-testid="status-bar-spellcheck-lang-select"
+                value={spellCheckLang}
+                onChange={(e) => onChangeSpellCheckLang(e.target.value as DocSpellCheckLang)}
+                className="bg-transparent text-[10px] font-mono font-semibold text-slate-700 dark:text-slate-200 focus:outline-none cursor-pointer"
+              >
+                {HUNSPELL_12_LANGUAGES.map((l) => (
+                  <option key={l.code} value={l.code} className="bg-white dark:bg-[#13161C]">
+                    {l.code.toUpperCase()} — {l.nativeName}
+                  </option>
+                ))}
+              </select>
+            )}
+            {onOpenManualSpellCheck && (
+              <button
+                type="button"
+                data-testid="status-bar-open-manual-spellcheck"
+                onClick={onOpenManualSpellCheck}
+                className={`px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold cursor-pointer ${
+                  spellIssueCount > 0
+                    ? 'bg-amber-100 dark:bg-amber-500/20 text-amber-800 dark:text-amber-300'
+                    : 'bg-white dark:bg-[#13161C] text-slate-700 dark:text-slate-300 hover:text-blue-600'
+                }`}
+              >
+                {lang === 'id' ? `Cek Ejaan (${spellIssueCount})` : `Spell Check (${spellIssueCount})`}
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* Multi-Page Grid View Selector (1, 2, 4, 6, 8 pages) */}
+        {onChangeMultiPageGridCols && (
+          <div
+            data-testid="status-bar-multipage-grid-selector"
+            className="inline-flex items-center gap-1 rounded-md bg-slate-100 dark:bg-[#1C202B] px-1.5 py-0.5 border border-slate-200/80 dark:border-[#232732]"
+          >
+            <LayoutGrid className="w-3 h-3 text-slate-500" />
+            <span className="text-[10px] font-mono text-slate-500 hidden md:inline">
+              {lang === 'id' ? 'Grid Hal:' : 'Page Grid:'}
+            </span>
+            {([1, 2, 4, 6, 8] as const).map((cols) => (
+              <button
+                key={cols}
+                type="button"
+                data-testid={`status-bar-page-grid-${cols}`}
+                onClick={() => onChangeMultiPageGridCols(cols)}
+                className={`px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold cursor-pointer transition-colors ${
+                  (multiPageGridCols || 1) === cols
+                    ? 'bg-blue-600 text-white'
+                    : 'text-slate-600 dark:text-slate-400 hover:bg-slate-200 dark:hover:bg-[#262C3B]'
+                }`}
+              >
+                {cols}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {contextLabel && (
+          <div className="font-mono text-[11px] text-slate-500 dark:text-slate-400 truncate">
+            {contextLabel}
+          </div>
+        )}
+      </div>
     </footer>
   );
 }
+

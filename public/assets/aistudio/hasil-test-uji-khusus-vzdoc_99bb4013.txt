@@ -1,0 +1,76 @@
+Pengujian khusus pada vz docs:
+
+Bug :
+
+- Pengeditan koabratif tdak benar-benar real time, ketika orang lain ngedit itu sebenarnya udah post ke server, tapi get dari orang lain satunya ga muncul harus buka ttup dokumen atau refresh
+- ada UI kosong di paling bawah ketika di scroll (lihat screenshot)
+- kalau ubah font malah keubah semua seisi dokumen
+- opsi ukuran margin custom ga ada/hilang, sebelumnya saya udah minta dan udah ada
+- Kalau mau ngasih wrna latar belakang teks, pertamakai klik malah ke enter otomatis, kemudian muncul tulisan sorotan (meski sudah sorot teks nya dulu)
+- Convert dari word yang kompleks ada header footer dan banyak pengaturan di dokumennya malah dikonvert jadi plain text
+- Setelan warna tidak terbawa ketika didownload (dalam bentuk apapun) dan diprint, cuma kelihtan di preview, tapi kalau klik nya yang print -> save as pdf bawaan browser, bisa keikut warnanya 
+- setelah install pwa, ketika klik 2 kali buka file .vzdoc emang bener bisa dbuka langsung dari file manager dan diarahkan ke browser, tapi ga munculin editor, malah masuk ke dashbor. Saran perbaikan: Munculkan window yang sama ketika file hasil dari drag and drop atau tombol buka file (karena pakai 2 cara itu sudah bekerja & stabil dan sudah smart diff detection juga) 
+- ARSIR bug lain yang belum ditemukan oleh saya
+
+note: pengujian dilakukan di mode kertas auto/flexi
+
+Di vz press:
+- masih ada tombol yang kepotong di vz press, di paling kanan
+
+Cek aplikasi lain juga, barangkali ada bug yang sama 
+
+Improvements:
+- Di atas, di samping yang toolbar history, beri ikon user aktif yang sedang mengedit beri jumlahnya misal 2 orang online
+- lebih banyak font bawaan
+- kolom teks (bukan bikin tabel) 1, 2 tau 3 seperti buletin/jurnal yang tampilan paragrafnya 2 jalur atau 3 jalur
+- jarak antar baris, huruf, paragraf, tambah spasi sebelum/sesudah paragraf, ukuran custom pakai px, mm, cm
+- buat sisipkan tabel, buat grid kotak-kotak seperti google documents untuk memilih x*x rows and colums, tebal batas, jenis garis lurus atau putuss2 (ini berlaku juga setelannya untuk bingkai foto)
+- fitur bullets bisa dipilih bukan cuma bulet tapi bisa panah, geometris kotak, segitiga ke arah kanan dan lain-lain
+- add fitur numbering
+- bulets dan number bisa bertingkat
+- fitur ubah ukuran margin dan indentasi paragraf yang bisa diubah via ruler jika user aktifkan ruler dengan seret ikon kecil di atas/sampingnya.
+- add tab preference untuk safe setelan bisa per dokumen yang sedang dibuka saja atau global (diterapkan sisi akun)
+- add fitur comments inside editor view (bukan komentr publik file /s/*) , tapi yang seperti di word biasa buat dosen ngoreksi dan ngasih revisi
+- add tabel settings kalau kursor lagi berada di tabel, dan lebih banyak opsi kustomisasi seperti wrna, warna per kolom, cels, rows, colums
+- perataan dan indentasi , left , right, center, justisfy , tambah & kurangi identaasi secara manual + shorchuts tombol nya
+- kapitalisasi: hurufkecil,HURUFBESAR,Huruf Besar Di Setiap Awal Kata,hURUF kECIL dI sETIAP aWAL kATA
+- add sisipkan diagram, statistik, atau hal-hal lain di tab statistik dan itu terhubung sama app vz decs lain seperti metrics, shets, ekonometric dll termask ini VZ Flowcharts
+.svg / .png / .odg
+flowcharts.vz.gay
+
+VZ Draw
+.svg / .png / .odg
+draw.vz.gay
+
+VZ Craft
+.obj / .stl / .ply
+craft.vz.gay
+
+VZ Design
+PNG / JPG / .svg
+- grid/kotak-kotak kecil di kertas seperti ms word dan tidak nampil ketika dicetak (cuma kosmetik selama di editor)
+- footer nama file bawaan selalu keikut meski tidak menyalakan opsi footer kecuali footer custom sudah diketik, buat jadi bisa diatur pengguna jangan mandatory kalau footer = isi judul file, bisa seoerti itu tapi kalau diatur pengguna, bawaannya kosong. Begitupun juga untuk gambar.
+- add section pictures ketika user memilih/klik gambar, kemudian gambarnya bisa di crop, drag n drop, bingkai, perbesar perkecil dengan tarik 8 sisi (bukan cuma 4 sudut, jadi bisa juga bikin jajargenjang atau trapesium bentuk fotonya nanti), fitur sematkan link dan diprint/pdf juga warnanya biru (bisa langsung diklik)
+- kotak interaktif shorchuts cepat ketika teks disorot untuk merubah format dokumennya
+- add fitur tutup ribbon (seperti word), jadi cuma kertas aja yang tampil
+- zoom itu jangan ngecilin ribbon, kertasnya aja
+- add rules: opsi bisa hide/show, dan garis koordinat
+- opsi di pojok kanan bawah menampilkan 2,4,6,8 pages (berlaku untuk mode multi halaman/rich text)
+- opsi multi bahasa dan auto spell (bisa on/off) checks (bahasanya
+ID,
+EN,
+JA,
+ES,
+FR,
+DE,
+ZH,
+KO,
+AR,
+JV,
+SU,
+HI) dulu aja plus tombol pemeriksaan bahasa (untuk spell check manual bagi user yang nonaktifkan auto spell checks)
+- tab bantuan untuk guide , tersedia di 17 aplikasi beserta list/daftar tulisan guide nya
+- tour feature get started buat user yang baru login ke desk.vz.gay
+
+sekarang saya coba sampel pengujiannya di vz docs dulu dibenahi 1 per 1 per aplikasi (tetapi jika itu bug ditemukan juga di aplikasi lain, fix nya sekalian dan jika improments itu berlaku untuk aplikasi lain, terapkan juga)
+gunakan (planning-mode) dan (ultra-mode) juga, jika ada yang ditanyakan, tanyakan terlebih dahulu ke saya dan eksekusi secara komprehensif.

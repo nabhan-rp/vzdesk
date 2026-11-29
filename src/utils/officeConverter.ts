@@ -172,48 +172,217 @@ export function parseDotDiaryText(rawText: string, fallbackTitle = 'VZ Diary'): 
 // ============================================================================
 // 1. Word (.docx) & OpenDocument Text (.odt / .fodt) -> VZ Docs
 // ============================================================================
-export function parseWordDocxXmlToMarkdown(
-  documentXml: string,
-  fallbackTitle = 'Dokumen Word'
-): string {
-  const paragraphs: string[] = [];
-  const pRegex = /<w:p\b[^>]*>([\s\S]*?)<\/w:p>/gi;
-  let match: RegExpExecArray | null;
+const DOCX_HIGHLIGHT_MAP: Record<string, string> = {
+  yellow: '#fef08a',
+  green: '#bbf7d0',
+  cyan: '#a5f3fc',
+  magenta: '#f5d0fe',
+  blue: '#bfdbfe',
+  red: '#fecaca',
+  darkblue: '#93c5fd',
+  darkcyan: '#67e8f9',
+  darkgreen: '#86efac',
+  darkmagenta: '#e879f9',
+  darkred: '#fca5a5',
+  darkyellow: '#fde047',
+  lightgray: '#e2e8f0',
+  darkgray: '#cbd5e1',
+};
 
-  while ((match = pRegex.exec(documentXml)) !== null) {
-    const pInner = match[1] || '';
-    const styleMatch = pInner.match(/<w:pStyle\s+w:val="([^"]+)"/i);
-    const styleVal = (styleMatch?.[1] || '').toLowerCase();
-    const isList = /<w:numPr\b/i.test(pInner);
-
-    // Collect all <w:t> runs
-    const texts: string[] = [];
-    const tRegex = /<w:t(?:\s+[^>]*)?>([\s\S]*?)<\/w:t>/gi;
-    let tMatch: RegExpExecArray | null;
-    while ((tMatch = tRegex.exec(pInner)) !== null) {
-      texts.push(decodeXmlEntities(tMatch[1] || ''));
-    }
-    const line = texts.join('').trim();
-    if (!line) continue;
-
-    if (styleVal.includes('heading1') || styleVal === 'title') {
-      paragraphs.push(`# ${line}`);
-    } else if (styleVal.includes('heading2') || styleVal === 'subtitle') {
-      paragraphs.push(`## ${line}`);
-    } else if (styleVal.includes('heading3')) {
-      paragraphs.push(`### ${line}`);
-    } else if (isList) {
-      paragraphs.push(`- ${line}`);
-    } else {
-      paragraphs.push(line);
+function parseDocxRunXml(rInner: string, relsMap?: Record<string, string>): string {
+  // Check for embedded drawing /blip image reference r:embed="rId..."
+  if (relsMap) {
+    const blipMatch = rInner.match(/r:embed="([^"]+)"/i);
+    if (blipMatch && relsMap[blipMatch[1]]) {
+      const dataUri = relsMap[blipMatch[1]];
+      if (dataUri.startsWith('data:image/')) {
+        return `\n\n![](${dataUri})\n\n`;
+      }
     }
   }
 
-  if (paragraphs.length === 0) {
+  const rPrMatch = rInner.match(/<w:rPr\b[^>]*>([\s\S]*?)<\/w:rPr>/i);
+  const rPr = rPrMatch ? rPrMatch[1] : '';
+
+  const texts: string[] = [];
+  const tokenRegex = /<w:t(?:\s+[^>]*)?>([\s\S]*?)<\/w:t>|<w:tab\b[^>]*\/?>|<w:br\b[^>]*\/?>/gi;
+  let m: RegExpExecArray | null;
+  while ((m = tokenRegex.exec(rInner)) !== null) {
+    const full = m[0];
+    if (/^<w:tab/i.test(full)) texts.push('    ');
+    else if (/^<w:br/i.test(full)) texts.push('\n');
+    else texts.push(decodeXmlEntities(m[1] || ''));
+  }
+
+  let content = texts.join('');
+  if (!content) return '';
+
+  const isBold = /<w:b\b(?![^>]*w:val="(?:false|0)")/i.test(rPr);
+  const isItalic = /<w:i\b(?![^>]*w:val="(?:false|0)")/i.test(rPr);
+  const isUnderline = /<w:u\b(?![^>]*w:val="(?:none|false|0)")/i.test(rPr);
+  const isStrike = /<w:(?:strike|dstrike)\b(?![^>]*w:val="(?:false|0)")/i.test(rPr);
+
+  const colorMatch = rPr.match(/<w:color\b[^>]*w:val="([0-9a-fA-F]{6})"/i);
+  const highlightMatch = rPr.match(/<w:highlight\b[^>]*w:val="([^"]+)"/i);
+  const shdMatch = rPr.match(/<w:shd\b[^>]*w:fill="([0-9a-fA-F]{6})"/i);
+  const fontMatch = rPr.match(/<w:rFonts\b[^>]*w:(?:ascii|hAnsi|cs)="([^"]+)"/i);
+
+  if (isBold && content.trim()) content = `**${content}**`;
+  if (isItalic && content.trim()) content = `*${content}*`;
+  if (isUnderline && content.trim()) content = `<u>${content}</u>`;
+  if (isStrike && content.trim()) content = `~~${content}~~`;
+
+  if (colorMatch && colorMatch[1].toLowerCase() !== '000000' && colorMatch[1].toLowerCase() !== 'auto') {
+    content = `<span style="color:#${colorMatch[1].toLowerCase()}">${content}</span>`;
+  }
+  if (highlightMatch) {
+    const hlKey = highlightMatch[1].toLowerCase();
+    if (hlKey !== 'none') {
+      const hex = DOCX_HIGHLIGHT_MAP[hlKey] || '#fef08a';
+      content = `<mark style="background:${hex};padding:0 3px;border-radius:3px">${content}</mark>`;
+    }
+  } else if (shdMatch && shdMatch[1].toLowerCase() !== 'ffffff' && shdMatch[1].toLowerCase() !== 'auto') {
+    content = `<mark style="background:#${shdMatch[1].toLowerCase()};padding:0 3px;border-radius:3px">${content}</mark>`;
+  }
+  if (fontMatch && fontMatch[1]) {
+    const cleanFont = fontMatch[1].replace(/[<>"\\;{}]/g, '').trim();
+    if (cleanFont && !/^(calibri|aptos|times new roman|arial)$/i.test(cleanFont)) {
+      content = `<span data-vz-font="${cleanFont}" style="font-family:${cleanFont}">${content}</span>`;
+    }
+  }
+
+  return content;
+}
+
+function parseDocxParagraphXml(pInner: string, relsMap?: Record<string, string>): string {
+  const pPrMatch = pInner.match(/<w:pPr\b[^>]*>([\s\S]*?)<\/w:pPr>/i);
+  const pPr = pPrMatch ? pPrMatch[1] : '';
+  const styleMatch = pPr.match(/<w:pStyle\s+w:val="([^"]+)"/i);
+  const styleVal = (styleMatch?.[1] || '').toLowerCase();
+  const isList = /<w:numPr\b/i.test(pPr);
+  const jcMatch = pPr.match(/<w:jc\s+w:val="([^"]+)"/i);
+  const jcVal = (jcMatch?.[1] || '').toLowerCase();
+  const align: 'left' | 'center' | 'right' | 'justify' | undefined =
+    jcVal === 'center'
+      ? 'center'
+      : jcVal === 'right' || jcVal === 'end'
+      ? 'right'
+      : jcVal === 'both' || jcVal === 'distribute'
+      ? 'justify'
+      : undefined;
+
+  // Parse runs (<w:r>) and hyperlinks (<w:hyperlink>) in order
+  const runPieces: string[] = [];
+  const rRegex = /<w:r\b[^>]*>([\s\S]*?)<\/w:r>/gi;
+  let rMatch: RegExpExecArray | null;
+  while ((rMatch = rRegex.exec(pInner)) !== null) {
+    runPieces.push(parseDocxRunXml(rMatch[1] || '', relsMap));
+  }
+
+  // Fallback if text wasn't inside standard <w:r>
+  let line = runPieces.join('').trim();
+  if (!line) {
+    const tRegex = /<w:t(?:\s+[^>]*)?>([\s\S]*?)<\/w:t>/gi;
+    const rawTexts: string[] = [];
+    let tMatch: RegExpExecArray | null;
+    while ((tMatch = tRegex.exec(pInner)) !== null) {
+      rawTexts.push(decodeXmlEntities(tMatch[1] || ''));
+    }
+    line = rawTexts.join('').trim();
+  }
+
+  // Check if paragraph contains a drawing outside runs
+  if (!line && relsMap) {
+    const blipMatch = pInner.match(/r:embed="([^"]+)"/i);
+    if (blipMatch && relsMap[blipMatch[1]]) {
+      return `![](${relsMap[blipMatch[1]]})`;
+    }
+  }
+
+  if (!line) return '';
+
+  if (styleVal.includes('heading1') || styleVal === 'title' || styleVal === '1') {
+    return `# ${line}`;
+  }
+  if (styleVal.includes('heading2') || styleVal === 'subtitle' || styleVal === '2') {
+    return `## ${line}`;
+  }
+  if (styleVal.includes('heading3') || styleVal === '3') {
+    return `### ${line}`;
+  }
+  if (isList) {
+    return `- ${line}`;
+  }
+  if (align) {
+    return `<p data-vz-align="${align}" style="text-align:${align}">${line}</p>`;
+  }
+  return line;
+}
+
+function parseDocxTableXml(tblInner: string, relsMap?: Record<string, string>): string {
+  const rows: string[][] = [];
+  const trRegex = /<w:tr\b[^>]*>([\s\S]*?)<\/w:tr>/gi;
+  let trMatch: RegExpExecArray | null;
+  while ((trMatch = trRegex.exec(tblInner)) !== null) {
+    const rowCells: string[] = [];
+    const tcRegex = /<w:tc\b[^>]*>([\s\S]*?)<\/w:tc>/gi;
+    let tcMatch: RegExpExecArray | null;
+    while ((tcMatch = tcRegex.exec(trMatch[1] || '')) !== null) {
+      const cellParagraphs: string[] = [];
+      const pRegex = /<w:p\b[^>]*>([\s\S]*?)<\/w:p>/gi;
+      let pMatch: RegExpExecArray | null;
+      while ((pMatch = pRegex.exec(tcMatch[1] || '')) !== null) {
+        const pText = parseDocxParagraphXml(pMatch[1] || '', relsMap)
+          .replace(/^#+\s*/, '')
+          .replace(/^<p[^>]*>([\s\S]*)<\/p>$/i, '$1')
+          .replace(/\r?\n/g, ' ')
+          .trim();
+        if (pText) cellParagraphs.push(pText);
+      }
+      rowCells.push(cellParagraphs.join(' <br> ').replace(/\|/g, '\\|') || ' ');
+    }
+    if (rowCells.length > 0) {
+      rows.push(rowCells);
+    }
+  }
+  if (rows.length === 0) return '';
+  const colCount = Math.max(...rows.map((r) => r.length));
+  const normalizeRow = (r: string[]) =>
+    Array.from({ length: colCount }, (_, idx) => r[idx] ?? ' ');
+  const header = normalizeRow(rows[0]);
+  const body = rows.slice(1).map(normalizeRow);
+  return [
+    `| ${header.join(' | ')} |`,
+    `| ${header.map(() => ':---').join(' | ')} |`,
+    ...body.map((r) => `| ${r.join(' | ')} |`),
+  ].join('\n');
+}
+
+export function parseWordDocxXmlToMarkdown(
+  documentXml: string,
+  fallbackTitle = 'Dokumen Word',
+  relsMap?: Record<string, string>
+): string {
+  const blocks: string[] = [];
+  // Match top-level <w:tbl> and <w:p> in document order
+  const blockRegex = /<w:tbl\b[^>]*>([\s\S]*?)<\/w:tbl>|<w:p\b[^>]*>([\s\S]*?)<\/w:p>/gi;
+  let match: RegExpExecArray | null;
+
+  while ((match = blockRegex.exec(documentXml)) !== null) {
+    if (match[1] !== undefined) {
+      const tblMd = parseDocxTableXml(match[1], relsMap);
+      if (tblMd) blocks.push(tblMd);
+    } else if (match[2] !== undefined) {
+      const pMd = parseDocxParagraphXml(match[2], relsMap);
+      if (pMd) blocks.push(pMd);
+    }
+  }
+
+  if (blocks.length === 0) {
     const fallback = stripXmlTags(documentXml);
     return fallback ? `# ${fallbackTitle}\n\n${fallback}` : `# ${fallbackTitle}\n`;
   }
-  return paragraphs.join('\n\n');
+  return blocks.join('\n\n');
 }
 
 export function parseOdtXmlToMarkdown(
@@ -538,16 +707,74 @@ async function convertOfficeOrLibreFileToVzDeskInternal(
 
       if (lower.endsWith('.docx')) {
         const docXml = (await zip.file('word/document.xml')?.async('string')) || '';
-        const md = parseWordDocxXmlToMarkdown(docXml, title);
+        // Extract embedded images via word/_rels/document.xml.rels
+        const relsMap: Record<string, string> = {};
+        const relsXml = (await zip.file('word/_rels/document.xml.rels')?.async('string')) || '';
+        if (relsXml) {
+          const relRegex = /<Relationship\b[^>]*Id="([^"]+)"[^>]*Target="([^"]+)"[^>]*\/?>/gi;
+          let relMatch: RegExpExecArray | null;
+          while ((relMatch = relRegex.exec(relsXml)) !== null) {
+            const rId = relMatch[1];
+            const target = relMatch[2].replace(/^\/+/, '');
+            const zipPath = target.startsWith('word/') ? target : `word/${target}`;
+            if (/\.(png|jpe?g|gif|webp|svg)$/i.test(zipPath)) {
+              const imgFile = zip.file(zipPath);
+              if (imgFile) {
+                try {
+                  const base64 = await imgFile.async('base64');
+                  const ext = zipPath.split('.').pop()?.toLowerCase() || 'png';
+                  const mime =
+                    ext === 'jpg' || ext === 'jpeg'
+                      ? 'image/jpeg'
+                      : ext === 'gif'
+                      ? 'image/gif'
+                      : ext === 'webp'
+                      ? 'image/webp'
+                      : ext === 'svg'
+                      ? 'image/svg+xml'
+                      : 'image/png';
+                  relsMap[rId] = `data:${mime};base64,${base64}`;
+                } catch {
+                  // ignore corrupted image entry
+                }
+              }
+            }
+          }
+        }
+
+        // Extract header & footer text if present in word/header*.xml and word/footer*.xml
+        let extractedHeader = '';
+        let extractedFooter = '';
+        const headerFiles = zip.file(/^word\/header\d*\.xml$/i);
+        for (const hf of headerFiles) {
+          const hXml = await hf.async('string');
+          const txt = stripXmlTags(hXml).replace(/\s+/g, ' ').trim();
+          if (txt && !extractedHeader) extractedHeader = txt;
+        }
+        const footerFiles = zip.file(/^word\/footer\d*\.xml$/i);
+        for (const ff of footerFiles) {
+          const fXml = await ff.async('string');
+          const txt = stripXmlTags(fXml).replace(/\s+/g, ' ').trim();
+          if (txt && !extractedFooter) extractedFooter = txt;
+        }
+
+        const md = parseWordDocxXmlToMarkdown(docXml, title, relsMap);
         return {
           targetType: 'docs',
           title,
           sourceFormatLabel: 'Microsoft Word (.docx)',
-          conversionNoteId: 'Dikonversi otomatis dari Microsoft Word (.docx) ke VZ Docs.',
-          conversionNoteEn: 'Automatically converted from Microsoft Word (.docx) to VZ Docs.',
+          conversionNoteId: 'Dikonversi otomatis dari Microsoft Word (.docx) lengkap dengan format, tabel, gambar, header & footer ke VZ Docs.',
+          conversionNoteEn: 'Automatically converted from Microsoft Word (.docx) with formatting, tables, media, header & footer to VZ Docs.',
           payload: {
             docContent: md,
-            docSettings: { pageLayout: { ...DEFAULT_DOC_PAGE_LAYOUT } },
+            docSettings: {
+              pageLayout: {
+                ...DEFAULT_DOC_PAGE_LAYOUT,
+                headerText: extractedHeader,
+                footerText: extractedFooter,
+                printTitlePlacement: extractedHeader ? 'header' : extractedFooter ? 'footer' : 'none',
+              },
+            },
           },
         };
       }

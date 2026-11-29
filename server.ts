@@ -285,6 +285,18 @@ function loadDocumentsFromStore(): Map<string, DeskDocument> {
             const hadSharing = Boolean(doc.sharing && typeof doc.sharing.visibility === 'string');
             const hadActivity = Array.isArray(doc.activityLog) && doc.activityLog.length > 0;
             const upgraded = ensureSharePolicy(doc, seedById);
+            if (
+              (upgraded.id === 'doc-vz-desk-guide' || upgraded.id === 'press-quarterly-bulletin') &&
+              !upgraded.sharing.unlistedCanEdit
+            ) {
+              upgraded.sharing = {
+                ...upgraded.sharing,
+                visibility: upgraded.id === 'press-quarterly-bulletin' ? 'unlisted' : upgraded.sharing.visibility,
+                unlistedRole: 'editor',
+                unlistedCanEdit: true,
+              };
+              changed = true;
+            }
             if (!hadActivity) {
               upgraded.activityLog = ensureInitialActivityLog(upgraded);
             }
@@ -2439,7 +2451,9 @@ async function startServer() {
     );
 
     const roomFound = activeDocs.find(
-      (d) => d.sharing.visibility === 'unlisted' && d.sharing.unlistedToken === token
+      (d) =>
+        d.sharing.unlistedToken === token &&
+        (d.sharing.visibility === 'unlisted' || (d.sharing.visibility === 'published' && d.sharing.unlistedCanEdit))
     );
     if (roomFound) {
       if (isDocumentTakenDown(roomFound)) {
@@ -2736,7 +2750,9 @@ async function startServer() {
     let channelScopedAccess: ChatAccessResolution | null = null;
 
     const roomFound = activeDocs.find(
-      (d) => d.sharing.visibility === 'unlisted' && d.sharing.unlistedToken === token
+      (d) =>
+        d.sharing.unlistedToken === token &&
+        (d.sharing.visibility === 'unlisted' || (d.sharing.visibility === 'published' && d.sharing.unlistedCanEdit))
     );
     if (roomFound) {
       if (resolveUnlistedRole(roomFound.sharing) !== 'editor') {
@@ -2881,7 +2897,9 @@ async function startServer() {
     let channelShareToken: string | undefined;
 
     const roomFound = activeDocs.find(
-      (d) => d.sharing.visibility === 'unlisted' && d.sharing.unlistedToken === token
+      (d) =>
+        d.sharing.unlistedToken === token &&
+        (d.sharing.visibility === 'unlisted' || (d.sharing.visibility === 'published' && d.sharing.unlistedCanEdit))
     );
     if (roomFound) {
       targetDoc = roomFound;
