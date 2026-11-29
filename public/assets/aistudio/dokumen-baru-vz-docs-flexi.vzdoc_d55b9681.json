@@ -1,0 +1,9 @@
+{
+  "envelope": "vz-desk-doc-payload-v1",
+  "type": "docs",
+  "title": "Dokumen Baru VZ Docs (Flexi)",
+  "folder": "Workspace",
+  "payload": {
+    "docContent": "# h"
+  }
+}

@@ -1,0 +1,37 @@
+{
+  "envelope": "vz-desk-doc-payload-v1",
+  "type": "diary",
+  "title": "Buku Catatan Kuliah & Ringkasan Literatur (OneNote)",
+  "folder": "Workspace",
+  "payload": {
+    "diaryData": {
+      "notebookName": "Catatan Perkuliahan & Kajian Literatur Semester Ganjil",
+      "entries": [
+        {
+          "id": "dr-lec-1",
+          "date": "2026-11-26",
+          "title": "Minggu 10: Sistem Terdistribusi & Konsistensi Data",
+          "mood": "focused",
+          "tags": [
+            "kuliah",
+            "distributed-systems",
+            "onenote"
+          ],
+          "body": "Pokok Bahasan:\n1. Perbandingan protokol konsistensi WebSocket real-time vs REST.\n2. Penerapan monotonic version guard untuk mencegah penimpaan dokumen kolaboratif.\n\nTindak Lanjut:\n- Baca paper Pratama & Kusuma (2026) di cite.vz.gay."
+        },
+        {
+          "id": "dr-lec-2",
+          "date": "2026-11-24",
+          "title": "Minggu 9: Standar Kompresi Citra WebP, AVIF, dan JPEG XL",
+          "mood": "energized",
+          "tags": [
+            "multimedia",
+            "r2-storage",
+            "riset"
+          ],
+          "body": "Ringkasan:\n- AVIF dan JPEG XL menawarkan rasio kompresi jauh lebih tinggi dibanding JPEG klasik.\n- Sangat efektif untuk menghemat kuota penyimpanan dokumen berbasis cloud."
+        }
+      ]
+    }
+  }
+}

@@ -43,6 +43,7 @@ import {
   UGC_CANONICAL_HOST,
 } from '../utils/hybridRouter';
 import { PWAInstallButton } from './PWAInstallControl';
+import { VzNativeExportMenu } from './VzNativeExportMenu';
 
 interface TopBarProps {
   lang: Language;
@@ -84,6 +85,7 @@ interface TopBarProps {
   onChangeCanvasZoom?: (zoom: number) => void;
   isFullscreen?: boolean;
   onToggleFullscreen?: () => void;
+  onNotify?: (msg: string) => void;
 }
 
 export function TopBar({
@@ -126,6 +128,7 @@ export function TopBar({
   onChangeCanvasZoom,
   isFullscreen = false,
   onToggleFullscreen,
+  onNotify,
 }: TopBarProps) {
   const t = DESK_COPY[lang];
   const isDark =
@@ -426,6 +429,8 @@ export function TopBar({
               )}
               <span>{t.topBar.share}</span>
             </button>
+
+            <VzNativeExportMenu doc={activeDoc} lang={lang} onNotify={onNotify} />
 
             <button
               type="button"

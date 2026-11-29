@@ -6,6 +6,7 @@ import {
   Columns,
   Download,
   Eye,
+  FileArchive,
   FileCode2,
   FilePlus2,
   FileSpreadsheet,
@@ -17,6 +18,7 @@ import {
   Info,
   Italic,
   LayoutTemplate,
+  Link2,
   List,
   ListTree,
   Lock,
@@ -91,6 +93,10 @@ import {
 } from '../../utils/mediaCompressor';
 import { formatStorageBytes } from '../../utils/storageMeter';
 import { formatDocPageNumber, type PrintExportOptions } from '../../utils/pdfPrintEngine';
+import {
+  downloadDeskCloudShortcut,
+  downloadDeskNativePackage,
+} from '../../utils/vzFileEcosystem';
 import { CitationManagerModal } from '../CitationManagerModal';
 import { ColorPickerPopover } from '../ColorPickerPopover';
 import { CustomFontManagerModal } from '../CustomFontManagerModal';
@@ -2320,6 +2326,41 @@ export function DocsEditor({
               >
                 {complexity.isComplexLockMd ? <Lock className="w-3.5 h-3.5 text-amber-600" /> : <Download className="w-3.5 h-3.5" />}
                 <span>Markdown (.md)</span>
+              </button>
+              <span className="hidden sm:inline-block w-px h-5 bg-slate-200 dark:bg-[#232732] mx-0.5" />
+              <button
+                type="button"
+                data-testid="docs-export-vzdoc-btn"
+                onClick={() =>
+                  void downloadDeskNativePackage({
+                    ...doc,
+                    docContent: content,
+                    docSettings: settings,
+                  })
+                }
+                title={
+                  lang === 'id'
+                    ? 'Unduh salinan offline utuh format asli VZ Docs (.vzdoc ZIP v2 beserta aset tertanam)'
+                    : 'Download full offline VZ Docs native package (.vzdoc ZIP v2 with embedded assets)'
+                }
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-sky-300 dark:border-sky-500/40 bg-sky-50/80 dark:bg-sky-500/15 text-sky-800 dark:text-sky-200 text-xs font-semibold hover:bg-sky-100 dark:hover:bg-sky-500/25 cursor-pointer"
+              >
+                <FileArchive className="w-3.5 h-3.5" />
+                <span>{lang === 'id' ? 'Offline (.vzdoc)' : 'Offline (.vzdoc)'}</span>
+              </button>
+              <button
+                type="button"
+                data-testid="docs-export-vzdesk-shortcut-btn"
+                onClick={() => downloadDeskCloudShortcut(doc)}
+                title={
+                  lang === 'id'
+                    ? 'Unduh pintasan cloud ringan (.vzdesk) yang langsung membuka docs.vz.gay'
+                    : 'Download lightweight cloud shortcut (.vzdesk) pointing directly to docs.vz.gay'
+                }
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-slate-700 dark:text-slate-200 text-xs font-medium hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer"
+              >
+                <Link2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                <span>{lang === 'id' ? 'Pintasan (.vzdesk)' : 'Shortcut (.vzdesk)'}</span>
               </button>
             </div>
             {complexity.isComplexLockMd && (

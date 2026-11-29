@@ -10,7 +10,7 @@ import {
   encodeAnfBytesToBase64,
   encryptBytesToAnf,
   inspectEncryptedBytes,
-  serializeDeskDocumentForAnf,
+  serializeDeskDocumentPackageForAnf,
   VAULT_PIN_MAX_ATTEMPTS,
   type AnfContainerMode,
   type DetectedContainerInfo,
@@ -158,7 +158,7 @@ export function VaultModal({
 
     setBusy(true);
     try {
-      const serialized = serializeDeskDocumentForAnf(activeDoc);
+      const serialized = await serializeDeskDocumentPackageForAnf(activeDoc);
       const result = await encryptBytesToAnf(serialized.bytes, key, {
         fileName: serialized.fileName,
         mimeType: serialized.mimeType,
@@ -197,7 +197,7 @@ export function VaultModal({
 
     setBusy(true);
     try {
-      const serialized = serializeDeskDocumentForAnf(activeDoc);
+      const serialized = await serializeDeskDocumentPackageForAnf(activeDoc);
       const result = await encryptBytesToAnf(serialized.bytes, key, {
         fileName: serialized.fileName,
         mimeType: serialized.mimeType,

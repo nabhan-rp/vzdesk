@@ -103,6 +103,12 @@ import {
   type LocalDraftPayload,
 } from './utils/autosaveGuard';
 import {
+  hydrateEmbeddedAssetsToLocalWorkspace,
+  isSupportedVzEcosystemFileName,
+  parseVzEcosystemFile,
+  type VzCloudShortcutEnvelope,
+} from './utils/vzFileEcosystem';
+import {
   buildFormattedBibliographyMarkdown,
   createDefaultDocRichSettings,
   formatInTextCitation,
@@ -263,6 +269,10 @@ export default function App() {
   const snapshotFlashTimerRef = useRef<number | null>(null);
   const homeSearchInputRef = useRef<HTMLInputElement | null>(null);
   const officeImportInputRef = useRef<HTMLInputElement | null>(null);
+  const [vzDragActive, setVzDragActive] = useState(false);
+  const [vzShortcutPrompt, setVzShortcutPrompt] = useState<VzCloudShortcutEnvelope | null>(null);
+  const vzDragDepthRef = useRef(0);
+  const handledDocQueryRef = useRef(false);
 
   useEffect(() => {
     activeDocIdRef.current = activeDocId;
@@ -1444,13 +1454,188 @@ export default function App() {
     [clearSpecialPathIfNeeded, handleCreateDocument]
   );
 
-  const handleOpenDocument = (doc: DeskDocument) => {
+  const handleOpenDocument = useCallback((doc: DeskDocument) => {
     if (activeDocId && activeDocId !== doc.id && pendingPatchesRef.current.has(activeDocId)) {
       void flushDocumentSave(activeDocId);
     }
     setActiveDocId(doc.id);
     setActiveView('editor');
-  };
+  }, [activeDocId, flushDocumentSave]);
+
+  // Unified importer for 17 native .vz* ZIP v2 files, .vzdesk cloud shortcuts, and legacy .vzdoc.json
+  const handleImportVzEcosystemFiles = useCallback(
+    async (fileList: FileList | File[]) => {
+      const files = Array.from(fileList || []);
+      if (files.length === 0) return;
+
+      let importedCount = 0;
+      let restoredAssetTotal = 0;
+      let lastImportedLabel = '';
+
+      for (const file of files) {
+        try {
+          const buf = await file.arrayBuffer();
+          const parsed = await parseVzEcosystemFile(new Uint8Array(buf), file.name);
+
+          if (parsed.kind === 'shortcut') {
+            const { shortcut } = parsed;
+            const localMatch = documentsRef.current.find((d) => d.id === shortcut.docId);
+            if (localMatch) {
+              clearSpecialPathIfNeeded();
+              handleOpenDocument(localMatch);
+              showActionToast(
+                lang === 'id'
+                  ? `Pintasan .vzdesk membuka "${localMatch.title}" (${shortcut.subdomain}).`
+                  : `Opened .vzdesk shortcut "${localMatch.title}" (${shortcut.subdomain}).`
+              );
+            } else {
+              setVzShortcutPrompt(shortcut);
+              showActionToast(
+                lang === 'id'
+                  ? `Pintasan .vzdesk siap dibuka di ${shortcut.subdomain}.`
+                  : `Ready to open .vzdesk shortcut on ${shortcut.subdomain}.`
+              );
+            }
+            continue;
+          }
+
+          if (parsed.kind === 'package') {
+            restoredAssetTotal += hydrateEmbeddedAssetsToLocalWorkspace(
+              parsed.restoredAssets,
+              user?.email || 'local@vz.gay'
+            );
+          }
+
+          clearSpecialPathIfNeeded();
+          await handleCreateDocument(parsed.restoredDoc.type, parsed.restoredDoc.title, {
+            folder: parsed.restoredDoc.folder || 'Impor VZ Desk',
+            ...parsed.restoredDoc.patch,
+          });
+          importedCount += 1;
+          lastImportedLabel = `${parsed.restoredDoc.title} (${parsed.format.extension})`;
+        } catch (err) {
+          showActionToast(
+            err instanceof Error
+              ? `Gagal mengimpor ${file.name}: ${err.message}`
+              : `Gagal mengimpor ${file.name}.`
+          );
+        }
+      }
+
+      if (importedCount > 0) {
+        const assetSuffix =
+          restoredAssetTotal > 0
+            ? lang === 'id'
+              ? ` · ${restoredAssetTotal} aset dipulihkan`
+              : ` · ${restoredAssetTotal} assets restored`
+            : '';
+        showActionToast(
+          importedCount === 1
+            ? lang === 'id'
+              ? `Berhasil membuka ${lastImportedLabel} ✓ SHA-256 terverifikasi${assetSuffix}.`
+              : `Opened ${lastImportedLabel} ✓ SHA-256 verified${assetSuffix}.`
+            : lang === 'id'
+            ? `Berhasil mengimpor ${importedCount} berkas VZ Desk${assetSuffix}.`
+            : `Imported ${importedCount} VZ Desk files${assetSuffix}.`
+        );
+      }
+    },
+    [
+      clearSpecialPathIfNeeded,
+      handleCreateDocument,
+      handleOpenDocument,
+      lang,
+      showActionToast,
+      user?.email,
+    ]
+  );
+
+  // Deep-link support for .vzdesk cloud shortcuts: https://<app>.vz.gay/?doc=<docId>
+  useEffect(() => {
+    if (handledDocQueryRef.current || loading || documents.length === 0) return;
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const targetDocId = params.get('doc')?.trim();
+    if (!targetDocId) return;
+    const matched = documents.find((d) => d.id === targetDocId);
+    if (matched) {
+      handledDocQueryRef.current = true;
+      handleOpenDocument(matched);
+    }
+  }, [documents, loading, handleOpenDocument]);
+
+  // PWA File Handling API consumer (window.launchQueue) for double-clicking .vz* / .vzdesk in OS
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const win = window as unknown as {
+      launchQueue?: {
+        setConsumer: (
+          cb: (launchParams: { files?: Array<{ getFile: () => Promise<File> }> }) => void
+        ) => void;
+      };
+    };
+    if (!win.launchQueue || typeof win.launchQueue.setConsumer !== 'function') return;
+    win.launchQueue.setConsumer(async (launchParams) => {
+      if (!launchParams?.files || launchParams.files.length === 0) return;
+      const loadedFiles: File[] = [];
+      for (const handle of launchParams.files) {
+        try {
+          const f = await handle.getFile();
+          if (f) loadedFiles.push(f);
+        } catch {
+          // Ignore unreadable handle
+        }
+      }
+      if (loadedFiles.length > 0) {
+        await handleImportVzEcosystemFiles(loadedFiles);
+      }
+    });
+  }, [handleImportVzEcosystemFiles]);
+
+  // Global drag-and-drop overlay for .vz* / .vzdesk / .vzdoc.json files
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const hasFileTransfer = (e: DragEvent) =>
+      Array.from(e.dataTransfer?.types || []).includes('Files');
+
+    const handleDragEnter = (e: DragEvent) => {
+      if (!hasFileTransfer(e)) return;
+      vzDragDepthRef.current += 1;
+      setVzDragActive(true);
+    };
+    const handleDragOver = (e: DragEvent) => {
+      if (!hasFileTransfer(e)) return;
+      e.preventDefault();
+    };
+    const handleDragLeave = (e: DragEvent) => {
+      if (!hasFileTransfer(e)) return;
+      vzDragDepthRef.current = Math.max(0, vzDragDepthRef.current - 1);
+      if (vzDragDepthRef.current === 0) {
+        setVzDragActive(false);
+      }
+    };
+    const handleDrop = (e: DragEvent) => {
+      vzDragDepthRef.current = 0;
+      setVzDragActive(false);
+      const dropped = Array.from(e.dataTransfer?.files || []);
+      const vzFiles = dropped.filter((f) => isSupportedVzEcosystemFileName(f.name));
+      if (vzFiles.length > 0) {
+        e.preventDefault();
+        void handleImportVzEcosystemFiles(vzFiles);
+      }
+    };
+
+    window.addEventListener('dragenter', handleDragEnter);
+    window.addEventListener('dragover', handleDragOver);
+    window.addEventListener('dragleave', handleDragLeave);
+    window.addEventListener('drop', handleDrop);
+    return () => {
+      window.removeEventListener('dragenter', handleDragEnter);
+      window.removeEventListener('dragover', handleDragOver);
+      window.removeEventListener('dragleave', handleDragLeave);
+      window.removeEventListener('drop', handleDrop);
+    };
+  }, [handleImportVzEcosystemFiles]);
 
   const handleInsertCitationIntoDoc = useCallback(
     async (docId: string, citation: CitationItem, style: CitationStyleId) => {
@@ -2389,6 +2574,7 @@ export default function App() {
           onChangeCanvasZoom={setCanvasZoom}
           isFullscreen={isFullscreen}
           onToggleFullscreen={() => void handleToggleFullscreen()}
+          onNotify={showActionToast}
         />
 
         <main className="flex-1 min-w-0 max-w-full overflow-x-hidden">
@@ -2427,6 +2613,7 @@ export default function App() {
                 clearSpecialPathIfNeeded();
                 setActiveView('trash');
               }}
+              onImportVzFiles={(files) => void handleImportVzEcosystemFiles(files)}
               searchInputRef={homeSearchInputRef}
             />
           )}
@@ -2461,6 +2648,7 @@ export default function App() {
                 clearSpecialPathIfNeeded();
                 setActiveView('shared_buckets');
               }}
+              onImportVzFiles={(files) => void handleImportVzEcosystemFiles(files)}
               onNotify={showActionToast}
             />
           )}
@@ -2541,6 +2729,7 @@ export default function App() {
               }
               onSwitchSubdomain={(domain) => navigateToHost(domain)}
               onOpenCite={() => navigateToHost(CITE_SUBDOMAIN_HOST)}
+              onImportVzFiles={(files) => void handleImportVzEcosystemFiles(files)}
             />
           )}
 
@@ -2993,6 +3182,82 @@ export default function App() {
         onSignOut={signOut}
       />
       <OfflineIndicator lang={lang} />
+      {vzDragActive && (
+        <div
+          data-testid="vz-global-drop-overlay"
+          className="no-print fixed inset-0 z-50 bg-sky-950/50 backdrop-blur-[2px] flex items-center justify-center p-6 pointer-events-none"
+        >
+          <div className="max-w-md w-full rounded-2xl border-2 border-dashed border-sky-400 bg-white dark:bg-[#13161C] p-6 text-center shadow-2xl space-y-2">
+            <div className="font-mono text-xs font-semibold text-sky-600 dark:text-sky-400">
+              .vzdoc · .vzsheet · .vzslide · .vzdiary · .vzdesk · .vzdoc.json
+            </div>
+            <div className="font-display text-base font-bold text-slate-900 dark:text-white">
+              {lang === 'id'
+                ? 'Lepas Berkas Ekosistem VZ Desk di Sini'
+                : 'Drop VZ Desk Ecosystem Files Here'}
+            </div>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              {lang === 'id'
+                ? 'Otomatis memverifikasi SHA-256, memulihkan aset tertanam, dan membuka editor yang sesuai.'
+                : 'Automatically verifies SHA-256, restores embedded assets, and opens the matching editor.'}
+            </p>
+          </div>
+        </div>
+      )}
+      {vzShortcutPrompt && (
+        <div
+          role="dialog"
+          data-testid="vz-shortcut-launcher-banner"
+          className="no-print fixed bottom-nav-safe lg:bottom-5 left-4 z-50 max-w-md rounded-xl border border-emerald-200 dark:border-emerald-500/40 bg-white dark:bg-[#13161C] p-4 shadow-2xl space-y-2.5"
+        >
+          <div className="flex items-start justify-between gap-2">
+            <div className="min-w-0">
+              <div className="font-mono text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
+                Pintasan Cloud .vzdesk · {vzShortcutPrompt.subdomain}
+              </div>
+              <div className="text-xs font-bold text-slate-900 dark:text-white truncate mt-0.5">
+                {vzShortcutPrompt.title}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setVzShortcutPrompt(null)}
+              aria-label="Close shortcut launcher"
+              className="text-slate-400 hover:text-slate-700 dark:hover:text-white text-xs px-1 cursor-pointer"
+            >
+              ✕
+            </button>
+          </div>
+          <p className="text-[11px] text-slate-600 dark:text-slate-300">
+            {lang === 'id'
+              ? `Dokumen ini berada di subdomain khusus ${vzShortcutPrompt.subdomain}. Klik tombol di bawah untuk membukanya langsung di browser.`
+              : `This cloud shortcut points to dedicated subdomain ${vzShortcutPrompt.subdomain}. Click below to open it directly.`}
+          </p>
+          <div className="flex items-center gap-2">
+            <a
+              href={vzShortcutPrompt.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={() => setVzShortcutPrompt(null)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition-colors"
+            >
+              <span>
+                {lang === 'id' ? `Buka di ${vzShortcutPrompt.subdomain}` : `Open on ${vzShortcutPrompt.subdomain}`}
+              </span>
+            </a>
+            {vzShortcutPrompt.publicUrl && (
+              <a
+                href={vzShortcutPrompt.publicUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#1C202B]"
+              >
+                <span>view.vz.gay</span>
+              </a>
+            )}
+          </div>
+        </div>
+      )}
       {actionToast && (
         <div
           role="alert"

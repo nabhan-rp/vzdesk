@@ -53,6 +53,7 @@ import {
 } from '../utils/officeConverter';
 import { evaluateSharePermissionsMatrix } from '../utils/securityPolicy';
 import { computeUserStorageSummary, formatBytesHuman } from '../utils/storageMeter';
+import { getVzFileInputAcceptString } from '../utils/vzFileEcosystem';
 import { CitationManagerModal } from './CitationManagerModal';
 import { DocsProfilePickerModal } from './DocsProfilePickerModal';
 import { ServiceIcon } from './ServiceIcon';
@@ -86,6 +87,7 @@ interface WorkspaceHomeProps {
   onOpenVaultDecrypt: () => void;
   onSwitchHost: (hostname: string) => void;
   onOpenRecycleBin?: () => void;
+  onImportVzFiles?: (files: FileList | File[]) => void;
   searchInputRef?: RefObject<HTMLInputElement | null>;
 }
 
@@ -127,6 +129,7 @@ export function WorkspaceHome({
   onOpenVaultDecrypt,
   onSwitchHost,
   onOpenRecycleBin,
+  onImportVzFiles,
   searchInputRef,
 }: WorkspaceHomeProps) {
   const t = DESK_COPY[lang];
@@ -145,6 +148,7 @@ export function WorkspaceHome({
     message: string;
   } | null>(null);
   const officeFileInputRef = useRef<HTMLInputElement | null>(null);
+  const vzEcosystemInputRef = useRef<HTMLInputElement | null>(null);
 
   // View mode (List vs Folder Tree) + Custom Folder creation + Delete confirmation modal
   const [viewMode, setViewMode] = useState<'list' | 'tree'>('list');
@@ -1115,6 +1119,38 @@ export function WorkspaceHome({
                 <span>{lang === 'id' ? 'Pohon Folder' : 'Folder Tree'}</span>
               </button>
             </div>
+
+            {onImportVzFiles && (
+              <>
+                <input
+                  ref={vzEcosystemInputRef}
+                  type="file"
+                  multiple
+                  accept={getVzFileInputAcceptString()}
+                  className="hidden"
+                  onChange={(e) => {
+                    if (e.target.files && e.target.files.length > 0) {
+                      onImportVzFiles(e.target.files);
+                    }
+                    e.target.value = '';
+                  }}
+                />
+                <button
+                  type="button"
+                  data-testid="workspace-import-vz-btn"
+                  onClick={() => vzEcosystemInputRef.current?.click()}
+                  title={
+                    lang === 'id'
+                      ? 'Impor berkas asli VZ Desk (.vzdoc, .vzsheet, .vzdiary, ...), pintasan .vzdesk, atau .vzdoc.json lama'
+                      : 'Import native VZ Desk files (.vzdoc, .vzsheet, .vzdiary, ...), .vzdesk shortcuts, or legacy .vzdoc.json'
+                  }
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#1C202B] cursor-pointer"
+                >
+                  <FileUp className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                  <span>{lang === 'id' ? 'Impor .vz*' : 'Import .vz*'}</span>
+                </button>
+              </>
+            )}
 
             {mode === 'all' && onCreateFolder && (
               <button

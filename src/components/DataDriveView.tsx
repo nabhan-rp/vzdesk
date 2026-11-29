@@ -10,6 +10,8 @@ import {
   Copy,
   Edit3,
   ExternalLink,
+  FileArchive,
+  FileUp,
   Folder,
   FolderInput,
   FolderPlus,
@@ -75,6 +77,13 @@ import {
   loadWorkspaceAssets,
   restoreWorkspaceAsset,
 } from '../utils/workspaceAssets';
+import {
+  downloadDeskCloudShortcut,
+  downloadDeskNativePackage,
+  getVzFileFormat,
+  getVzFileInputAcceptString,
+  VZ_SHORTCUT_EXTENSION,
+} from '../utils/vzFileEcosystem';
 import { ServiceIcon } from './ServiceIcon';
 import { WorkspaceAssetsFontsPanel } from './WorkspaceAssetsFontsPanel';
 
@@ -104,6 +113,7 @@ interface DataDriveViewProps {
   onBatchMoveBucket: (docs: DeskDocument[], bucketId: string | null) => Promise<void> | void;
   onBatchDeleteDocs: (docs: DeskDocument[]) => Promise<void> | void;
   onOpenBucketsManager: () => void;
+  onImportVzFiles?: (files: FileList | File[]) => void;
   onNotify: (msg: string) => void;
 }
 
@@ -194,8 +204,10 @@ export function DataDriveView({
   onBatchMoveBucket,
   onBatchDeleteDocs,
   onOpenBucketsManager,
+  onImportVzFiles,
   onNotify,
 }: DataDriveViewProps) {
+  const vzImportInputRef = useRef<HTMLInputElement | null>(null);
   const [section, setSection] = useState<DataDriveSection>('my_drive');
   const [activeFolder, setActiveFolder] = useState<string | null>(null);
   const [activeBucketId, setActiveBucketId] = useState<string | null>(null);
@@ -604,6 +616,33 @@ export function DataDriveView({
               />
             </div>
           </div>
+
+          {onImportVzFiles && (
+            <>
+              <input
+                ref={vzImportInputRef}
+                type="file"
+                multiple
+                accept={getVzFileInputAcceptString()}
+                className="hidden"
+                onChange={(e) => {
+                  if (e.target.files && e.target.files.length > 0) {
+                    onImportVzFiles(e.target.files);
+                  }
+                  e.target.value = '';
+                }}
+              />
+              <button
+                type="button"
+                data-testid="drive-import-vz-btn"
+                onClick={() => vzImportInputRef.current?.click()}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#1C202B] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#232836] transition-colors cursor-pointer"
+              >
+                <FileUp className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                <span>{lang === 'id' ? 'Impor .vz*' : 'Import .vz*'}</span>
+              </button>
+            </>
+          )}
 
           <button
             type="button"
@@ -1509,6 +1548,53 @@ export function DataDriveView({
                                     >
                                       <Link2 className="w-3.5 h-3.5" />
                                       <span>{lang === 'id' ? 'Salin Tautan' : 'Copy Link'}</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setOpenMenuDocId(null);
+                                        void downloadDeskNativePackage(doc)
+                                          .then((res) =>
+                                            onNotify(
+                                              lang === 'id'
+                                                ? `Berkas offline ${res.fileName} berhasil diunduh.`
+                                                : `Downloaded offline file ${res.fileName}.`
+                                            )
+                                          )
+                                          .catch((err) =>
+                                            onNotify(
+                                              err instanceof Error ? err.message : 'Gagal mengunduh berkas .vz*.'
+                                            )
+                                          );
+                                      }}
+                                      className="w-full px-3 py-1.5 text-xs text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#232836] flex items-center gap-2 cursor-pointer"
+                                    >
+                                      <FileArchive className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
+                                      <span>
+                                        {lang === 'id'
+                                          ? `Unduh Offline (${getVzFileFormat(doc.type).extension})`
+                                          : `Download Offline (${getVzFileFormat(doc.type).extension})`}
+                                      </span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setOpenMenuDocId(null);
+                                        const res = downloadDeskCloudShortcut(doc);
+                                        onNotify(
+                                          lang === 'id'
+                                            ? `Pintasan ${res.fileName} diunduh (${res.subdomain}).`
+                                            : `Shortcut ${res.fileName} downloaded (${res.subdomain}).`
+                                        );
+                                      }}
+                                      className="w-full px-3 py-1.5 text-xs text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#232836] flex items-center gap-2 cursor-pointer"
+                                    >
+                                      <ExternalLink className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                                      <span>
+                                        {lang === 'id'
+                                          ? `Pintasan Cloud (${VZ_SHORTCUT_EXTENSION})`
+                                          : `Cloud Shortcut (${VZ_SHORTCUT_EXTENSION})`}
+                                      </span>
                                     </button>
                                     <button
                                       type="button"

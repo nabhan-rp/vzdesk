@@ -42,7 +42,7 @@ import {
   encryptMultipleToDoubleZipAnf,
   extractAndDecryptZipArchive,
   inspectEncryptedBytes,
-  serializeDeskDocumentForAnf,
+  serializeDeskDocumentPackageForAnf,
   VAULT_PIN_MAX_ATTEMPTS,
   type AnfContainerMode,
   type DecryptedVaultResult,
@@ -556,7 +556,7 @@ export function AnfVaultView({
       for (const id of selectedDocIds) {
         const doc = documents.find((d) => d.id === id);
         if (!doc) continue;
-        const serialized = serializeDeskDocumentForAnf(doc);
+        const serialized = await serializeDeskDocumentPackageForAnf(doc);
         entries.push({
           bytes: serialized.bytes,
           fileName: serialized.fileName,

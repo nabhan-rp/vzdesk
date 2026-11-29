@@ -12,6 +12,14 @@
  */
 import JSZip from 'jszip';
 import type { DeskDocType, DeskDocument } from '../types/desk';
+import {
+  buildVzNativePackage,
+  extractDeskDocumentPayload,
+  hydrateEmbeddedAssetsToLocalWorkspace,
+  isZipMagicBytes,
+  parseVzEcosystemFile,
+  toVzNativeFilename,
+} from './vzFileEcosystem';
 
 export const ANF_EXTENSION = '.anf';
 export const ANF_FORMAT_ID = 'vz-anf-v1' as const;
@@ -374,26 +382,7 @@ export function serializeDeskDocumentForAnf(doc: DeskDocument): {
   vzDocType: DeskDocType;
   vzDocTitle: string;
 } {
-  const payload: Partial<DeskDocument> = {};
-  switch (doc.type) {
-    case 'docs': payload.docContent = doc.docContent ?? ''; break;
-    case 'sheets': payload.sheetData = doc.sheetData; break;
-    case 'presentations': payload.presentationData = doc.presentationData; break;
-    case 'flowcharts': payload.flowchartData = doc.flowchartData; break;
-    case 'forms': payload.formData = doc.formData; break;
-    case 'diary': payload.diaryData = doc.diaryData; break;
-    case 'press': payload.pressData = doc.pressData; break;
-    case 'draw': payload.drawData = doc.drawData; break;
-    case 'craft': payload.craftData = doc.craftData; break;
-    case 'design': payload.designData = doc.designData; break;
-    case 'motion': payload.motionData = doc.motionData; break;
-    case 'math': payload.mathData = doc.mathData; break;
-    case 'ekonometrics': payload.ekonometricsData = doc.ekonometricsData; break;
-    case 'metrics': payload.metricsData = doc.metricsData; break;
-    case 'chat': payload.chatData = doc.chatData; break;
-    case 'groups': payload.groupsData = doc.groupsData; break;
-    case 'contacts': payload.contactsData = doc.contactsData; break;
-  }
+  const payload = extractDeskDocumentPayload(doc);
 
   const envelope: SerializedDeskEnvelope = {
     envelope: 'vz-desk-doc-payload-v1',
@@ -403,11 +392,32 @@ export function serializeDeskDocumentForAnf(doc: DeskDocument): {
     payload,
   };
 
-  const safeBase = toAnfFilename(doc.title).replace(/\.anf$/i, '');
   return {
     bytes: new TextEncoder().encode(JSON.stringify(envelope, null, 2)),
-    fileName: `${safeBase}.vzdoc.json`,
+    fileName: toVzNativeFilename(doc.title, doc.type),
     mimeType: 'application/json',
+    vzDocType: doc.type,
+    vzDocTitle: doc.title,
+  };
+}
+
+/**
+ * Preferred async serializer for .anf Vault packaging:
+ * produces a real compressed VZ Open Package v2 ZIP container (.vzdoc, .vzsheet, .vzdiary, etc.)
+ * complete with manifest, SHA-256 checksum, and binary embedded assets.
+ */
+export async function serializeDeskDocumentPackageForAnf(doc: DeskDocument): Promise<{
+  bytes: Uint8Array;
+  fileName: string;
+  mimeType: string;
+  vzDocType: DeskDocType;
+  vzDocTitle: string;
+}> {
+  const pkg = await buildVzNativePackage(doc);
+  return {
+    bytes: pkg.bytes,
+    fileName: pkg.fileName,
+    mimeType: pkg.format.mimeType,
     vzDocType: doc.type,
     vzDocTitle: doc.title,
   };
@@ -898,9 +908,30 @@ export async function decryptUniversalVault(
   }
 
   const bytes = new Uint8Array(decryptedBuf);
-  const restoredDeskDoc = parsed.info.isDoubleArchive
-    ? undefined
-    : tryParseRestoredDeskDocument(bytes, parsed.info.vzDocTitle, parsed.info.vzDocType);
+  let restoredDeskDoc: RestoredDeskDocument | undefined;
+  if (!parsed.info.isDoubleArchive) {
+    if (isZipMagicBytes(bytes)) {
+      try {
+        const unpacked = await parseVzEcosystemFile(
+          bytes,
+          parsed.info.vzDocTitle || parsed.info.fileName
+        );
+        if (unpacked.kind === 'package') {
+          hydrateEmbeddedAssetsToLocalWorkspace(unpacked.restoredAssets);
+          restoredDeskDoc = unpacked.restoredDoc;
+        }
+      } catch {
+        // Not a VZ Package ZIP (e.g. arbitrary user ZIP file) — leave restoredDeskDoc undefined
+      }
+    }
+    if (!restoredDeskDoc) {
+      restoredDeskDoc = tryParseRestoredDeskDocument(
+        bytes,
+        parsed.info.vzDocTitle,
+        parsed.info.vzDocType
+      );
+    }
+  }
 
   return {
     bytes,

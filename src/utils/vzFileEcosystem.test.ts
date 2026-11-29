@@ -1,0 +1,266 @@
+import { readFileSync } from 'node:fs';
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import JSZip from 'jszip';
+import { ALL_DESK_DOC_TYPES, type DeskDocument, type WorkspaceAssetItem } from '../types/desk';
+import {
+  buildDedicatedSubdomainDocUrl,
+  buildVzCloudShortcut,
+  buildVzNativePackage,
+  getVzFileFormat,
+  isSupportedVzEcosystemFileName,
+  parseVzEcosystemFile,
+  VZ_FILE_FORMATS,
+  VZ_PACKAGE_SCHEMA,
+  VZ_PACKAGE_SCHEMA_VERSION,
+  VZ_SHORTCUT_EXTENSION,
+} from './vzFileEcosystem';
+import {
+  decryptUniversalVault,
+  encryptBytesToAnf,
+  serializeDeskDocumentPackageForAnf,
+} from './vaultCrypto';
+
+const TINY_PNG_DATA_URL =
+  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+
+function makeDoc(overrides: Partial<DeskDocument>): DeskDocument {
+  const now = new Date().toISOString();
+  return {
+    id: 'doc-eco-1',
+    type: 'docs',
+    title: 'Laporan Strategi 2026',
+    folder: 'Workspace',
+    starred: false,
+    version: 3,
+    ownerName: 'Tester',
+    ownerEmail: 'tester@vz.gay',
+    createdAt: now,
+    updatedAt: now,
+    sharing: {
+      visibility: 'private',
+      allowedEmails: [],
+      allowedGroupIds: [],
+      unlistedToken: 'secret-tok',
+      unlistedCanEdit: false,
+    },
+    ...overrides,
+  };
+}
+
+describe('VZ Desk 17-Extension Native File Ecosystem (ZIP v2 + .vzdesk)', () => {
+  it('defines 17 unique descriptive .vz* extensions and MIME types matching all 17 DeskDocTypes', () => {
+    assert.equal(VZ_FILE_FORMATS.length, 17);
+    const extSet = new Set(VZ_FILE_FORMATS.map((f) => f.extension));
+    const mimeSet = new Set(VZ_FILE_FORMATS.map((f) => f.mimeType));
+    assert.equal(extSet.size, 17);
+    assert.equal(mimeSet.size, 17);
+
+    for (const dt of ALL_DESK_DOC_TYPES) {
+      const fmt = getVzFileFormat(dt);
+      assert.equal(fmt.docType, dt);
+      assert.equal(fmt.extension.startsWith('.vz'), true);
+      assert.equal(fmt.mimeType.endsWith('+zip'), true);
+      assert.equal(isSupportedVzEcosystemFileName(`sample${fmt.extension}`), true);
+    }
+
+    assert.equal(getVzFileFormat('docs').extension, '.vzdoc');
+    assert.equal(getVzFileFormat('sheets').extension, '.vzsheet');
+    assert.equal(getVzFileFormat('presentations').extension, '.vzslide');
+    assert.equal(getVzFileFormat('diary').extension, '.vzdiary');
+    assert.equal(isSupportedVzEcosystemFileName('tautan.vzdesk'), true);
+    assert.equal(isSupportedVzEcosystemFileName('lama.vzdoc.json'), true);
+  });
+
+  it('packs & unpacks VZ Open Package v2 ZIP with manifest, SHA-256, docSettings, and binary embedded assets', async () => {
+    const sampleAsset: WorkspaceAssetItem = {
+      id: 'asset-1',
+      fileName: 'diagram-arsitektur.webp',
+      virtualPath: '/assets/diagram-arsitektur.webp',
+      mimeType: 'image/png',
+      format: 'png',
+      sizeBytes: 68,
+      sha256: 'deadbeef',
+      dataUrl: TINY_PNG_DATA_URL,
+      remoteUrl: '/api/assets/file/diagram-arsitektur.webp',
+      storageBackend: 'r2',
+      uploadedAt: new Date().toISOString(),
+    };
+
+    const doc = makeDoc({
+      type: 'docs',
+      title: 'Dokumen Arsitektur Lengkap',
+      docContent: '# Pendahuluan\n\n![Diagram](/api/assets/file/diagram-arsitektur.webp)\n',
+      docSettings: {
+        pageLayout: {
+          paperSize: 'a4',
+          orientation: 'portrait',
+          margins: 'normal',
+          columns: 1,
+          pageNumberPosition: 'bottom-center',
+          pageNumberFormat: 'page_x_of_y',
+          headerText: 'Header Resmi VZ',
+          footerText: 'Footer Resmi VZ',
+          docProfile: 'fixed_complex',
+        },
+      },
+    });
+
+    const pkg = await buildVzNativePackage(doc, { extraAssets: [sampleAsset] });
+    assert.equal(pkg.fileName, 'dokumen-arsitektur-lengkap.vzdoc');
+    assert.equal(pkg.manifest.schema, VZ_PACKAGE_SCHEMA);
+    assert.equal(pkg.manifest.schemaVersion, VZ_PACKAGE_SCHEMA_VERSION);
+    assert.equal(pkg.manifest.embeddedAssets.length, 1);
+
+    // Content-first detection even when renamed to arbitrary filename
+    const parsed = await parseVzEcosystemFile(pkg.bytes, 'berkas-diganti-nama.bin');
+    assert.equal(parsed.kind, 'package');
+    assert.equal(parsed.checksumVerified, true);
+    assert.equal(parsed.restoredDoc.type, 'docs');
+    assert.equal(parsed.restoredDoc.title, 'Dokumen Arsitektur Lengkap');
+    assert.equal(
+      parsed.restoredDoc.patch.docSettings?.pageLayout?.headerText,
+      'Header Resmi VZ'
+    );
+    assert.equal(parsed.restoredAssets.length, 1);
+    assert.equal(parsed.restoredAssets[0].originalRef, '/api/assets/file/diagram-arsitektur.webp');
+  });
+
+  it('rejects plain renamed ZIP files and tampered content.json failing SHA-256 verification', async () => {
+    // Plain ZIP without manifest.json
+    const plainZip = new JSZip();
+    plainZip.file('hello.txt', 'just a zip');
+    const plainBytes = await plainZip.generateAsync({ type: 'uint8array' });
+    await assert.rejects(() => parseVzEcosystemFile(plainBytes, 'fake.vzdoc'));
+
+    // Tampered content.json inside a real .vzdoc package
+    const pkg = await buildVzNativePackage(makeDoc({ type: 'docs', docContent: 'Asli' }));
+    const tamperedZip = await JSZip.loadAsync(pkg.bytes);
+    tamperedZip.file(
+      'content.json',
+      JSON.stringify({ schema: VZ_PACKAGE_SCHEMA, type: 'docs', title: 'Modified', payload: { docContent: 'Diubah' } })
+    );
+    const tamperedBytes = await tamperedZip.generateAsync({ type: 'uint8array' });
+    await assert.rejects(() => parseVzEcosystemFile(tamperedBytes, 'tampered.vzdoc'));
+  });
+
+  it('builds universal .vzdesk cloud shortcuts targeting dedicated *.vz.gay app subdomains (never desk.vz.gay)', async () => {
+    const diaryDoc = makeDoc({ id: 'diary-99', type: 'diary', title: 'Buku Catatan Kuliah' });
+    const built = buildVzCloudShortcut(diaryDoc);
+    assert.equal(built.fileName, `buku-catatan-kuliah${VZ_SHORTCUT_EXTENSION}`);
+    assert.equal(built.shortcut.subdomain, 'diary.vz.gay');
+    assert.equal(built.shortcut.url, 'https://diary.vz.gay/?doc=diary-99');
+    assert.equal(built.shortcut.url.includes('desk.vz.gay'), false);
+
+    const parsed = await parseVzEcosystemFile(built.bytes, built.fileName);
+    assert.equal(parsed.kind, 'shortcut');
+    assert.equal(parsed.shortcut.docId, 'diary-99');
+    assert.equal(parsed.shortcut.appType, 'diary');
+    assert.equal(parsed.shortcut.subdomain, 'diary.vz.gay');
+
+    // Also test unlisted token & published publicUrl
+    const pubDoc = makeDoc({
+      id: 'sheet-7',
+      type: 'sheets',
+      sharing: {
+        visibility: 'published',
+        allowedEmails: [],
+        allowedGroupIds: [],
+        unlistedToken: 'tok',
+        unlistedCanEdit: false,
+        publish: {
+          slug: 'anggaran-2026',
+          seoTitle: 'Anggaran',
+          seoDescription: 'Desc',
+          category: 'Finance',
+          canonicalHost: 'view.vz.gay',
+          aliasHost: 'pub.vz.gay',
+          publishedAt: new Date().toISOString(),
+          viewCount: 0,
+        },
+      },
+    });
+    const urlInfo = buildDedicatedSubdomainDocUrl(pubDoc);
+    assert.equal(urlInfo.subdomain, 'sheets.vz.gay');
+    assert.equal(urlInfo.url, 'https://sheets.vz.gay/?doc=sheet-7');
+    assert.equal(urlInfo.publicUrl, 'https://view.vz.gay/anggaran-2026');
+
+    // Reject untrusted external domain in .vzdesk shortcut
+    const evilShortcut = new TextEncoder().encode(
+      JSON.stringify({
+        schema: 'vz-desk-shortcut-v1',
+        kind: 'cloud_shortcut',
+        docId: 'x',
+        appType: 'docs',
+        url: 'https://evil.example.com/?doc=x',
+      })
+    );
+    await assert.rejects(() => parseVzEcosystemFile(evilShortcut, 'evil.vzdesk'));
+  });
+
+  it('maintains full backward compatibility with legacy .vzdoc.json (v1) and upgrades .anf Vault output to native .vz* ZIP v2', async () => {
+    const legacyV1 = new TextEncoder().encode(
+      JSON.stringify({
+        envelope: 'vz-desk-doc-payload-v1',
+        type: 'diary',
+        title: 'Buku Catatan Lama',
+        folder: 'Workspace',
+        payload: {
+          diaryData: {
+            notebookName: 'Lama',
+            entries: [],
+          },
+        },
+      })
+    );
+    const parsedLegacy = await parseVzEcosystemFile(legacyV1, 'buku-catatan-lama.vzdoc.json');
+    assert.equal(parsedLegacy.kind, 'legacy_v1');
+    assert.equal(parsedLegacy.restoredDoc.type, 'diary');
+    assert.equal(parsedLegacy.format.extension, '.vzdiary');
+
+    // .anf Vault encryption using serializeDeskDocumentPackageForAnf
+    const diaryDoc = makeDoc({
+      type: 'diary',
+      title: 'Jurnal Terenkripsi',
+      diaryData: {
+        notebookName: 'Jurnal Rahasia',
+        entries: [
+          {
+            id: 'e1',
+            date: '2026-11-28',
+            title: 'Catatan Hari Ini',
+            mood: 'focused',
+            tags: ['vz'],
+            body: 'Isi aman.',
+          },
+        ],
+      },
+    });
+    const serialized = await serializeDeskDocumentPackageForAnf(diaryDoc);
+    assert.equal(serialized.fileName, 'jurnal-terenkripsi.vzdiary');
+    const encrypted = await encryptBytesToAnf(serialized.bytes, 'Kunci-Super-2026', {
+      fileName: serialized.fileName,
+      mimeType: serialized.mimeType,
+      mode: 'standard',
+      vzDocType: serialized.vzDocType,
+      vzDocTitle: serialized.vzDocTitle,
+    });
+    const decrypted = await decryptUniversalVault(encrypted.bytes, 'Kunci-Super-2026');
+    assert.equal(decrypted.fileName, 'jurnal-terenkripsi.vzdiary');
+    assert.equal(decrypted.restoredDeskDoc?.type, 'diary');
+    assert.equal(decrypted.restoredDeskDoc?.patch.diaryData?.notebookName, 'Jurnal Rahasia');
+  });
+
+  it('registers all 17 .vz* extensions and .vzdesk in PWA manifest file_handlers', () => {
+    const viteCfg = readFileSync(new URL('../../vite.config.ts', import.meta.url), 'utf8');
+    assert.equal(viteCfg.includes('file_handlers:'), true);
+    for (const fmt of VZ_FILE_FORMATS) {
+      assert.equal(
+        viteCfg.includes(`'${fmt.extension}'`),
+        true,
+        `Missing PWA file_handler for ${fmt.extension}`
+      );
+    }
+    assert.equal(viteCfg.includes(`'${VZ_SHORTCUT_EXTENSION}'`), true);
+  });
+});

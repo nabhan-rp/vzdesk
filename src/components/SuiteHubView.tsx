@@ -1,7 +1,24 @@
-import { ArrowUpRight, ChevronRight } from 'lucide-react';
+import { useRef } from 'react';
+import {
+  ArrowUpRight,
+  ChevronRight,
+  FileArchive,
+  FileUp,
+  Link2,
+  MonitorCheck,
+  ShieldCheck,
+} from 'lucide-react';
 import { DESK_COPY } from '../data/i18n';
 import { VZ_DESK_SUITE_APPS } from '../data/suiteApps';
 import type { DeskDocType, Language, VzDeskGroupId } from '../types/desk';
+import {
+  getVzFileFormat,
+  getVzFileInputAcceptString,
+  VZ_FILE_FORMATS,
+  VZ_PACKAGE_SCHEMA_VERSION,
+  VZ_SHORTCUT_EXTENSION,
+  VZ_SHORTCUT_MIME_TYPE,
+} from '../utils/vzFileEcosystem';
 import { ServiceIcon } from './ServiceIcon';
 
 interface SuiteHubViewProps {
@@ -9,6 +26,7 @@ interface SuiteHubViewProps {
   onLaunchIntegrated: (type: DeskDocType, appTitle: string) => void;
   onSwitchSubdomain: (domain: string) => void;
   onOpenCite?: () => void;
+  onImportVzFiles?: (files: FileList | File[]) => void;
 }
 
 const GROUP_ORDER: VzDeskGroupId[] = [
@@ -23,8 +41,10 @@ export function SuiteHubView({
   onLaunchIntegrated,
   onSwitchSubdomain,
   onOpenCite,
+  onImportVzFiles,
 }: SuiteHubViewProps) {
   const t = DESK_COPY[lang].suite;
+  const catalogImportRef = useRef<HTMLInputElement | null>(null);
 
   return (
     <div className="max-w-[1200px] mx-auto px-4 sm:px-6 py-8 sm:py-10 space-y-10">
@@ -91,9 +111,17 @@ export function SuiteHubView({
                         <div className="w-9 h-9 rounded-lg bg-slate-100 dark:bg-[#1C202B] text-slate-700 dark:text-slate-200 flex items-center justify-center shrink-0">
                           <ServiceIcon name={app.iconName} className="w-4 h-4" />
                         </div>
-                        <span className="text-xs font-mono text-emerald-600 dark:text-emerald-400">
-                          {t.integratedLabel}
-                        </span>
+                        <div className="flex items-center gap-1.5">
+                          <span
+                            data-testid={`suite-ext-badge-${app.docType}`}
+                            className="px-2 py-0.5 rounded bg-sky-50 dark:bg-sky-500/15 border border-sky-200/80 dark:border-sky-500/30 font-mono text-[11px] font-semibold text-sky-700 dark:text-sky-300"
+                          >
+                            {getVzFileFormat(app.docType).extension}
+                          </span>
+                          <span className="text-xs font-mono text-emerald-600 dark:text-emerald-400">
+                            {t.integratedLabel}
+                          </span>
+                        </div>
                       </div>
 
                       <div className="mt-3.5 flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
@@ -241,6 +269,171 @@ export function SuiteHubView({
           </div>
         </div>
       </div>
+
+      {/* Official VZ Desk 17-Extension File Ecosystem & .vzdesk Cloud Shortcut Catalog */}
+      <section
+        id="vz-file-ecosystem"
+        data-testid="suite-vz-file-ecosystem-catalog"
+        className="pt-6 border-t border-slate-200 dark:border-[#232732] space-y-5"
+      >
+        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+          <div>
+            <span className="font-mono text-[11px] font-semibold uppercase tracking-wider text-sky-600 dark:text-sky-400">
+              VZ Open Package v{VZ_PACKAGE_SCHEMA_VERSION} · 17 Native ZIP Extensions + {VZ_SHORTCUT_EXTENSION}
+            </span>
+            <h2 className="mt-1 font-display text-lg sm:text-xl font-bold text-slate-900 dark:text-white">
+              {lang === 'id'
+                ? 'Katalog Resmi Ekosistem Ekstensi Berkas VZ Desk'
+                : 'Official VZ Desk File Extension Ecosystem Catalog'}
+            </h2>
+            <p className="mt-1 text-xs sm:text-sm text-slate-600 dark:text-slate-400 max-w-3xl">
+              {lang === 'id'
+                ? 'Setiap aplikasi VZ Desk memiliki ekstensi berkas offline terkompresi ZIP mandiri (seperti OpenDocument/Office modern) plus satu ekstensi pintasan cloud universal .vzdesk (seperti .gdoc) yang langsung mengarah ke subdomain khusus tiap aplikasi.'
+                : 'Every VZ Desk app ships with its own self-contained ZIP offline file extension (like modern OpenDocument/Office formats) plus one universal .vzdesk cloud shortcut extension pointing directly to each app’s dedicated subdomain.'}
+            </p>
+          </div>
+          {onImportVzFiles && (
+            <div className="shrink-0">
+              <input
+                ref={catalogImportRef}
+                type="file"
+                multiple
+                accept={getVzFileInputAcceptString()}
+                className="hidden"
+                onChange={(e) => {
+                  if (e.target.files && e.target.files.length > 0) {
+                    onImportVzFiles(e.target.files);
+                  }
+                  e.target.value = '';
+                }}
+              />
+              <button
+                type="button"
+                data-testid="suite-catalog-import-vz-btn"
+                onClick={() => catalogImportRef.current?.click()}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold transition-colors cursor-pointer"
+              >
+                <FileUp className="w-3.5 h-3.5" />
+                <span>{lang === 'id' ? 'Impor Berkas .vz* / .vzdesk' : 'Import .vz* / .vzdesk File'}</span>
+              </button>
+            </div>
+          )}
+        </div>
+
+        {/* Format Architecture Summary Cards */}
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <div className="p-4 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] space-y-2">
+            <div className="flex items-center gap-2 text-sky-600 dark:text-sky-400">
+              <FileArchive className="w-4 h-4 shrink-0" />
+              <h3 className="text-xs font-bold uppercase tracking-wide">
+                {lang === 'id' ? '1. Paket Offline Penuh (17 .vz*)' : '1. Full Offline Package (17 .vz*)'}
+              </h3>
+            </div>
+            <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+              {lang === 'id'
+                ? 'Kontainer ZIP v2 dengan kompresi selektif: mimetype (STORE), manifest.json + content.json (DEFLATE), dan aset media biner di assets/ (Level 0 STORE) lengkap dengan checksum SHA-256.'
+                : 'ZIP v2 container with selective compression: uncompressed mimetype, DEFLATE manifest.json + content.json, and Level-0 STORE binary media inside assets/ verified by SHA-256.'}
+            </p>
+            <pre className="p-2.5 rounded-lg bg-slate-50 dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] font-mono text-[11px] text-slate-700 dark:text-slate-300 overflow-x-auto leading-relaxed">
+{`dokumen.vzdoc (ZIP v2)
+├─ mimetype          # STORE (ISO style)
+├─ manifest.json     # schema 2.0.0 + SHA-256
+├─ content.json      # Payload penuh aplikasi
+├─ assets/           # Media biner (STORE)
+└─ README.txt`}
+            </pre>
+          </div>
+
+          <div className="p-4 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] space-y-2">
+            <div className="flex items-center gap-2 text-emerald-600 dark:text-emerald-400">
+              <Link2 className="w-4 h-4 shrink-0" />
+              <h3 className="text-xs font-bold uppercase tracking-wide">
+                {lang === 'id'
+                  ? `2. Pintasan Cloud Universal (${VZ_SHORTCUT_EXTENSION})`
+                  : `2. Universal Cloud Shortcut (${VZ_SHORTCUT_EXTENSION})`}
+              </h3>
+            </div>
+            <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+              {lang === 'id'
+                ? 'Satu ekstensi ringan untuk seluruh 17 aplikasi (mirip .gdoc). Meskipun dokumen dibuat dari desk.vz.gay, tautan pintasan selalu mengarah langsung ke subdomain aplikasi khusus (docs.vz.gay, sheets.vz.gay, diary.vz.gay, dst.).'
+                : 'One lightweight extension across all 17 apps (.gdoc style). Even when created on desk.vz.gay, shortcut URLs always point straight to each app’s dedicated *.vz.gay subdomain.'}
+            </p>
+            <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] font-mono text-[11px] text-slate-700 dark:text-slate-300 space-y-1">
+              <div>
+                <span className="text-slate-400">MIME:</span> {VZ_SHORTCUT_MIME_TYPE}
+              </div>
+              <div>
+                <span className="text-slate-400">URL:</span> https://&lt;app&gt;.vz.gay/?doc=&lt;id&gt;
+              </div>
+            </div>
+          </div>
+
+          <div className="p-4 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] space-y-2">
+            <div className="flex items-center gap-2 text-indigo-600 dark:text-indigo-400">
+              <MonitorCheck className="w-4 h-4 shrink-0" />
+              <h3 className="text-xs font-bold uppercase tracking-wide">
+                {lang === 'id' ? '3. PWA File Handlers & Kompatibilitas' : '3. PWA File Handlers & Legacy Support'}
+              </h3>
+            </div>
+            <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+              {lang === 'id'
+                ? 'Jika VZ Desk dipasang sebagai PWA desktop (Chrome, Edge, Brave, ChromeOS), klik ganda berkas .vz* atau .vzdesk di File Explorer/Finder langsung membuka editor terkait. Pengguna Safari/Firefox dapat memakai Drag-and-Drop atau tombol Impor.'
+                : 'When installed as a desktop PWA on Chromium browsers (Chrome, Edge, Brave, ChromeOS), double-clicking .vz* or .vzdesk files launches directly into VZ Desk. Safari & Firefox users can drag-and-drop or use Import.'}
+            </p>
+            <div className="flex items-center gap-1.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300 pt-1">
+              <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+              <span>
+                {lang === 'id'
+                  ? 'Kompatibel mundur dengan .vzdoc.json (v1) & Brankas .anf'
+                  : 'Fully backward-compatible with legacy .vzdoc.json (v1) & .anf Vault'}
+              </span>
+            </div>
+          </div>
+        </div>
+
+        {/* Official 17-Extension Specification Table */}
+        <div className="rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] overflow-hidden">
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-slate-50 dark:bg-[#0F1218] border-b border-slate-200 dark:border-[#232732] text-[11px] uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                <tr>
+                  <th className="px-4 py-2.5 font-semibold">{lang === 'id' ? 'Aplikasi' : 'Application'}</th>
+                  <th className="px-4 py-2.5 font-semibold">{lang === 'id' ? 'Ekstensi Offline' : 'Offline Ext'}</th>
+                  <th className="px-4 py-2.5 font-semibold">{lang === 'id' ? 'Subdomain Pintasan (.vzdesk)' : 'Shortcut Subdomain'}</th>
+                  <th className="px-4 py-2.5 font-semibold">MIME Type</th>
+                  <th className="px-4 py-2.5 font-semibold">{lang === 'id' ? 'Isi Paket' : 'Package Contents'}</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-[#1F2430]">
+                {VZ_FILE_FORMATS.map((fmt) => (
+                  <tr
+                    key={fmt.docType}
+                    className="hover:bg-slate-50/70 dark:hover:bg-[#171B24] transition-colors"
+                  >
+                    <td className="px-4 py-2.5 font-semibold text-slate-900 dark:text-white whitespace-nowrap">
+                      {fmt.appName[lang]}
+                    </td>
+                    <td className="px-4 py-2.5 whitespace-nowrap">
+                      <span className="px-2 py-0.5 rounded bg-sky-50 dark:bg-sky-500/15 border border-sky-200/70 dark:border-sky-500/30 font-mono text-[11px] font-semibold text-sky-700 dark:text-sky-300">
+                        {fmt.extension}
+                      </span>
+                    </td>
+                    <td className="px-4 py-2.5 font-mono text-[11px] text-emerald-700 dark:text-emerald-300 whitespace-nowrap">
+                      https://{fmt.subdomain}/?doc=...
+                    </td>
+                    <td className="px-4 py-2.5 font-mono text-[11px] text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                      {fmt.mimeType}
+                    </td>
+                    <td className="px-4 py-2.5 text-slate-600 dark:text-slate-300 min-w-[220px]">
+                      {fmt.description[lang]}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
     </div>
   );
 }

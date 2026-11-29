@@ -1,0 +1,1102 @@
+/**
+ * VZ Desk Native File Ecosystem Core (vz-file-core)
+ *
+ * Official 17-Extension Open Package v2 (ZIP container with STORE media & DEFLATE metadata/content)
+ * + Universal Cloud Shortcut format (.vzdesk, pointing directly to each app's dedicated *.vz.gay subdomain)
+ * + Full backward compatibility for legacy .vzdoc.json (vz-desk-doc-payload-v1).
+ */
+import JSZip from 'jszip';
+import { VZ_DESK_SUITE_APPS } from '../data/suiteApps';
+import type {
+  DeskDocType,
+  DeskDocument,
+  Language,
+  VzDeskGroupId,
+  WorkspaceAssetItem,
+} from '../types/desk';
+import { downloadBlobFile } from './download';
+import { APP_SUBDOMAIN_MAP, UGC_CANONICAL_HOST } from './hybridRouter';
+import {
+  loadAllWorkspaceAssetsRaw,
+  loadWorkspaceAssets,
+  saveAllWorkspaceAssetsRaw,
+} from './workspaceAssets';
+
+export const VZ_PACKAGE_SCHEMA = 'vz-desk-package-v2' as const;
+export const VZ_PACKAGE_SCHEMA_VERSION = '2.0.0' as const;
+export const VZ_SHORTCUT_SCHEMA = 'vz-desk-shortcut-v1' as const;
+export const VZ_SHORTCUT_SCHEMA_VERSION = '1.0.0' as const;
+export const VZ_SHORTCUT_EXTENSION = '.vzdesk' as const;
+export const VZ_SHORTCUT_MIME_TYPE = 'application/vnd.vzdesk.shortcut+json' as const;
+
+export interface VzFileFormatSpec {
+  docType: DeskDocType;
+  appId: string;
+  extension: `.vz${string}`;
+  mimeType: string;
+  subdomain: string;
+  group: VzDeskGroupId;
+  appName: { id: string; en: string };
+  description: { id: string; en: string };
+}
+
+export const VZ_FILE_FORMATS: VzFileFormatSpec[] = [
+  // Documents & Publishing (6)
+  {
+    docType: 'docs',
+    appId: 'desk-docs',
+    extension: '.vzdoc',
+    mimeType: 'application/vnd.vzdesk.doc+zip',
+    subdomain: APP_SUBDOMAIN_MAP.docs,
+    group: 'documents_publishing',
+    appName: { id: 'VZ Docs', en: 'VZ Docs' },
+    description: {
+      id: 'Dokumen pengolah kata lengkap dengan tata letak, sitasi & aset gambar',
+      en: 'Rich word processor document with layout, citations & embedded images',
+    },
+  },
+  {
+    docType: 'sheets',
+    appId: 'desk-sheets',
+    extension: '.vzsheet',
+    mimeType: 'application/vnd.vzdesk.sheet+zip',
+    subdomain: APP_SUBDOMAIN_MAP.sheets,
+    group: 'documents_publishing',
+    appName: { id: 'VZ Sheets', en: 'VZ Sheets' },
+    description: {
+      id: 'Buku kerja spreadsheet berisi sel, formula, gaya & format angka',
+      en: 'Spreadsheet workbook with cells, formulas, styles & number formatting',
+    },
+  },
+  {
+    docType: 'presentations',
+    appId: 'desk-presentations',
+    extension: '.vzslide',
+    mimeType: 'application/vnd.vzdesk.slide+zip',
+    subdomain: APP_SUBDOMAIN_MAP.presentations,
+    group: 'documents_publishing',
+    appName: { id: 'VZ Presentations', en: 'VZ Presentations' },
+    description: {
+      id: 'Dek presentasi multi-slide, tema editorial & media tertanam',
+      en: 'Multi-slide presentation deck with editorial themes & embedded media',
+    },
+  },
+  {
+    docType: 'forms',
+    appId: 'desk-forms',
+    extension: '.vzform',
+    mimeType: 'application/vnd.vzdesk.form+zip',
+    subdomain: APP_SUBDOMAIN_MAP.forms,
+    group: 'documents_publishing',
+    appName: { id: 'VZ Forms', en: 'VZ Forms' },
+    description: {
+      id: 'Skema formulir survei, aturan validasi & rekap respons',
+      en: 'Survey form schema, validation rules & collected responses',
+    },
+  },
+  {
+    docType: 'diary',
+    appId: 'desk-diary',
+    extension: '.vzdiary',
+    mimeType: 'application/vnd.vzdesk.diary+zip',
+    subdomain: APP_SUBDOMAIN_MAP.diary,
+    group: 'documents_publishing',
+    appName: { id: 'VZ Diary', en: 'VZ Diary' },
+    description: {
+      id: 'Buku catatan & jurnal multi-entri lengkap dengan suasana & tag',
+      en: 'Multi-entry digital notebook & journal with moods & tags',
+    },
+  },
+  {
+    docType: 'press',
+    appId: 'desk-press',
+    extension: '.vzpress',
+    mimeType: 'application/vnd.vzdesk.press+zip',
+    subdomain: APP_SUBDOMAIN_MAP.press,
+    group: 'documents_publishing',
+    appName: { id: 'VZ Press', en: 'VZ Press' },
+    description: {
+      id: 'Edisi publikasi cetak multi-kolom A4 & tata letak buletin',
+      en: 'Multi-column A4 print publication & newsletter layout package',
+    },
+  },
+  // Visual, Design & 3D (5)
+  {
+    docType: 'flowcharts',
+    appId: 'desk-flowcharts',
+    extension: '.vzflow',
+    mimeType: 'application/vnd.vzdesk.flow+zip',
+    subdomain: APP_SUBDOMAIN_MAP.flowcharts,
+    group: 'visual_3d',
+    appName: { id: 'VZ Flowcharts', en: 'VZ Flowcharts' },
+    description: {
+      id: 'Diagram alir, simpul arsitektur & konektor terstruktur',
+      en: 'Flowchart canvas, architecture nodes & structured connectors',
+    },
+  },
+  {
+    docType: 'draw',
+    appId: 'desk-draw',
+    extension: '.vzdraw',
+    mimeType: 'application/vnd.vzdesk.draw+zip',
+    subdomain: APP_SUBDOMAIN_MAP.draw,
+    group: 'visual_3d',
+    appName: { id: 'VZ Draw', en: 'VZ Draw' },
+    description: {
+      id: 'Kanvas ilustrasi vektor & bentuk bebas SVG portabel',
+      en: 'Portable vector illustration & freehand SVG drawing canvas',
+    },
+  },
+  {
+    docType: 'craft',
+    appId: 'desk-craft',
+    extension: '.vzcraft',
+    mimeType: 'application/vnd.vzdesk.craft+zip',
+    subdomain: APP_SUBDOMAIN_MAP.craft,
+    group: 'visual_3d',
+    appName: { id: 'VZ Craft', en: 'VZ Craft' },
+    description: {
+      id: 'Adegan pemodelan 3D parametrik, objek mesh & material',
+      en: 'Parametric 3D modeling scene, mesh objects & materials',
+    },
+  },
+  {
+    docType: 'design',
+    appId: 'desk-design',
+    extension: '.vzdesign',
+    mimeType: 'application/vnd.vzdesk.design+zip',
+    subdomain: APP_SUBDOMAIN_MAP.design,
+    group: 'visual_3d',
+    appName: { id: 'VZ Design', en: 'VZ Design' },
+    description: {
+      id: 'Kanvas desain grafis multi-lapisan & aset visual',
+      en: 'Multi-layer graphic design canvas & visual assets',
+    },
+  },
+  {
+    docType: 'motion',
+    appId: 'desk-motion',
+    extension: '.vzmotion',
+    mimeType: 'application/vnd.vzdesk.motion+zip',
+    subdomain: APP_SUBDOMAIN_MAP.motion,
+    group: 'visual_3d',
+    appName: { id: 'VZ Motion', en: 'VZ Motion' },
+    description: {
+      id: 'Linimasa animasi keyframe & properti gerak vektor',
+      en: 'Keyframe animation timeline & motion properties',
+    },
+  },
+  // Analytics & Math (3)
+  {
+    docType: 'math',
+    appId: 'desk-math',
+    extension: '.vzmath',
+    mimeType: 'application/vnd.vzdesk.math+zip',
+    subdomain: APP_SUBDOMAIN_MAP.math,
+    group: 'analytics_math',
+    appName: { id: 'VZ Math', en: 'VZ Math' },
+    description: {
+      id: 'Lembar kalkulasi simbolik, grafik fungsi & vektor 3D',
+      en: 'Symbolic math notebook, function plots & 3D vectors',
+    },
+  },
+  {
+    docType: 'ekonometrics',
+    appId: 'desk-ekonometrics',
+    extension: '.vzekon',
+    mimeType: 'application/vnd.vzdesk.ekon+zip',
+    subdomain: APP_SUBDOMAIN_MAP.ekonometrics,
+    group: 'analytics_math',
+    appName: { id: 'VZ Ekonometrics', en: 'VZ Ekonometrics' },
+    description: {
+      id: 'Dataset deret waktu, model regresi OLS & diagnostik peramalan',
+      en: 'Time-series dataset, OLS regression models & forecast diagnostics',
+    },
+  },
+  {
+    docType: 'metrics',
+    appId: 'desk-metrics',
+    extension: '.vzmetric',
+    mimeType: 'application/vnd.vzdesk.metric+zip',
+    subdomain: APP_SUBDOMAIN_MAP.metrics,
+    group: 'analytics_math',
+    appName: { id: 'VZ Metrics', en: 'VZ Metrics' },
+    description: {
+      id: 'Dasbor KPI, seri metrik & konfigurasi visualisasi analitik',
+      en: 'KPI dashboard, metric series & analytics visualization config',
+    },
+  },
+  // Communication (3)
+  {
+    docType: 'chat',
+    appId: 'desk-chat',
+    extension: '.vzchat',
+    mimeType: 'application/vnd.vzdesk.chat+zip',
+    subdomain: APP_SUBDOMAIN_MAP.chat,
+    group: 'communication',
+    appName: { id: 'VZ Chat', en: 'VZ Chat' },
+    description: {
+      id: 'Arsip saluran percakapan tim & riwayat pesan terstruktur',
+      en: 'Structured team channel archive & message history',
+    },
+  },
+  {
+    docType: 'groups',
+    appId: 'desk-groups',
+    extension: '.vzgroup',
+    mimeType: 'application/vnd.vzdesk.group+zip',
+    subdomain: APP_SUBDOMAIN_MAP.groups,
+    group: 'communication',
+    appName: { id: 'VZ Groups', en: 'VZ Groups' },
+    description: {
+      id: 'Direktori grup kolaborasi & daftar peran anggota SSO',
+      en: 'Collaboration group directory & SSO member role list',
+    },
+  },
+  {
+    docType: 'contacts',
+    appId: 'desk-contacts',
+    extension: '.vzcontact',
+    mimeType: 'application/vnd.vzdesk.contact+zip',
+    subdomain: APP_SUBDOMAIN_MAP.contacts,
+    group: 'communication',
+    appName: { id: 'VZ Contacts', en: 'VZ Contacts' },
+    description: {
+      id: 'Buku alamat organisasi, email SSO & identitas kontak',
+      en: 'Organization address book, SSO emails & contact records',
+    },
+  },
+];
+
+export const VZ_FILE_FORMAT_MAP = new Map<DeskDocType, VzFileFormatSpec>(
+  VZ_FILE_FORMATS.map((f) => [f.docType, f])
+);
+
+const FORMAT_BY_EXTENSION = new Map<string, VzFileFormatSpec>(
+  VZ_FILE_FORMATS.map((f) => [f.extension.toLowerCase(), f])
+);
+
+const VALID_DOC_TYPES = new Set<DeskDocType>(VZ_FILE_FORMATS.map((f) => f.docType));
+
+const ALREADY_COMPRESSED_EXT_RE =
+  /\.(webp|avif|jxl|jpg|jpeg|png|gif|mp3|m4a|ogg|opus|mp4|webm|woff2|zip|gz|br|pdf)$/i;
+
+export function getVzFileFormat(docType: DeskDocType): VzFileFormatSpec {
+  return VZ_FILE_FORMAT_MAP.get(docType) || VZ_FILE_FORMATS[0];
+}
+
+export function getVzFileFormatByExtension(fileNameOrExt: string): VzFileFormatSpec | null {
+  const lower = String(fileNameOrExt || '').trim().toLowerCase();
+  if (!lower) return null;
+  if (FORMAT_BY_EXTENSION.has(lower)) {
+    return FORMAT_BY_EXTENSION.get(lower) || null;
+  }
+  const dotIdx = lower.lastIndexOf('.');
+  if (dotIdx === -1) return null;
+  return FORMAT_BY_EXTENSION.get(lower.slice(dotIdx)) || null;
+}
+
+export function isSupportedVzEcosystemFileName(fileName: string): boolean {
+  const lower = String(fileName || '').trim().toLowerCase();
+  if (!lower) return false;
+  if (lower.endsWith(VZ_SHORTCUT_EXTENSION)) return true;
+  if (lower.endsWith('.vzdoc.json')) return true;
+  return Boolean(getVzFileFormatByExtension(lower));
+}
+
+export function getVzFileInputAcceptString(): string {
+  const exts = VZ_FILE_FORMATS.map((f) => f.extension);
+  return [...exts, VZ_SHORTCUT_EXTENSION, '.vzdoc.json'].join(',');
+}
+
+export function slugifyVzBaseName(rawTitle: string, fallback = 'vz-document'): string {
+  const clean = String(rawTitle || '')
+    .trim()
+    .replace(/\.(vz[a-z0-9]+|vzdoc\.json|json|zip|anf|md)$/i, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  return (clean || fallback).slice(0, 72);
+}
+
+export function toVzNativeFilename(title: string, docType: DeskDocType): string {
+  const fmt = getVzFileFormat(docType);
+  return `${slugifyVzBaseName(title, `vz-${docType}`)}${fmt.extension}`;
+}
+
+export function toVzShortcutFilename(title: string): string {
+  return `${slugifyVzBaseName(title, 'vz-shortcut')}${VZ_SHORTCUT_EXTENSION}`;
+}
+
+/**
+ * Always resolves a document's cloud shortcut URL to its dedicated app subdomain
+ * (e.g. https://docs.vz.gay/?doc=..., https://sheets.vz.gay/?doc=..., https://diary.vz.gay/?doc=...)
+ * rather than generic desk.vz.gay/* paths.
+ */
+export function buildDedicatedSubdomainDocUrl(
+  doc: Pick<DeskDocument, 'id' | 'type' | 'sharing'>
+): {
+  subdomain: string;
+  url: string;
+  publicUrl?: string;
+} {
+  const subdomain = APP_SUBDOMAIN_MAP[doc.type] || 'docs.vz.gay';
+  const params = new URLSearchParams();
+  params.set('doc', doc.id);
+  if (doc.sharing?.visibility === 'unlisted' && doc.sharing.unlistedToken) {
+    params.set('token', doc.sharing.unlistedToken);
+  }
+  const url = `https://${subdomain}/?${params.toString()}`;
+  const publicSlug = doc.sharing?.visibility === 'published' ? doc.sharing.publish?.slug : undefined;
+  const publicUrl = publicSlug
+    ? `https://${UGC_CANONICAL_HOST}/${encodeURIComponent(publicSlug)}`
+    : undefined;
+  return { subdomain, url, publicUrl };
+}
+
+export interface VzEmbeddedAssetManifestEntry {
+  assetPath: string; // e.g. /assets/Cuplikan-Layar.webp
+  originalRef: string; // e.g. /api/assets/file/Cuplikan-Layar.webp
+  zipEntry: string; // e.g. assets/Cuplikan-Layar.webp
+  mimeType: string;
+  sizeBytes: number;
+  sha256: string;
+}
+
+export interface VzPackageManifest {
+  schema: typeof VZ_PACKAGE_SCHEMA;
+  schemaVersion: typeof VZ_PACKAGE_SCHEMA_VERSION;
+  appId: string;
+  appType: DeskDocType;
+  extension: string;
+  mimeType: string;
+  subdomain: string;
+  title: string;
+  folder: string;
+  version: number;
+  contentSha256: string;
+  createdAt: string;
+  updatedAt: string;
+  exportedAt: string;
+  embeddedAssets: VzEmbeddedAssetManifestEntry[];
+}
+
+export interface VzCloudShortcutEnvelope {
+  schema: typeof VZ_SHORTCUT_SCHEMA;
+  schemaVersion: typeof VZ_SHORTCUT_SCHEMA_VERSION;
+  kind: 'cloud_shortcut';
+  docId: string;
+  appType: DeskDocType;
+  appName: string;
+  nativeExtension: string;
+  subdomain: string;
+  url: string;
+  publicUrl?: string;
+  title: string;
+  folder: string;
+  ownerName?: string;
+  ownerEmail?: string;
+  createdAt: string;
+  updatedAt: string;
+  exportedAt: string;
+}
+
+export interface VzRestoredEmbeddedAsset {
+  assetPath: string;
+  originalRef: string;
+  fileName: string;
+  mimeType: string;
+  bytes: Uint8Array;
+  sha256: string;
+}
+
+export interface VzRestoredDocumentPayload {
+  type: DeskDocType;
+  title: string;
+  folder?: string;
+  patch: Partial<DeskDocument>;
+}
+
+export type ParsedVzEcosystemFile =
+  | {
+      kind: 'package';
+      format: VzFileFormatSpec;
+      manifest: VzPackageManifest;
+      restoredDoc: VzRestoredDocumentPayload;
+      restoredAssets: VzRestoredEmbeddedAsset[];
+      checksumVerified: boolean;
+    }
+  | {
+      kind: 'shortcut';
+      format: VzFileFormatSpec;
+      shortcut: VzCloudShortcutEnvelope;
+    }
+  | {
+      kind: 'legacy_v1';
+      format: VzFileFormatSpec;
+      restoredDoc: VzRestoredDocumentPayload;
+    };
+
+export function extractDeskDocumentPayload(doc: DeskDocument): Partial<DeskDocument> {
+  const payload: Partial<DeskDocument> = {};
+  switch (doc.type) {
+    case 'docs':
+      payload.docContent = doc.docContent ?? '';
+      if (doc.docSettings) payload.docSettings = doc.docSettings;
+      break;
+    case 'sheets':
+      payload.sheetData = doc.sheetData;
+      break;
+    case 'presentations':
+      payload.presentationData = doc.presentationData;
+      break;
+    case 'flowcharts':
+      payload.flowchartData = doc.flowchartData;
+      break;
+    case 'forms':
+      payload.formData = doc.formData;
+      break;
+    case 'diary':
+      payload.diaryData = doc.diaryData;
+      break;
+    case 'press':
+      payload.pressData = doc.pressData;
+      break;
+    case 'draw':
+      payload.drawData = doc.drawData;
+      break;
+    case 'craft':
+      payload.craftData = doc.craftData;
+      break;
+    case 'design':
+      payload.designData = doc.designData;
+      break;
+    case 'motion':
+      payload.motionData = doc.motionData;
+      break;
+    case 'math':
+      payload.mathData = doc.mathData;
+      break;
+    case 'ekonometrics':
+      payload.ekonometricsData = doc.ekonometricsData;
+      break;
+    case 'metrics':
+      payload.metricsData = doc.metricsData;
+      break;
+    case 'chat':
+      payload.chatData = doc.chatData;
+      break;
+    case 'groups':
+      payload.groupsData = doc.groupsData;
+      break;
+    case 'contacts':
+      payload.contactsData = doc.contactsData;
+      break;
+  }
+  return payload;
+}
+
+async function computeSha256Hex(bytes: Uint8Array): Promise<string> {
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  const digest = await crypto.subtle.digest('SHA-256', copy.buffer);
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+function dataUrlToBinary(dataUrl: string): { mimeType: string; bytes: Uint8Array } | null {
+  const m = dataUrl.match(/^data:([^;,]+);base64,([A-Za-z0-9+/=\s]+)$/);
+  if (!m) return null;
+  try {
+    const mimeType = m[1];
+    const cleanB64 = m[2].replace(/\s+/g, '');
+    const binaryStr = atob(cleanB64);
+    const bytes = new Uint8Array(binaryStr.length);
+    for (let i = 0; i < binaryStr.length; i += 1) {
+      bytes[i] = binaryStr.charCodeAt(i);
+    }
+    return { mimeType, bytes };
+  } catch {
+    return null;
+  }
+}
+
+function binaryToDataUrl(bytes: Uint8Array, mimeType: string): string {
+  let binary = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return `data:${mimeType};base64,${btoa(binary)}`;
+}
+
+function collectReferencedAssetPaths(serializedContentJson: string): string[] {
+  const found = new Set<string>();
+  const re = /\/api\/assets\/file\/([A-Za-z0-9._-]+)/g;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(serializedContentJson)) !== null) {
+    found.add(match[0]);
+  }
+  return Array.from(found);
+}
+
+async function resolveAssetsForPackage(
+  serializedContentJson: string,
+  extraAssets?: WorkspaceAssetItem[]
+): Promise<Array<{ entry: VzEmbeddedAssetManifestEntry; bytes: Uint8Array }>> {
+  const refs = collectReferencedAssetPaths(serializedContentJson);
+  if (refs.length === 0) return [];
+
+  let localAssets: WorkspaceAssetItem[] = [];
+  if (Array.isArray(extraAssets)) {
+    localAssets = extraAssets;
+  } else if (typeof window !== 'undefined' && typeof window.localStorage !== 'undefined') {
+    try {
+      localAssets = loadWorkspaceAssets();
+    } catch {
+      localAssets = [];
+    }
+  }
+
+  const results: Array<{ entry: VzEmbeddedAssetManifestEntry; bytes: Uint8Array }> = [];
+  const usedNames = new Set<string>();
+
+  for (const ref of refs) {
+    const rawFileName = ref.replace(/^\/api\/assets\/file\//, '').replace(/[^A-Za-z0-9._-]/g, '_');
+    if (!rawFileName) continue;
+
+    let bytes: Uint8Array | null = null;
+    let mimeType = 'application/octet-stream';
+    let assetPath = `/assets/${rawFileName}`;
+
+    // 1. Check local cached asset inventory first
+    const matchedLocal = localAssets.find(
+      (a) =>
+        a.remoteUrl === ref ||
+        a.fileName === rawFileName ||
+        a.virtualPath === `/assets/${rawFileName}`
+    );
+    if (matchedLocal) {
+      assetPath = matchedLocal.virtualPath || assetPath;
+      mimeType = matchedLocal.mimeType || mimeType;
+      if (matchedLocal.dataUrl) {
+        const decoded = dataUrlToBinary(matchedLocal.dataUrl);
+        if (decoded) {
+          bytes = decoded.bytes;
+          mimeType = decoded.mimeType || mimeType;
+        }
+      }
+    }
+
+    // 2. Fallback to live same-origin fetch from R2 proxy endpoint in browser
+    if (!bytes && typeof window !== 'undefined' && typeof fetch === 'function') {
+      try {
+        const res = await fetch(ref);
+        if (res.ok) {
+          const buf = await res.arrayBuffer();
+          bytes = new Uint8Array(buf);
+          mimeType = res.headers.get('content-type') || mimeType;
+        }
+      } catch {
+        // Offline or unreachable — skip cleanly without failing export
+      }
+    }
+
+    if (!bytes || bytes.byteLength === 0) continue;
+
+    let uniqueName = rawFileName;
+    let suffix = 2;
+    while (usedNames.has(uniqueName.toLowerCase())) {
+      const dot = rawFileName.lastIndexOf('.');
+      uniqueName =
+        dot > 0
+          ? `${rawFileName.slice(0, dot)}-${suffix}${rawFileName.slice(dot)}`
+          : `${rawFileName}-${suffix}`;
+      suffix += 1;
+    }
+    usedNames.add(uniqueName.toLowerCase());
+
+    const sha256 = await computeSha256Hex(bytes);
+    results.push({
+      bytes,
+      entry: {
+        assetPath,
+        originalRef: ref,
+        zipEntry: `assets/${uniqueName}`,
+        mimeType,
+        sizeBytes: bytes.byteLength,
+        sha256,
+      },
+    });
+  }
+
+  return results;
+}
+
+/**
+ * Packs any of the 17 VZ Desk documents into a VZ Open Package v2 ZIP container (.vzdoc .. .vzcontact)
+ * with uncompressed `mimetype` header, DEFLATE `manifest.json` + `content.json`, and STORE Level-0 binary `assets/*`.
+ */
+export async function buildVzNativePackage(
+  doc: DeskDocument,
+  options?: { extraAssets?: WorkspaceAssetItem[]; skipAssetEmbedding?: boolean }
+): Promise<{
+  bytes: Uint8Array;
+  fileName: string;
+  format: VzFileFormatSpec;
+  manifest: VzPackageManifest;
+}> {
+  const format = getVzFileFormat(doc.type);
+  const payload = extractDeskDocumentPayload(doc);
+  const contentObject = {
+    schema: VZ_PACKAGE_SCHEMA,
+    schemaVersion: VZ_PACKAGE_SCHEMA_VERSION,
+    type: doc.type,
+    title: doc.title,
+    folder: doc.folder || 'Workspace',
+    payload,
+  };
+
+  const contentJson = JSON.stringify(contentObject, null, 2);
+  const contentBytes = new TextEncoder().encode(contentJson);
+  const contentSha256 = await computeSha256Hex(contentBytes);
+
+  const embedded = options?.skipAssetEmbedding
+    ? []
+    : await resolveAssetsForPackage(contentJson, options?.extraAssets);
+
+  const now = new Date().toISOString();
+  const manifest: VzPackageManifest = {
+    schema: VZ_PACKAGE_SCHEMA,
+    schemaVersion: VZ_PACKAGE_SCHEMA_VERSION,
+    appId: format.appId,
+    appType: doc.type,
+    extension: format.extension,
+    mimeType: format.mimeType,
+    subdomain: format.subdomain,
+    title: doc.title,
+    folder: doc.folder || 'Workspace',
+    version: doc.version || 1,
+    contentSha256,
+    createdAt: doc.createdAt || now,
+    updatedAt: doc.updatedAt || now,
+    exportedAt: now,
+    embeddedAssets: embedded.map((item) => item.entry),
+  };
+
+  const zip = new JSZip();
+  // 1. ISO OpenDocument convention: uncompressed `mimetype` as very first entry
+  zip.file('mimetype', format.mimeType, { compression: 'STORE' });
+  // 2. Deflated JSON metadata & document content
+  zip.file('manifest.json', JSON.stringify(manifest, null, 2), {
+    compression: 'DEFLATE',
+    compressionOptions: { level: 6 },
+  });
+  zip.file('content.json', contentBytes, {
+    compression: 'DEFLATE',
+    compressionOptions: { level: 6 },
+  });
+  // 3. Binary media assets with selective STORE (Level 0) compression
+  for (const item of embedded) {
+    const useStore = ALREADY_COMPRESSED_EXT_RE.test(item.entry.zipEntry);
+    zip.file(item.entry.zipEntry, item.bytes, {
+      compression: useStore ? 'STORE' : 'DEFLATE',
+      compressionOptions: useStore ? undefined : { level: 6 },
+    });
+  }
+  // 4. Human-readable README descriptor
+  const readmeText = [
+    `VZ Desk Open Package v${VZ_PACKAGE_SCHEMA_VERSION}`,
+    `Application : ${format.appName.en} (${format.subdomain})`,
+    `Extension   : ${format.extension}`,
+    `MIME Type   : ${format.mimeType}`,
+    `Document    : ${doc.title}`,
+    `Integrity   : SHA-256 ${contentSha256}`,
+    '',
+    `Open this file by dragging it into https://desk.vz.gay or https://${format.subdomain},`,
+    `or double-click it directly if VZ Desk is installed as a desktop PWA.`,
+  ].join('\n');
+  zip.file('README.txt', readmeText, {
+    compression: 'DEFLATE',
+    compressionOptions: { level: 6 },
+  });
+
+  const zipBytes = await zip.generateAsync({ type: 'uint8array' });
+  return {
+    bytes: zipBytes,
+    fileName: toVzNativeFilename(doc.title, doc.type),
+    format,
+    manifest,
+  };
+}
+
+/**
+ * Builds a universal lightweight cloud shortcut (.vzdesk) similar to .gdoc,
+ * always targeting the document's dedicated *.vz.gay app subdomain.
+ */
+export function buildVzCloudShortcut(doc: DeskDocument): {
+  bytes: Uint8Array;
+  fileName: string;
+  mimeType: string;
+  shortcut: VzCloudShortcutEnvelope;
+} {
+  const format = getVzFileFormat(doc.type);
+  const { subdomain, url, publicUrl } = buildDedicatedSubdomainDocUrl(doc);
+  const now = new Date().toISOString();
+
+  const shortcut: VzCloudShortcutEnvelope = {
+    schema: VZ_SHORTCUT_SCHEMA,
+    schemaVersion: VZ_SHORTCUT_SCHEMA_VERSION,
+    kind: 'cloud_shortcut',
+    docId: doc.id,
+    appType: doc.type,
+    appName: format.appName.en,
+    nativeExtension: format.extension,
+    subdomain,
+    url,
+    ...(publicUrl ? { publicUrl } : {}),
+    title: doc.title,
+    folder: doc.folder || 'Workspace',
+    ...(doc.ownerName ? { ownerName: doc.ownerName } : {}),
+    ...(doc.ownerEmail ? { ownerEmail: doc.ownerEmail } : {}),
+    createdAt: doc.createdAt || now,
+    updatedAt: doc.updatedAt || now,
+    exportedAt: now,
+  };
+
+  const json = JSON.stringify(shortcut, null, 2);
+  return {
+    bytes: new TextEncoder().encode(json),
+    fileName: toVzShortcutFilename(doc.title),
+    mimeType: VZ_SHORTCUT_MIME_TYPE,
+    shortcut,
+  };
+}
+
+function isTrustedVzShortcutUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname.toLowerCase();
+    return host === 'vz.gay' || host.endsWith('.vz.gay');
+  } catch {
+    return false;
+  }
+}
+
+export function isZipMagicBytes(bytes: Uint8Array): boolean {
+  return bytes.length >= 4 && bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04;
+}
+
+/**
+ * Unified content-first parser for all VZ Desk native ecosystem files:
+ * - ZIP v2 packages (.vzdoc .. .vzcontact) — strictly validated via manifest.json + SHA-256
+ * - Universal cloud shortcuts (.vzdesk) — validated against *.vz.gay subdomain policy
+ * - Legacy v1 JSON envelopes (.vzdoc.json) — backward-compatible restoration
+ */
+export async function parseVzEcosystemFile(
+  bytes: Uint8Array,
+  fallbackFileName?: string
+): Promise<ParsedVzEcosystemFile> {
+  // 1. ZIP Open Package v2
+  if (isZipMagicBytes(bytes)) {
+    let zip: JSZip;
+    try {
+      zip = await JSZip.loadAsync(bytes);
+    } catch {
+      throw new Error('Arsip ZIP rusak atau tidak dapat dibaca sebagai paket VZ Desk.');
+    }
+
+    const manifestFile = zip.file('manifest.json');
+    const contentFile = zip.file('content.json');
+    if (!manifestFile || !contentFile) {
+      throw new Error(
+        'Berkas ZIP ini bukan paket VZ Desk yang valid (manifest.json atau content.json tidak ditemukan).'
+      );
+    }
+
+    let manifest: VzPackageManifest;
+    try {
+      manifest = JSON.parse(await manifestFile.async('string')) as VzPackageManifest;
+    } catch {
+      throw new Error('manifest.json di dalam paket VZ Desk tidak valid.');
+    }
+
+    if (
+      manifest.schema !== VZ_PACKAGE_SCHEMA ||
+      !manifest.appType ||
+      !VALID_DOC_TYPES.has(manifest.appType)
+    ) {
+      throw new Error('Skema paket VZ Desk tidak dikenali atau tipe aplikasi tidak didukung.');
+    }
+
+    const contentBytes = await contentFile.async('uint8array');
+    const actualSha256 = await computeSha256Hex(contentBytes);
+    if (manifest.contentSha256 && actualSha256 !== manifest.contentSha256) {
+      throw new Error(
+        'Verifikasi integritas SHA-256 gagal: isi berkas kemungkinan rusak atau telah dimodifikasi.'
+      );
+    }
+
+    let parsedContent: {
+      type?: DeskDocType;
+      title?: string;
+      folder?: string;
+      payload?: Partial<DeskDocument>;
+    };
+    try {
+      parsedContent = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(contentBytes));
+    } catch {
+      throw new Error('content.json di dalam paket VZ Desk rusak.');
+    }
+
+    const docType =
+      parsedContent.type && VALID_DOC_TYPES.has(parsedContent.type)
+        ? parsedContent.type
+        : manifest.appType;
+    const format = getVzFileFormat(docType);
+
+    // Extract any embedded assets from assets/*
+    const restoredAssets: VzRestoredEmbeddedAsset[] = [];
+    if (Array.isArray(manifest.embeddedAssets)) {
+      for (const meta of manifest.embeddedAssets) {
+        if (!meta?.zipEntry || !meta.zipEntry.startsWith('assets/') || meta.zipEntry.includes('..')) {
+          continue;
+        }
+        const entryFile = zip.file(meta.zipEntry);
+        if (!entryFile) continue;
+        const assetBytes = await entryFile.async('uint8array');
+        const assetSha = await computeSha256Hex(assetBytes);
+        if (meta.sha256 && assetSha !== meta.sha256) continue;
+        const fileName = meta.zipEntry.replace(/^assets\//, '');
+        restoredAssets.push({
+          assetPath: meta.assetPath || `/assets/${fileName}`,
+          originalRef: meta.originalRef || `/api/assets/file/${fileName}`,
+          fileName,
+          mimeType: meta.mimeType || 'application/octet-stream',
+          bytes: assetBytes,
+          sha256: assetSha,
+        });
+      }
+    }
+
+    return {
+      kind: 'package',
+      format,
+      manifest,
+      restoredDoc: {
+        type: docType,
+        title: parsedContent.title || manifest.title || fallbackFileName || format.appName.en,
+        folder: parsedContent.folder || manifest.folder || 'Impor VZ Desk',
+        patch: parsedContent.payload && typeof parsedContent.payload === 'object' ? parsedContent.payload : {},
+      },
+      restoredAssets,
+      checksumVerified: Boolean(manifest.contentSha256 && actualSha256 === manifest.contentSha256),
+    };
+  }
+
+  // 2. JSON Text Containers (.vzdesk cloud shortcut OR legacy .vzdoc.json v1)
+  let text: string;
+  try {
+    text = new TextDecoder('utf-8', { fatal: true }).decode(bytes).trim();
+  } catch {
+    throw new Error('Format berkas biner tidak dikenali sebagai ekosistem VZ Desk.');
+  }
+
+  if (!text.startsWith('{')) {
+    throw new Error('Berkas tidak dikenali sebagai paket .vz*, pintasan .vzdesk, atau .vzdoc.json.');
+  }
+
+  let parsed: Record<string, unknown>;
+  try {
+    parsed = JSON.parse(text) as Record<string, unknown>;
+  } catch {
+    throw new Error('Struktur JSON di dalam berkas VZ Desk tidak valid.');
+  }
+
+  // 2a. Universal Cloud Shortcut (.vzdesk)
+  if (parsed.schema === VZ_SHORTCUT_SCHEMA && parsed.kind === 'cloud_shortcut') {
+    const appType = parsed.appType as DeskDocType;
+    const docId = String(parsed.docId || '').trim();
+    const url = String(parsed.url || '').trim();
+    if (!appType || !VALID_DOC_TYPES.has(appType) || !docId || !isTrustedVzShortcutUrl(url)) {
+      throw new Error('Pintasan .vzdesk tidak valid atau mengarah ke domain di luar *.vz.gay.');
+    }
+    const format = getVzFileFormat(appType);
+    const shortcut: VzCloudShortcutEnvelope = {
+      schema: VZ_SHORTCUT_SCHEMA,
+      schemaVersion: VZ_SHORTCUT_SCHEMA_VERSION,
+      kind: 'cloud_shortcut',
+      docId,
+      appType,
+      appName: String(parsed.appName || format.appName.en),
+      nativeExtension: String(parsed.nativeExtension || format.extension),
+      subdomain: String(parsed.subdomain || format.subdomain),
+      url,
+      publicUrl:
+        typeof parsed.publicUrl === 'string' && isTrustedVzShortcutUrl(parsed.publicUrl)
+          ? parsed.publicUrl
+          : undefined,
+      title: String(parsed.title || fallbackFileName || format.appName.en),
+      folder: String(parsed.folder || 'Workspace'),
+      ownerName: typeof parsed.ownerName === 'string' ? parsed.ownerName : undefined,
+      ownerEmail: typeof parsed.ownerEmail === 'string' ? parsed.ownerEmail : undefined,
+      createdAt: String(parsed.createdAt || new Date().toISOString()),
+      updatedAt: String(parsed.updatedAt || new Date().toISOString()),
+      exportedAt: String(parsed.exportedAt || new Date().toISOString()),
+    };
+    return {
+      kind: 'shortcut',
+      format,
+      shortcut,
+    };
+  }
+
+  // 2b. Legacy v1 JSON Envelope (.vzdoc.json)
+  if (
+    parsed.envelope === 'vz-desk-doc-payload-v1' &&
+    typeof parsed.type === 'string' &&
+    VALID_DOC_TYPES.has(parsed.type as DeskDocType) &&
+    parsed.payload &&
+    typeof parsed.payload === 'object'
+  ) {
+    const docType = parsed.type as DeskDocType;
+    const format = getVzFileFormat(docType);
+    return {
+      kind: 'legacy_v1',
+      format,
+      restoredDoc: {
+        type: docType,
+        title: String(parsed.title || fallbackFileName || format.appName.en),
+        folder: typeof parsed.folder === 'string' ? parsed.folder : 'Impor VZ Desk',
+        patch: parsed.payload as Partial<DeskDocument>,
+      },
+    };
+  }
+
+  throw new Error('Format berkas JSON tidak cocok dengan standar VZ Desk v2, .vzdesk, atau .vzdoc.json.');
+}
+
+/**
+ * Re-hydrates any embedded assets unpacked from a .vz* ZIP package into local workspace asset storage
+ * so images embedded offline appear immediately in the editor even without R2 connectivity.
+ */
+export function hydrateEmbeddedAssetsToLocalWorkspace(
+  assets: VzRestoredEmbeddedAsset[],
+  ownerEmail = 'local@vz.gay'
+): number {
+  if (!assets.length || typeof window === 'undefined' || typeof window.localStorage === 'undefined') {
+    return 0;
+  }
+  try {
+    const existing = loadWorkspaceAssets();
+    const byHash = new Set(existing.map((a) => a.sha256));
+    const byRef = new Set(existing.map((a) => a.remoteUrl || a.virtualPath));
+    const added: WorkspaceAssetItem[] = [];
+    const now = new Date().toISOString();
+
+    for (const asset of assets) {
+      if (byHash.has(asset.sha256) || byRef.has(asset.originalRef) || byRef.has(asset.assetPath)) {
+        continue;
+      }
+      const lowerMime = asset.mimeType.toLowerCase();
+      const format: WorkspaceAssetItem['format'] = lowerMime.includes('webp')
+        ? 'webp'
+        : lowerMime.includes('avif')
+        ? 'avif'
+        : lowerMime.includes('jxl')
+        ? 'jxl'
+        : lowerMime.includes('png')
+        ? 'png'
+        : lowerMime.includes('gif')
+        ? 'gif'
+        : lowerMime.includes('svg')
+        ? 'svg'
+        : 'jpeg';
+
+      added.push({
+        id: `vzpkg-${asset.sha256.slice(0, 12)}`,
+        fileName: asset.fileName,
+        virtualPath: asset.assetPath,
+        mimeType: asset.mimeType,
+        format,
+        sizeBytes: asset.bytes.byteLength,
+        sha256: asset.sha256,
+        dataUrl: binaryToDataUrl(asset.bytes, asset.mimeType),
+        remoteUrl: asset.originalRef,
+        storageBackend: 'local',
+        uploadedAt: now,
+      });
+      byHash.add(asset.sha256);
+    }
+
+    if (added.length > 0) {
+      const allRaw = loadAllWorkspaceAssetsRaw();
+      saveAllWorkspaceAssetsRaw([...added, ...allRaw]);
+    }
+    return added.length;
+  } catch {
+    return 0;
+  }
+}
+
+export async function downloadDeskNativePackage(doc: DeskDocument): Promise<{
+  fileName: string;
+  extension: string;
+  byteSize: number;
+  embeddedAssetCount: number;
+}> {
+  const pkg = await buildVzNativePackage(doc);
+  downloadBlobFile(pkg.fileName, pkg.bytes, pkg.format.mimeType);
+  return {
+    fileName: pkg.fileName,
+    extension: pkg.format.extension,
+    byteSize: pkg.bytes.byteLength,
+    embeddedAssetCount: pkg.manifest.embeddedAssets.length,
+  };
+}
+
+export function downloadDeskCloudShortcut(doc: DeskDocument): {
+  fileName: string;
+  subdomain: string;
+  url: string;
+} {
+  const res = buildVzCloudShortcut(doc);
+  downloadBlobFile(res.fileName, res.bytes, res.mimeType);
+  return {
+    fileName: res.fileName,
+    subdomain: res.shortcut.subdomain,
+    url: res.shortcut.url,
+  };
+}
+
+/**
+ * Generates PWA `file_handlers` manifest definitions for all 17 VZ Desk extensions + .vzdesk + .vzdoc.json.
+ */
+export function buildPwaFileHandlersSpec(): Array<{
+  action: string;
+  accept: Record<string, string[]>;
+}> {
+  const accept: Record<string, string[]> = {};
+  for (const fmt of VZ_FILE_FORMATS) {
+    accept[fmt.mimeType] = [fmt.extension];
+  }
+  accept[VZ_SHORTCUT_MIME_TYPE] = [VZ_SHORTCUT_EXTENSION];
+  accept['application/json'] = ['.vzdoc.json'];
+  return [
+    {
+      action: '/',
+      accept,
+    },
+  ];
+}
+
+export function formatExtensionCatalogBadge(docType: DeskDocType, _lang?: Language): string {
+  return getVzFileFormat(docType).extension;
+}
+
+export function getAllSuiteFormatsCount(): number {
+  // Sanity helper tying VZ_FILE_FORMATS directly to VZ_DESK_SUITE_APPS
+  return Math.min(VZ_FILE_FORMATS.length, VZ_DESK_SUITE_APPS.length);
+}
