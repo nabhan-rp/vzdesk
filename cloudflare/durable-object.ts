@@ -7,6 +7,10 @@ import {
   mergeChannelScopedChatUpdate,
   type ChatAccessResolution,
 } from '../src/utils/commChannelAccess';
+import {
+  patchContainsInlineImageDataUrl,
+  sanitizeUnlistedEditorPatch,
+} from '../src/utils/unlistedCollabPolicy';
 import type { ChatData, DeskDocument } from '../src/types/desk';
 
 export interface CfWebSocket {
@@ -36,6 +40,8 @@ interface AttachedPeer {
   email: string;
   color: string;
   canWrite: boolean;
+  isGuest?: boolean;
+  isUnlistedSession?: boolean;
   chatAccess?: ChatAccessResolution;
   activeCell?: string;
   activeSlide?: number;
@@ -50,6 +56,8 @@ interface PendingRoomTicket {
     color: string;
   };
   canWrite: boolean;
+  isGuest?: boolean;
+  isUnlistedSession?: boolean;
   chatAccess?: ChatAccessResolution;
   expiresAt: number;
 }
@@ -91,7 +99,8 @@ function filterAllowedWsPatch(patch: Record<string, unknown>): Record<string, un
 function sanitizeDocForWsPeer(
   doc: Record<string, unknown>,
   canWrite: boolean,
-  chatAccess?: ChatAccessResolution
+  chatAccess?: ChatAccessResolution,
+  isUnlistedSession?: boolean
 ): Record<string, unknown> {
   const baseDoc =
     doc.type === 'chat' && chatAccess
@@ -101,6 +110,11 @@ function sanitizeDocForWsPeer(
         >)
       : doc;
   const next: Record<string, unknown> = { ...baseDoc };
+  if (isUnlistedSession) {
+    next.ownerSub = 'public';
+    next.ownerEmail = 'published@vz.gay';
+    next.activityLog = undefined;
+  }
   if (baseDoc.sharing && typeof baseDoc.sharing === 'object') {
     const sharing = baseDoc.sharing as Record<string, unknown>;
     next.sharing = {
@@ -111,7 +125,7 @@ function sanitizeDocForWsPeer(
       channelShares: undefined,
     };
   }
-  if (!canWrite && baseDoc.formData && typeof baseDoc.formData === 'object') {
+  if ((!canWrite || isUnlistedSession) && baseDoc.formData && typeof baseDoc.formData === 'object') {
     const formData = baseDoc.formData as Record<string, unknown>;
     next.formData = {
       ...formData,
@@ -211,6 +225,8 @@ export class DeskRoomDO {
         ticket?: string;
         user?: { sub?: string; name?: string; email?: string; color?: string };
         canWrite?: boolean;
+        isGuest?: boolean;
+        isUnlistedSession?: boolean;
         chatAccess?: ChatAccessResolution;
         expiresAt?: number;
         document?: Record<string, unknown>;
@@ -229,6 +245,8 @@ export class DeskRoomDO {
               : '#2563EB',
         },
         canWrite: Boolean(body.canWrite),
+        isGuest: Boolean(body.isGuest),
+        isUnlistedSession: Boolean(body.isUnlistedSession),
         chatAccess: body.chatAccess,
         expiresAt:
           typeof body.expiresAt === 'number' ? body.expiresAt : Date.now() + 60_000,
@@ -257,7 +275,12 @@ export class DeskRoomDO {
               sock.send(
                 JSON.stringify({
                   type: 'doc:synced',
-                  document: sanitizeDocForWsPeer(latest, Boolean(peer?.canWrite), peer?.chatAccess),
+                  document: sanitizeDocForWsPeer(
+                    latest,
+                    Boolean(peer?.canWrite),
+                    peer?.chatAccess,
+                    peer?.isUnlistedSession
+                  ),
                   senderId,
                 })
               );
@@ -320,6 +343,8 @@ export class DeskRoomDO {
       email: ticket.user.email,
       color: ticket.user.color,
       canWrite: ticket.canWrite,
+      isGuest: ticket.isGuest,
+      isUnlistedSession: ticket.isUnlistedSession,
       chatAccess: ticket.chatAccess,
     };
     serverSocket.serializeAttachment(attachment);
@@ -334,7 +359,12 @@ export class DeskRoomDO {
         type: 'doc:init',
         document:
           hasCompleteDoc && latestDoc
-            ? sanitizeDocForWsPeer(latestDoc, ticket.canWrite, ticket.chatAccess)
+            ? sanitizeDocForWsPeer(
+                latestDoc,
+                ticket.canWrite,
+                ticket.chatAccess,
+                ticket.isUnlistedSession
+              )
             : null,
         collaborators: this.collectPeers(),
         clientId,
@@ -398,16 +428,33 @@ export class DeskRoomDO {
         ws.send(JSON.stringify({ type: 'error', message: 'Forbidden — read-only document access.' }));
         return;
       }
-      const cleanPatch = filterAllowedWsPatch(parsed.patch as Record<string, unknown>);
+      const cleanPatch = peer.isUnlistedSession
+        ? sanitizeUnlistedEditorPatch(parsed.patch as Record<string, unknown>)
+        : filterAllowedWsPatch(parsed.patch as Record<string, unknown>);
       if (Object.keys(cleanPatch).length === 0) return;
 
-      const current = (await this.state.storage.get<Record<string, unknown>>('latest_doc')) ?? {};
-      if (current.type === 'chat' && cleanPatch.chatData && peer.chatAccess) {
-        cleanPatch.chatData = mergeChannelScopedChatUpdate(
-          current.chatData as ChatData | undefined,
-          cleanPatch.chatData as ChatData | undefined,
-          peer.chatAccess
+      if (peer.isGuest && patchContainsInlineImageDataUrl(cleanPatch)) {
+        ws.send(
+          JSON.stringify({
+            type: 'error',
+            message: 'Unggah atau tempel gambar langsung mewajibkan login Auth0 SSO.',
+          })
         );
+        return;
+      }
+
+      const current = (await this.state.storage.get<Record<string, unknown>>('latest_doc')) ?? {};
+      if (current.type === 'chat' && peer.chatAccess) {
+        if (!peer.chatAccess.isFullRoomAccess) {
+          delete cleanPatch.title;
+        }
+        if (cleanPatch.chatData) {
+          cleanPatch.chatData = mergeChannelScopedChatUpdate(
+            current.chatData as ChatData | undefined,
+            cleanPatch.chatData as ChatData | undefined,
+            peer.chatAccess
+          );
+        }
       }
       const nextVersion = typeof current.version === 'number' ? current.version + 1 : 1;
       const updated: Record<string, unknown> = {
@@ -430,7 +477,8 @@ export class DeskRoomDO {
                   document: sanitizeDocForWsPeer(
                     updated,
                     Boolean(targetPeer?.canWrite),
-                    targetPeer?.chatAccess
+                    targetPeer?.chatAccess,
+                    targetPeer?.isUnlistedSession
                   ),
                   senderId: peer.clientId,
                 })

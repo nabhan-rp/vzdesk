@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   CheckCircle2,
+  Cloud,
   Copy,
   Eye,
   EyeOff,
@@ -9,14 +10,19 @@ import {
   Hash,
   Link2,
   Lock,
+  LogIn,
   MessageSquare,
   Pencil,
   Send,
   ShieldCheck,
   Upload,
+  Users,
+  X,
 } from 'lucide-react';
 import { DESK_COPY } from '../data/i18n';
+import { useRealtimeRoom } from '../hooks/useRealtimeRoom';
 import type {
+  AuthUser,
   DeskDocument,
   DocumentPublicComment,
   HostContext,
@@ -44,13 +50,23 @@ import {
 } from '../utils/securityPolicy';
 import { applyClientSeoMeta, buildSubdomainSeoMeta } from '../utils/seoManager';
 import { evaluateSheet, formatCellRef } from '../utils/sheetEngine';
+import { sanitizeGuestDisplayName } from '../utils/unlistedCollabPolicy';
+import { setWorkspaceAssetTargetDocContext } from '../utils/workspaceAssets';
 import { BrandFooter } from './BrandFooter';
+import { UniversalDocumentEditor } from './UniversalDocumentEditor';
 import { MarkdownRenderer } from './editors/MarkdownRenderer';
+
+const GUEST_NAME_SESSION_KEY = 'vz_unlisted_collab_guest_name_v1';
 
 interface PublicViewerPageProps {
   hostContext: HostContext;
   lang: Language;
+  authUser?: AuthUser | null;
+  bearerToken?: string | null;
+  getAuth0AccessToken?: (forceRefresh?: boolean) => Promise<string | null>;
+  onLoginWithAuth0?: () => void;
   onExitToDesk: () => void;
+  onOpenDocInDesk?: (docId: string) => void;
   onSwitchUgcSlug: (slug: string, asAlias?: boolean) => void;
   onOpenLegal: (tab: LegalTab) => void;
   onOpenChangelog: () => void;
@@ -59,12 +75,18 @@ interface PublicViewerPageProps {
 export function PublicViewerPage({
   hostContext,
   lang,
+  authUser = null,
+  bearerToken = null,
+  getAuth0AccessToken,
+  onLoginWithAuth0,
   onExitToDesk,
+  onOpenDocInDesk,
   onSwitchUgcSlug,
   onOpenLegal,
   onOpenChangelog,
 }: PublicViewerPageProps) {
   const t = DESK_COPY[lang];
+  const isId = lang === 'id';
   const [doc, setDoc] = useState<DeskDocument | null>(null);
   const [seo, setSeo] = useState<UgcSeoMeta | null>(null);
   const [directory, setDirectory] = useState<{ document: DeskDocument; seo: UgcSeoMeta }[]>([]);
@@ -169,7 +191,336 @@ export function PublicViewerPage({
     applyClientSeoMeta(computedSeo);
   }, [doc, seo, hostContext, lang]);
 
-  const [recipientActionNotice, setRecipientActionNotice] = useState<string | null>(null);
+  // Collaborative unlisted Editor mode state (Read-First -> Click Green Button -> Live Editor)
+  const [viewMode, setViewMode] = useState<'read' | 'edit'>('read');
+  const [guestName, setGuestName] = useState<string>(() => {
+    if (typeof window === 'undefined') return '';
+    try {
+      return sanitizeGuestDisplayName(window.sessionStorage.getItem(GUEST_NAME_SESSION_KEY) || '');
+    } catch {
+      return '';
+    }
+  });
+  const [guestPromptOpen, setGuestPromptOpen] = useState(false);
+  const [guestNameDraft, setGuestNameDraft] = useState('');
+  const [guestNameError, setGuestNameError] = useState<string | null>(null);
+  const [collabSaveState, setCollabSaveState] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
+  const [collabToast, setCollabToast] = useState<{ kind: 'info' | 'success' | 'error'; text: string } | null>(null);
+  const pendingPatchRef = useRef<Partial<DeskDocument>>({});
+  const saveTimerRef = useRef<number | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+
+  // In-place Copy & Shortcut execution state for signed-in SSO users
+  const [recipientActionNotice, setRecipientActionNotice] = useState<{
+    kind: 'info' | 'success' | 'error';
+    text: string;
+    createdDocId?: string;
+    needsLogin?: boolean;
+  } | null>(null);
+  const [recipientBusyAction, setRecipientBusyAction] = useState<'copy' | 'shortcut' | null>(null);
+
+  const showCollabToast = useCallback((text: string, kind: 'info' | 'success' | 'error' = 'info') => {
+    setCollabToast({ text, kind });
+    if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => setCollabToast(null), 5000);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current);
+      if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
+    };
+  }, []);
+
+  // Reset editor mode when switching share token / slug
+  useEffect(() => {
+    setViewMode('read');
+    setGuestPromptOpen(false);
+    setRecipientActionNotice(null);
+    setCollabSaveState('idle');
+    pendingPatchRef.current = {};
+  }, [hostContext.mode, hostContext.shareToken, hostContext.slug]);
+
+  // Configure owner-attributed R2 media storage & guest SSO gate while in collaborative edit mode
+  useEffect(() => {
+    if (
+      viewMode === 'edit' &&
+      hostContext.mode === 'unlisted' &&
+      hostContext.shareToken &&
+      doc &&
+      unlistedRole === 'editor'
+    ) {
+      setWorkspaceAssetTargetDocContext({
+        docId: doc.id,
+        shareToken: hostContext.shareToken,
+        requireSsoForUpload: !authUser,
+        ownerName: doc.ownerName,
+      });
+      return () => {
+        setWorkspaceAssetTargetDocContext(null);
+      };
+    }
+    setWorkspaceAssetTargetDocContext(null);
+    return undefined;
+  }, [viewMode, hostContext.mode, hostContext.shareToken, doc?.id, doc?.ownerName, unlistedRole, authUser]);
+
+  const effectiveEditorUser: AuthUser = useMemo(() => {
+    if (authUser) return authUser;
+    const cleanName = guestName || (isId ? 'Tamu Kolaborator' : 'Guest Collaborator');
+    return {
+      id: `guest:${cleanName.toLowerCase().replace(/[^a-z0-9]+/g, '_') || 'anon'}`,
+      sub: `guest:${cleanName.toLowerCase().replace(/[^a-z0-9]+/g, '_') || 'anon'}`,
+      name: cleanName,
+      email: 'guest@unlisted.vz.gay',
+      provider: 'workspace',
+      color: '#10B981',
+    };
+  }, [authUser, guestName, isId]);
+
+  const isLiveCollabActive =
+    viewMode === 'edit' &&
+    hostContext.mode === 'unlisted' &&
+    Boolean(hostContext.shareToken) &&
+    unlistedRole === 'editor' &&
+    Boolean(doc);
+
+  const {
+    status: realtimeStatus,
+    collaborators: realtimeCollaborators,
+    clientId: realtimeClientId,
+    sendPatch: sendRealtimePatch,
+    sendPresence: sendRealtimePresence,
+  } = useRealtimeRoom({
+    docId: isLiveCollabActive && doc ? doc.id : null,
+    user: authUser,
+    bearerToken,
+    getAuth0AccessToken: getAuth0AccessToken
+      ? () => getAuth0AccessToken(false)
+      : undefined,
+    shareToken: isLiveCollabActive ? hostContext.shareToken || null : null,
+    guestName: !authUser ? guestName : null,
+    onRemoteSync: (remoteDoc) => {
+      setDoc((prev) => {
+        if (!prev) return remoteDoc;
+        return {
+          ...prev,
+          ...remoteDoc,
+        };
+      });
+    },
+    onAck: (version, updatedAt) => {
+      setDoc((prev) => (prev ? { ...prev, version, updatedAt } : prev));
+      setCollabSaveState('saved');
+    },
+  });
+
+  const flushUnlistedEditToServer = useCallback(async () => {
+    if (!hostContext.shareToken || !doc) return;
+    const patch = pendingPatchRef.current;
+    if (!patch || Object.keys(patch).length === 0) return;
+    pendingPatchRef.current = {};
+
+    setCollabSaveState('saving');
+    try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      const token =
+        bearerToken || (getAuth0AccessToken ? await getAuth0AccessToken(false) : null);
+      if (token) headers.Authorization = `Bearer ${token}`;
+
+      const res = await fetch(
+        `/api/public/unlisted/${encodeURIComponent(hostContext.shareToken)}/document`,
+        {
+          method: 'PUT',
+          headers,
+          body: JSON.stringify({
+            patch,
+            guestName: !authUser ? guestName : undefined,
+            actorColor: effectiveEditorUser.color,
+          }),
+        }
+      );
+      const data = (await res.json().catch(() => ({}))) as {
+        document?: DeskDocument;
+        error?: string;
+      };
+      if (!res.ok) {
+        throw new Error(
+          data.error ||
+            (isId
+              ? 'Gagal menyimpan perubahan kolaboratif ke server.'
+              : 'Failed to save collaborative changes to server.')
+        );
+      }
+      if (data.document) {
+        setDoc((prev) =>
+          prev
+            ? {
+                ...prev,
+                version: data.document!.version,
+                updatedAt: data.document!.updatedAt,
+              }
+            : data.document!
+        );
+      }
+      setCollabSaveState('saved');
+    } catch (err) {
+      setCollabSaveState('error');
+      showCollabToast(
+        err instanceof Error
+          ? err.message
+          : isId
+          ? 'Gagal menyimpan perubahan kolaboratif.'
+          : 'Failed to save collaborative changes.',
+        'error'
+      );
+    }
+  }, [
+    hostContext.shareToken,
+    doc,
+    bearerToken,
+    getAuth0AccessToken,
+    authUser,
+    guestName,
+    effectiveEditorUser.color,
+    isId,
+    showCollabToast,
+  ]);
+
+  const handlePatchUnlistedDocument = useCallback(
+    (patch: Partial<DeskDocument>) => {
+      if (!doc || unlistedRole !== 'editor') return;
+      setDoc((prev) => (prev ? { ...prev, ...patch } : prev));
+      pendingPatchRef.current = { ...pendingPatchRef.current, ...patch };
+      setCollabSaveState('saving');
+
+      // Broadcast immediately over WebSocket/DO if connected
+      sendRealtimePatch(patch);
+
+      // Persist authoritatively via REST (debounced) so changes always land in DB
+      if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = window.setTimeout(() => {
+        void flushUnlistedEditToServer();
+      }, 450);
+    },
+    [doc, unlistedRole, sendRealtimePatch, flushUnlistedEditToServer]
+  );
+
+  const handleEnterCollaborativeEditor = () => {
+    if (hostContext.mode !== 'unlisted' || unlistedRole !== 'editor') return;
+    if (authUser) {
+      setViewMode('edit');
+      return;
+    }
+    if (guestName.trim().length >= 2) {
+      setViewMode('edit');
+      return;
+    }
+    setGuestNameDraft(guestName);
+    setGuestNameError(null);
+    setGuestPromptOpen(true);
+  };
+
+  const handleConfirmGuestName = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleaned = sanitizeGuestDisplayName(guestNameDraft);
+    if (cleaned.length < 2) {
+      setGuestNameError(
+        isId
+          ? 'Masukkan nama tampilan minimal 2 karakter sebelum mulai menyunting.'
+          : 'Please enter a display name of at least 2 characters before editing.'
+      );
+      return;
+    }
+    setGuestName(cleaned);
+    try {
+      window.sessionStorage.setItem(GUEST_NAME_SESSION_KEY, cleaned);
+    } catch {
+      // ignore storage errors
+    }
+    setGuestPromptOpen(false);
+    setViewMode('edit');
+  };
+
+  const handleInPlaceCopyOrShortcut = async (action: 'copy' | 'shortcut') => {
+    if (!doc) return;
+    if (!authUser) {
+      setRecipientActionNotice({
+        kind: 'info',
+        needsLogin: true,
+        text:
+          action === 'copy'
+            ? isId
+              ? 'Masuk dengan akun SSO Auth0 untuk langsung menyalin berkas ini ke Berkas Pribadi Anda.'
+              : 'Sign in with Auth0 SSO to copy this file directly to your Private Files.'
+            : isId
+            ? 'Masuk dengan akun SSO Auth0 untuk langsung menambahkan pintasan berkas ini di Ruang Kerja Anda.'
+            : 'Sign in with Auth0 SSO to add a shortcut to this file in your Workspace.',
+      });
+      return;
+    }
+
+    setRecipientBusyAction(action);
+    setRecipientActionNotice(null);
+    try {
+      let token =
+        bearerToken || (getAuth0AccessToken ? await getAuth0AccessToken(false) : null);
+      if (!token && getAuth0AccessToken) {
+        token = await getAuth0AccessToken(true);
+      }
+      if (!token) {
+        throw new Error(
+          isId
+            ? 'Sesi SSO Anda perlu diperbarui. Silakan masuk kembali.'
+            : 'Your SSO session needs refresh. Please sign in again.'
+        );
+      }
+      const qs =
+        hostContext.mode === 'unlisted' && hostContext.shareToken
+          ? `?token=${encodeURIComponent(hostContext.shareToken)}`
+          : '';
+      const res = await fetch(`/api/documents/${encodeURIComponent(doc.id)}/${action}${qs}`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+        },
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        document?: DeskDocument;
+        error?: string;
+      };
+      if (!res.ok || !data.document) {
+        throw new Error(
+          data.error ||
+            (action === 'copy'
+              ? isId
+                ? 'Gagal menyalin berkas ke akun Anda.'
+                : 'Failed to copy file to your account.'
+              : isId
+              ? 'Gagal menambahkan pintasan ke Ruang Kerja Anda.'
+              : 'Failed to add shortcut to your workspace.')
+        );
+      }
+      setRecipientActionNotice({
+        kind: 'success',
+        createdDocId: data.document.id,
+        text:
+          action === 'copy'
+            ? isId
+              ? `Berhasil disalin ke Berkas Pribadi Anda ("${data.document.title}") tanpa keluar dari halaman ini.`
+              : `Copied to your Private Files ("${data.document.title}") without leaving this page.`
+            : isId
+            ? `Pintasan "${data.document.title}" berhasil ditambahkan ke Ruang Kerja SSO Anda.`
+            : `Shortcut "${data.document.title}" added to your SSO workspace.`,
+      });
+    } catch (err) {
+      setRecipientActionNotice({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'Error',
+      });
+    } finally {
+      setRecipientBusyAction(null);
+    }
+  };
 
   const handlePublicFormSubmit = async (e: React.FormEvent, item: DeskDocument) => {
     e.preventDefault();
@@ -1301,6 +1652,69 @@ export function PublicViewerPage({
         </div>
       );
     }
+    if (item.type === 'craft' && item.craftData) {
+      return (
+        <div className="p-5 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
+            <span className="font-mono text-blue-600 dark:text-blue-400">
+              VZ Craft 3D · {item.craftData.primitives.length} {isId ? 'objek 3D' : '3D primitives'}
+            </span>
+            <span className="font-mono tabular-nums">
+              Yaw {Math.round(item.craftData.yaw)}° · Pitch {Math.round(item.craftData.pitch)}° ·{' '}
+              {item.craftData.shading || (item.craftData.wireframe ? 'wireframe' : 'solid')}
+            </span>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2.5">
+            {item.craftData.primitives.map((p) => (
+              <div
+                key={p.id}
+                className="p-3 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] space-y-1 text-xs"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold text-slate-900 dark:text-white truncate">{p.name}</span>
+                  <span
+                    className="w-3.5 h-3.5 rounded border border-slate-300 dark:border-slate-600 shrink-0"
+                    style={{ backgroundColor: p.color }}
+                  />
+                </div>
+                <div className="font-mono text-[11px] text-slate-500 tabular-nums">
+                  {p.kind} · pos({p.x}, {p.y}, {p.z}) · scale({p.sx}, {p.sy}, {p.sz})
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      );
+    }
+    if (item.type === 'motion' && item.motionData) {
+      return (
+        <div className="p-5 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
+            <span className="font-mono text-blue-600 dark:text-blue-400">
+              VZ Motion · {item.motionData.tracks.length} {isId ? 'jalur animasi' : 'animation tracks'}
+            </span>
+            <span className="font-mono tabular-nums">
+              {item.motionData.durationSec}s · {item.motionData.fps} FPS
+            </span>
+          </div>
+          <div className="divide-y divide-slate-100 dark:divide-[#1E232D] rounded-lg border border-slate-200 dark:border-[#232732]">
+            {item.motionData.tracks.map((tr) => (
+              <div key={tr.id} className="px-3.5 py-2.5 flex items-center justify-between gap-3 text-xs">
+                <div className="min-w-0">
+                  <div className="font-semibold text-slate-900 dark:text-white truncate">{tr.name}</div>
+                  <div className="font-mono text-[11px] text-slate-500">
+                    {tr.shape} · {tr.easing || 'ease-in-out'}
+                  </div>
+                </div>
+                <span className="font-mono text-[11px] text-slate-500 tabular-nums shrink-0">
+                  ({tr.startX},{tr.startY}) → ({tr.endX},{tr.endY})
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      );
+    }
     return (
       <div className="p-5 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] text-sm text-slate-700 dark:text-slate-300 space-y-2">
         <div className="font-mono text-xs text-blue-600 dark:text-blue-400">
@@ -1315,7 +1729,9 @@ export function PublicViewerPage({
     );
   };
 
-  const isCleanPublicForm = doc?.type === 'forms';
+  const isUnlistedEditorEligible =
+    hostContext.mode === 'unlisted' && Boolean(hostContext.shareToken) && unlistedRole === 'editor';
+  const isCleanPublicForm = doc?.type === 'forms' && !isUnlistedEditorEligible;
   const formPageBg = isCleanPublicForm
     ? doc?.formData?.theme?.bgColor || doc?.formData?.theme?.backgroundColor
     : undefined;
@@ -1326,7 +1742,7 @@ export function PublicViewerPage({
       className="min-h-[100dvh] flex flex-col bg-[#FAFAFA] dark:bg-[#0B0D11] text-slate-900 dark:text-slate-100"
       style={formPageBg ? { backgroundColor: formPageBg } : undefined}
     >
-      {/* Hide "Tautan Berbagi" header bar on public VZ Forms so respondents see a clean form */}
+      {/* Hide "Tautan Berbagi" header bar on clean public respondent VZ Forms */}
       {!isCleanPublicForm && (
         <header
           data-testid="public-viewer-header"
@@ -1349,8 +1765,22 @@ export function PublicViewerPage({
             </span>
           </div>
 
-          <div className="flex items-center gap-3 shrink-0">
-            <span className="hidden sm:inline-flex items-center gap-1.5 text-xs font-mono text-slate-500">
+          <div className="flex items-center gap-2.5 shrink-0">
+            {viewMode === 'edit' && isUnlistedEditorEligible && (
+              <button
+                type="button"
+                data-testid="exit-collab-editor-btn"
+                onClick={() => {
+                  void flushUnlistedEditToServer();
+                  setViewMode('read');
+                }}
+                className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-blue-500 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+              >
+                <Eye className="w-3.5 h-3.5" />
+                <span>{isId ? 'Mode Baca' : 'Read Mode'}</span>
+              </button>
+            )}
+            <span className="hidden md:inline-flex items-center gap-1.5 text-xs font-mono text-slate-500">
               {hostContext.mode === 'unlisted' ? (
                 <>
                   <EyeOff className="w-3.5 h-3.5 text-amber-600" />
@@ -1375,7 +1805,38 @@ export function PublicViewerPage({
         </header>
       )}
 
-      <main className={`flex-1 w-full ${isCleanPublicForm ? 'max-w-2xl py-6 sm:py-10' : 'max-w-4xl py-10'} mx-auto px-4 sm:px-6 space-y-6`}>
+      <main
+        className={`flex-1 w-full ${
+          viewMode === 'edit'
+            ? 'max-w-[1380px] py-5'
+            : isCleanPublicForm
+            ? 'max-w-2xl py-6 sm:py-10'
+            : 'max-w-4xl py-10'
+        } mx-auto px-4 sm:px-6 space-y-6`}
+      >
+        {collabToast && (
+          <div
+            role="status"
+            className={`p-3 rounded-xl border text-xs flex items-center justify-between gap-3 ${
+              collabToast.kind === 'error'
+                ? 'bg-rose-50 dark:bg-rose-500/15 border-rose-200 dark:border-rose-500/30 text-rose-700 dark:text-rose-300'
+                : collabToast.kind === 'success'
+                ? 'bg-emerald-50 dark:bg-emerald-500/15 border-emerald-200 dark:border-emerald-500/30 text-emerald-700 dark:text-emerald-300'
+                : 'bg-blue-50 dark:bg-blue-500/15 border-blue-200 dark:border-blue-500/30 text-blue-800 dark:text-blue-200'
+            }`}
+          >
+            <span>{collabToast.text}</span>
+            <button
+              type="button"
+              onClick={() => setCollabToast(null)}
+              className="p-1 opacity-70 hover:opacity-100 cursor-pointer shrink-0"
+              aria-label="Close notice"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
         {loading ? (
           <div className="p-8 rounded-2xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] animate-pulse space-y-3">
             <div className="h-4 w-48 bg-slate-200 dark:bg-[#1C202B] rounded" />
@@ -1394,147 +1855,324 @@ export function PublicViewerPage({
           </div>
         ) : doc ? (
           <>
-            {!isCleanPublicForm && (
-              <div className="space-y-3 border-b border-slate-200 dark:border-[#232732] pb-6">
-                <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
-                  <span className="font-mono text-blue-600 dark:text-blue-400">
-                    {t.docTypes[doc.type].label} ({APP_SUBDOMAIN_MAP[doc.type]})
-                  </span>
-                  <span aria-hidden="true">·</span>
-                  <span>{doc.ownerName}</span>
-                  <span aria-hidden="true">·</span>
-                  <span className="font-mono tabular-nums">v{doc.version}</span>
-                  {hostContext.mode === 'unlisted' && (
-                    <>
-                      <span aria-hidden="true">·</span>
-                      <span
-                        data-testid="unlisted-role-badge"
-                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-mono text-[11px] font-medium border ${
-                          unlistedRole === 'editor'
-                            ? 'bg-emerald-50 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-500/30'
-                            : unlistedRole === 'commenter'
-                            ? 'bg-amber-50 dark:bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-500/30'
-                            : 'bg-slate-100 dark:bg-[#1C202B] text-slate-600 dark:text-slate-300 border-slate-200 dark:border-[#232732]'
-                        }`}
-                      >
-                        {unlistedRole === 'editor' ? (
-                          <Pencil className="w-3 h-3" />
-                        ) : unlistedRole === 'commenter' ? (
-                          <MessageSquare className="w-3 h-3" />
-                        ) : (
-                          <Eye className="w-3 h-3" />
-                        )}
-                        <span>
-                          {unlistedRole === 'editor'
-                            ? lang === 'id'
-                              ? 'Editor (Kolaboratif)'
-                              : 'Editor (Collaborative)'
-                            : unlistedRole === 'commenter'
-                            ? lang === 'id'
-                              ? 'Commenter (Boleh Komentar)'
-                              : 'Commenter'
-                            : lang === 'id'
-                            ? 'Viewer (Hanya Baca)'
-                            : 'Viewer (Read-Only)'}
-                        </span>
+            {viewMode === 'edit' && isUnlistedEditorEligible ? (
+              <div data-testid="unlisted-collab-editor-shell" className="space-y-4">
+                {/* Collaborative Editor Top Strip */}
+                <div className="p-3.5 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center gap-3 min-w-0 flex-1">
+                    {!channelScoped ? (
+                      <input
+                        type="text"
+                        aria-label={isId ? 'Judul dokumen kolaboratif' : 'Collaborative document title'}
+                        value={doc.title}
+                        onChange={(e) => handlePatchUnlistedDocument({ title: e.target.value })}
+                        className="font-display text-base font-bold text-slate-900 dark:text-white bg-transparent border border-transparent hover:border-slate-200 dark:hover:border-[#232732] focus:border-blue-500 focus:outline-none rounded-lg px-2 py-1 min-w-[200px] max-w-md"
+                      />
+                    ) : (
+                      <span className="font-display text-base font-bold text-slate-900 dark:text-white px-1">
+                        {doc.title}
                       </span>
-                    </>
-                  )}
-                  {hostContext.mode === 'unlisted' && hostContext.shareToken && (
-                    <>
-                      <span aria-hidden="true">·</span>
-                      <span className="font-mono">{buildUnlistedShareUrl(doc.type, hostContext.shareToken)}</span>
-                    </>
-                  )}
-                  {hostContext.mode === 'ugc' && seo && (
-                    <>
-                      <span aria-hidden="true">·</span>
-                      <span className="font-mono">{seo.canonicalUrl}</span>
-                    </>
-                  )}
-                </div>
-                <h1 className="font-display text-3xl font-bold tracking-tight text-slate-900 dark:text-white text-balance">
-                  {doc.sharing.publish?.seoTitle || doc.title}
-                </h1>
-                {doc.sharing.publish?.seoDescription && hostContext.mode === 'ugc' && (
-                  <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
-                    {doc.sharing.publish.seoDescription}
-                  </p>
-                )}
+                    )}
 
-                {/* Recipient Action Controls (Strictly governed by Owner's 2x3 Permission Matrix) */}
-                {shareMatrix && (
-                  <div className="flex flex-wrap items-center gap-2 pt-1">
-                    {shareMatrix.canCopyToPrivate && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setRecipientActionNotice(
-                            lang === 'id'
-                              ? 'Masuk ke desk.vz.gay untuk menyalin berkas ini ke ruang kerja pribadi Anda.'
-                              : 'Sign in at desk.vz.gay to copy this file to your private workspace.'
-                          );
-                        }}
-                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-blue-500 cursor-pointer"
-                      >
-                        <Copy className="w-3.5 h-3.5" />
-                        <span>{lang === 'id' ? 'Salin ke Berkas Pribadi' : 'Copy to Private'}</span>
-                      </button>
-                    )}
-                    {shareMatrix.canAddShortcut && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setRecipientActionNotice(
-                            lang === 'id'
-                              ? 'Masuk ke desk.vz.gay untuk menambahkan pintasan berkas ini di ruang kerja Anda.'
-                              : 'Sign in at desk.vz.gay to add a shortcut to this file.'
-                          );
-                        }}
-                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-indigo-500 cursor-pointer"
-                      >
-                        <Link2 className="w-3.5 h-3.5" />
-                        <span>{lang === 'id' ? 'Tambah Pintasan' : 'Add Shortcut'}</span>
-                      </button>
-                    )}
-                    {(!shareMatrix.canDownload ||
-                      !shareMatrix.canCopyToPrivate ||
-                      !shareMatrix.canAddShortcut) && (
-                      <span className="inline-flex items-center gap-1 text-[11px] font-mono text-amber-700 dark:text-amber-400">
-                        <Lock className="w-3 h-3" />
-                        <span>
-                          {lang === 'id'
-                            ? 'Sebagian aksi penerima dibatasi oleh pemilik'
-                            : 'Some recipient actions restricted by owner'}
-                        </span>
+                    <span className="inline-flex items-center gap-1.5 text-xs font-mono text-emerald-700 dark:text-emerald-400">
+                      <Cloud className="w-3.5 h-3.5" />
+                      <span>
+                        {collabSaveState === 'saving'
+                          ? isId
+                            ? 'Menyimpan...'
+                            : 'Saving...'
+                          : collabSaveState === 'error'
+                          ? isId
+                            ? 'Gagal simpan'
+                            : 'Save error'
+                          : realtimeStatus === 'connected'
+                          ? isId
+                            ? `Tersinkron Real-Time · v${doc.version}`
+                            : `Live Synced · v${doc.version}`
+                          : isId
+                          ? `Tersimpan · v${doc.version}`
+                          : `Saved · v${doc.version}`}
                       </span>
-                    )}
+                    </span>
+
+                    <span className="inline-flex items-center gap-1 text-xs font-mono text-slate-500 tabular-nums">
+                      <Users className="w-3.5 h-3.5" />
+                      <span>
+                        {Math.max(1, realtimeCollaborators.length)}{' '}
+                        {isId ? 'aktif' : 'active'}
+                      </span>
+                    </span>
                   </div>
-                )}
 
-                {recipientActionNotice && (
-                  <div className="p-2.5 rounded-lg bg-blue-50 dark:bg-blue-500/10 border border-blue-200 dark:border-blue-500/30 text-xs text-blue-800 dark:text-blue-200 flex items-center justify-between gap-2">
-                    <span>{recipientActionNotice}</span>
+                  <div className="flex flex-wrap items-center gap-2 shrink-0 text-xs">
+                    <span className="text-slate-600 dark:text-slate-300 font-medium">
+                      {authUser
+                        ? `SSO · ${authUser.name}`
+                        : `${isId ? 'Tamu' : 'Guest'} · ${guestName}`}
+                    </span>
+                    {!authUser && onLoginWithAuth0 && (
+                      <button
+                        type="button"
+                        data-testid="guest-login-for-media-btn"
+                        onClick={onLoginWithAuth0}
+                        className="px-2.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                      >
+                        <LogIn className="w-3.5 h-3.5" />
+                        <span>{isId ? 'Masuk SSO (Unggah Gambar)' : 'Sign In SSO (Upload Media)'}</span>
+                      </button>
+                    )}
                     <button
                       type="button"
-                      onClick={onExitToDesk}
-                      className="font-semibold underline cursor-pointer shrink-0"
+                      onClick={() => {
+                        void flushUnlistedEditToServer();
+                        setViewMode('read');
+                      }}
+                      className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-[#FAFAFA] dark:bg-[#0B0D11] text-slate-700 dark:text-slate-200 hover:border-blue-500 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
                     >
-                      desk.vz.gay
+                      <Eye className="w-3.5 h-3.5" />
+                      <span>{isId ? 'Kembali ke Mode Baca' : 'Back to Read Mode'}</span>
                     </button>
                   </div>
-                )}
+                </div>
 
-                {hostContext.isAliasHost && seo && (
-                  <div className="pt-2 text-xs font-mono text-slate-500 flex items-center gap-1.5">
-                    <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
-                    <span>Canonical SEO: {seo.canonicalUrl} (disajikan lewat alias {UGC_ALIAS_HOST})</span>
+                {/* Clear Owner-Quota & Guest Media Policy Notice */}
+                <div className="px-3.5 py-2.5 rounded-lg bg-slate-100/80 dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] text-xs text-slate-600 dark:text-slate-300 flex flex-wrap items-center justify-between gap-2">
+                  <span>
+                    {authUser
+                      ? isId
+                        ? `Menyunting dokumen asli tanpa salinan. Seluruh suntingan & unggahan media Anda tersimpan langsung menggunakan kuota pemilik berkas (${doc.ownerName}).`
+                        : `Editing the live original file without copying. All edits and media uploads use the owner's storage quota (${doc.ownerName}).`
+                      : isId
+                      ? `Mode Tamu (${guestName}): Anda dapat langsung menyunting isi dokumen asli secara real-time (memakai kuota ${doc.ownerName}). Untuk mengunggah gambar/media, silakan masuk akun SSO Auth0.`
+                      : `Guest Mode (${guestName}): You can edit content in real time under ${doc.ownerName}'s quota. Uploading images/media requires Auth0 SSO sign-in.`}
+                  </span>
+                </div>
+
+                {/* Full Interactive Editor for ALL 17 Apps */}
+                <div className="rounded-2xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] p-3 sm:p-4">
+                  <UniversalDocumentEditor
+                    doc={doc}
+                    lang={lang}
+                    documents={[doc]}
+                    publishedDocs={[]}
+                    contacts={[]}
+                    user={effectiveEditorUser}
+                    collaborators={realtimeCollaborators}
+                    clientId={realtimeClientId}
+                    onPatchDocument={handlePatchUnlistedDocument}
+                    onSendPresence={sendRealtimePresence}
+                    onNotify={(msg) => showCollabToast(msg, 'info')}
+                  />
+                </div>
+              </div>
+            ) : (
+              <>
+                {!isCleanPublicForm && (
+                  <div className="space-y-3 border-b border-slate-200 dark:border-[#232732] pb-6">
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+                      <span className="font-mono text-blue-600 dark:text-blue-400">
+                        {t.docTypes[doc.type].label} ({APP_SUBDOMAIN_MAP[doc.type]})
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span>{doc.ownerName}</span>
+                      <span aria-hidden="true">·</span>
+                      <span className="font-mono tabular-nums">v{doc.version}</span>
+                      {hostContext.mode === 'unlisted' && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          {unlistedRole === 'editor' ? (
+                            <button
+                              type="button"
+                              data-testid="enter-collab-editor-btn"
+                              onClick={handleEnterCollaborativeEditor}
+                              className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800 text-white font-medium text-xs transition-colors cursor-pointer whitespace-nowrap shadow-xs focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-600"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                              <span>
+                                {isId
+                                  ? 'Buka Editor Kolaboratif'
+                                  : 'Open Collaborative Editor'}
+                              </span>
+                            </button>
+                          ) : (
+                            <span
+                              data-testid="unlisted-role-badge"
+                              className={`inline-flex items-center gap-1 font-mono text-[11px] font-medium ${
+                                unlistedRole === 'commenter'
+                                  ? 'text-amber-700 dark:text-amber-300'
+                                  : 'text-slate-600 dark:text-slate-300'
+                              }`}
+                            >
+                              {unlistedRole === 'commenter' ? (
+                                <MessageSquare className="w-3 h-3" />
+                              ) : (
+                                <Eye className="w-3 h-3" />
+                              )}
+                              <span>
+                                {unlistedRole === 'commenter'
+                                  ? isId
+                                    ? 'Commenter (Boleh Komentar)'
+                                    : 'Commenter'
+                                  : isId
+                                  ? 'Viewer (Hanya Baca)'
+                                  : 'Viewer (Read-Only)'}
+                              </span>
+                            </span>
+                          )}
+                        </>
+                      )}
+                      {hostContext.mode === 'unlisted' && hostContext.shareToken && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="font-mono break-all">
+                            {buildUnlistedShareUrl(doc.type, hostContext.shareToken)}
+                          </span>
+                        </>
+                      )}
+                      {hostContext.mode === 'ugc' && seo && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="font-mono">{seo.canonicalUrl}</span>
+                        </>
+                      )}
+                    </div>
+                    <h1 className="font-display text-3xl font-bold tracking-tight text-slate-900 dark:text-white text-balance">
+                      {doc.sharing.publish?.seoTitle || doc.title}
+                    </h1>
+                    {doc.sharing.publish?.seoDescription && hostContext.mode === 'ugc' && (
+                      <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
+                        {doc.sharing.publish.seoDescription}
+                      </p>
+                    )}
+
+                    {/* Recipient Action Controls (Strictly governed by Owner's 2x3 Permission Matrix) */}
+                    {(shareMatrix || isUnlistedEditorEligible) && (
+                      <div className="flex flex-wrap items-center gap-2 pt-1">
+                        {isUnlistedEditorEligible && (
+                          <button
+                            type="button"
+                            onClick={handleEnterCollaborativeEditor}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-medium cursor-pointer whitespace-nowrap"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                            <span>
+                              {isId
+                                ? 'Sunting Langsung (Tanpa Salin)'
+                                : 'Edit Live (No Copy Needed)'}
+                            </span>
+                          </button>
+                        )}
+                        {shareMatrix?.canCopyToPrivate && (
+                          <button
+                            type="button"
+                            data-testid="public-copy-to-private-btn"
+                            disabled={recipientBusyAction !== null}
+                            onClick={() => void handleInPlaceCopyOrShortcut('copy')}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-blue-500 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                          >
+                            <Copy className="w-3.5 h-3.5" />
+                            <span>
+                              {recipientBusyAction === 'copy'
+                                ? isId
+                                  ? 'Menyalin...'
+                                  : 'Copying...'
+                                : isId
+                                ? 'Salin ke Berkas Pribadi'
+                                : 'Copy to Private'}
+                            </span>
+                          </button>
+                        )}
+                        {shareMatrix?.canAddShortcut && (
+                          <button
+                            type="button"
+                            data-testid="public-add-shortcut-btn"
+                            disabled={recipientBusyAction !== null}
+                            onClick={() => void handleInPlaceCopyOrShortcut('shortcut')}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-indigo-500 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                          >
+                            <Link2 className="w-3.5 h-3.5" />
+                            <span>
+                              {recipientBusyAction === 'shortcut'
+                                ? isId
+                                  ? 'Menambahkan...'
+                                  : 'Adding...'
+                                : isId
+                                ? 'Tambah Pintasan'
+                                : 'Add Shortcut'}
+                            </span>
+                          </button>
+                        )}
+                        {shareMatrix &&
+                          (!shareMatrix.canDownload ||
+                            !shareMatrix.canCopyToPrivate ||
+                            !shareMatrix.canAddShortcut) && (
+                            <span className="inline-flex items-center gap-1 text-[11px] font-mono text-amber-700 dark:text-amber-400">
+                              <Lock className="w-3 h-3" />
+                              <span>
+                                {isId
+                                  ? 'Sebagian aksi penerima dibatasi oleh pemilik'
+                                  : 'Some recipient actions restricted by owner'}
+                              </span>
+                            </span>
+                          )}
+                      </div>
+                    )}
+
+                    {recipientActionNotice && (
+                      <div
+                        data-testid="recipient-action-notice"
+                        className={`p-3 rounded-lg border text-xs flex flex-wrap items-center justify-between gap-2 ${
+                          recipientActionNotice.kind === 'success'
+                            ? 'bg-emerald-50 dark:bg-emerald-500/15 border-emerald-200 dark:border-emerald-500/30 text-emerald-800 dark:text-emerald-200'
+                            : recipientActionNotice.kind === 'error'
+                            ? 'bg-rose-50 dark:bg-rose-500/15 border-rose-200 dark:border-rose-500/30 text-rose-700 dark:text-rose-300'
+                            : 'bg-blue-50 dark:bg-blue-500/10 border-blue-200 dark:border-blue-500/30 text-blue-800 dark:text-blue-200'
+                        }`}
+                      >
+                        <span>{recipientActionNotice.text}</span>
+                        <div className="flex items-center gap-2 shrink-0">
+                          {recipientActionNotice.needsLogin && onLoginWithAuth0 && (
+                            <button
+                              type="button"
+                              onClick={onLoginWithAuth0}
+                              className="px-2.5 py-1 rounded-md bg-blue-600 hover:bg-blue-700 text-white font-medium cursor-pointer whitespace-nowrap"
+                            >
+                              {isId ? 'Masuk SSO Auth0' : 'Sign In SSO'}
+                            </button>
+                          )}
+                          {recipientActionNotice.createdDocId && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (onOpenDocInDesk && recipientActionNotice.createdDocId) {
+                                  onOpenDocInDesk(recipientActionNotice.createdDocId);
+                                } else {
+                                  onExitToDesk();
+                                }
+                              }}
+                              className="font-semibold underline cursor-pointer whitespace-nowrap"
+                            >
+                              {isId ? 'Buka di desk.vz.gay' : 'Open in desk.vz.gay'}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    )}
+
+                    {hostContext.isAliasHost && seo && (
+                      <div className="pt-2 text-xs font-mono text-slate-500 flex items-center gap-1.5">
+                        <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
+                        <span>
+                          Canonical SEO: {seo.canonicalUrl} (disajikan lewat alias {UGC_ALIAS_HOST})
+                        </span>
+                      </div>
+                    )}
                   </div>
                 )}
-              </div>
-            )}
 
-            {renderDocumentBody(doc)}
+                {renderDocumentBody(doc)}
+              </>
+            )}
 
             {/* Public Unlisted Comments Section (active when role is Commenter or Editor) */}
             {hostContext.mode === 'unlisted' &&
@@ -1653,6 +2291,97 @@ export function PublicViewerPage({
           </div>
         )}
       </main>
+
+      {/* Guest Display Name Modal (required for non-SSO collaborators before editing) */}
+      {guestPromptOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-[2px]">
+          <form
+            role="dialog"
+            aria-modal="true"
+            data-testid="guest-name-modal"
+            onSubmit={handleConfirmGuestName}
+            className="w-full max-w-md rounded-2xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] shadow-2xl p-5 space-y-4"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 className="font-display text-base font-bold text-slate-900 dark:text-white">
+                  {isId ? 'Mulai Menyunting Sebagai Tamu' : 'Start Editing as Guest'}
+                </h2>
+                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                  {isId
+                    ? 'Masukkan nama tampilan singkat Anda agar kolaborator lain mengenali suntingan Anda secara real-time. Untuk mengunggah gambar/media, Anda dapat masuk dengan akun SSO Auth0.'
+                    : 'Enter a short display name so other collaborators recognize your live edits. Uploading images/media requires Auth0 SSO sign-in.'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setGuestPromptOpen(false)}
+                className="p-1 text-slate-400 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+                aria-label="Close"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {guestNameError && (
+              <div className="p-2.5 rounded-lg bg-rose-50 dark:bg-rose-500/15 border border-rose-200 dark:border-rose-500/30 text-xs text-rose-700 dark:text-rose-300">
+                {guestNameError}
+              </div>
+            )}
+
+            <div className="space-y-1.5">
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                {isId ? 'Nama Tampilan Anda' : 'Your Display Name'}
+              </label>
+              <input
+                type="text"
+                autoFocus
+                maxLength={48}
+                data-testid="guest-name-input"
+                value={guestNameDraft}
+                onChange={(e) => {
+                  setGuestNameDraft(e.target.value);
+                  setGuestNameError(null);
+                }}
+                placeholder={isId ? 'Contoh: Rina — Tim Editorial' : 'e.g. Alex — Reviewer'}
+                className="w-full px-3.5 py-2 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-600/40"
+              />
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+              {onLoginWithAuth0 ? (
+                <button
+                  type="button"
+                  onClick={onLoginWithAuth0}
+                  className="text-xs font-medium text-blue-600 dark:text-blue-400 hover:underline inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <LogIn className="w-3.5 h-3.5" />
+                  <span>{isId ? 'Atau Masuk SSO Auth0' : 'Or Sign In with Auth0 SSO'}</span>
+                </button>
+              ) : (
+                <span />
+              )}
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setGuestPromptOpen(false)}
+                  className="px-3 py-2 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium text-slate-600 dark:text-slate-300 cursor-pointer"
+                >
+                  {isId ? 'Batal' : 'Cancel'}
+                </button>
+                <button
+                  type="submit"
+                  data-testid="guest-name-confirm-btn"
+                  className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Pencil className="w-3.5 h-3.5" />
+                  <span>{isId ? 'Masuk Editor' : 'Enter Editor'}</span>
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
+      )}
 
       <BrandFooter
         lang={lang}

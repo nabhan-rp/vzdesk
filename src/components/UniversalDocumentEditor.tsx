@@ -1,0 +1,366 @@
+import type {
+  AuthUser,
+  ChatData,
+  CollaboratorPresence,
+  ContactEntry,
+  ContactsData,
+  CraftData,
+  DesignData,
+  DeskDocument,
+  DiaryData,
+  DrawData,
+  EkonometricsData,
+  FlowchartData,
+  FormDataModel,
+  GroupsData,
+  Language,
+  MathData,
+  MetricsData,
+  MotionData,
+  PresentationData,
+  PressData,
+  SheetData,
+} from '../types/desk';
+import type { PrintExportOptions } from '../utils/pdfPrintEngine';
+import { EditorTextStatusBar } from './EditorTextStatusBar';
+import {
+  ChatEditor,
+  ContactsEditor,
+  GroupsEditor,
+} from './editors/CommunicationEditors';
+import { DocsEditor } from './editors/DocsEditor';
+import { FlowchartsEditor } from './editors/FlowchartsEditor';
+import { FormsEditor } from './editors/FormsEditor';
+import { PresentationsEditor } from './editors/PresentationsEditor';
+import { DiaryEditor, PressEditor } from './editors/PublishingEditors';
+import {
+  EkonometricsEditor,
+  MathEditor,
+  MetricsEditor,
+} from './editors/QuantitativeEditors';
+import { SheetsEditor } from './editors/SheetsEditor';
+import {
+  CraftEditor,
+  DesignEditor,
+  DrawEditor,
+  MotionEditor,
+} from './editors/Visual3DEditors';
+
+export interface UniversalDocumentEditorProps {
+  doc: DeskDocument;
+  lang: Language;
+  documents?: DeskDocument[];
+  publishedDocs?: DeskDocument[];
+  contacts?: ContactEntry[];
+  user: AuthUser;
+  collaborators: CollaboratorPresence[];
+  clientId: string;
+  historyRevision?: number;
+  onPatchDocument: (patch: Partial<DeskDocument>) => void;
+  onSendPresence?: (meta: {
+    activeCell?: string;
+    activeSlide?: number;
+    activeNodeId?: string;
+    cursorLine?: number;
+  }) => void;
+  onOpenPrintPreview?: (docToPrint: DeskDocument, overrides?: Partial<PrintExportOptions>) => void;
+  onSubmitFormResponse?: (respondent: string, values: Record<string, string>) => Promise<void>;
+  onOpenFormResponsesInSheets?: () => void;
+  onEnablePublicFormLink?: () => Promise<string>;
+  onOpenAnfExport?: () => void;
+  onOpenChatShare?: (scope: 'room' | 'channel', channelId?: string) => void;
+  onOpenDocument?: (targetDoc: DeskDocument) => void;
+  onNavigateToChat?: () => void;
+  onNotify?: (message: string) => void;
+}
+
+export function UniversalDocumentEditor({
+  doc,
+  lang,
+  documents,
+  publishedDocs,
+  contacts,
+  user,
+  collaborators,
+  clientId,
+  historyRevision = 0,
+  onPatchDocument,
+  onSendPresence,
+  onOpenPrintPreview,
+  onSubmitFormResponse,
+  onOpenFormResponsesInSheets,
+  onEnablePublicFormLink,
+  onOpenAnfExport,
+  onOpenChatShare,
+  onOpenDocument,
+  onNavigateToChat,
+  onNotify,
+}: UniversalDocumentEditorProps) {
+  const safeDocuments = documents && documents.length > 0 ? documents : [doc];
+  const safePublishedDocs = publishedDocs ?? [];
+  const safeContacts =
+    contacts ?? safeDocuments.flatMap((d) => d.contactsData?.contacts || []);
+
+  const noopPresence = onSendPresence ?? (() => {});
+  const fallbackPrint =
+    onOpenPrintPreview ??
+    (() => {
+      if (typeof window !== 'undefined') window.print();
+    });
+
+  return (
+    <div data-testid={`universal-editor-${doc.type}`}>
+      {doc.type === 'docs' && (
+        <DocsEditor
+          doc={doc}
+          lang={lang}
+          contacts={safeContacts}
+          historyRevision={historyRevision}
+          onChangeContent={(docContent) => onPatchDocument({ docContent })}
+          onChangeDocSettings={(docSettings) => onPatchDocument({ docSettings })}
+          onPatchDocument={onPatchDocument}
+          onOpenPrintPreview={fallbackPrint}
+        />
+      )}
+
+      {doc.type === 'sheets' && (
+        <SheetsEditor
+          doc={doc}
+          lang={lang}
+          collaborators={collaborators}
+          clientId={clientId}
+          onChangeSheet={(sheetData: SheetData) => onPatchDocument({ sheetData })}
+          onActiveCellChange={(activeCell) => noopPresence({ activeCell })}
+          onOpenPrintPreview={fallbackPrint}
+        />
+      )}
+
+      {doc.type === 'presentations' && (
+        <PresentationsEditor
+          doc={doc}
+          lang={lang}
+          onChangePresentation={(presentationData: PresentationData) =>
+            onPatchDocument({ presentationData })
+          }
+          onSlideChange={(activeSlide) => noopPresence({ activeSlide })}
+          onOpenPrintPreview={fallbackPrint}
+        />
+      )}
+
+      {doc.type === 'flowcharts' && (
+        <FlowchartsEditor
+          doc={doc}
+          documents={safeDocuments}
+          lang={lang}
+          onChangeFlowchart={(flowchartData: FlowchartData) =>
+            onPatchDocument({ flowchartData })
+          }
+          onSelectNode={(activeNodeId) => noopPresence({ activeNodeId })}
+          onOpenPrintPreview={fallbackPrint}
+        />
+      )}
+
+      {doc.type === 'forms' && (
+        <FormsEditor
+          doc={doc}
+          lang={lang}
+          onChangeForm={(formData: FormDataModel) => onPatchDocument({ formData })}
+          onSubmitResponse={
+            onSubmitFormResponse ??
+            (async (respondent, values) => {
+              const res = await fetch(`/api/documents/${encodeURIComponent(doc.id)}/responses`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ respondent, values }),
+              });
+              if (!res.ok) {
+                const err = (await res.json().catch(() => ({}))) as { error?: string };
+                throw new Error(err.error || 'Gagal mengirim respons formulir.');
+              }
+              onNotify?.(
+                lang === 'id' ? 'Respons formulir berhasil dikirim.' : 'Form response submitted.'
+              );
+            })
+          }
+          onOpenResponsesInSheets={
+            onOpenFormResponsesInSheets ??
+            (() =>
+              onNotify?.(
+                lang === 'id'
+                  ? 'Buka formulir ini di portal desk.vz.gay untuk mengekspor respons ke VZ Sheets.'
+                  : 'Open this form in desk.vz.gay to export responses to VZ Sheets.'
+              ))
+          }
+          onEnablePublicFormLink={
+            onEnablePublicFormLink ?? (async () => doc.sharing.unlistedToken || '')
+          }
+          onOpenPrintPreview={fallbackPrint}
+        />
+      )}
+
+      {doc.type === 'diary' && (
+        <DiaryEditor
+          doc={doc}
+          lang={lang}
+          onChangeDiary={(diaryData: DiaryData) => onPatchDocument({ diaryData })}
+          onOpenAnfExport={
+            onOpenAnfExport ??
+            (() =>
+              onNotify?.(
+                lang === 'id'
+                  ? 'Enkripsi arsip .anf tersedia saat membuka berkas melalui portal desk.vz.gay.'
+                  : 'Encrypted .anf export is available inside the desk.vz.gay workspace portal.'
+              ))
+          }
+          onOpenPrintPreview={fallbackPrint}
+        />
+      )}
+
+      {doc.type === 'press' && (
+        <PressEditor
+          doc={doc}
+          lang={lang}
+          onChangePress={(pressData: PressData) => onPatchDocument({ pressData })}
+          onOpenPrintPreview={fallbackPrint}
+        />
+      )}
+
+      {doc.type === 'draw' && (
+        <DrawEditor
+          doc={doc}
+          documents={safeDocuments}
+          lang={lang}
+          onChangeDraw={(drawData: DrawData) => onPatchDocument({ drawData })}
+          onOpenPrintPreview={fallbackPrint}
+        />
+      )}
+
+      {doc.type === 'craft' && (
+        <CraftEditor
+          doc={doc}
+          documents={safeDocuments}
+          lang={lang}
+          onChangeCraft={(craftData: CraftData) => onPatchDocument({ craftData })}
+          onOpenPrintPreview={fallbackPrint}
+        />
+      )}
+
+      {doc.type === 'design' && (
+        <DesignEditor
+          doc={doc}
+          lang={lang}
+          documents={safeDocuments}
+          onChangeDesign={(designData: DesignData) => onPatchDocument({ designData })}
+          onOpenPrintPreview={fallbackPrint}
+        />
+      )}
+
+      {doc.type === 'motion' && (
+        <MotionEditor
+          doc={doc}
+          lang={lang}
+          documents={safeDocuments}
+          onChangeMotion={(motionData: MotionData) => onPatchDocument({ motionData })}
+          onOpenPrintPreview={fallbackPrint}
+        />
+      )}
+
+      {doc.type === 'math' && (
+        <MathEditor
+          doc={doc}
+          lang={lang}
+          onChangeMath={(mathData: MathData) => onPatchDocument({ mathData })}
+          onOpenPrintPreview={fallbackPrint}
+        />
+      )}
+
+      {doc.type === 'ekonometrics' && (
+        <EkonometricsEditor
+          doc={doc}
+          lang={lang}
+          onChangeEkonometrics={(ekonometricsData: EkonometricsData) =>
+            onPatchDocument({ ekonometricsData })
+          }
+          onOpenPrintPreview={fallbackPrint}
+        />
+      )}
+
+      {doc.type === 'metrics' && (
+        <MetricsEditor
+          doc={doc}
+          lang={lang}
+          publishedDocs={safePublishedDocs}
+          documents={safeDocuments}
+          onChangeMetrics={(metricsData: MetricsData) => onPatchDocument({ metricsData })}
+          onOpenPrintPreview={fallbackPrint}
+        />
+      )}
+
+      {doc.type === 'chat' && (
+        <ChatEditor
+          doc={doc}
+          lang={lang}
+          user={user}
+          collaborators={collaborators}
+          onChangeChat={(chatData: ChatData) => onPatchDocument({ chatData })}
+          onOpenChatShare={
+            onOpenChatShare ??
+            (() =>
+              onNotify?.(
+                lang === 'id'
+                  ? 'Pengaturan pembagian lanjutan dapat dikelola oleh pemilik di desk.vz.gay.'
+                  : 'Advanced sharing settings are managed by the owner in desk.vz.gay.'
+              ))
+          }
+          onOpenPrintPreview={fallbackPrint}
+          onNotify={onNotify}
+        />
+      )}
+
+      {doc.type === 'groups' && (
+        <GroupsEditor
+          doc={doc}
+          lang={lang}
+          workspaceDocs={safeDocuments}
+          onChangeGroups={(groupsData: GroupsData) => onPatchDocument({ groupsData })}
+          onOpenDocument={
+            onOpenDocument ??
+            (() =>
+              onNotify?.(
+                lang === 'id'
+                  ? 'Buka portal desk.vz.gay untuk berpindah ke dokumen terkait lainnya.'
+                  : 'Open desk.vz.gay to switch to linked workspace documents.'
+              ))
+          }
+          onNavigateToChat={
+            onNavigateToChat ??
+            (() =>
+              onNotify?.(
+                lang === 'id'
+                  ? 'Buka VZ Chat di portal desk.vz.gay untuk ruang obrolan real-time.'
+                  : 'Open VZ Chat in desk.vz.gay for real-time team chat.'
+              ))
+          }
+          onOpenPrintPreview={fallbackPrint}
+          onNotify={onNotify}
+        />
+      )}
+
+      {doc.type === 'contacts' && (
+        <ContactsEditor
+          doc={doc}
+          lang={lang}
+          onChangeContacts={(contactsData: ContactsData) =>
+            onPatchDocument({ contactsData })
+          }
+          onOpenPrintPreview={fallbackPrint}
+          onNotify={onNotify}
+        />
+      )}
+
+      {doc.type !== 'docs' && doc.type !== 'press' && doc.type !== 'diary' && (
+        <EditorTextStatusBar doc={doc} lang={lang} />
+      )}
+    </div>
+  );
+}

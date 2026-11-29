@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Check,
   Copy,
@@ -40,6 +40,7 @@ import {
   UGC_CANONICAL_HOST,
 } from '../utils/hybridRouter';
 import { resolveUnlistedRole } from '../utils/commChannelAccess';
+import { describeSavedSharingSummary } from '../utils/unlistedCollabPolicy';
 
 interface SharePublishModalProps {
   isOpen: boolean;
@@ -52,6 +53,7 @@ interface SharePublishModalProps {
   onShortenUrl: (targetUrl: string, title: string) => Promise<string>;
   onPreviewUnlisted: (token: string) => void;
   onPreviewUgc: (slug: string, asAlias?: boolean) => void;
+  onSavedNotice?: (message: string) => void;
 }
 
 export function SharePublishModal({
@@ -65,8 +67,10 @@ export function SharePublishModal({
   onShortenUrl,
   onPreviewUnlisted,
   onPreviewUgc,
+  onSavedNotice,
 }: SharePublishModalProps) {
   const t = DESK_COPY[lang].sharing;
+  const scrollBodyRef = useRef<HTMLDivElement | null>(null);
 
   const [visibility, setVisibility] = useState<ShareVisibility>('private');
   const [allowedEmails, setAllowedEmails] = useState<ShareEmailGrant[]>([]);
@@ -189,15 +193,26 @@ export function SharePublishModal({
         : undefined,
   });
 
-  const handleSave = async () => {
+  const handleSave = async (options?: { closeAfterSave?: boolean }): Promise<DeskDocument | null> => {
+    const closeAfterSave = options?.closeAfterSave ?? true;
     setError(null);
     setNotice(null);
     setSaving(true);
     try {
-      await onSaveSharing(doc.id, buildPolicyPayload());
-      setNotice(t.savedNotice);
+      const payload = buildPolicyPayload();
+      const savedDoc = await onSaveSharing(doc.id, payload);
+      const summary = describeSavedSharingSummary(savedDoc.sharing, lang);
+      onSavedNotice?.(summary);
+      if (closeAfterSave) {
+        onClose();
+      } else {
+        setNotice(summary);
+      }
+      return savedDoc;
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to update sharing settings');
+      scrollBodyRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+      return null;
     } finally {
       setSaving(false);
     }
@@ -254,7 +269,7 @@ export function SharePublishModal({
           </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto p-5 space-y-5">
+        <div ref={scrollBodyRef} className="flex-1 overflow-y-auto p-5 space-y-5">
           {error && (
             <div className="p-3 rounded-lg bg-rose-50 dark:bg-rose-500/15 border border-rose-200 dark:border-rose-500/30 text-xs text-rose-700 dark:text-rose-300">
               {error}
@@ -509,8 +524,10 @@ export function SharePublishModal({
                 <button
                   type="button"
                   onClick={async () => {
-                    await handleSave();
-                    onPreviewUnlisted(unlistedToken);
+                    const savedDoc = await handleSave({ closeAfterSave: true });
+                    if (savedDoc) {
+                      onPreviewUnlisted(savedDoc.sharing.unlistedToken || unlistedToken);
+                    }
                   }}
                   className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
                 >
@@ -609,8 +626,8 @@ export function SharePublishModal({
                 <button
                   type="button"
                   onClick={async () => {
-                    await handleSave();
-                    onPreviewUgc(cleanSlug, false);
+                    const savedDoc = await handleSave({ closeAfterSave: true });
+                    if (savedDoc) onPreviewUgc(savedDoc.sharing.publish?.slug || cleanSlug, false);
                   }}
                   className="px-3 py-1.5 rounded-lg bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
                 >
@@ -620,8 +637,8 @@ export function SharePublishModal({
                 <button
                   type="button"
                   onClick={async () => {
-                    await handleSave();
-                    onPreviewUgc(cleanSlug, true);
+                    const savedDoc = await handleSave({ closeAfterSave: true });
+                    if (savedDoc) onPreviewUgc(savedDoc.sharing.publish?.slug || cleanSlug, true);
                   }}
                   className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer"
                 >

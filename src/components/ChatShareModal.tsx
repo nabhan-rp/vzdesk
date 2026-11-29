@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Check,
   Copy,
@@ -52,6 +52,7 @@ interface ChatShareModalProps {
   onClose: () => void;
   onSaveSharing: (docId: string, policy: SharePolicy) => Promise<DeskDocument>;
   onPreviewUnlisted: (token: string) => void;
+  onSavedNotice?: (message: string) => void;
 }
 
 function generateChannelToken(): string {
@@ -80,8 +81,10 @@ export function ChatShareModal({
   onClose,
   onSaveSharing,
   onPreviewUnlisted,
+  onSavedNotice,
 }: ChatShareModalProps) {
   const isId = lang === 'id';
+  const scrollBodyRef = useRef<HTMLDivElement | null>(null);
   const channels = doc?.chatData?.channels || [];
 
   const [tab, setTab] = useState<'room' | 'channel'>(initialTab);
@@ -246,7 +249,8 @@ export function ChatShareModal({
     }));
   };
 
-  const handleSave = async () => {
+  const handleSave = async (options?: { closeAfterSave?: boolean }): Promise<DeskDocument | null> => {
+    const closeAfterSave = options?.closeAfterSave ?? true;
     setError(null);
     setNotice(null);
     setSaving(true);
@@ -262,12 +266,17 @@ export function ChatShareModal({
         permissions: normalizeSharePermissions(doc.sharing.permissions),
         publish: doc.sharing.publish,
       };
-      await onSaveSharing(doc.id, nextPolicy);
-      setNotice(
-        isId
-          ? 'Pengaturan akses Chat Room & kanal berhasil disimpan dan diterapkan di server.'
-          : 'Chat Room & per-channel sharing rules saved and enforced on the server.'
-      );
+      const savedDoc = await onSaveSharing(doc.id, nextPolicy);
+      const summary = isId
+        ? 'Pengaturan akses Chat Room & kanal berhasil disimpan ke database.'
+        : 'Chat Room & per-channel sharing rules saved to the database.';
+      onSavedNotice?.(summary);
+      if (closeAfterSave) {
+        onClose();
+      } else {
+        setNotice(summary);
+      }
+      return savedDoc;
     } catch (err) {
       setError(
         err instanceof Error
@@ -276,6 +285,8 @@ export function ChatShareModal({
           ? 'Gagal menyimpan pengaturan berbagi VZ Chat.'
           : 'Failed to save VZ Chat sharing settings.'
       );
+      scrollBodyRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+      return null;
     } finally {
       setSaving(false);
     }
@@ -362,7 +373,7 @@ export function ChatShareModal({
         </div>
 
         {/* Body */}
-        <div className="flex-1 overflow-y-auto p-5 space-y-5">
+        <div ref={scrollBodyRef} className="flex-1 overflow-y-auto p-5 space-y-5">
           {error && (
             <div className="p-3 rounded-lg bg-rose-50 dark:bg-rose-500/15 border border-rose-200 dark:border-rose-500/30 text-xs text-rose-700 dark:text-rose-300">
               {error}
@@ -668,8 +679,10 @@ export function ChatShareModal({
                   <button
                     type="button"
                     onClick={async () => {
-                      await handleSave();
-                      onPreviewUnlisted(unlistedToken);
+                      const savedDoc = await handleSave({ closeAfterSave: true });
+                      if (savedDoc) {
+                        onPreviewUnlisted(savedDoc.sharing.unlistedToken || unlistedToken);
+                      }
                     }}
                     className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
                   >
@@ -823,8 +836,8 @@ export function ChatShareModal({
                               <button
                                 type="button"
                                 onClick={async () => {
-                                  await handleSave();
-                                  if (activeChannelPolicy.shareToken) {
+                                  const savedDoc = await handleSave({ closeAfterSave: true });
+                                  if (savedDoc && activeChannelPolicy.shareToken) {
                                     onPreviewUnlisted(activeChannelPolicy.shareToken);
                                   }
                                 }}

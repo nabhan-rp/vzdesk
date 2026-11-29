@@ -99,6 +99,11 @@ import {
   resolveUnlistedRole,
   type ChatAccessResolution,
 } from './src/utils/commChannelAccess';
+import {
+  patchContainsInlineImageDataUrl,
+  sanitizeGuestDisplayName,
+  sanitizeUnlistedEditorPatch,
+} from './src/utils/unlistedCollabPolicy';
 import type {
   AbuseReportRecord,
   Auth0PublicConfig,
@@ -547,6 +552,9 @@ interface PendingWsTicket {
     color: string;
   };
   canWrite: boolean;
+  isGuest?: boolean;
+  isUnlistedSession?: boolean;
+  channelShareToken?: string;
   expiresAt: number;
 }
 
@@ -883,12 +891,26 @@ function sanitizeDocumentForPublic(doc: DeskDocument): DeskDocument {
 function sanitizeDocForWsPeer(
   doc: DeskDocument,
   canWrite: boolean,
-  peerCaller?: AuthCaller
+  peerCaller?: AuthCaller,
+  options?: { isUnlistedSession?: boolean; channelShareToken?: string }
 ): DeskDocument {
-  const scoped =
-    doc.type === 'chat' && peerCaller
-      ? filterChatDocForCaller(doc, resolveServerChatAccess(doc, peerCaller))
-      : doc;
+  let scoped = doc;
+  if (doc.type === 'chat') {
+    if (options?.channelShareToken) {
+      scoped = filterChatDocForCaller(
+        doc,
+        resolveChatAccessForCaller(doc, {
+          isOwner: false,
+          channelShareToken: options.channelShareToken,
+        })
+      );
+    } else if (!options?.isUnlistedSession && peerCaller) {
+      scoped = filterChatDocForCaller(doc, resolveServerChatAccess(doc, peerCaller));
+    }
+  }
+  if (options?.isUnlistedSession) {
+    return sanitizeDocumentForPublic(scoped);
+  }
   return {
     ...scoped,
     formData:
@@ -914,6 +936,9 @@ interface RoomClient {
   presence: CollaboratorPresence;
   canWrite: boolean;
   caller: AuthCaller;
+  isGuest?: boolean;
+  isUnlistedSession?: boolean;
+  channelShareToken?: string;
 }
 
 const collaborationRooms = new Map<string, Map<string, RoomClient>>();
@@ -950,7 +975,10 @@ function broadcastDocSyncToRoom(
       client.ws.send(
         JSON.stringify({
           type: 'doc:synced',
-          document: sanitizeDocForWsPeer(doc, client.canWrite, client.caller),
+          document: sanitizeDocForWsPeer(doc, client.canWrite, client.caller, {
+            isUnlistedSession: client.isUnlistedSession,
+            channelShareToken: client.channelShareToken,
+          }),
           senderId,
         })
       );
@@ -2075,8 +2103,11 @@ async function startServer() {
     }
     const token = typeof req.query.token === 'string' ? req.query.token : '';
     const allowedViaToken =
-      Boolean(token) && source.sharing.visibility === 'unlisted' && source.sharing.unlistedToken === token;
-    if (!allowedViaToken && !canCallerReadDoc(source, caller)) {
+      Boolean(token) &&
+      ((source.sharing.visibility === 'unlisted' && source.sharing.unlistedToken === token) ||
+        Boolean(findChannelByShareToken(source, token)));
+    const allowedViaPublished = source.sharing.visibility === 'published';
+    if (!allowedViaToken && !allowedViaPublished && !canCallerReadDoc(source, caller)) {
       res.status(403).json({ error: 'Forbidden.' });
       return;
     }
@@ -2123,8 +2154,11 @@ async function startServer() {
     }
     const token = typeof req.query.token === 'string' ? req.query.token : '';
     const allowedViaToken =
-      Boolean(token) && source.sharing.visibility === 'unlisted' && source.sharing.unlistedToken === token;
-    if (!allowedViaToken && !canCallerReadDoc(source, caller)) {
+      Boolean(token) &&
+      ((source.sharing.visibility === 'unlisted' && source.sharing.unlistedToken === token) ||
+        Boolean(findChannelByShareToken(source, token)));
+    const allowedViaPublished = source.sharing.visibility === 'published';
+    if (!allowedViaToken && !allowedViaPublished && !canCallerReadDoc(source, caller)) {
       res.status(403).json({ error: 'Forbidden.' });
       return;
     }
@@ -2441,6 +2475,237 @@ async function startServer() {
     res.status(201).json({
       message,
       document: sanitizeDocumentForPublic(responseDoc),
+    });
+  });
+
+  // Public Unlisted Collaborative Edit endpoint (all 17 apps — supports Auth0 SSO AND named Guests)
+  app.put('/api/public/unlisted/:token/document', async (req, res) => {
+    const token = req.params.token;
+    res.setHeader('X-Robots-Tag', 'noindex, nofollow, noarchive');
+    res.setHeader('Cache-Control', 'private, no-store');
+
+    if (!TOKEN_PATTERN.test(token)) {
+      res.status(400).json({ error: 'Invalid share token.' });
+      return;
+    }
+    const ipKey = `docedit:${token}:${(req.ip || req.socket.remoteAddress || 'unknown').slice(0, 64)}`;
+    const nowMs = Date.now();
+    const recent = (formRateWindow.get(ipKey) || []).filter((ts) => nowMs - ts < 5 * 60 * 1000);
+    if (recent.length >= 90) {
+      res.status(429).json({ error: 'Terlalu banyak perubahan dalam waktu singkat. Coba lagi sebentar.' });
+      return;
+    }
+    formRateWindow.set(ipKey, [...recent, nowMs]);
+
+    const activeDocs = Array.from(documentsStore.values()).filter(
+      (d) => !d.deletedAt && !isExpiredRecycleBinItem(d)
+    );
+
+    let targetDoc: DeskDocument | undefined;
+    let isChannelScoped = false;
+    let channelScopedAccess: ChatAccessResolution | null = null;
+
+    const roomFound = activeDocs.find(
+      (d) => d.sharing.visibility === 'unlisted' && d.sharing.unlistedToken === token
+    );
+    if (roomFound) {
+      if (resolveUnlistedRole(roomFound.sharing) !== 'editor') {
+        res.status(403).json({ error: 'Forbidden — tautan rahasia ini tidak memiliki izin Editor.' });
+        return;
+      }
+      targetDoc = roomFound;
+    } else {
+      for (const d of activeDocs) {
+        const chMatch = findChannelByShareToken(d, token);
+        if (chMatch) {
+          if (chMatch.policy.linkRole !== 'post') {
+            res.status(403).json({ error: 'Forbidden — tautan kanal ini hanya memiliki izin baca.' });
+            return;
+          }
+          targetDoc = d;
+          isChannelScoped = true;
+          channelScopedAccess = resolveChatAccessForCaller(d, {
+            isOwner: false,
+            channelShareToken: token,
+          });
+          break;
+        }
+      }
+    }
+
+    if (!targetDoc) {
+      res.status(404).json({ error: 'Unlisted share link not found or revoked.' });
+      return;
+    }
+
+    const caller = await resolveCallerFromRequest(req);
+    const isAuthenticatedSso = Boolean(caller.provider === 'auth0' && caller.sub);
+    const body = (req.body || {}) as {
+      patch?: Record<string, unknown>;
+      guestName?: string;
+    } & Record<string, unknown>;
+
+    const cleanGuestName = sanitizeGuestDisplayName(body.guestName);
+    if (!isAuthenticatedSso && !cleanGuestName) {
+      res.status(400).json({
+        error: 'Nama tampilan tamu wajib diisi sebelum menyunting dokumen lewat tautan rahasia.',
+      });
+      return;
+    }
+
+    const rawPatch =
+      body.patch && typeof body.patch === 'object' && !Array.isArray(body.patch)
+        ? body.patch
+        : body;
+    const cleanPatch = sanitizeUnlistedEditorPatch(rawPatch);
+    if (Object.keys(cleanPatch).length === 0) {
+      res.status(400).json({ error: 'Tidak ada perubahan isi dokumen yang valid.' });
+      return;
+    }
+
+    // Security: Guests without Auth0 SSO may edit text/structure, but cannot inject inline base64 images
+    if (!isAuthenticatedSso && patchContainsInlineImageDataUrl(cleanPatch)) {
+      res.status(403).json({
+        error: 'Unggah atau tempel gambar langsung mewajibkan login Auth0 SSO (accounts.vz.gay).',
+      });
+      return;
+    }
+
+    if (isChannelScoped && targetDoc.type === 'chat' && channelScopedAccess) {
+      delete cleanPatch.title;
+      if (cleanPatch.chatData) {
+        cleanPatch.chatData = mergeChannelScopedChatUpdate(
+          targetDoc.chatData,
+          cleanPatch.chatData as DeskDocument['chatData'],
+          channelScopedAccess
+        );
+      }
+    }
+
+    const actor: ActivityActor = isAuthenticatedSso
+      ? {
+          name: caller.name || caller.email || 'Kolaborator SSO',
+          email: caller.email || '',
+          color: '#10B981',
+        }
+      : {
+          name: `${cleanGuestName} (Tamu)`,
+          email: '',
+          color: '#10B981',
+        };
+
+    const updated = applyDocumentPayloadPatch(targetDoc, cleanPatch, actor);
+    const saved = await saveDocumentTieredLocal(updated);
+    broadcastDocSyncToRoom(saved.id, saved);
+
+    const responseDoc =
+      isChannelScoped && channelScopedAccess
+        ? filterChatDocForCaller(saved, channelScopedAccess)
+        : saved;
+
+    res.json({
+      document: sanitizeDocumentForPublic(responseDoc),
+      savedVersion: saved.version,
+      updatedAt: saved.updatedAt,
+    });
+  });
+
+  // Public Unlisted Realtime WebSocket Ticket endpoint (supports Auth0 SSO AND named Guests)
+  app.post('/api/public/unlisted/:token/realtime-ticket', async (req, res) => {
+    const token = req.params.token;
+    res.setHeader('X-Robots-Tag', 'noindex, nofollow, noarchive');
+    res.setHeader('Cache-Control', 'private, no-store');
+
+    if (!TOKEN_PATTERN.test(token)) {
+      res.status(400).json({ error: 'Invalid share token.' });
+      return;
+    }
+
+    const activeDocs = Array.from(documentsStore.values()).filter(
+      (d) => !d.deletedAt && !isExpiredRecycleBinItem(d)
+    );
+
+    let targetDoc: DeskDocument | undefined;
+    let canWrite = false;
+    let channelShareToken: string | undefined;
+
+    const roomFound = activeDocs.find(
+      (d) => d.sharing.visibility === 'unlisted' && d.sharing.unlistedToken === token
+    );
+    if (roomFound) {
+      targetDoc = roomFound;
+      canWrite = resolveUnlistedRole(roomFound.sharing) === 'editor';
+    } else {
+      for (const d of activeDocs) {
+        const chMatch = findChannelByShareToken(d, token);
+        if (chMatch) {
+          targetDoc = d;
+          canWrite = chMatch.policy.linkRole === 'post';
+          channelShareToken = token;
+          break;
+        }
+      }
+    }
+
+    if (!targetDoc) {
+      res.status(404).json({ error: 'Unlisted share link not found or revoked.' });
+      return;
+    }
+
+    const caller = await resolveCallerFromRequest(req);
+    const isAuthenticatedSso = Boolean(caller.provider === 'auth0' && caller.sub);
+    const body = (req.body || {}) as { guestName?: string; color?: string };
+    const cleanGuestName = sanitizeGuestDisplayName(body.guestName);
+
+    if (!isAuthenticatedSso && canWrite && !cleanGuestName) {
+      res.status(400).json({
+        error: 'Nama tampilan tamu wajib diisi untuk bergabung sebagai editor kolaboratif.',
+      });
+      return;
+    }
+
+    const now = Date.now();
+    for (const [k, v] of pendingWsTickets.entries()) {
+      if (v.expiresAt <= now) pendingWsTickets.delete(k);
+    }
+
+    const ticket = crypto.randomBytes(24).toString('hex');
+    const color =
+      typeof body.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(body.color)
+        ? body.color
+        : isAuthenticatedSso
+          ? '#2563EB'
+          : '#10B981';
+
+    pendingWsTickets.set(ticket, {
+      docId: targetDoc.id,
+      user: isAuthenticatedSso
+        ? {
+            sub: caller.sub!,
+            name: caller.name || caller.email || 'Kolaborator SSO',
+            email: caller.email || '',
+            emailVerified: caller.emailVerified,
+            color,
+          }
+        : {
+            sub: `guest:${crypto.randomBytes(6).toString('hex')}`,
+            name: cleanGuestName ? `${cleanGuestName} (Tamu)` : 'Tamu Pembaca',
+            email: '',
+            emailVerified: false,
+            color,
+          },
+      canWrite,
+      isGuest: !isAuthenticatedSso,
+      isUnlistedSession: true,
+      channelShareToken,
+      expiresAt: now + 60_000,
+    });
+
+    res.status(201).json({
+      ticket,
+      canWrite,
+      isGuest: !isAuthenticatedSso,
+      expiresInSec: 60,
     });
   });
 
@@ -3132,7 +3397,7 @@ async function startServer() {
 
   app.post('/api/assets', authGuard, express.json({ limit: '8mb' }), async (req, res) => {
     const caller = await resolveCallerFromRequest(req);
-    const ownerSub = caller.sub || caller.email || 'local-dev-user';
+    const callerSub = caller.sub || caller.email || 'local-dev-user';
     const payload = (req.body || {}) as {
       fileName?: string;
       mimeType?: string;
@@ -3144,7 +3409,44 @@ async function startServer() {
       codecLabel?: string;
       width?: number;
       height?: number;
+      targetDocumentId?: string;
+      shareToken?: string;
     };
+
+    // Collaborative owner-quota attribution (Google Docs model):
+    // Authenticated SSO collaborators uploading media into a shared document consume the document owner's storage quota.
+    let ownerSub = callerSub;
+    let attributedToOwner = false;
+    let storageOwnerName: string | undefined;
+
+    if (typeof payload.targetDocumentId === 'string' && payload.targetDocumentId.trim()) {
+      const targetDocId = payload.targetDocumentId.trim();
+      const targetDoc = documentsStore.get(targetDocId);
+      if (!targetDoc || targetDoc.deletedAt) {
+        res.status(404).json({ error: 'Dokumen tujuan unggahan media tidak ditemukan.' });
+        return;
+      }
+      const shareToken = typeof payload.shareToken === 'string' ? payload.shareToken.trim() : '';
+      const canWriteViaSso = canCallerWriteDoc(targetDoc, caller);
+      const canWriteViaUnlisted =
+        Boolean(shareToken) &&
+        ((targetDoc.sharing.visibility === 'unlisted' &&
+          targetDoc.sharing.unlistedToken === shareToken &&
+          resolveUnlistedRole(targetDoc.sharing) === 'editor') ||
+          findChannelByShareToken(targetDoc, shareToken)?.policy.linkRole === 'post');
+      if (!canWriteViaSso && !canWriteViaUnlisted) {
+        res.status(403).json({
+          error: 'Forbidden — Anda tidak memiliki izin Editor pada dokumen tujuan untuk mengunggah media.',
+        });
+        return;
+      }
+      if (targetDoc.ownerSub) {
+        ownerSub = targetDoc.ownerSub;
+        attributedToOwner = ownerSub !== callerSub;
+        storageOwnerName = targetDoc.ownerName || undefined;
+      }
+    }
+
     const bytes = decodeBase64PayloadNode(payload.base64 || '', 5 * 1024 * 1024);
     if (!bytes) {
       res.status(400).json({ error: 'Payload gambar tidak valid atau melebihi batas 5 MB.' });
@@ -3175,6 +3477,8 @@ async function startServer() {
         status: 'reused_identical_hash',
         item: stripOwnerMeta(identicalActive),
         r2Stored: true,
+        attributedToOwner,
+        storageOwnerName,
       });
       return;
     }
@@ -3193,6 +3497,8 @@ async function startServer() {
         status: 'restored_from_trash',
         item: stripOwnerMeta(identicalTrashed),
         r2Stored: true,
+        attributedToOwner,
+        storageOwnerName,
       });
       return;
     }
@@ -3259,6 +3565,8 @@ async function startServer() {
       conflictingPath: pathResolution.conflictingPath,
       item: stripOwnerMeta(entry),
       r2Stored: true,
+      attributedToOwner,
+      storageOwnerName,
     });
   });
 
@@ -3636,7 +3944,7 @@ async function startServer() {
         sub: ticket.user.sub,
         email: ticket.user.email,
         emailVerified: ticket.user.emailVerified,
-        provider: 'auth0',
+        provider: ticket.isGuest ? undefined : 'auth0',
       };
 
       const presence: CollaboratorPresence = {
@@ -3652,13 +3960,26 @@ async function startServer() {
         room = new Map();
         collaborationRooms.set(joinedDocId, room);
       }
-      room.set(clientId, { ws, presence, canWrite, caller: peerCaller });
+      room.set(clientId, {
+        ws,
+        presence,
+        canWrite,
+        caller: peerCaller,
+        isGuest: ticket.isGuest,
+        isUnlistedSession: ticket.isUnlistedSession,
+        channelShareToken: ticket.channelShareToken,
+      });
 
       const initialDoc = documentsStore.get(joinedDocId);
       ws.send(
         JSON.stringify({
           type: 'doc:init',
-          document: initialDoc ? sanitizeDocForWsPeer(initialDoc, canWrite, peerCaller) : null,
+          document: initialDoc
+            ? sanitizeDocForWsPeer(initialDoc, canWrite, peerCaller, {
+                isUnlistedSession: ticket.isUnlistedSession,
+                channelShareToken: ticket.channelShareToken,
+              })
+            : null,
           collaborators: getRoomCollaborators(joinedDocId),
           clientId,
         })
@@ -3729,15 +4050,39 @@ async function startServer() {
           }
           const existing = documentsStore.get(joinedDocId);
           if (!existing || !msg.patch || typeof msg.patch !== 'object') return;
-          const cleanPatch = filterAllowedWsPatch(msg.patch as Record<string, unknown>);
+          const cleanPatch = member.isUnlistedSession
+            ? sanitizeUnlistedEditorPatch(msg.patch as Record<string, unknown>)
+            : filterAllowedWsPatch(msg.patch as Record<string, unknown>);
           if (Object.keys(cleanPatch).length === 0) return;
 
-          if (existing.type === 'chat' && cleanPatch.chatData) {
-            cleanPatch.chatData = mergeChannelScopedChatUpdate(
-              existing.chatData,
-              cleanPatch.chatData as DeskDocument['chatData'],
-              resolveServerChatAccess(existing, member.caller)
+          if (member.isGuest && patchContainsInlineImageDataUrl(cleanPatch)) {
+            ws.send(
+              JSON.stringify({
+                type: 'error',
+                message: 'Unggah atau tempel gambar langsung mewajibkan login Auth0 SSO.',
+              })
             );
+            return;
+          }
+
+          if (existing.type === 'chat' && cleanPatch.chatData) {
+            if (member.channelShareToken) {
+              delete cleanPatch.title;
+              cleanPatch.chatData = mergeChannelScopedChatUpdate(
+                existing.chatData,
+                cleanPatch.chatData as DeskDocument['chatData'],
+                resolveChatAccessForCaller(existing, {
+                  isOwner: false,
+                  channelShareToken: member.channelShareToken,
+                })
+              );
+            } else if (!member.isUnlistedSession) {
+              cleanPatch.chatData = mergeChannelScopedChatUpdate(
+                existing.chatData,
+                cleanPatch.chatData as DeskDocument['chatData'],
+                resolveServerChatAccess(existing, member.caller)
+              );
+            }
           }
 
           const updated = applyDocumentPayloadPatch(

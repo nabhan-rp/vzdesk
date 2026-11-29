@@ -28,6 +28,25 @@ let currentWorkspaceUserScope = 'default';
 let assetAuthTokenProvider: ((forceRefresh?: boolean) => Promise<string | null>) | null = null;
 const MAX_LOCAL_PREVIEW_DATA_URL_CHARS = 140_000;
 
+export interface WorkspaceAssetTargetDocContext {
+  docId: string;
+  shareToken?: string;
+  requireSsoForUpload?: boolean;
+  ownerName?: string;
+}
+
+let activeAssetTargetDocContext: WorkspaceAssetTargetDocContext | null = null;
+
+export function setWorkspaceAssetTargetDocContext(
+  ctx: WorkspaceAssetTargetDocContext | null
+): void {
+  activeAssetTargetDocContext = ctx ? { ...ctx } : null;
+}
+
+export function getWorkspaceAssetTargetDocContext(): WorkspaceAssetTargetDocContext | null {
+  return activeAssetTargetDocContext;
+}
+
 export function setWorkspaceAssetAuthTokenProvider(
   provider: ((forceRefresh?: boolean) => Promise<string | null>) | null
 ): void {
@@ -712,6 +731,7 @@ async function uploadCompressedAssetToR2(params: {
   if (typeof window === 'undefined' || typeof fetch === 'undefined') {
     return { ok: false, status: 0, error: 'Fetch API tidak tersedia di lingkungan ini.' };
   }
+  const targetCtx = activeAssetTargetDocContext;
   const requestBody = JSON.stringify({
     fileName: params.fileName,
     mimeType: params.mimeType,
@@ -723,10 +743,20 @@ async function uploadCompressedAssetToR2(params: {
     originalFormat: params.originalFormat,
     compressedSavingsPercent: params.compressedSavingsPercent,
     codecLabel: params.codecLabel,
+    targetDocumentId: targetCtx?.docId,
+    shareToken: targetCtx?.shareToken,
   });
 
   try {
     let headers = await buildAssetAuthHeaders(true, false);
+    if (targetCtx?.requireSsoForUpload && !headers.Authorization) {
+      return {
+        ok: false,
+        status: 401,
+        error:
+          'Unggah gambar/media memerlukan login akun SSO Auth0 agar tersimpan aman di kuota pemilik berkas. Anda tetap dapat menyunting teks/isi sebagai tamu.',
+      };
+    }
     let res = await fetch('/api/assets', {
       method: 'POST',
       headers,
@@ -753,12 +783,23 @@ async function uploadCompressedAssetToR2(params: {
     const payload = (await res.json()) as {
       item?: WorkspaceAssetItem;
       status?: AssetUploadResult['status'];
+      attributedToOwner?: boolean;
+      storageOwnerName?: string;
     };
     if (!payload.item) {
       return { ok: false, status: res.status, error: 'Respons server tidak menyertakan metadata aset.' };
     }
-    const item = mergeServerAssetIntoCache(payload.item, params.dataUrl);
+    // Only merge into personal local asset cache when the asset belongs to the caller's own workspace
+    const item = payload.attributedToOwner
+      ? payload.item
+      : mergeServerAssetIntoCache(payload.item, params.dataUrl);
     const status = payload.status || 'uploaded_new';
+    const ownerQuotaSuffixId = payload.attributedToOwner
+      ? ` · Kuota penyimpanan pemilik berkas (${payload.storageOwnerName || 'Pemilik'})`
+      : '';
+    const ownerQuotaSuffixEn = payload.attributedToOwner
+      ? ` · Stored under document owner's quota (${payload.storageOwnerName || 'Owner'})`
+      : '';
     const hasSavings =
       typeof item.originalSizeBytes === 'number' &&
       item.originalSizeBytes > item.sizeBytes &&
@@ -782,8 +823,8 @@ async function uploadCompressedAssetToR2(params: {
           item,
           status,
           message: {
-            id: `Hash SHA-256 identik (${item.sha256.slice(0, 10)}…) sudah tersimpan di Cloudflare R2 (${item.virtualPath}). Memakai ulang objek R2 tanpa duplikasi.`,
-            en: `Identical SHA-256 hash (${item.sha256.slice(0, 10)}…) already stored in Cloudflare R2 (${item.virtualPath}). Reusing R2 object.`,
+            id: `Hash SHA-256 identik (${item.sha256.slice(0, 10)}…) sudah tersimpan di Cloudflare R2 (${item.virtualPath})${ownerQuotaSuffixId}. Memakai ulang objek R2 tanpa duplikasi.`,
+            en: `Identical SHA-256 hash (${item.sha256.slice(0, 10)}…) already stored in Cloudflare R2 (${item.virtualPath})${ownerQuotaSuffixEn}. Reusing R2 object.`,
           },
         },
       };
@@ -795,8 +836,8 @@ async function uploadCompressedAssetToR2(params: {
           item,
           status,
           message: {
-            id: `Aset identik di Recycle Bin Cloudflare R2 dipulihkan ke ${item.virtualPath}.`,
-            en: `Identical asset in Cloudflare R2 Recycle Bin restored to ${item.virtualPath}.`,
+            id: `Aset identik di Recycle Bin Cloudflare R2 dipulihkan ke ${item.virtualPath}${ownerQuotaSuffixId}.`,
+            en: `Identical asset in Cloudflare R2 Recycle Bin restored to ${item.virtualPath}${ownerQuotaSuffixEn}.`,
           },
         },
       };
@@ -807,8 +848,8 @@ async function uploadCompressedAssetToR2(params: {
         item,
         status,
         message: {
-          id: `Aset berhasil dikompresi & disimpan ke Cloudflare R2 (${item.virtualPath})${savingsInfoId} · SHA-256: ${item.sha256.slice(0, 10)}….`,
-          en: `Asset compressed & uploaded to Cloudflare R2 (${item.virtualPath})${savingsInfoEn} · SHA-256: ${item.sha256.slice(0, 10)}….`,
+          id: `Aset berhasil dikompresi & disimpan ke Cloudflare R2 (${item.virtualPath})${savingsInfoId}${ownerQuotaSuffixId} · SHA-256: ${item.sha256.slice(0, 10)}….`,
+          en: `Asset compressed & uploaded to Cloudflare R2 (${item.virtualPath})${savingsInfoEn}${ownerQuotaSuffixEn} · SHA-256: ${item.sha256.slice(0, 10)}….`,
         },
       },
     };
@@ -976,6 +1017,16 @@ export async function addWorkspaceAssetFile(
     autoCompress?: boolean;
   }
 ): Promise<AssetUploadResult> {
+  const targetCtx = activeAssetTargetDocContext;
+  if (targetCtx?.requireSsoForUpload) {
+    const authHeaders = await buildAssetAuthHeaders(false, false);
+    if (!authHeaders.Authorization) {
+      throw new Error(
+        'Unggah gambar/media memerlukan masuk akun SSO Auth0 agar tersimpan aman di kuota pemilik berkas. Anda tetap dapat menyunting teks/isi dokumen sebagai tamu.'
+      );
+    }
+  }
+
   const arrayBuffer = await file.arrayBuffer();
   const rawBytes = new Uint8Array(arrayBuffer);
 
@@ -987,8 +1038,8 @@ export async function addWorkspaceAssetFile(
 
   const rawSha256 = await computeSha256Hex(rawBytes);
 
-  // 2. Check fast-path deduplication against rawSha256 ONLY if already synced to R2 (so local-only items still get uploaded to R2 when online)
-  const allItems = loadAllWorkspaceAssetsRaw();
+  // 2. Check fast-path deduplication against rawSha256 ONLY if editing own workspace (never reuse collaborator's personal R2 cache for owner-attributed shared doc uploads)
+  const allItems = targetCtx ? [] : loadAllWorkspaceAssetsRaw();
   const existingR2Active = allItems.find(
     (a) =>
       !a.trashedAt &&
@@ -1043,6 +1094,12 @@ export async function addWorkspaceAssetFile(
       if (r2Outcome.ok) {
         return r2Outcome.result;
       }
+      if (targetCtx && (r2Outcome.status === 401 || r2Outcome.status === 403)) {
+        throw new Error(
+          r2Outcome.error ||
+            'Unggah gambar memerlukan login SSO Auth0 dan izin Editor pada dokumen ini.'
+        );
+      }
 
       return await addWorkspaceAssetFromBuffer({
         fileName: renamed.fileName,
@@ -1057,7 +1114,10 @@ export async function addWorkspaceAssetFile(
         compressedSavingsPercent: compressed.savedPercent,
         codecLabel: compressed.actualFormatLabel,
       });
-    } catch {
+    } catch (err) {
+      if (targetCtx && err instanceof Error && /SSO|Editor|kuota|Forbidden|401|403/i.test(err.message)) {
+        throw err;
+      }
       // Fall back to raw validated buffer if canvas decoding fails in headless environment
     }
   }
@@ -1079,6 +1139,12 @@ export async function addWorkspaceAssetFile(
   });
   if (r2RawOutcome.ok) {
     return r2RawOutcome.result;
+  }
+  if (targetCtx && (r2RawOutcome.status === 401 || r2RawOutcome.status === 403)) {
+    throw new Error(
+      r2RawOutcome.error ||
+        'Unggah gambar memerlukan login SSO Auth0 dan izin Editor pada dokumen ini.'
+    );
   }
 
   return addWorkspaceAssetFromBuffer({

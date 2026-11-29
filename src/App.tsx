@@ -15,7 +15,6 @@ import { DataDriveView } from './components/DataDriveView';
 import { DocsProfilePickerModal } from './components/DocsProfilePickerModal';
 import { DocumentActivityPanel } from './components/DocumentActivityPanel';
 import { EcosystemSyncView } from './components/EcosystemSyncView';
-import { EditorTextStatusBar } from './components/EditorTextStatusBar';
 import { InAppBrowserBanner } from './components/InAppBrowserBanner';
 import { LegalCenterView } from './components/LegalCenterView';
 import { MobileBottomNav } from './components/MobileBottomNav';
@@ -32,6 +31,7 @@ import { SuiteHubView } from './components/SuiteHubView';
 import { TemplatesModal } from './components/TemplatesModal';
 import { TopBar } from './components/TopBar';
 import { UgcDirectoryView } from './components/UgcDirectoryView';
+import { UniversalDocumentEditor } from './components/UniversalDocumentEditor';
 import { VaultModal } from './components/VaultModal';
 import {
   VzImportResolutionModal,
@@ -39,28 +39,6 @@ import {
   type VzPendingImportRequest,
 } from './components/VzImportResolutionModal';
 import { WorkspaceHome } from './components/WorkspaceHome';
-import {
-  ChatEditor,
-  ContactsEditor,
-  GroupsEditor,
-} from './components/editors/CommunicationEditors';
-import { DocsEditor } from './components/editors/DocsEditor';
-import { FlowchartsEditor } from './components/editors/FlowchartsEditor';
-import { FormsEditor } from './components/editors/FormsEditor';
-import { PresentationsEditor } from './components/editors/PresentationsEditor';
-import { DiaryEditor, PressEditor } from './components/editors/PublishingEditors';
-import {
-  EkonometricsEditor,
-  MathEditor,
-  MetricsEditor,
-} from './components/editors/QuantitativeEditors';
-import { SheetsEditor } from './components/editors/SheetsEditor';
-import {
-  CraftEditor,
-  DesignEditor,
-  DrawEditor,
-  MotionEditor,
-} from './components/editors/Visual3DEditors';
 import { DESK_COPY } from './data/i18n';
 import { createDefaultPayloadForType } from './data/seedDocuments';
 import { useAnfVault } from './hooks/useAnfVault';
@@ -70,36 +48,20 @@ import { useLanguage } from './hooks/useLanguage';
 import { useRealtimeRoom } from './hooks/useRealtimeRoom';
 import { useTheme } from './hooks/useTheme';
 import type {
-  ChatData,
   CitationItem,
   CitationStyleId,
   ContactEntry,
-  ContactsData,
   ContactsViewMode,
-  CraftData,
-  DesignData,
   DeskDocType,
   DeskDocument,
-  DiaryData,
   DocProfileMode,
   DocumentActivityEntry,
-  DrawData,
   EcosystemFileRecord,
   EcosystemTab,
-  EkonometricsData,
-  FlowchartData,
-  FormDataModel,
-  GroupsData,
   HostContext,
   LegalTab,
-  MathData,
-  MetricsData,
-  MotionData,
-  PresentationData,
-  PressData,
   SharePolicy,
   SharedBucket,
-  SheetData,
   TeamGroup,
   WorkspaceView,
 } from './types/desk';
@@ -137,6 +99,7 @@ import {
 import {
   normalizeWorkspaceUserScope,
   setWorkspaceAssetAuthTokenProvider,
+  setWorkspaceAssetTargetDocContext,
   setWorkspaceAssetUserScope,
   syncWorkspaceAssetsFromServer,
 } from './utils/workspaceAssets';
@@ -419,6 +382,32 @@ export default function App() {
     return documents.find((d) => d.id === activeDocId) ?? null;
   }, [documents, activeDocId, localReadOnlyState]);
 
+  // When an SSO collaborator edits someone else's shared document inside desk.vz.gay,
+  // route media uploads to the document owner's R2 storage quota (Google Docs model).
+  useEffect(() => {
+    if (
+      activeView === 'editor' &&
+      activeDoc &&
+      !localReadOnlyState &&
+      activeDoc.ownerSub &&
+      user?.sub &&
+      activeDoc.ownerSub !== user.sub
+    ) {
+      setWorkspaceAssetTargetDocContext({
+        docId: activeDoc.id,
+        ownerName: activeDoc.ownerName,
+        requireSsoForUpload: true,
+      });
+    } else if (hostContext.mode !== 'unlisted') {
+      setWorkspaceAssetTargetDocContext(null);
+    }
+    return () => {
+      if (hostContext.mode !== 'unlisted') {
+        setWorkspaceAssetTargetDocContext(null);
+      }
+    };
+  }, [activeDoc, activeView, hostContext.mode, localReadOnlyState, user?.sub]);
+
   const shareModalDoc = useMemo(
     () => documents.find((d) => d.id === shareDocId) ?? null,
     [documents, shareDocId]
@@ -488,7 +477,7 @@ export default function App() {
     }
     toastTimerRef.current = window.setTimeout(() => {
       setActionToast(null);
-    }, 3600);
+    }, message.length > 70 ? 5500 : 3800);
   }, []);
 
   // Resolve server-authoritative owner flag via /api/auth/me (zero owner email data in client bundle)
@@ -2812,7 +2801,21 @@ export default function App() {
       <PublicViewerPage
         hostContext={hostContext}
         lang={lang}
+        authUser={user}
+        bearerToken={bearerToken}
+        getAuth0AccessToken={getAuth0AccessToken}
+        onLoginWithAuth0={loginWithAuth0}
         onExitToDesk={exitPublicViewerToDesk}
+        onOpenDocInDesk={(docId) => {
+          exitPublicViewerToDesk();
+          const found = documents.find((d) => d.id === docId);
+          if (found) {
+            void handleOpenDocument(found);
+          } else {
+            setActiveDocId(docId);
+            setActiveView('editor');
+          }
+        }}
         onSwitchUgcSlug={(slug, asAlias) => navigateToUgcPreview(slug, asAlias)}
         onOpenLegal={navigateToLegal}
         onOpenChangelog={navigateToChangelog}
@@ -3238,217 +3241,50 @@ export default function App() {
                 </div>
               ) : (
             <div style={canvasZoom !== 100 ? { zoom: canvasZoom / 100 } : undefined}>
-              {activeDoc.type === 'docs' && (
-                <DocsEditor
-                  doc={activeDoc}
-                  lang={lang}
-                  contacts={documents.flatMap((d) => d.contactsData?.contacts || [])}
-                  historyRevision={historyRevision}
-                  onChangeContent={(docContent) => patchActiveDocument({ docContent })}
-                  onChangeDocSettings={(docSettings) => patchActiveDocument({ docSettings })}
-                  onPatchDocument={patchActiveDocument}
-                  onOpenPrintPreview={handleOpenPrintPreview}
-                />
-              )}
-
-              {activeDoc.type === 'sheets' && (
-                <SheetsEditor
-                  doc={activeDoc}
-                  lang={lang}
-                  collaborators={collaborators}
-                  clientId={clientId}
-                  onChangeSheet={(sheetData: SheetData) => patchActiveDocument({ sheetData })}
-                  onActiveCellChange={(activeCell) => sendPresence({ activeCell })}
-                  onOpenPrintPreview={handleOpenPrintPreview}
-                />
-              )}
-
-              {activeDoc.type === 'presentations' && (
-                <PresentationsEditor
-                  doc={activeDoc}
-                  lang={lang}
-                  onChangePresentation={(presentationData: PresentationData) =>
-                    patchActiveDocument({ presentationData })
+              <UniversalDocumentEditor
+                doc={activeDoc}
+                lang={lang}
+                documents={documents}
+                publishedDocs={publishedDocs}
+                contacts={allContacts}
+                user={
+                  user ?? {
+                    id: 'workspace_user',
+                    name: 'Pengguna VZ',
+                    email: '',
+                    provider: 'workspace',
+                    color: '#2563EB',
                   }
-                  onSlideChange={(activeSlide) => sendPresence({ activeSlide })}
-                  onOpenPrintPreview={handleOpenPrintPreview}
-                />
-              )}
-
-              {activeDoc.type === 'flowcharts' && (
-                <FlowchartsEditor
-                  doc={activeDoc}
-                  documents={documents}
-                  lang={lang}
-                  onChangeFlowchart={(flowchartData: FlowchartData) =>
-                    patchActiveDocument({ flowchartData })
-                  }
-                  onSelectNode={(activeNodeId) => sendPresence({ activeNodeId })}
-                  onOpenPrintPreview={handleOpenPrintPreview}
-                />
-              )}
-
-              {activeDoc.type === 'forms' && (
-                <FormsEditor
-                  doc={activeDoc}
-                  lang={lang}
-                  onChangeForm={(formData: FormDataModel) => patchActiveDocument({ formData })}
-                  onSubmitResponse={handleSubmitFormResponse}
-                  onOpenResponsesInSheets={() => void handleOpenFormResponsesInSheets()}
-                  onEnablePublicFormLink={async () => {
-                    const updated = await handleSaveSharing(activeDoc.id, {
-                      ...activeDoc.sharing,
-                      visibility: 'unlisted',
-                    });
-                    return updated.sharing.unlistedToken;
-                  }}
-                  onOpenPrintPreview={handleOpenPrintPreview}
-                />
-              )}
-
-              {activeDoc.type === 'diary' && (
-                <DiaryEditor
-                  doc={activeDoc}
-                  lang={lang}
-                  onChangeDiary={(diaryData: DiaryData) => patchActiveDocument({ diaryData })}
-                  onOpenAnfExport={() => setVaultState({ open: true, tab: 'encrypt' })}
-                  onOpenPrintPreview={handleOpenPrintPreview}
-                />
-              )}
-
-              {activeDoc.type === 'press' && (
-                <PressEditor
-                  doc={activeDoc}
-                  lang={lang}
-                  onChangePress={(pressData: PressData) => patchActiveDocument({ pressData })}
-                  onOpenPrintPreview={handleOpenPrintPreview}
-                />
-              )}
-
-              {activeDoc.type === 'draw' && (
-                <DrawEditor
-                  doc={activeDoc}
-                  documents={documents}
-                  lang={lang}
-                  onChangeDraw={(drawData: DrawData) => patchActiveDocument({ drawData })}
-                  onOpenPrintPreview={handleOpenPrintPreview}
-                />
-              )}
-
-              {activeDoc.type === 'craft' && (
-                <CraftEditor
-                  doc={activeDoc}
-                  documents={documents}
-                  lang={lang}
-                  onChangeCraft={(craftData: CraftData) => patchActiveDocument({ craftData })}
-                  onOpenPrintPreview={handleOpenPrintPreview}
-                />
-              )}
-
-              {activeDoc.type === 'design' && (
-                <DesignEditor
-                  doc={activeDoc}
-                  lang={lang}
-                  documents={documents}
-                  onChangeDesign={(designData: DesignData) => patchActiveDocument({ designData })}
-                  onOpenPrintPreview={handleOpenPrintPreview}
-                />
-              )}
-
-              {activeDoc.type === 'motion' && (
-                <MotionEditor
-                  doc={activeDoc}
-                  lang={lang}
-                  documents={documents}
-                  onChangeMotion={(motionData: MotionData) => patchActiveDocument({ motionData })}
-                  onOpenPrintPreview={handleOpenPrintPreview}
-                />
-              )}
-
-              {activeDoc.type === 'math' && (
-                <MathEditor
-                  doc={activeDoc}
-                  lang={lang}
-                  onChangeMath={(mathData: MathData) => patchActiveDocument({ mathData })}
-                  onOpenPrintPreview={handleOpenPrintPreview}
-                />
-              )}
-
-              {activeDoc.type === 'ekonometrics' && (
-                <EkonometricsEditor
-                  doc={activeDoc}
-                  lang={lang}
-                  onChangeEkonometrics={(ekonometricsData: EkonometricsData) =>
-                    patchActiveDocument({ ekonometricsData })
-                  }
-                  onOpenPrintPreview={handleOpenPrintPreview}
-                />
-              )}
-
-              {activeDoc.type === 'metrics' && (
-                <MetricsEditor
-                  doc={activeDoc}
-                  lang={lang}
-                  publishedDocs={publishedDocs}
-                  documents={documents}
-                  onChangeMetrics={(metricsData: MetricsData) =>
-                    patchActiveDocument({ metricsData })
-                  }
-                  onOpenPrintPreview={handleOpenPrintPreview}
-                />
-              )}
-
-              {activeDoc.type === 'chat' && user && (
-                <ChatEditor
-                  doc={activeDoc}
-                  lang={lang}
-                  user={user}
-                  collaborators={collaborators}
-                  onChangeChat={(chatData: ChatData) => patchActiveDocument({ chatData })}
-                  onOpenChatShare={(scope, channelId) => {
-                    setChatShareContext({ tab: scope, channelId });
-                    setShareDocId(activeDoc.id);
-                  }}
-                  onOpenPrintPreview={handleOpenPrintPreview}
-                  onNotify={showActionToast}
-                />
-              )}
-
-              {activeDoc.type === 'groups' && (
-                <GroupsEditor
-                  doc={activeDoc}
-                  lang={lang}
-                  workspaceDocs={documents}
-                  onChangeGroups={(groupsData: GroupsData) => patchActiveDocument({ groupsData })}
-                  onOpenDocument={handleOpenDocument}
-                  onNavigateToChat={() => {
-                    clearSpecialPathIfNeeded();
-                    setHomeFilter('chat');
-                    setActiveDocId(null);
-                    setActiveView('home');
-                  }}
-                  onOpenPrintPreview={handleOpenPrintPreview}
-                  onNotify={showActionToast}
-                />
-              )}
-
-              {activeDoc.type === 'contacts' && (
-                <ContactsEditor
-                  doc={activeDoc}
-                  lang={lang}
-                  onChangeContacts={(contactsData: ContactsData) =>
-                    patchActiveDocument({ contactsData })
-                  }
-                  onOpenPrintPreview={handleOpenPrintPreview}
-                  onNotify={showActionToast}
-                />
-              )}
-
-              {activeDoc.type !== 'docs' &&
-                activeDoc.type !== 'press' &&
-                activeDoc.type !== 'diary' && (
-                  <EditorTextStatusBar doc={activeDoc} lang={lang} />
-                )}
+                }
+                collaborators={collaborators}
+                clientId={clientId}
+                historyRevision={historyRevision}
+                onPatchDocument={patchActiveDocument}
+                onSendPresence={sendPresence}
+                onOpenPrintPreview={handleOpenPrintPreview}
+                onSubmitFormResponse={handleSubmitFormResponse}
+                onOpenFormResponsesInSheets={() => void handleOpenFormResponsesInSheets()}
+                onEnablePublicFormLink={async () => {
+                  const updated = await handleSaveSharing(activeDoc.id, {
+                    ...activeDoc.sharing,
+                    visibility: 'unlisted',
+                  });
+                  return updated.sharing.unlistedToken;
+                }}
+                onOpenAnfExport={() => setVaultState({ open: true, tab: 'encrypt' })}
+                onOpenChatShare={(scope, channelId) => {
+                  setChatShareContext({ tab: scope, channelId });
+                  setShareDocId(activeDoc.id);
+                }}
+                onOpenDocument={handleOpenDocument}
+                onNavigateToChat={() => {
+                  clearSpecialPathIfNeeded();
+                  setHomeFilter('chat');
+                  setActiveDocId(null);
+                  setActiveView('home');
+                }}
+                onNotify={showActionToast}
+              />
             </div>
               )}
             </>
@@ -3550,6 +3386,7 @@ export default function App() {
             setChatShareContext({ tab: 'room' });
           }}
           onSaveSharing={handleSaveSharing}
+          onSavedNotice={showActionToast}
           onPreviewUnlisted={navigateToUnlistedPreview}
         />
       ) : (
@@ -3561,6 +3398,7 @@ export default function App() {
           groups={allGroups}
           onClose={() => setShareDocId(null)}
           onSaveSharing={handleSaveSharing}
+          onSavedNotice={showActionToast}
           onShortenUrl={handleShortenViaLinks}
           onPreviewUnlisted={navigateToUnlistedPreview}
           onPreviewUgc={navigateToUgcPreview}
@@ -3781,11 +3619,15 @@ export default function App() {
       )}
       {actionToast && (
         <div
-          role="alert"
-          className={`no-print fixed bottom-nav-safe lg:bottom-5 right-4 z-50 max-w-sm rounded-xl border px-4 py-2.5 text-xs font-medium shadow-lg ${
+          role="status"
+          aria-live="polite"
+          data-testid="global-action-toast"
+          className={`no-print fixed bottom-nav-safe lg:bottom-5 right-4 z-[60] max-w-md rounded-xl border px-4 py-3 text-xs font-medium shadow-xl ${
             /^(gagal|failed|error|tidak dapat|dibatasi)/i.test(actionToast.trim())
               ? 'border-rose-200 dark:border-rose-500/40 bg-rose-50 dark:bg-[#1E1419] text-rose-800 dark:text-rose-200'
-              : 'border-slate-200 dark:border-[#2A3040] bg-slate-900 dark:bg-white text-white dark:text-slate-900'
+              : /^(pengaturan akses|tersimpan|berhasil)/i.test(actionToast.trim())
+                ? 'border-emerald-300 dark:border-emerald-500/50 bg-emerald-600 text-white'
+                : 'border-slate-200 dark:border-[#2A3040] bg-slate-900 dark:bg-white text-white dark:text-slate-900'
           }`}
         >
           {actionToast}

@@ -13,6 +13,8 @@ interface UseRealtimeRoomOptions {
   user: AuthUser | null;
   bearerToken?: string | null;
   getAuth0AccessToken?: () => Promise<string | null>;
+  shareToken?: string | null;
+  guestName?: string | null;
   onRemoteSync: (doc: DeskDocument) => void;
   onAck?: (version: number, updatedAt: string, activityLog?: DocumentActivityEntry[]) => void;
 }
@@ -22,6 +24,8 @@ export function useRealtimeRoom({
   user,
   bearerToken,
   getAuth0AccessToken,
+  shareToken,
+  guestName,
   onRemoteSync,
   onAck,
 }: UseRealtimeRoomOptions) {
@@ -37,7 +41,8 @@ export function useRealtimeRoom({
   tokenRef.current = bearerToken ?? null;
 
   useEffect(() => {
-    if (!docId || !user) {
+    const canJoinViaShareToken = Boolean(shareToken && (user || (guestName && guestName.trim().length > 0)));
+    if (!docId || (!user && !canJoinViaShareToken)) {
       setStatus('offline');
       setCollaborators([]);
       return;
@@ -55,25 +60,31 @@ export function useRealtimeRoom({
           ? await callbacksRef.current.getAuth0AccessToken()
           : null);
       if (disposed) return;
-      if (!token) {
+      if (!token && !shareToken) {
         setStatus('offline');
         return;
       }
 
       let ticket = '';
       try {
-        const ticketRes = await fetch('/api/realtime/ticket', {
+        const ticketUrl = shareToken
+          ? `/api/public/unlisted/${encodeURIComponent(shareToken)}/realtime-ticket`
+          : '/api/realtime/ticket';
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        if (token) headers.Authorization = `Bearer ${token}`;
+        const ticketRes = await fetch(ticketUrl, {
           method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`,
-          },
-          body: JSON.stringify({ docId, color: user.color }),
+          headers,
+          body: JSON.stringify(
+            shareToken
+              ? { guestName: guestName || user?.name || '', color: user?.color || '#10B981' }
+              : { docId, color: user?.color || '#2563EB' }
+          ),
         });
         if (!ticketRes.ok) {
           if (disposed) return;
           setStatus('offline');
-          if (ticketRes.status !== 401 && ticketRes.status !== 403) {
+          if (ticketRes.status !== 401 && ticketRes.status !== 403 && ticketRes.status !== 404) {
             const delay = Math.min(10000, 1500 * Math.pow(2, attemptsRef.current));
             attemptsRef.current += 1;
             reconnectTimerRef.current = window.setTimeout(() => {
@@ -122,7 +133,7 @@ export function useRealtimeRoom({
               docId,
               clientId: clientIdRef.current,
               user: {
-                color: user.color,
+                color: user?.color || '#10B981',
               },
             })
           );
@@ -190,7 +201,7 @@ export function useRealtimeRoom({
         wsRef.current = null;
       }
     };
-  }, [docId, user?.sub, user?.color, bearerToken]);
+  }, [docId, user?.sub, user?.color, bearerToken, shareToken, guestName]);
 
   const sendPatch = useCallback((patch: Partial<DeskDocument>): boolean => {
     const ws = wsRef.current;
