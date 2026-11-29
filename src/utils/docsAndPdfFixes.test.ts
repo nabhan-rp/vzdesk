@@ -1,5 +1,7 @@
+import { readFileSync } from 'node:fs';
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { VZ_DESK_SUITE_APPS } from '../data/suiteApps';
 import type { DeskDocument } from '../types/desk';
 import {
   cleanDomElementToMarkdown,
@@ -211,3 +213,38 @@ describe('VZ Docs Auto & Manual Table of Contents Page Insertion', () => {
     assert.equal(buildAutoTocMarkdown('', 'id').includes('Belum ada Heading H1–H4'), true);
   });
 });
+
+describe('VZ Data Dropdown Contrast, 17-Apps Custom Popover & Vault External Link', () => {
+  it('enforces global light & dark mode contrast for native select/option elements in index.css', () => {
+    const css = readFileSync(new URL('../index.css', import.meta.url), 'utf8');
+    assert.equal(css.includes(':root.dark select'), true);
+    assert.equal(css.includes(':root.dark select option'), true);
+    assert.equal(css.includes('background-color: #13161c;'), true);
+    assert.equal(css.includes('color: #f1f5f9;'), true);
+  });
+
+  it('replaces the 17-Apps native select in DataDriveView with a custom listbox menu and removes bg-transparent from Sort By', () => {
+    const src = readFileSync(new URL('../components/DataDriveView.tsx', import.meta.url), 'utf8');
+    assert.equal(src.includes('data-testid="drive-app-filter-trigger"'), true);
+    assert.equal(src.includes('data-testid="drive-app-filter-menu"'), true);
+    assert.equal(src.includes('role="listbox"'), true);
+    assert.equal(src.includes('data-testid="drive-sort-select"'), true);
+    // Ensure Sort By select uses solid light/dark surfaces, never bg-transparent
+    const sortMatch = src.match(/data-testid="drive-sort-select"[\s\S]{0,300}className="([^"]+)"/);
+    assert.ok(sortMatch, 'drive-sort-select should have a className');
+    assert.equal(sortMatch[1].includes('bg-transparent'), false);
+    assert.equal(sortMatch[1].includes('dark:bg-[#0B0D11]'), true);
+    // Ensure all 17 apps belong to one of the 4 official categories rendered in the menu
+    const validGroups = new Set(['documents_publishing', 'visual_3d', 'analytics_math', 'communication']);
+    assert.equal(VZ_DESK_SUITE_APPS.length, 17);
+    assert.equal(VZ_DESK_SUITE_APPS.every((app) => validGroups.has(app.group)), true);
+  });
+
+  it('offers https://vault.vz.gay inside AnfVaultView for encrypting files outside VZ Desk', () => {
+    const vaultSrc = readFileSync(new URL('../components/AnfVaultView.tsx', import.meta.url), 'utf8');
+    assert.equal(vaultSrc.includes('data-testid="vault-standalone-external-offer"'), true);
+    assert.equal(vaultSrc.includes('href="https://vault.vz.gay"'), true);
+    assert.equal(vaultSrc.includes('rel="noopener noreferrer"'), true);
+  });
+});
+

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDownAZ,
   ArrowUpAZ,
@@ -45,6 +45,7 @@ import type {
   ShareVisibility,
   SharedBucket,
   UserCustomFont,
+  VzDeskGroupId,
   WorkspaceAssetItem,
 } from '../types/desk';
 import {
@@ -107,6 +108,13 @@ interface DataDriveViewProps {
 }
 
 const APP_MAP = new Map(VZ_DESK_SUITE_APPS.map((a) => [a.docType, a]));
+
+const DRIVE_APP_CATEGORIES: { id: VzDeskGroupId; labelId: string; labelEn: string }[] = [
+  { id: 'documents_publishing', labelId: 'Dokumen & Publikasi', labelEn: 'Documents & Publishing' },
+  { id: 'visual_3d', labelId: 'Visual, Desain & 3D', labelEn: 'Visual, Design & 3D' },
+  { id: 'analytics_math', labelId: 'Analitik & Matematika', labelEn: 'Analytics & Math' },
+  { id: 'communication', labelId: 'Komunikasi', labelEn: 'Communication' },
+];
 
 function formatDateTime(iso: string, lang: Language): string {
   try {
@@ -194,9 +202,33 @@ export function DataDriveView({
   const [viewMode, setViewMode] = useState<DataDriveViewMode>('list');
   const [searchQuery, setSearchQuery] = useState('');
   const [appTypeFilter, setAppTypeFilter] = useState<'all' | DeskDocType>('all');
+  const [appFilterMenuOpen, setAppFilterMenuOpen] = useState(false);
+  const appFilterMenuRef = useRef<HTMLDivElement | null>(null);
   const [visibilityFilter, setVisibilityFilter] = useState<'all' | ShareVisibility>('all');
   const [sortKey, setSortKey] = useState<DataDriveSortKey>('updatedAt');
   const [sortDir, setSortDir] = useState<DataDriveSortDir>('desc');
+
+  useEffect(() => {
+    if (!appFilterMenuOpen) return;
+    const handlePointerDown = (event: PointerEvent) => {
+      if (appFilterMenuRef.current && !appFilterMenuRef.current.contains(event.target as Node)) {
+        setAppFilterMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setAppFilterMenuOpen(false);
+      }
+    };
+    document.addEventListener('pointerdown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [appFilterMenuOpen]);
+
+  const activeAppFilterSpec = appTypeFilter === 'all' ? null : APP_MAP.get(appTypeFilter) ?? null;
 
   // Selection & Inspector state
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
@@ -768,45 +800,167 @@ export function DataDriveView({
             />
           </div>
 
-          <select
-            aria-label={lang === 'id' ? 'Filter jenis aplikasi' : 'Filter by app type'}
-            value={appTypeFilter}
-            onChange={(e) => setAppTypeFilter(e.target.value as 'all' | DeskDocType)}
-            className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-[#FAFAFA] dark:bg-[#0B0D11] text-xs text-slate-700 dark:text-slate-200 cursor-pointer"
-          >
-            <option value="all">{lang === 'id' ? 'Semua 17 Aplikasi' : 'All 17 Apps'}</option>
-            {VZ_DESK_SUITE_APPS.map((app) => (
-              <option key={app.docType} value={app.docType}>
-                {app.name[lang]}
-              </option>
-            ))}
-          </select>
+          <div ref={appFilterMenuRef} className="relative">
+            <button
+              type="button"
+              data-testid="drive-app-filter-trigger"
+              aria-label={lang === 'id' ? 'Filter jenis aplikasi' : 'Filter by app type'}
+              aria-haspopup="listbox"
+              aria-expanded={appFilterMenuOpen}
+              onClick={() => setAppFilterMenuOpen((open) => !open)}
+              className={`inline-flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors cursor-pointer min-w-[148px] ${
+                appFilterMenuOpen || appTypeFilter !== 'all'
+                  ? 'border-sky-500/60 bg-sky-50/70 dark:bg-sky-500/10 text-sky-700 dark:text-sky-300'
+                  : 'border-slate-200 dark:border-[#232732] bg-[#FAFAFA] dark:bg-[#0B0D11] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B]'
+              }`}
+            >
+              <span className="inline-flex items-center gap-1.5 truncate">
+                {activeAppFilterSpec && (
+                  <ServiceIcon
+                    name={activeAppFilterSpec.iconName}
+                    className="w-3.5 h-3.5 shrink-0 text-sky-600 dark:text-sky-400"
+                  />
+                )}
+                <span className="truncate">
+                  {activeAppFilterSpec
+                    ? activeAppFilterSpec.name[lang]
+                    : lang === 'id'
+                    ? 'Semua 17 Aplikasi'
+                    : 'All 17 Apps'}
+                </span>
+              </span>
+              <ChevronDown
+                className={`w-3.5 h-3.5 shrink-0 text-slate-400 transition-transform ${
+                  appFilterMenuOpen ? 'rotate-180' : ''
+                }`}
+              />
+            </button>
+
+            {appFilterMenuOpen && (
+              <div
+                data-testid="drive-app-filter-menu"
+                role="listbox"
+                aria-label={lang === 'id' ? 'Daftar 17 Aplikasi VZ Desk' : '17 VZ Desk Apps list'}
+                className="absolute left-0 mt-1.5 w-64 sm:w-72 max-w-[calc(100vw-2rem)] max-h-[65vh] overflow-y-auto rounded-xl border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] shadow-xl z-40 p-2 space-y-2"
+              >
+                <button
+                  type="button"
+                  role="option"
+                  aria-selected={appTypeFilter === 'all'}
+                  data-testid="drive-app-filter-option-all"
+                  onClick={() => {
+                    setAppTypeFilter('all');
+                    setAppFilterMenuOpen(false);
+                  }}
+                  className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                    appTypeFilter === 'all'
+                      ? 'bg-sky-50 dark:bg-sky-500/15 text-sky-700 dark:text-sky-300'
+                      : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B]'
+                  }`}
+                >
+                  <span>{lang === 'id' ? 'Semua 17 Aplikasi' : 'All 17 Apps'}</span>
+                  {appTypeFilter === 'all' && <Check className="w-3.5 h-3.5 shrink-0" />}
+                </button>
+
+                {DRIVE_APP_CATEGORIES.map((category) => {
+                  const appsInCategory = VZ_DESK_SUITE_APPS.filter((a) => a.group === category.id);
+                  return (
+                    <div
+                      key={category.id}
+                      className="pt-1.5 border-t border-slate-100 dark:border-[#1F2430]"
+                    >
+                      <div className="px-2.5 py-1 text-[11px] font-semibold text-slate-400 dark:text-slate-500">
+                        {lang === 'id' ? category.labelId : category.labelEn}
+                      </div>
+                      <div className="space-y-0.5">
+                        {appsInCategory.map((app) => {
+                          const selected = appTypeFilter === app.docType;
+                          return (
+                            <button
+                              key={app.docType}
+                              type="button"
+                              role="option"
+                              aria-selected={selected}
+                              data-testid={`drive-app-filter-option-${app.docType}`}
+                              onClick={() => {
+                                setAppTypeFilter(app.docType);
+                                setAppFilterMenuOpen(false);
+                              }}
+                              className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-xs transition-colors cursor-pointer ${
+                                selected
+                                  ? 'bg-sky-50 dark:bg-sky-500/15 text-sky-700 dark:text-sky-300 font-semibold'
+                                  : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B]'
+                              }`}
+                            >
+                              <span className="flex items-center gap-2 min-w-0">
+                                <ServiceIcon
+                                  name={app.iconName}
+                                  className={`w-3.5 h-3.5 shrink-0 ${
+                                    selected
+                                      ? 'text-sky-600 dark:text-sky-400'
+                                      : 'text-slate-400 dark:text-slate-500'
+                                  }`}
+                                />
+                                <span className="truncate">{app.name[lang]}</span>
+                              </span>
+                              {selected && <Check className="w-3.5 h-3.5 shrink-0" />}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
 
           <select
             aria-label={lang === 'id' ? 'Filter visibilitas' : 'Filter by visibility'}
             value={visibilityFilter}
             onChange={(e) => setVisibilityFilter(e.target.value as 'all' | ShareVisibility)}
-            className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-[#FAFAFA] dark:bg-[#0B0D11] text-xs text-slate-700 dark:text-slate-200 cursor-pointer"
+            className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-[#FAFAFA] dark:bg-[#0B0D11] text-xs text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-sky-500/40 cursor-pointer"
           >
-            <option value="all">{lang === 'id' ? 'Semua Akses' : 'All Visibility'}</option>
-            <option value="private">{lang === 'id' ? 'Privat' : 'Private'}</option>
-            <option value="restricted">{lang === 'id' ? 'Terbatas SSO' : 'Restricted SSO'}</option>
-            <option value="unlisted">{lang === 'id' ? 'Tautan Rahasia' : 'Unlisted Link'}</option>
-            <option value="published">{lang === 'id' ? 'Publik view.vz.gay' : 'Published'}</option>
+            <option value="all" className="bg-white dark:bg-[#13161C] text-slate-800 dark:text-slate-100">
+              {lang === 'id' ? 'Semua Akses' : 'All Visibility'}
+            </option>
+            <option value="private" className="bg-white dark:bg-[#13161C] text-slate-800 dark:text-slate-100">
+              {lang === 'id' ? 'Privat' : 'Private'}
+            </option>
+            <option value="restricted" className="bg-white dark:bg-[#13161C] text-slate-800 dark:text-slate-100">
+              {lang === 'id' ? 'Terbatas SSO' : 'Restricted SSO'}
+            </option>
+            <option value="unlisted" className="bg-white dark:bg-[#13161C] text-slate-800 dark:text-slate-100">
+              {lang === 'id' ? 'Tautan Rahasia' : 'Unlisted Link'}
+            </option>
+            <option value="published" className="bg-white dark:bg-[#13161C] text-slate-800 dark:text-slate-100">
+              {lang === 'id' ? 'Publik view.vz.gay' : 'Published'}
+            </option>
           </select>
 
           <div className="inline-flex items-center rounded-lg border border-slate-200 dark:border-[#232732] bg-[#FAFAFA] dark:bg-[#0B0D11] overflow-hidden">
             <select
+              data-testid="drive-sort-select"
               aria-label={lang === 'id' ? 'Urutkan berdasarkan' : 'Sort by'}
               value={sortKey}
               onChange={(e) => setSortKey(e.target.value as DataDriveSortKey)}
-              className="px-2.5 py-1.5 bg-transparent text-xs text-slate-700 dark:text-slate-200 focus:outline-none cursor-pointer"
+              className="px-2.5 py-1.5 bg-[#FAFAFA] dark:bg-[#0B0D11] text-xs text-slate-700 dark:text-slate-200 focus:outline-none cursor-pointer"
             >
-              <option value="updatedAt">{lang === 'id' ? 'Terakhir Diubah' : 'Last Modified'}</option>
-              <option value="title">{lang === 'id' ? 'Nama Berkas' : 'Name'}</option>
-              <option value="type">{lang === 'id' ? 'Jenis Aplikasi' : 'App Type'}</option>
-              <option value="sizeBytes">{lang === 'id' ? 'Ukuran' : 'Size'}</option>
-              <option value="createdAt">{lang === 'id' ? 'Tanggal Dibuat' : 'Date Created'}</option>
+              <option value="updatedAt" className="bg-white dark:bg-[#13161C] text-slate-800 dark:text-slate-100">
+                {lang === 'id' ? 'Terakhir Diubah' : 'Last Modified'}
+              </option>
+              <option value="title" className="bg-white dark:bg-[#13161C] text-slate-800 dark:text-slate-100">
+                {lang === 'id' ? 'Nama Berkas' : 'Name'}
+              </option>
+              <option value="type" className="bg-white dark:bg-[#13161C] text-slate-800 dark:text-slate-100">
+                {lang === 'id' ? 'Jenis Aplikasi' : 'App Type'}
+              </option>
+              <option value="sizeBytes" className="bg-white dark:bg-[#13161C] text-slate-800 dark:text-slate-100">
+                {lang === 'id' ? 'Ukuran' : 'Size'}
+              </option>
+              <option value="createdAt" className="bg-white dark:bg-[#13161C] text-slate-800 dark:text-slate-100">
+                {lang === 'id' ? 'Tanggal Dibuat' : 'Date Created'}
+              </option>
             </select>
             <button
               type="button"

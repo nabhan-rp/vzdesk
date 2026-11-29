@@ -16,6 +16,23 @@
     scrollbar-color: rgba(71, 85, 105, 0.7) transparent;
   }
 
+  /* Safeguard native <select> popup contrast in light & dark mode across desktop & mobile */
+  select option,
+  select optgroup {
+    background-color: #ffffff;
+    color: #0f172a;
+  }
+
+  :root.dark select {
+    color-scheme: dark;
+  }
+
+  :root.dark select option,
+  :root.dark select optgroup {
+    background-color: #13161c;
+    color: #f1f5f9;
+  }
+
   html,
   body,
   #root {
