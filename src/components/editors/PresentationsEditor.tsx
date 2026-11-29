@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookMarked,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
   Copy,
   Download,
   Eye,
@@ -15,6 +17,8 @@ import {
   Minimize2,
   PenLine,
   Plus,
+  SpellCheck,
+  Table2,
   Trash2,
 } from 'lucide-react';
 import { DESK_COPY } from '../../data/i18n';
@@ -42,6 +46,12 @@ import {
 import { downloadTextFile, slugifyFilename } from '../../utils/download';
 import { presentationToOdpXml } from '../../utils/exportFormats';
 import { markdownToWordHtml, splitSlides } from '../../utils/markdownEngine';
+import {
+  checkMultilingualSpelling,
+  transformTextCase,
+  type SpellCheckLangCode,
+  type TextCaseMode,
+} from '../../utils/hunspellEngine';
 import { getWorkspaceAssetUrl } from '../../utils/workspaceAssets';
 import {
   compressUploadedImageFile,
@@ -54,8 +64,14 @@ import { detectEmbeddedMediaInDoc, formatStorageBytes } from '../../utils/storag
 import { CitationManagerModal } from '../CitationManagerModal';
 import { ColorPickerPopover } from '../ColorPickerPopover';
 import { CustomFontManagerModal } from '../CustomFontManagerModal';
+import { EditorTextStatusBar } from '../EditorTextStatusBar';
 import { PrintExportButtons } from '../PrintExportButtons';
 import { TemplatesModal } from '../TemplatesModal';
+import {
+  HunspellSpellCheckModal,
+  InlineSpellErrorBar,
+  TableGridPickerPopover,
+} from './DocsAdvancedDrawers';
 import { MarkdownRenderer } from './MarkdownRenderer';
 
 interface PresentationsEditorProps {
@@ -150,6 +166,12 @@ export function PresentationsEditor({
   const [mediaTarget, setMediaTarget] = useState<NextGenImageTarget>('webp');
   const [mediaStatus, setMediaStatus] = useState<string | null>(null);
   const [customFonts, setCustomFonts] = useState<UserCustomFont[]>(() => loadUserCustomFonts());
+  const [ribbonCollapsed, setRibbonCollapsed] = useState(false);
+  const [tableGridOpen, setTableGridOpen] = useState(false);
+  const [spellCheckEnabled, setSpellCheckEnabled] = useState(true);
+  const [spellCheckLang, setSpellCheckLang] = useState<SpellCheckLangCode>(lang === 'id' ? 'id' : 'en');
+  const [spellModalOpen, setSpellModalOpen] = useState(false);
+  const [slideImageTransform, setSlideImageTransform] = useState<'resize' | 'skew' | 'corner'>('resize');
   const mediaInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -173,6 +195,11 @@ export function PresentationsEditor({
   };
   const hasEmbeddedMedia = detectEmbeddedMediaInDoc(doc);
   const isMdLocked = hasEmbeddedMedia || slides.length > 1;
+
+  const slideSpellIssues = useMemo(
+    () => (spellCheckEnabled ? checkMultilingualSpelling(currentSlide.markdown, spellCheckLang) : []),
+    [spellCheckEnabled, currentSlide.markdown, spellCheckLang]
+  );
 
   useEffect(() => {
     onSlideChange(safeIndex);
@@ -201,6 +228,26 @@ export function PresentationsEditor({
       ...data,
       markdown: nextSlides.join('\n\n---\n\n'),
     });
+  };
+
+  const handleReplaceSlideSpellWord = (wrongWord: string, suggestion: string) => {
+    const escaped = wrongWord.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const regex = new RegExp(`\\b${escaped}\\b`, 'gi');
+    updateCurrentSlideMarkdown(currentSlide.markdown.replace(regex, suggestion));
+  };
+
+  const handleSlideCaseTransform = (mode: TextCaseMode) => {
+    updateCurrentSlideMarkdown(transformTextCase(currentSlide.markdown, mode));
+  };
+
+  const handleInsertSlideTable = (rows: number, cols: number) => {
+    const header = `| ${Array.from({ length: cols }, (_, i) => `Kolom ${i + 1}`).join(' | ')} |`;
+    const sep = `| ${Array.from({ length: cols }, () => '---').join(' | ')} |`;
+    const bodyRows = Array.from({ length: Math.max(1, rows - 1) }, (_, r) =>
+      `| ${Array.from({ length: cols }, (__, c) => `Data ${r + 1}.${c + 1}`).join(' | ')} |`
+    );
+    const mdTable = `\n\n${[header, sep, ...bodyRows].join('\n')}\n`;
+    updateCurrentSlideMarkdown(`${currentSlide.markdown.trim()}${mdTable}`);
   };
 
   const updateSlideHeadingOnCanvas = (nextHeading: string) => {
@@ -368,7 +415,7 @@ export function PresentationsEditor({
   return (
     <div className="flex flex-col h-[calc(100dvh-3.5rem)] max-w-full overflow-x-hidden">
       {/* Toolbar (wraps cleanly on both mobile & desktop so right-most media/action controls never clip) */}
-      <div className="px-3 sm:px-6 py-2 bg-white dark:bg-[#13161C] border-b border-slate-200 dark:border-[#232732] flex flex-wrap items-center justify-between gap-2 no-print">
+      <div className="px-3 sm:px-6 py-1.5 bg-white dark:bg-[#13161C] border-b border-slate-200 dark:border-[#232732] flex flex-wrap items-center justify-between gap-2 no-print">
         <div className="flex flex-wrap items-center gap-1.5">
           <button
             type="button"
@@ -409,24 +456,6 @@ export function PresentationsEditor({
             ))}
           </div>
 
-          <ColorPickerPopover
-            label={lang === 'id' ? 'Latar' : 'BG'}
-            value={data.bgColor || (themeStyle.inverted ? '#0f131b' : '#ffffff')}
-            onChange={(bgColor) => onChangePresentation({ ...data, bgColor })}
-            compact
-          />
-          <ColorPickerPopover
-            label={lang === 'id' ? 'Teks' : 'Text'}
-            value={data.textColor || (themeStyle.inverted ? '#ffffff' : '#0f172a')}
-            onChange={(textColor) => onChangePresentation({ ...data, textColor })}
-            compact
-          />
-          <ColorPickerPopover
-            label={lang === 'id' ? 'Aksen' : 'Accent'}
-            value={data.accentColor || '#2563eb'}
-            onChange={(accentColor) => onChangePresentation({ ...data, accentColor })}
-            compact
-          />
           <select
             aria-label="Font slide"
             value={data.fontFamily || 'sans'}
@@ -441,136 +470,54 @@ export function PresentationsEditor({
             ))}
           </select>
 
-          <button
-            type="button"
-            onClick={() => setShowSlideNumbers((v) => !v)}
-            className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs font-medium cursor-pointer whitespace-nowrap ${
-              showSlideNumbers
-                ? 'border-blue-500 bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300'
-                : 'border-slate-200 dark:border-[#232732] text-slate-600 dark:text-slate-300'
-            }`}
-          >
-            <Hash className="w-3.5 h-3.5" />
-            <span>{showSlideNumbers ? 'Nomor Slide' : 'Tanpa Nomor'}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setTemplatesModalOpen(true)}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-blue-200 dark:border-blue-500/30 bg-blue-50/70 dark:bg-blue-500/10 text-blue-700 dark:text-blue-300 text-xs font-medium hover:bg-blue-100 dark:hover:bg-blue-500/20 cursor-pointer whitespace-nowrap"
-          >
-            <LayoutTemplate className="w-3.5 h-3.5" />
-            <span>{lang === 'id' ? 'Galeri Template' : 'Templates Gallery'}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setCitationModalOpen(true)}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50/70 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-xs font-medium cursor-pointer whitespace-nowrap"
-          >
-            <BookMarked className="w-3.5 h-3.5" />
-            <span>{lang === 'id' ? 'Sitasi (cite.vz.gay)' : 'Citations'}</span>
-          </button>
-
-          <input
-            ref={mediaInputRef}
-            type="file"
-            accept="image/png,image/jpeg,image/webp,image/avif,image/jxl,image/gif"
-            className="hidden"
+          <select
+            aria-label="Slide text capitalization"
+            defaultValue=""
             onChange={(e) => {
-              const file = e.target.files?.[0];
-              if (file) void handleUploadSlideImage(file);
+              const mode = e.target.value as TextCaseMode;
+              if (mode) handleSlideCaseTransform(mode);
               e.target.value = '';
             }}
-          />
-          <div className="inline-flex items-center rounded-lg border border-slate-200 dark:border-[#232732] overflow-hidden">
-            <select
-              aria-label="Target kompresi gambar slide"
-              value={mediaTarget}
-              onChange={(e) => setMediaTarget(e.target.value as NextGenImageTarget)}
-              className="px-2 py-1.5 bg-[#FAFAFA] dark:bg-[#0B0D11] text-[11px] font-mono text-slate-700 dark:text-slate-200 border-r border-slate-200 dark:border-[#232732]"
-            >
-              <option value="webp">WebP</option>
-              <option value="avif">AVIF</option>
-              <option value="jxl">JPEG XL</option>
-            </select>
+            className="px-2 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#0B0D11] text-xs font-semibold"
+          >
+            <option value="" disabled>
+              Aa
+            </option>
+            <option value="uppercase">UPPERCASE</option>
+            <option value="lowercase">lowercase</option>
+            <option value="titlecase">Title Case</option>
+            <option value="sentencecase">Sentence case</option>
+          </select>
+
+          {/* 20x20 Interactive Table Grid Picker */}
+          <div className="relative">
             <button
               type="button"
-              onClick={() => mediaInputRef.current?.click()}
-              title={`Maks ${formatStorageBytes(MAX_MEDIA_RAW_UPLOAD_BYTES)} → kompresi ≤${formatStorageBytes(
-                MAX_MEDIA_COMPRESSED_BYTES
-              )}`}
-              className="px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+              onClick={() => setTableGridOpen((v) => !v)}
+              className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
             >
-              <ImageIcon className="w-3.5 h-3.5 text-blue-600 shrink-0" />
-              <span>{lang === 'id' ? '+ Gambar / Media R2' : '+ R2 Media'}</span>
+              <Table2 className="w-3.5 h-3.5 text-blue-600" />
+              <span>{lang === 'id' ? 'Tabel 20×20' : 'Table 20×20'}</span>
             </button>
+            <TableGridPickerPopover
+              open={tableGridOpen}
+              lang={lang}
+              onClose={() => setTableGridOpen(false)}
+              onSelectGrid={(r, c) => handleInsertSlideTable(r, c)}
+            />
           </div>
 
           <button
             type="button"
-            data-testid="presentations-open-asset-gallery"
-            onClick={() => setAssetModalOpen(true)}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-indigo-200 dark:border-indigo-500/30 bg-indigo-50/80 dark:bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 text-xs font-semibold hover:bg-indigo-100 dark:hover:bg-indigo-500/20 cursor-pointer whitespace-nowrap"
+            onClick={() => setSpellModalOpen(true)}
+            className="px-2.5 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50/70 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-xs font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
           >
-            <FolderOpen className="w-3.5 h-3.5 shrink-0" />
-            <span>{lang === 'id' ? 'Galeri Aset (/assets)' : 'Asset Gallery'}</span>
+            <SpellCheck className="w-3.5 h-3.5" />
+            <span>Hunspell ({slideSpellIssues.length})</span>
           </button>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
-          <button
-            type="button"
-            onClick={handleExportOdp}
-            title="LibreOffice Impress (.odp)"
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50/70 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-xs font-medium hover:bg-emerald-100 cursor-pointer whitespace-nowrap"
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span>.odp (Impress)</span>
-          </button>
-          <button
-            type="button"
-            onClick={handleExportHtml}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer whitespace-nowrap"
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span>{t.exportHtml}</span>
-          </button>
-          {isMdLocked ? (
-            <button
-              type="button"
-              disabled
-              title={
-                lang === 'id'
-                  ? 'Unduhan .md tunggal dikunci untuk dek multi-slide/media. Gunakan .odp (Impress), .html, atau PDF.'
-                  : '.md download locked for multi-slide/media deck. Use .odp (Impress), .html, or PDF.'
-              }
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-amber-300 dark:border-amber-500/40 bg-amber-50/80 dark:bg-amber-500/10 text-amber-800 dark:text-amber-300 text-xs font-mono cursor-not-allowed opacity-85 whitespace-nowrap"
-            >
-              <Lock className="w-3.5 h-3.5" />
-              <span>.md</span>
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={() =>
-                downloadTextFile(
-                  slugifyFilename(doc.title, 'md'),
-                  data.markdown,
-                  'text/markdown;charset=utf-8'
-                )
-              }
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer whitespace-nowrap"
-            >
-              <Download className="w-3.5 h-3.5" />
-              <span>.md</span>
-            </button>
-          )}
-          <PrintExportButtons
-            doc={doc}
-            lang={lang}
-            onOpenPrintPreview={onOpenPrintPreview}
-          />
+        <div className="flex items-center gap-1.5">
           <button
             type="button"
             onClick={() => setPresenting(true)}
@@ -579,8 +526,192 @@ export function PresentationsEditor({
             <Maximize2 className="w-3.5 h-3.5" />
             <span>{t.presentMode}</span>
           </button>
+          <button
+            type="button"
+            data-testid="presentations-collapse-ribbon-btn"
+            onClick={() => setRibbonCollapsed((v) => !v)}
+            title={
+              ribbonCollapsed
+                ? lang === 'id'
+                  ? 'Tampilkan Pita Alat'
+                  : 'Expand Ribbon'
+                : lang === 'id'
+                ? 'Sembunyikan Pita Alat'
+                : 'Collapse Ribbon'
+            }
+            className="p-1.5 rounded-md text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer"
+          >
+            {ribbonCollapsed ? <ChevronDown className="w-4 h-4" /> : <ChevronUp className="w-4 h-4" />}
+          </button>
         </div>
       </div>
+
+      {!ribbonCollapsed && (
+        <div className="px-3 sm:px-6 py-1.5 bg-[#FAFAFA] dark:bg-[#101319] border-b border-slate-200 dark:border-[#232732] flex flex-wrap items-center justify-between gap-2 no-print">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <ColorPickerPopover
+              label={lang === 'id' ? 'Latar' : 'BG'}
+              value={data.bgColor || (themeStyle.inverted ? '#0f131b' : '#ffffff')}
+              onChange={(bgColor) => onChangePresentation({ ...data, bgColor })}
+              compact
+            />
+            <ColorPickerPopover
+              label={lang === 'id' ? 'Teks' : 'Text'}
+              value={data.textColor || (themeStyle.inverted ? '#ffffff' : '#0f172a')}
+              onChange={(textColor) => onChangePresentation({ ...data, textColor })}
+              compact
+            />
+            <ColorPickerPopover
+              label={lang === 'id' ? 'Aksen' : 'Accent'}
+              value={data.accentColor || '#2563eb'}
+              onChange={(accentColor) => onChangePresentation({ ...data, accentColor })}
+              compact
+            />
+
+            <button
+              type="button"
+              onClick={() => setShowSlideNumbers((v) => !v)}
+              className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs font-medium cursor-pointer whitespace-nowrap ${
+                showSlideNumbers
+                  ? 'border-blue-500 bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300'
+                  : 'border-slate-200 dark:border-[#232732] text-slate-600 dark:text-slate-300'
+              }`}
+            >
+              <Hash className="w-3.5 h-3.5" />
+              <span>{showSlideNumbers ? 'Nomor Slide' : 'Tanpa Nomor'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setTemplatesModalOpen(true)}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-blue-200 dark:border-blue-500/30 bg-blue-50/70 dark:bg-blue-500/10 text-blue-700 dark:text-blue-300 text-xs font-medium hover:bg-blue-100 dark:hover:bg-blue-500/20 cursor-pointer whitespace-nowrap"
+            >
+              <LayoutTemplate className="w-3.5 h-3.5" />
+              <span>{lang === 'id' ? 'Galeri Template' : 'Templates Gallery'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setCitationModalOpen(true)}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50/70 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-xs font-medium cursor-pointer whitespace-nowrap"
+            >
+              <BookMarked className="w-3.5 h-3.5" />
+              <span>{lang === 'id' ? 'Sitasi (cite.vz.gay)' : 'Citations'}</span>
+            </button>
+
+            <input
+              ref={mediaInputRef}
+              type="file"
+              accept="image/png,image/jpeg,image/webp,image/avif,image/jxl,image/gif"
+              className="hidden"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                if (file) void handleUploadSlideImage(file);
+                e.target.value = '';
+              }}
+            />
+            <div className="inline-flex items-center rounded-lg border border-slate-200 dark:border-[#232732] overflow-hidden">
+              <select
+                aria-label="Target kompresi gambar slide"
+                value={mediaTarget}
+                onChange={(e) => setMediaTarget(e.target.value as NextGenImageTarget)}
+                className="px-2 py-1.5 bg-[#FAFAFA] dark:bg-[#0B0D11] text-[11px] font-mono text-slate-700 dark:text-slate-200 border-r border-slate-200 dark:border-[#232732]"
+              >
+                <option value="webp">WebP</option>
+                <option value="avif">AVIF</option>
+                <option value="jxl">JPEG XL</option>
+              </select>
+              <button
+                type="button"
+                onClick={() => mediaInputRef.current?.click()}
+                title={`Maks ${formatStorageBytes(MAX_MEDIA_RAW_UPLOAD_BYTES)} → kompresi ≤${formatStorageBytes(
+                  MAX_MEDIA_COMPRESSED_BYTES
+                )}`}
+                className="px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+              >
+                <ImageIcon className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                <span>{lang === 'id' ? '+ Gambar / Media R2' : '+ R2 Media'}</span>
+              </button>
+            </div>
+
+            <button
+              type="button"
+              data-testid="presentations-open-asset-gallery"
+              onClick={() => setAssetModalOpen(true)}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-indigo-200 dark:border-indigo-500/30 bg-indigo-50/80 dark:bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 text-xs font-semibold hover:bg-indigo-100 dark:hover:bg-indigo-500/20 cursor-pointer whitespace-nowrap"
+            >
+              <FolderOpen className="w-3.5 h-3.5 shrink-0" />
+              <span>{lang === 'id' ? 'Galeri Aset (/assets)' : 'Asset Gallery'}</span>
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={handleExportOdp}
+              title="LibreOffice Impress (.odp)"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50/70 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-xs font-medium hover:bg-emerald-100 cursor-pointer whitespace-nowrap"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>.odp (Impress)</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleExportHtml}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer whitespace-nowrap"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>{t.exportHtml}</span>
+            </button>
+            {isMdLocked ? (
+              <button
+                type="button"
+                disabled
+                title={
+                  lang === 'id'
+                    ? 'Unduhan .md tunggal dikunci untuk dek multi-slide/media. Gunakan .odp (Impress), .html, atau PDF.'
+                    : '.md download locked for multi-slide/media deck. Use .odp (Impress), .html, or PDF.'
+                }
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-amber-300 dark:border-amber-500/40 bg-amber-50/80 dark:bg-amber-500/10 text-amber-800 dark:text-amber-300 text-xs font-mono cursor-not-allowed opacity-85 whitespace-nowrap"
+              >
+                <Lock className="w-3.5 h-3.5" />
+                <span>.md</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() =>
+                  downloadTextFile(
+                    slugifyFilename(doc.title, 'md'),
+                    data.markdown,
+                    'text/markdown;charset=utf-8'
+                  )
+                }
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer whitespace-nowrap"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>.md</span>
+              </button>
+            )}
+            <PrintExportButtons
+              doc={doc}
+              lang={lang}
+              onOpenPrintPreview={onOpenPrintPreview}
+            />
+          </div>
+        </div>
+      )}
+
+      {/* Red Wavy Auto-Spell Inline Error Bar */}
+      <InlineSpellErrorBar
+        enabled={spellCheckEnabled}
+        langCode={spellCheckLang}
+        issues={slideSpellIssues}
+        uiLang={lang}
+        onReplaceWord={handleReplaceSlideSpellWord}
+        onAddWordToDictionary={() => {}}
+        onOpenSpellModal={() => setSpellModalOpen(true)}
+      />
 
       {mediaStatus && (
         <div className="px-4 py-1.5 bg-emerald-50 dark:bg-emerald-950/30 border-b border-emerald-200 dark:border-emerald-500/30 text-xs font-mono text-emerald-800 dark:text-emerald-200 flex items-center justify-between no-print">
@@ -662,7 +793,44 @@ export function PresentationsEditor({
                   <span>{lang === 'id' ? 'Pratinjau Render' : 'Rendered Preview'}</span>
                 </button>
               </div>
-              <div className="flex items-center gap-1.5">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {parsedSlide.images.length > 0 && (
+                  <div className="inline-flex items-center gap-1 p-0.5 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] text-[11px]">
+                    <button
+                      type="button"
+                      onClick={() => setSlideImageTransform('resize')}
+                      className={`px-2 py-0.5 rounded cursor-pointer ${
+                        slideImageTransform === 'resize'
+                          ? 'bg-blue-600 text-white font-semibold'
+                          : 'text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      Resize
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSlideImageTransform('skew')}
+                      className={`px-2 py-0.5 rounded cursor-pointer ${
+                        slideImageTransform === 'skew'
+                          ? 'bg-indigo-600 text-white font-semibold'
+                          : 'text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      Miring/Trapesium
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSlideImageTransform('corner')}
+                      className={`px-2 py-0.5 rounded cursor-pointer ${
+                        slideImageTransform === 'corner'
+                          ? 'bg-purple-600 text-white font-semibold'
+                          : 'text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      Sudut Bebas
+                    </button>
+                  </div>
+                )}
                 <button
                   type="button"
                   onClick={() => setAssetModalOpen(true)}
@@ -689,6 +857,8 @@ export function PresentationsEditor({
                     type="text"
                     data-testid="slide-canvas-title-input"
                     aria-label={lang === 'id' ? 'Judul Slide' : 'Slide Title'}
+                    spellCheck={spellCheckEnabled}
+                    lang={spellCheckLang}
                     value={parsedSlide.headingText}
                     onChange={(e) => updateSlideHeadingOnCanvas(e.target.value)}
                     placeholder={lang === 'id' ? 'Ketik judul slide di sini...' : 'Type slide title here...'}
@@ -701,6 +871,8 @@ export function PresentationsEditor({
                   <textarea
                     data-testid="slide-canvas-body-input"
                     aria-label={lang === 'id' ? 'Isi Slide' : 'Slide Content'}
+                    spellCheck={spellCheckEnabled}
+                    lang={spellCheckLang}
                     value={parsedSlide.bodyText}
                     onChange={(e) => updateSlideBodyOnCanvas(e.target.value)}
                     rows={6}
@@ -720,12 +892,20 @@ export function PresentationsEditor({
                       {parsedSlide.images.map((img, imgIdx) => (
                         <div
                           key={`${img.alt}-${imgIdx}`}
-                          className="relative rounded-lg border border-slate-200/40 overflow-hidden bg-black/5 p-1.5 flex flex-col gap-1"
+                          className="relative rounded-lg border border-blue-400/50 overflow-hidden bg-black/5 p-1.5 flex flex-col gap-1"
                         >
                           <img
                             src={img.url}
                             alt={img.alt}
-                            className="max-h-36 w-full object-contain rounded"
+                            style={{
+                              transform:
+                                slideImageTransform === 'skew'
+                                  ? 'perspective(520px) rotateY(8deg) skewX(-4deg)'
+                                  : slideImageTransform === 'corner'
+                                  ? 'perspective(520px) rotateX(6deg) rotateY(-6deg)'
+                                  : undefined,
+                            }}
+                            className="max-h-36 w-full object-contain rounded transition-transform"
                           />
                           <div className="flex items-center justify-between text-[11px] font-mono opacity-80 px-1">
                             <span className="truncate">{img.alt || 'Gambar Slide'}</span>
@@ -839,10 +1019,12 @@ export function PresentationsEditor({
             <textarea
               key={`${doc.id}-slide-${safeIndex}`}
               aria-label="Active slide markdown source"
+              spellCheck={spellCheckEnabled}
+              lang={spellCheckLang}
               value={currentSlide.markdown}
               onChange={(e) => updateCurrentSlideMarkdown(e.target.value)}
               rows={5}
-              className="w-full p-4 bg-transparent font-mono text-xs sm:text-sm text-slate-900 dark:text-slate-100 leading-6 focus:outline-none resize-y editor-scroll-guard"
+              className="w-full p-4 bg-transparent font-mono text-xs sm:text-sm text-slate-900 dark:text-slate-100 leading-6 focus:outline-none resize-y"
             />
             {/* Presenter Speaker Notes Drawer */}
             <div className="border-t border-slate-200 dark:border-[#232732] bg-slate-50/70 dark:bg-[#0F1218] px-4 py-2.5">
@@ -866,6 +1048,29 @@ export function PresentationsEditor({
           </div>
         </div>
       </div>
+
+      <EditorTextStatusBar
+        doc={doc}
+        lang={lang}
+        contextLabel={`Slide ${safeIndex + 1} / ${slides.length} · ${data.theme.toUpperCase()}`}
+        spellCheckEnabled={spellCheckEnabled}
+        spellCheckLang={spellCheckLang}
+        spellIssueCount={slideSpellIssues.length}
+        onToggleSpellCheck={() => setSpellCheckEnabled((v) => !v)}
+        onChangeSpellCheckLang={setSpellCheckLang}
+        onOpenManualSpellCheck={() => setSpellModalOpen(true)}
+      />
+
+      <HunspellSpellCheckModal
+        open={spellModalOpen}
+        lang={lang}
+        spellLang={spellCheckLang}
+        issues={slideSpellIssues}
+        onChangeSpellLang={setSpellCheckLang}
+        onReplaceWord={handleReplaceSlideSpellWord}
+        onDictionaryChanged={() => {}}
+        onClose={() => setSpellModalOpen(false)}
+      />
 
       <TemplatesModal
         isOpen={templatesModalOpen}

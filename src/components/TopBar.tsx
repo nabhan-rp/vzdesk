@@ -303,7 +303,7 @@ export function TopBar({
         )}
 
         {isEditor && activeDoc ? (
-          <div className="flex items-center gap-1.5 min-w-0 flex-1 overflow-hidden">
+          <div className="flex items-center gap-1.5 min-w-[150px] sm:min-w-[200px] lg:min-w-[240px] flex-1 overflow-hidden">
             <span className="hidden 2xl:inline-flex items-center px-1.5 py-0.5 rounded bg-slate-100 dark:bg-[#1C202B] font-mono text-[10px] text-slate-500 dark:text-slate-400 shrink-0">
               {APP_SUBDOMAIN_MAP[activeDoc.type]}
             </span>
@@ -312,9 +312,10 @@ export function TopBar({
               type="text"
               data-testid="topbar-doc-title-input"
               aria-label={activeDoc.type === 'chat' ? 'Chat Room name' : 'Document title'}
+              title={activeDoc.title}
               value={activeDoc.title}
               onChange={(e) => onTitleChange(e.target.value)}
-              className="min-w-0 w-full flex-1 max-w-md bg-transparent hover:bg-slate-50 dark:hover:bg-[#1C202B] text-xs sm:text-sm font-semibold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600/40 rounded px-2 py-1 truncate"
+              className="min-w-[140px] sm:min-w-[180px] w-full flex-1 max-w-lg bg-transparent hover:bg-slate-50 dark:hover:bg-[#1C202B] text-xs sm:text-sm font-semibold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600/40 rounded px-2 py-1 truncate"
             />
           </div>
         ) : (
@@ -329,7 +330,7 @@ export function TopBar({
 
       {/* Zone 2: Editor Canvas Controls (Undo/Redo, Canvas Zoom hidden on Chat/Groups/Contacts so toolbar never crowds) */}
       {isEditor && activeDoc && (
-        <div className="hidden md:flex items-center gap-1.5 shrink-0">
+        <div className="hidden md:flex items-center gap-1 sm:gap-1.5 shrink-0">
           {!isCommApp && onUndo && onRedo && (
             <div className="inline-flex items-center rounded-lg border border-slate-200 dark:border-[#232732] overflow-hidden">
               <button
@@ -391,7 +392,10 @@ export function TopBar({
 
           <div
             data-testid="sync-status-pill"
-            className={`hidden xl:inline-flex items-center gap-1.5 px-2 py-1 rounded-md text-[11px] font-mono whitespace-nowrap ${
+            title={`${syncLabel} · ${collaborators.length + 1} online`}
+            className={`${
+              sidebarCollapsed ? 'hidden xl:inline-flex' : 'hidden 2xl:inline-flex'
+            } items-center gap-1.5 px-2 py-1 rounded-md text-[11px] font-mono whitespace-nowrap ${
               isOffline
                 ? 'bg-amber-50 dark:bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-500/30'
                 : saveState === 'saving'
@@ -413,17 +417,12 @@ export function TopBar({
               />
             )}
             <span className="tabular-nums">{syncLabel}</span>
-            {collaborators.length > 0 && (
-              <span className="text-emerald-600 dark:text-emerald-400">
-                · {collaborators.length}
-              </span>
-            )}
           </div>
         </div>
       )}
 
       {/* Zone 3: Functional Controls (Account button hidden inside editor to protect title width!) */}
-      <div className="flex items-center gap-1.5 shrink-0">
+      <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
         {isEditor && activeDoc && (
           <>
             <button
@@ -456,27 +455,37 @@ export function TopBar({
               className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] transition-colors cursor-pointer whitespace-nowrap"
             >
               <Lock className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">.anf</span>
+              <span className={sidebarCollapsed ? 'hidden sm:inline' : 'hidden xl:inline'}>
+                .anf
+              </span>
             </button>
 
             <div
               data-testid="topbar-online-collaborators-badge"
               title={
                 collaborators.length > 0
-                  ? `${lang === 'id' ? 'Sedang menyunting bersama:' : 'Currently editing with:'} ${[
+                  ? `${syncLabel} · ${
+                      lang === 'id' ? 'Sedang menyunting bersama:' : 'Currently editing with:'
+                    } ${[
                       user?.name || (lang === 'id' ? 'Anda' : 'You'),
                       ...collaborators.map((c) => c.name),
                     ].join(', ')}`
-                  : lang === 'id'
-                  ? '1 online (Anda sedang aktif di dokumen ini)'
-                  : '1 online (You are active in this document)'
+                  : `${syncLabel} · ${
+                      lang === 'id'
+                        ? '1 online (Anda sedang aktif di dokumen ini)'
+                        : '1 online (You are active in this document)'
+                    }`
               }
-              className="inline-flex items-center gap-1.5 px-2 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50/80 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-xs font-mono font-semibold whitespace-nowrap"
+              className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50/80 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-xs font-mono font-semibold whitespace-nowrap"
             >
               <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse shrink-0" />
               <Users className="w-3.5 h-3.5 shrink-0" />
               <span className="tabular-nums">
-                {collaborators.length + 1} {lang === 'id' ? 'online' : 'online'}
+                {collaborators.length + 1}
+                <span className={sidebarCollapsed ? 'inline' : 'hidden 2xl:inline'}>
+                  {' '}
+                  {lang === 'id' ? 'online' : 'online'}
+                </span>
               </span>
             </div>
 

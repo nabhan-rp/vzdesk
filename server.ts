@@ -3101,11 +3101,19 @@ async function startServer() {
     try {
       const headers: Record<string, string> = {
         Accept: 'application/json',
+        Origin: 'https://desk.vz.gay',
+        Referer: 'https://desk.vz.gay/',
         'X-VZ-SSO-Sub': caller.sub,
       };
-      if (caller.email) headers['X-VZ-SSO-Email'] = caller.email;
+      if (caller.email) {
+        headers['X-VZ-SSO-Email'] = caller.email;
+        headers['X-VZ-Actor-Email'] = caller.email;
+      }
       if (caller.rawBearer) {
         headers.Authorization = `Bearer ${caller.rawBearer}`;
+      }
+      if (process.env.VZ_ECOSYSTEM_SERVICE_KEY) {
+        headers['X-VZ-Ecosystem-Key'] = process.env.VZ_ECOSYSTEM_SERVICE_KEY;
       }
       const upstream = await fetch(`${ECOSYSTEM_HOSTS.links}/api/links/shortlinks`, {
         headers,
@@ -3127,7 +3135,7 @@ async function startServer() {
               title: typeof s.title === 'string' ? s.title : undefined,
               clicks: Number(s.clicks || 0),
               createdAt: String(s.createdAt || new Date().toISOString()),
-              shortUrl: `https://imy.li/s/${slug}`,
+              shortUrl: String(s.shortUrl || `https://imy.li/s/${slug}`),
             };
           });
         }
@@ -3173,20 +3181,29 @@ async function startServer() {
     }
     const parsedUrl = new URL(targetUrl);
 
-    const slug =
+    let slug =
       sanitizeSlug(typeof body.customSlug === 'string' ? body.customSlug : '') ||
       `vz-${crypto.randomBytes(3).toString('hex')}`;
     const title = typeof body.title === 'string' ? body.title.trim().slice(0, 120) : undefined;
+    let shortUrl = `https://imy.li/s/${slug}`;
 
     let syncedRemote = false;
     try {
       const headers: Record<string, string> = {
         'Content-Type': 'application/json',
         Accept: 'application/json',
+        Origin: 'https://desk.vz.gay',
+        Referer: 'https://desk.vz.gay/',
         'X-VZ-SSO-Sub': caller.sub,
       };
-      if (caller.email) headers['X-VZ-SSO-Email'] = caller.email;
+      if (caller.email) {
+        headers['X-VZ-SSO-Email'] = caller.email;
+        headers['X-VZ-Actor-Email'] = caller.email;
+      }
       if (caller.rawBearer) headers.Authorization = `Bearer ${caller.rawBearer}`;
+      if (process.env.VZ_ECOSYSTEM_SERVICE_KEY) {
+        headers['X-VZ-Ecosystem-Key'] = process.env.VZ_ECOSYSTEM_SERVICE_KEY;
+      }
 
       const upstream = await fetch(`${ECOSYSTEM_HOSTS.links}/api/links/shortlinks`, {
         method: 'POST',
@@ -3195,6 +3212,7 @@ async function startServer() {
           url: parsedUrl.toString(),
           targetUrl: parsedUrl.toString(),
           slug,
+          customSlug: slug,
           title,
           ownerSub: caller.sub,
           ownerEmail: caller.email,
@@ -3203,6 +3221,25 @@ async function startServer() {
       });
       if (upstream.ok) {
         syncedRemote = true;
+        try {
+          const data = (await upstream.json()) as {
+            slug?: string;
+            shortUrl?: string;
+            shortlink?: { slug?: string; shortUrl?: string };
+          };
+          const upstreamSlug = data.shortlink?.slug || data.slug;
+          const upstreamShortUrl = data.shortlink?.shortUrl || data.shortUrl;
+          if (typeof upstreamSlug === 'string' && upstreamSlug.trim()) {
+            slug = sanitizeSlug(upstreamSlug) || slug;
+          }
+          if (typeof upstreamShortUrl === 'string' && upstreamShortUrl.startsWith('https://')) {
+            shortUrl = upstreamShortUrl;
+          } else {
+            shortUrl = `https://imy.li/s/${slug}`;
+          }
+        } catch {
+          // Keep locally computed slug & shortUrl if upstream returned empty body
+        }
       }
     } catch {
       // Save locally in dev/sandbox preview
@@ -3214,7 +3251,7 @@ async function startServer() {
       title: title || parsedUrl.hostname,
       clicks: 0,
       createdAt: new Date().toISOString(),
-      shortUrl: `https://imy.li/s/${slug}`,
+      shortUrl,
       ownerSub: caller.sub,
       ownerEmail: caller.email || '',
     };

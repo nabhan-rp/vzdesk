@@ -537,6 +537,7 @@ export function TemplatesModal({
   const [query, setQuery] = useState('');
   const [appliedFlashId, setAppliedFlashId] = useState<string | null>(null);
   const [expandedPreviewIds, setExpandedPreviewIds] = useState<string[]>([]);
+  const [previewViewport, setPreviewViewport] = useState<'desktop' | 'mobile'>('desktop');
 
   useEffect(() => {
     if (!isOpen) {
@@ -721,52 +722,94 @@ export function TemplatesModal({
                         <div
                           id={`template-preview-${tpl.id}`}
                           data-testid={`template-preview-panel-${tpl.id}`}
-                          className="mt-3.5 pt-3.5 border-t border-slate-200 dark:border-[#232732] grid grid-cols-1 md:grid-cols-[260px_1fr] gap-4 items-start"
+                          className="mt-3.5 pt-3.5 border-t border-slate-200 dark:border-[#232732] space-y-3"
                         >
-                          <div className="space-y-1.5">
-                            <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                              {lang === 'id' ? 'Miniatur Tata Letak' : 'Layout Miniature'}
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                              {lang === 'id'
+                                ? 'Pratinjau Interaktif & Struktur Dokumen'
+                                : 'Interactive Preview & Document Structure'}
+                            </span>
+                            <div className="inline-flex items-center rounded-lg border border-slate-200 dark:border-[#232732] bg-[#FAFAFA] dark:bg-[#0E1117] p-0.5">
+                              <button
+                                type="button"
+                                data-testid={`template-preview-viewport-desktop-${tpl.id}`}
+                                onClick={() => setPreviewViewport('desktop')}
+                                className={`px-2 py-0.5 rounded-md text-[10px] font-semibold cursor-pointer transition-colors ${
+                                  previewViewport === 'desktop'
+                                    ? 'bg-blue-600 text-white'
+                                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                                }`}
+                              >
+                                Desktop (100%)
+                              </button>
+                              <button
+                                type="button"
+                                data-testid={`template-preview-viewport-mobile-${tpl.id}`}
+                                onClick={() => setPreviewViewport('mobile')}
+                                className={`px-2 py-0.5 rounded-md text-[10px] font-semibold cursor-pointer transition-colors ${
+                                  previewViewport === 'mobile'
+                                    ? 'bg-blue-600 text-white'
+                                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                                }`}
+                              >
+                                Mobile (390px)
+                              </button>
                             </div>
-                            <TemplateLayoutMiniature visual={preview.visual} />
                           </div>
 
-                          <div className="min-w-0 space-y-2.5">
-                            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-[11px] text-slate-600 dark:text-slate-300 tabular-nums">
-                              {preview.metrics.map((metric, idx) => (
-                                <span key={idx} className="inline-flex items-center gap-2">
-                                  {idx > 0 && (
-                                    <span className="text-slate-300 dark:text-slate-600" aria-hidden="true">
-                                      ·
-                                    </span>
-                                  )}
-                                  <span className="font-semibold text-slate-800 dark:text-slate-100">
-                                    {metric}
-                                  </span>
-                                </span>
-                              ))}
+                          <div
+                            className={
+                              previewViewport === 'mobile'
+                                ? 'mx-auto max-w-[390px] w-full rounded-xl border border-slate-200 dark:border-[#232732] bg-[#FAFAFA] dark:bg-[#0E1117] p-3 space-y-3 transition-all'
+                                : 'grid grid-cols-1 md:grid-cols-[260px_1fr] gap-4 items-start transition-all'
+                            }
+                          >
+                            <div className="space-y-1.5">
+                              <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                                {lang === 'id' ? 'Miniatur Tata Letak' : 'Layout Miniature'}
+                              </div>
+                              <TemplateLayoutMiniature visual={preview.visual} />
                             </div>
 
-                            <div className="space-y-1">
-                              <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                                {preview.outlineTitle}
-                              </div>
-                              <ul className="divide-y divide-slate-100 dark:divide-[#1E232D] rounded-lg border border-slate-200/80 dark:border-[#232732] bg-[#FAFAFA] dark:bg-[#0E1117]">
-                                {preview.items.map((item, idx) => (
-                                  <li
-                                    key={idx}
-                                    className="px-3 py-1.5 flex items-baseline justify-between gap-3 text-xs"
-                                  >
-                                    <span className="font-medium text-slate-800 dark:text-slate-100 truncate">
-                                      {item.primary}
-                                    </span>
-                                    {item.secondary && (
-                                      <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400 truncate max-w-[48%] text-right tabular-nums">
-                                        {item.secondary}
+                            <div className="min-w-0 space-y-2.5">
+                              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-[11px] text-slate-600 dark:text-slate-300 tabular-nums">
+                                {preview.metrics.map((metric, idx) => (
+                                  <span key={idx} className="inline-flex items-center gap-2">
+                                    {idx > 0 && (
+                                      <span className="text-slate-300 dark:text-slate-600" aria-hidden="true">
+                                        ·
                                       </span>
                                     )}
-                                  </li>
+                                    <span className="font-semibold text-slate-800 dark:text-slate-100">
+                                      {metric}
+                                    </span>
+                                  </span>
                                 ))}
-                              </ul>
+                              </div>
+
+                              <div className="space-y-1">
+                                <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                                  {preview.outlineTitle}
+                                </div>
+                                <ul className="divide-y divide-slate-100 dark:divide-[#1E232D] rounded-lg border border-slate-200/80 dark:border-[#232732] bg-[#FAFAFA] dark:bg-[#0E1117]">
+                                  {preview.items.map((item, idx) => (
+                                    <li
+                                      key={idx}
+                                      className="px-3 py-1.5 flex items-baseline justify-between gap-3 text-xs"
+                                    >
+                                      <span className="font-medium text-slate-800 dark:text-slate-100 truncate">
+                                        {item.primary}
+                                      </span>
+                                      {item.secondary && (
+                                        <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400 truncate max-w-[48%] text-right tabular-nums">
+                                          {item.secondary}
+                                        </span>
+                                      )}
+                                    </li>
+                                  ))}
+                                </ul>
+                              </div>
                             </div>
                           </div>
                         </div>

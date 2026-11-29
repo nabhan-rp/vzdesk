@@ -3966,8 +3966,16 @@ export default {
       if (d1Items.length === 0 && env.VZMAIL_SERVICE) {
         try {
           const svcHeaders = new Headers(buildForwardedServiceHeaders(request));
+          svcHeaders.set('Origin', 'https://desk.vz.gay');
+          svcHeaders.set('Referer', 'https://desk.vz.gay/');
           svcHeaders.set('X-VZ-SSO-Sub', callerIdentity.sub);
-          if (callerIdentity.email) svcHeaders.set('X-VZ-SSO-Email', callerIdentity.email);
+          if (callerIdentity.email) {
+            svcHeaders.set('X-VZ-SSO-Email', callerIdentity.email);
+            svcHeaders.set('X-VZ-Actor-Email', callerIdentity.email);
+          }
+          if (auth.rawToken) {
+            svcHeaders.set('Authorization', `Bearer ${auth.rawToken}`);
+          }
           const upstream = await env.VZMAIL_SERVICE.fetch(
             new Request('https://links.vz.gay/api/links/shortlinks', { headers: svcHeaders })
           );
@@ -3986,7 +3994,7 @@ export default {
                 title: typeof r.title === 'string' ? r.title : undefined,
                 clicks: Number(r.clicks || 0),
                 createdAt: String(r.createdAt || r.created_at || new Date().toISOString()),
-                shortUrl: `https://imy.li/s/${slug}`,
+                shortUrl: String(r.shortUrl || `https://imy.li/s/${slug}`),
               };
             });
             activeSource = 'service-binding';
@@ -4035,9 +4043,10 @@ export default {
       }
       const parsedUrl = new URL(targetUrl);
 
-      const slug = sanitizeSlug(typeof body.customSlug === 'string' ? body.customSlug : '') || `vz-${randomHex(3)}`;
+      let slug = sanitizeSlug(typeof body.customSlug === 'string' ? body.customSlug : '') || `vz-${randomHex(3)}`;
       const title = typeof body.title === 'string' ? body.title.trim().slice(0, 120) : parsedUrl.hostname;
       const nowIso = new Date().toISOString();
+      let shortUrl = `https://imy.li/s/${slug}`;
       let source = 'd1-binding';
 
       // 1. Try upstream VZMAIL_SERVICE with forwarded Auth0 Bearer + verified SSO identity headers
@@ -4045,8 +4054,17 @@ export default {
         try {
           const svcHeaders = new Headers(buildForwardedServiceHeaders(request));
           svcHeaders.set('Content-Type', 'application/json');
+          svcHeaders.set('Accept', 'application/json');
+          svcHeaders.set('Origin', 'https://desk.vz.gay');
+          svcHeaders.set('Referer', 'https://desk.vz.gay/');
           svcHeaders.set('X-VZ-SSO-Sub', callerSub);
-          if (callerEmail) svcHeaders.set('X-VZ-SSO-Email', callerEmail);
+          if (callerEmail) {
+            svcHeaders.set('X-VZ-SSO-Email', callerEmail);
+            svcHeaders.set('X-VZ-Actor-Email', callerEmail);
+          }
+          if (auth.rawToken) {
+            svcHeaders.set('Authorization', `Bearer ${auth.rawToken}`);
+          }
           const upstream = await env.VZMAIL_SERVICE.fetch(
             new Request('https://links.vz.gay/api/links/shortlinks', {
               method: 'POST',
@@ -4055,6 +4073,7 @@ export default {
                 url: parsedUrl.toString(),
                 targetUrl: parsedUrl.toString(),
                 slug,
+                customSlug: slug,
                 title,
                 ownerSub: callerSub,
                 ownerEmail: callerEmail,
@@ -4063,6 +4082,25 @@ export default {
           );
           if (upstream.ok) {
             source = 'service-binding';
+            try {
+              const data = (await upstream.json()) as {
+                slug?: string;
+                shortUrl?: string;
+                shortlink?: { slug?: string; shortUrl?: string };
+              };
+              const upstreamSlug = data.shortlink?.slug || data.slug;
+              const upstreamShortUrl = data.shortlink?.shortUrl || data.shortUrl;
+              if (typeof upstreamSlug === 'string' && upstreamSlug.trim()) {
+                slug = sanitizeSlug(upstreamSlug) || slug;
+              }
+              if (typeof upstreamShortUrl === 'string' && upstreamShortUrl.startsWith('https://')) {
+                shortUrl = upstreamShortUrl;
+              } else {
+                shortUrl = `https://imy.li/s/${slug}`;
+              }
+            } catch {
+              // Keep locally computed slug & shortUrl if upstream body is empty
+            }
           }
         } catch {
           // Cross-client Auth0 rejection or service unavailability -> fall through to direct KV/D1 write
@@ -4113,7 +4151,7 @@ export default {
         title,
         clicks: 0,
         createdAt: nowIso,
-        shortUrl: `https://imy.li/s/${slug}`,
+        shortUrl,
       };
 
       // 3. Persist in per-user DESK_KV index so the caller always sees links they created from VZ Desk

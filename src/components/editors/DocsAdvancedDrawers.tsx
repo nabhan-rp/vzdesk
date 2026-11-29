@@ -1,23 +1,41 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
+  AlignCenter,
+  AlignJustify,
+  AlignLeft,
+  AlignRight,
   ArrowDown,
   ArrowUp,
   BarChart3,
+  Bold,
   Check,
   CheckCircle2,
+  Code,
+  Copy,
   DownloadCloud,
+  Eraser,
   ExternalLink,
   FilePlus,
   GitBranch,
   Grid,
+  Heading1,
+  Heading2,
+  Highlighter,
+  Info,
+  Italic,
   Link2,
+  List,
+  ListOrdered,
   MessageSquarePlus,
   Move,
   Plus,
+  Quote,
   Sliders,
   SpellCheck,
+  Strikethrough,
   Table,
   Trash2,
+  Underline,
   Upload,
   X,
 } from 'lucide-react';
@@ -30,6 +48,7 @@ import type {
   DocSpellCheckLang,
   Language,
 } from '../../types/desk';
+import { BUILTIN_DESK_FONTS } from '../../utils/customFonts';
 import {
   addWordToPersonalDictionary,
   fetchUpstreamHunspellDictionary,
@@ -44,11 +63,29 @@ import {
  * ============================================================================ */
 interface TableGridPickerPopoverProps {
   lang: Language;
-  onInsertTableHtml: (html: string) => void;
+  onInsertTableHtml?: (html: string) => void;
+  open?: boolean;
+  onClose?: () => void;
+  onSelectGrid?: (rows: number, cols: number) => void;
 }
 
-export function TableGridPickerPopover({ lang, onInsertTableHtml }: TableGridPickerPopoverProps) {
-  const [open, setOpen] = useState(false);
+export function TableGridPickerPopover({
+  lang,
+  onInsertTableHtml,
+  open: controlledOpen,
+  onClose,
+  onSelectGrid,
+}: TableGridPickerPopoverProps) {
+  const [internalOpen, setInternalOpen] = useState(false);
+  const isControlled = controlledOpen !== undefined;
+  const open = isControlled ? controlledOpen : internalOpen;
+  const closePopover = () => {
+    if (isControlled) {
+      onClose?.();
+    } else {
+      setInternalOpen(false);
+    }
+  };
   const [hoverRows, setHoverRows] = useState(3);
   const [hoverCols, setHoverCols] = useState(3);
   const [borderWidthPx, setBorderWidthPx] = useState(1);
@@ -61,36 +98,42 @@ export function TableGridPickerPopover({ lang, onInsertTableHtml }: TableGridPic
   const handleCreateTable = (rows: number, cols: number) => {
     const rCount = Math.max(1, Math.min(20, rows));
     const cCount = Math.max(1, Math.min(20, cols));
-    const bCss = `${borderWidthPx}px ${borderStyle} ${borderColor}`;
-
-    let html = `<table data-vz-table="true" data-vz-border-width="${borderWidthPx}" data-vz-border-style="${borderStyle}" data-vz-border-color="${borderColor}" style="width:100%;border-collapse:collapse;margin:12px 0;border:${bCss}"><thead><tr>`;
-    for (let c = 0; c < cCount; c++) {
-      html += `<th style="border:${bCss};padding:8px 10px;background:${headerBg};text-align:left;font-weight:600">Kolom ${String.fromCharCode(65 + (c % 26))}</th>`;
+    if (onSelectGrid) {
+      onSelectGrid(rCount, cCount);
     }
-    html += `</tr></thead><tbody>`;
-    for (let r = 0; r < rCount; r++) {
-      html += `<tr>`;
+    if (onInsertTableHtml) {
+      const bCss = `${borderWidthPx}px ${borderStyle} ${borderColor}`;
+      let html = `<table data-vz-table="true" data-vz-border-width="${borderWidthPx}" data-vz-border-style="${borderStyle}" data-vz-border-color="${borderColor}" style="width:100%;border-collapse:collapse;margin:12px 0;border:${bCss}"><thead><tr>`;
       for (let c = 0; c < cCount; c++) {
-        html += `<td style="border:${bCss};padding:8px 10px">Data ${r + 1}.${c + 1}</td>`;
+        html += `<th style="border:${bCss};padding:8px 10px;background:${headerBg};text-align:left;font-weight:600">Kolom ${String.fromCharCode(65 + (c % 26))}</th>`;
       }
-      html += `</tr>`;
+      html += `</tr></thead><tbody>`;
+      for (let r = 0; r < rCount; r++) {
+        html += `<tr>`;
+        for (let c = 0; c < cCount; c++) {
+          html += `<td style="border:${bCss};padding:8px 10px">Data ${r + 1}.${c + 1}</td>`;
+        }
+        html += `</tr>`;
+      }
+      html += `</tbody></table><p><br></p>`;
+      onInsertTableHtml(html);
     }
-    html += `</tbody></table><p><br></p>`;
-    onInsertTableHtml(html);
-    setOpen(false);
+    closePopover();
   };
 
   return (
-    <div className="relative inline-block">
-      <button
-        type="button"
-        data-testid="docs-table-grid-picker-btn"
-        onClick={() => setOpen((v) => !v)}
-        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] hover:border-blue-500 cursor-pointer"
-      >
-        <Table className="w-3.5 h-3.5 text-blue-600" />
-        <span>{lang === 'id' ? 'Tabel (Grid 20×20)' : 'Table (20×20 Grid)'}</span>
-      </button>
+    <div className={isControlled ? '' : 'relative inline-block'}>
+      {!isControlled && (
+        <button
+          type="button"
+          data-testid="docs-table-grid-picker-btn"
+          onClick={() => setInternalOpen((v) => !v)}
+          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] hover:border-blue-500 cursor-pointer"
+        >
+          <Table className="w-3.5 h-3.5 text-blue-600" />
+          <span>{lang === 'id' ? 'Tabel (Grid 20×20)' : 'Table (20×20 Grid)'}</span>
+        </button>
+      )}
 
       {open && (
         <div
@@ -106,7 +149,7 @@ export function TableGridPickerPopover({ lang, onInsertTableHtml }: TableGridPic
             </span>
             <button
               type="button"
-              onClick={() => setOpen(false)}
+              onClick={closePopover}
               className="p-0.5 text-slate-400 hover:text-slate-700 cursor-pointer"
             >
               <X className="w-3.5 h-3.5" />
@@ -867,18 +910,32 @@ export function ContextualPictureToolbar({
  * 4. INTERACTIVE HORIZONTAL RULER (Google Docs Style, Toggleable)
  * ============================================================================ */
 interface InteractivePaperRulerProps {
-  lang: Language;
-  pageLayout: DocPageLayoutConfig;
-  onUpdatePageLayout: (patch: Partial<DocPageLayoutConfig>) => void;
+  lang?: Language;
+  pageLayout?: DocPageLayoutConfig;
+  onUpdatePageLayout?: (patch: Partial<DocPageLayoutConfig>) => void;
+  paperWidthMm?: number;
+  leftMarginMm?: number;
+  rightMarginMm?: number;
+  firstLineIndentMm?: number;
+  onChangeLeftMargin?: (left: number) => void;
+  onChangeRightMargin?: (right: number) => void;
+  onChangeFirstLineIndent?: (indent: number) => void;
 }
 
 export function InteractivePaperRuler({
-  lang,
+  lang = 'id',
   pageLayout,
   onUpdatePageLayout,
+  paperWidthMm,
+  leftMarginMm: propLeftMarginMm,
+  rightMarginMm: propRightMarginMm,
+  firstLineIndentMm: propFirstLineIndentMm,
+  onChangeLeftMargin,
+  onChangeRightMargin,
+  onChangeFirstLineIndent,
 }: InteractivePaperRulerProps) {
   const rulerRef = useRef<HTMLDivElement | null>(null);
-  const customMargins: DocCustomMarginsMm = pageLayout.customMarginsMm || {
+  const customMargins: DocCustomMarginsMm = pageLayout?.customMarginsMm || {
     top: 25.4,
     bottom: 25.4,
     left: 25.4,
@@ -886,24 +943,26 @@ export function InteractivePaperRuler({
     unit: 'mm',
   };
   const leftMarginMm =
-    pageLayout.margins === 'narrow'
+    propLeftMarginMm ??
+    (pageLayout?.margins === 'narrow'
       ? 12.7
-      : pageLayout.margins === 'wide'
+      : pageLayout?.margins === 'wide'
       ? 31.8
-      : pageLayout.margins === 'custom'
+      : pageLayout?.margins === 'custom'
       ? customMargins.left
-      : 25.4;
+      : 25.4);
   const rightMarginMm =
-    pageLayout.margins === 'narrow'
+    propRightMarginMm ??
+    (pageLayout?.margins === 'narrow'
       ? 12.7
-      : pageLayout.margins === 'wide'
+      : pageLayout?.margins === 'wide'
       ? 31.8
-      : pageLayout.margins === 'custom'
+      : pageLayout?.margins === 'custom'
       ? customMargins.right
-      : 25.4;
-  const firstLineIndentMm = pageLayout.firstLineIndentMm || 0;
+      : 25.4);
+  const firstLineIndentMm = propFirstLineIndentMm ?? (pageLayout?.firstLineIndentMm || 0);
 
-  const totalMm = 210; // A4 width reference
+  const totalMm = paperWidthMm || 210; // A4 width reference
   const leftPct = Math.max(2, Math.min(40, (leftMarginMm / totalMm) * 100));
   const rightPct = Math.max(2, Math.min(40, (rightMarginMm / totalMm) * 100));
   const indentPct = Math.max(
@@ -925,19 +984,22 @@ export function InteractivePaperRuler({
       const mm = Math.round((relX / rect.width) * totalMm);
       if (kind === 'left') {
         const clamped = Math.max(5, Math.min(70, mm));
-        onUpdatePageLayout({
+        onChangeLeftMargin?.(clamped);
+        onUpdatePageLayout?.({
           margins: 'custom',
           customMarginsMm: { ...customMargins, left: clamped },
         });
       } else if (kind === 'right') {
         const fromRightMm = Math.max(5, Math.min(70, totalMm - mm));
-        onUpdatePageLayout({
+        onChangeRightMargin?.(fromRightMm);
+        onUpdatePageLayout?.({
           margins: 'custom',
           customMarginsMm: { ...customMargins, right: fromRightMm },
         });
       } else {
         const indentMm = Math.max(0, Math.min(60, mm - leftMarginMm));
-        onUpdatePageLayout({ firstLineIndentMm: indentMm });
+        onChangeFirstLineIndent?.(indentMm);
+        onUpdatePageLayout?.({ firstLineIndentMm: indentMm });
       }
     };
     const onUp = () => {
@@ -1004,6 +1066,172 @@ export function InteractivePaperRuler({
         style={{ right: `${rightPct}%` }}
         title={`Margin Kanan: ${rightMarginMm.toFixed(1)} mm`}
         className="absolute bottom-0 translate-x-1/2 w-3 h-3 bg-blue-600 hover:bg-blue-700 text-white rounded-t-xs cursor-ew-resize"
+      />
+    </div>
+  );
+}
+
+/* ============================================================================
+ * 4B. INTERACTIVE VERTICAL LEFT RULER (Top & Bottom Margins, Toggleable)
+ * ============================================================================ */
+interface InteractiveVerticalPaperRulerProps {
+  lang?: Language;
+  pageLayout?: DocPageLayoutConfig;
+  onUpdatePageLayout?: (patch: Partial<DocPageLayoutConfig>) => void;
+  heightPx?: number;
+  paperHeightMm?: number;
+  topMarginMm?: number;
+  bottomMarginMm?: number;
+  displayHeightPx?: number;
+  onChangeTopMargin?: (top: number) => void;
+  onChangeBottomMargin?: (bottom: number) => void;
+}
+
+export function InteractiveVerticalPaperRuler({
+  lang = 'id',
+  pageLayout,
+  onUpdatePageLayout,
+  heightPx = 720,
+  paperHeightMm,
+  topMarginMm: propTopMarginMm,
+  bottomMarginMm: propBottomMarginMm,
+  displayHeightPx,
+  onChangeTopMargin,
+  onChangeBottomMargin,
+}: InteractiveVerticalPaperRulerProps) {
+  const rulerRef = useRef<HTMLDivElement | null>(null);
+  const effectiveHeightPx = displayHeightPx ?? heightPx;
+  const customMargins: DocCustomMarginsMm = pageLayout?.customMarginsMm || {
+    top: 25.4,
+    bottom: 25.4,
+    left: 25.4,
+    right: 25.4,
+    unit: 'mm',
+  };
+  const topMarginMm =
+    propTopMarginMm ??
+    (pageLayout?.margins === 'narrow'
+      ? 12.7
+      : pageLayout?.margins === 'wide'
+      ? 31.8
+      : pageLayout?.margins === 'custom'
+      ? customMargins.top
+      : 25.4);
+  const bottomMarginMm =
+    propBottomMarginMm ??
+    (pageLayout?.margins === 'narrow'
+      ? 12.7
+      : pageLayout?.margins === 'wide'
+      ? 31.8
+      : pageLayout?.margins === 'custom'
+      ? customMargins.bottom
+      : 25.4);
+
+  const baseHeightMm =
+    paperHeightMm ??
+    (pageLayout?.paperSize === 'letter'
+      ? 279
+      : pageLayout?.paperSize === 'legal'
+      ? 356
+      : 297);
+  const totalMm = pageLayout?.orientation === 'landscape' ? 210 : baseHeightMm;
+  const maxCm = Math.round(totalMm / 10);
+
+  const topPct = Math.max(2, Math.min(35, (topMarginMm / totalMm) * 100));
+  const bottomPct = Math.max(2, Math.min(35, (bottomMarginMm / totalMm) * 100));
+
+  const handleVerticalDrag = (
+    kind: 'top' | 'bottom',
+    e: React.MouseEvent<HTMLButtonElement>
+  ) => {
+    e.preventDefault();
+    const bar = rulerRef.current;
+    if (!bar) return;
+    const rect = bar.getBoundingClientRect();
+
+    const onMove = (ev: MouseEvent) => {
+      const relY = Math.max(0, Math.min(rect.height, ev.clientY - rect.top));
+      const mm = Math.round((relY / rect.height) * totalMm);
+      if (kind === 'top') {
+        const clamped = Math.max(5, Math.min(80, mm));
+        onChangeTopMargin?.(clamped);
+        onUpdatePageLayout?.({
+          margins: 'custom',
+          customMarginsMm: { ...customMargins, top: clamped },
+        });
+      } else {
+        const fromBottomMm = Math.max(5, Math.min(80, totalMm - mm));
+        onChangeBottomMargin?.(fromBottomMm);
+        onUpdatePageLayout?.({
+          margins: 'custom',
+          customMarginsMm: { ...customMargins, bottom: fromBottomMm },
+        });
+      }
+    };
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
+
+  return (
+    <div
+      ref={rulerRef}
+      data-testid="docs-interactive-vertical-ruler"
+      style={{ minHeight: `${effectiveHeightPx}px` }}
+      className="relative w-6 shrink-0 rounded-md bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] select-none overflow-hidden no-print shadow-2xs"
+      title={
+        lang === 'id'
+          ? `Mistar Vertikal (Kiri): Geser penanda biru naik/turun untuk mengatur Margin Atas (${topMarginMm.toFixed(
+              1
+            )} mm) dan Margin Bawah (${bottomMarginMm.toFixed(1)} mm)`
+          : `Vertical Left Ruler: Drag blue markers up/down to adjust Top Margin (${topMarginMm.toFixed(
+              1
+            )} mm) and Bottom Margin (${bottomMarginMm.toFixed(1)} mm)`
+      }
+    >
+      {/* Shaded Top & Bottom Margin Zones */}
+      <div
+        className="absolute inset-x-0 top-0 bg-slate-200/70 dark:bg-slate-800/70"
+        style={{ height: `${topPct}%` }}
+      />
+      <div
+        className="absolute inset-x-0 bottom-0 bg-slate-200/70 dark:bg-slate-800/70"
+        style={{ height: `${bottomPct}%` }}
+      />
+
+      {/* Vertical Centimeter Ticks (0..maxCm cm) */}
+      <div className="relative h-full w-full flex flex-col justify-between py-1.5 font-mono text-[8px] text-slate-400">
+        {Array.from({ length: maxCm + 1 }).map((_, cm) => (
+          <div key={cm} className="flex items-center justify-end pr-0.5 gap-0.5">
+            {cm > 0 && cm < maxCm && <span>{cm}</span>}
+            <div className="h-px w-1.5 bg-slate-300 dark:bg-slate-600" />
+          </div>
+        ))}
+      </div>
+
+      {/* Top Margin Marker */}
+      <button
+        type="button"
+        data-testid="vertical-ruler-top-margin-handle"
+        onMouseDown={(e) => handleVerticalDrag('top', e)}
+        style={{ top: `${topPct}%` }}
+        title={`Margin Atas: ${topMarginMm.toFixed(1)} mm`}
+        aria-label="Top Margin Marker"
+        className="absolute right-0 -translate-y-1/2 w-3.5 h-3 bg-blue-600 hover:bg-blue-700 text-white rounded-l-xs cursor-ns-resize shadow-2xs"
+      />
+
+      {/* Bottom Margin Marker */}
+      <button
+        type="button"
+        data-testid="vertical-ruler-bottom-margin-handle"
+        onMouseDown={(e) => handleVerticalDrag('bottom', e)}
+        style={{ bottom: `${bottomPct}%` }}
+        title={`Margin Bawah: ${bottomMarginMm.toFixed(1)} mm`}
+        aria-label="Bottom Margin Marker"
+        className="absolute right-0 translate-y-1/2 w-3.5 h-3 bg-blue-600 hover:bg-blue-700 text-white rounded-l-xs cursor-ns-resize shadow-2xs"
       />
     </div>
   );
@@ -1170,38 +1398,57 @@ export function CrossAppEmbedModal({
 interface HunspellSpellCheckModalProps {
   open: boolean;
   lang: Language;
-  content: string;
-  spellCheckLang: DocSpellCheckLang;
-  onChangeSpellCheckLang: (lang: DocSpellCheckLang) => void;
-  onReplaceWordInDoc: (oldWord: string, newWord: string) => void;
+  content?: string;
+  spellCheckLang?: DocSpellCheckLang;
+  spellLang?: DocSpellCheckLang;
+  issues?: Array<{ word: string; suggestions: string[]; index?: number }>;
+  onChangeSpellCheckLang?: (lang: DocSpellCheckLang) => void;
+  onChangeSpellLang?: (lang: DocSpellCheckLang) => void;
+  onReplaceWordInDoc?: (oldWord: string, newWord: string) => void;
+  onReplaceWord?: (oldWord: string, newWord: string) => void;
+  onDictionaryChanged?: () => void;
   onClose: () => void;
 }
 
 export function HunspellSpellCheckModal({
   open,
   lang,
-  content,
-  spellCheckLang,
+  content = '',
+  spellCheckLang: propSpellCheckLang,
+  spellLang,
+  issues: propIssues,
   onChangeSpellCheckLang,
+  onChangeSpellLang,
   onReplaceWordInDoc,
+  onReplaceWord,
+  onDictionaryChanged,
   onClose,
 }: HunspellSpellCheckModalProps) {
+  const spellCheckLang = propSpellCheckLang || spellLang || 'id';
+  const handleChangeLang = (next: DocSpellCheckLang) => {
+    onChangeSpellCheckLang?.(next);
+    onChangeSpellLang?.(next);
+  };
+  const handleReplaceWord = (oldWord: string, newWord: string) => {
+    onReplaceWordInDoc?.(oldWord, newWord);
+    onReplaceWord?.(oldWord, newWord);
+  };
   const [dictTick, setDictTick] = useState(0);
   const [loadingRemote, setLoadingRemote] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [customWordInput, setCustomWordInput] = useState('');
+  const [autoFetchGitHub, setAutoFetchGitHub] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return window.localStorage.getItem('vz_hunspell_autofetch_github') === '1';
+  });
 
-  if (!open) return null;
-
-  const issues = scanDocumentSpellCheck(content, spellCheckLang, 40);
-  const stats = getHunspellDictionaryStats(spellCheckLang);
-
-  const handleLoadUpstream = async () => {
+  const handleLoadUpstream = async (targetLang: DocSpellCheckLang = spellCheckLang) => {
     setLoadingRemote(true);
     setStatusMsg(null);
-    const res = await fetchUpstreamHunspellDictionary(spellCheckLang);
+    const res = await fetchUpstreamHunspellDictionary(targetLang);
     setLoadingRemote(false);
     setDictTick((n) => n + 1);
+    onDictionaryChanged?.();
     setStatusMsg(
       res.loaded
         ? lang === 'id'
@@ -1213,11 +1460,24 @@ export function HunspellSpellCheckModal({
     );
   };
 
+  if (!open) return null;
+
+  const issues =
+    propIssues && propIssues.length > 0
+      ? propIssues.map((iss, idx) => ({
+          word: iss.word,
+          suggestions: iss.suggestions,
+          index: iss.index ?? idx,
+        }))
+      : scanDocumentSpellCheck(content, spellCheckLang, 40);
+  const stats = getHunspellDictionaryStats(spellCheckLang);
+
   const handleUploadDicAffOxt = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files;
     if (!files || files.length === 0) return;
     const res = await importCustomHunspellFiles(spellCheckLang, files);
     setDictTick((n) => n + 1);
+    onDictionaryChanged?.();
     setStatusMsg(res.summary);
     e.target.value = '';
   };
@@ -1226,6 +1486,7 @@ export function HunspellSpellCheckModal({
     addWordToPersonalDictionary(word, spellCheckLang);
     setCustomWordInput('');
     setDictTick((n) => n + 1);
+    onDictionaryChanged?.();
   };
 
   return (
@@ -1260,59 +1521,117 @@ export function HunspellSpellCheckModal({
 
         <div className="p-5 overflow-y-auto space-y-4 text-xs">
           {/* Language & Dictionary Source Bar */}
-          <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-xl bg-slate-50 dark:bg-[#0E1117] border border-slate-200 dark:border-[#232732]">
-            <div className="flex items-center gap-2">
-              <label className="font-semibold text-slate-700 dark:text-slate-300">
-                {lang === 'id' ? 'Bahasa Kamus:' : 'Language:'}
-              </label>
-              <select
-                data-testid="hunspell-modal-lang-select"
-                value={spellCheckLang}
-                onChange={(e) => onChangeSpellCheckLang(e.target.value as DocSpellCheckLang)}
-                className="px-2.5 py-1 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] font-semibold"
-              >
-                {HUNSPELL_12_LANGUAGES.map((l) => (
-                  <option key={l.code} value={l.code}>
-                    {l.code.toUpperCase()} — {l.labelId} ({l.nativeName})
-                  </option>
-                ))}
-              </select>
+          <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#0E1117] border border-slate-200 dark:border-[#232732] space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <label className="font-semibold text-slate-700 dark:text-slate-300">
+                  {lang === 'id' ? 'Bahasa Kamus:' : 'Language:'}
+                </label>
+                <select
+                  data-testid="hunspell-modal-lang-select"
+                  value={spellCheckLang}
+                  onChange={(e) => {
+                    const nextLang = e.target.value as DocSpellCheckLang;
+                    handleChangeLang(nextLang);
+                    if (autoFetchGitHub) {
+                      void handleLoadUpstream(nextLang);
+                    }
+                  }}
+                  className="px-2.5 py-1 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] font-semibold"
+                >
+                  {HUNSPELL_12_LANGUAGES.map((l) => (
+                    <option key={l.code} value={l.code}>
+                      {l.code.toUpperCase()} — {l.labelId} ({l.nativeName})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  data-testid="hunspell-github-sync-btn"
+                  onClick={() => void handleLoadUpstream()}
+                  disabled={loadingRemote}
+                  title={
+                    lang === 'id'
+                      ? 'Unduh otomatis file mentah .aff (imbuhan) & .dic (puluhan ribu kosakata) langsung dari repo GitHub wooorm/dictionaries & LibreOffice/dictionaries'
+                      : 'Automatically fetch raw .aff & .dic files from GitHub wooorm/dictionaries & LibreOffice/dictionaries'
+                  }
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold cursor-pointer"
+                >
+                  <DownloadCloud className="w-3.5 h-3.5" />
+                  <span>
+                    {loadingRemote
+                      ? 'Memuat dari GitHub...'
+                      : lang === 'id'
+                      ? 'Sinkron GitHub (.dic/.aff)'
+                      : 'Sync GitHub (.dic/.aff)'}
+                  </span>
+                </button>
+
+                <label className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-emerald-500/50 bg-emerald-50/80 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 font-semibold cursor-pointer">
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>
+                    {lang === 'id' ? 'Impor .dic / .aff / .oxt' : 'Import .dic / .aff / .oxt'}
+                  </span>
+                  <input
+                    type="file"
+                    multiple
+                    accept=".dic,.aff,.oxt,.zip"
+                    onChange={(e) => void handleUploadDicAffOxt(e)}
+                    className="hidden"
+                  />
+                </label>
+              </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => void handleLoadUpstream()}
-                disabled={loadingRemote}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold cursor-pointer"
-              >
-                <DownloadCloud className="w-3.5 h-3.5" />
+            {/* Clear Explanation of GitHub Sync (.dic/.aff) + Auto-Fetch Toggle */}
+            <div
+              data-testid="hunspell-github-sync-explainer"
+              className="p-2.5 rounded-lg bg-blue-50/70 dark:bg-blue-950/30 border border-blue-200/70 dark:border-blue-800/50 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px]"
+            >
+              <div className="flex items-start gap-1.5 text-slate-700 dark:text-slate-300">
+                <Info className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0 mt-0.5" />
                 <span>
-                  {loadingRemote
-                    ? 'Memuat...'
-                    : lang === 'id'
-                    ? 'Sinkron GitHub (.dic/.aff)'
-                    : 'Sync GitHub (.dic/.aff)'}
+                  {lang === 'id'
+                    ? 'Sinkron GitHub otomatis mengunduh (fetch) kamus mentah .aff (aturan imbuhan) & .dic (puluhan ribu kata lengkap) dari repositori github.com/wooorm/dictionaries & LibreOffice/dictionaries lalu menyimpannya di cache lokal.'
+                    : 'GitHub Sync automatically fetches full raw .aff & .dic dictionaries from github.com/wooorm/dictionaries & LibreOffice/dictionaries and caches them locally.'}
                 </span>
-              </button>
-
-              <label className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-emerald-500/50 bg-emerald-50/80 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 font-semibold cursor-pointer">
-                <Upload className="w-3.5 h-3.5" />
-                <span>{lang === 'id' ? 'Impor .dic / .aff / .oxt' : 'Import .dic / .aff / .oxt'}</span>
+              </div>
+              <label className="inline-flex items-center gap-1.5 font-semibold text-blue-700 dark:text-blue-300 shrink-0 cursor-pointer">
                 <input
-                  type="file"
-                  multiple
-                  accept=".dic,.aff,.oxt,.zip"
-                  onChange={(e) => void handleUploadDicAffOxt(e)}
-                  className="hidden"
+                  type="checkbox"
+                  checked={autoFetchGitHub}
+                  onChange={(e) => {
+                    const next = e.target.checked;
+                    setAutoFetchGitHub(next);
+                    if (typeof window !== 'undefined') {
+                      window.localStorage.setItem('vz_hunspell_autofetch_github', next ? '1' : '0');
+                    }
+                    if (next && !stats.hasCustomDic) {
+                      void handleLoadUpstream();
+                    }
+                  }}
+                  className="rounded border-blue-400"
                 />
+                <span>{lang === 'id' ? 'Auto-Fetch GitHub' : 'Auto-Fetch GitHub'}</span>
               </label>
             </div>
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-slate-500">
             <span>
-              Kamus Pribadi ({spellCheckLang.toUpperCase()}): {stats.personalWordCount} kata · Kamus Kustom: {stats.hasCustomDic ? 'Aktif' : 'Bawaan'}
+              Kamus Pribadi ({spellCheckLang.toUpperCase()}): {stats.personalWordCount} kata · Status Kamus:{' '}
+              <strong className="text-slate-700 dark:text-slate-200">
+                {stats.hasCustomDic
+                  ? lang === 'id'
+                    ? 'Kamus Lengkap GitHub / Kustom (.dic+.aff Aktif)'
+                    : 'Full GitHub / Custom Dictionary Active'
+                  : lang === 'id'
+                  ? 'Kamus Dasar Offline Bawaan'
+                  : 'Built-in Offline Starter Dictionary'}
+              </strong>
             </span>
             {statusMsg && (
               <span className="text-emerald-600 dark:text-emerald-400 font-semibold">
@@ -1362,7 +1681,7 @@ export function HunspellSpellCheckModal({
                 className="p-3 rounded-xl border border-slate-200 dark:border-[#232732] bg-slate-50/60 dark:bg-[#0E1117] flex flex-wrap items-center justify-between gap-2"
               >
                 <div>
-                  <span className="font-mono font-bold text-rose-600 dark:text-rose-400 text-sm">
+                  <span className="font-mono font-bold text-rose-600 dark:text-rose-400 text-sm vz-spell-wavy-error">
                     {iss.word}
                   </span>
                   <span className="ml-2 text-[11px] text-slate-500">
@@ -1381,7 +1700,7 @@ export function HunspellSpellCheckModal({
                     <button
                       key={sug}
                       type="button"
-                      onClick={() => onReplaceWordInDoc(iss.word, sug)}
+                      onClick={() => handleReplaceWord(iss.word, sug)}
                       className="px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-mono font-semibold cursor-pointer"
                     >
                       → {sug}
@@ -1399,6 +1718,535 @@ export function HunspellSpellCheckModal({
             ))}
           </div>
         </div>
+      </div>
+    </div>
+  );
+}
+
+/* ============================================================================
+ * 6B. REAL-TIME RED WAVY SPELLCHECK UNDERLINE (CSS Custom Highlight API + Inline Bar)
+ * ============================================================================ */
+
+/**
+ * Automatically paints MS Word / Google Docs style red wavy underlines (::highlight(vz-spell-error))
+ * directly beneath misspelled words inside a contentEditable root without modifying DOM nodes or losing cursor position.
+ */
+export function useHunspellDomHighlight(
+  editableRef: React.RefObject<HTMLElement | null>,
+  content: string,
+  spellCheckEnabled: boolean,
+  spellCheckLang: DocSpellCheckLang,
+  hydrateTick = 0
+): void {
+  useEffect(() => {
+    const cssAny = typeof CSS !== 'undefined' ? (CSS as unknown as { highlights?: Map<string, unknown> }) : null;
+    const HighlightCtor =
+      typeof window !== 'undefined'
+        ? (window as unknown as { Highlight?: new (...ranges: Range[]) => unknown }).Highlight
+        : undefined;
+
+    if (!cssAny?.highlights || !HighlightCtor) return;
+
+    if (!spellCheckEnabled || !editableRef.current) {
+      cssAny.highlights.delete('vz-spell-error');
+      return;
+    }
+
+    const root = editableRef.current;
+    const issues = scanDocumentSpellCheck(content, spellCheckLang, 45);
+    if (issues.length === 0) {
+      cssAny.highlights.delete('vz-spell-error');
+      return;
+    }
+
+    const badWordSet = new Set(issues.map((i) => i.word.toLowerCase()));
+    const ranges: Range[] = [];
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    let node = walker.nextNode() as Text | null;
+
+    while (node) {
+      const text = node.nodeValue || '';
+      const wordRegex = /[A-Za-zÀ-ÖØ-öø-ÿ]{3,}/g;
+      let match: RegExpExecArray | null;
+      while ((match = wordRegex.exec(text)) !== null) {
+        const w = match[0];
+        if (badWordSet.has(w.toLowerCase())) {
+          try {
+            const r = document.createRange();
+            r.setStart(node, match.index);
+            r.setEnd(node, match.index + w.length);
+            ranges.push(r);
+          } catch {
+            // Ignore boundary errors
+          }
+        }
+      }
+      node = walker.nextNode() as Text | null;
+    }
+
+    if (ranges.length > 0) {
+      cssAny.highlights.set('vz-spell-error', new HighlightCtor(...ranges));
+    } else {
+      cssAny.highlights.delete('vz-spell-error');
+    }
+  }, [editableRef, content, spellCheckEnabled, spellCheckLang, hydrateTick]);
+}
+
+interface InlineSpellErrorBarProps {
+  lang?: Language;
+  uiLang?: Language;
+  content?: string;
+  spellCheckEnabled?: boolean;
+  enabled?: boolean;
+  spellCheckLang?: DocSpellCheckLang;
+  langCode?: DocSpellCheckLang;
+  issues?: Array<{ word: string; suggestions: string[]; index?: number }>;
+  onReplaceWord: (oldWord: string, newWord: string) => void;
+  onAddWordToDictionary?: () => void;
+  onOpenSpellModal?: () => void;
+}
+
+/**
+ * Displays a compact MS Word / Google Docs style Red Wavy Underline bar whenever Auto-Spell
+ * is enabled and detects misspelled words in ANY editor (contentEditable or textarea).
+ */
+export function InlineSpellErrorBar({
+  lang: propLang,
+  uiLang,
+  content = '',
+  spellCheckEnabled: propEnabled,
+  enabled,
+  spellCheckLang: propSpellLang,
+  langCode,
+  issues: propIssues,
+  onReplaceWord,
+  onAddWordToDictionary,
+  onOpenSpellModal,
+}: InlineSpellErrorBarProps) {
+  const [dictTick, setDictTick] = useState(0);
+  const lang = propLang || uiLang || 'id';
+  const spellCheckEnabled = propEnabled ?? enabled ?? false;
+  const spellCheckLang = propSpellLang || langCode || 'id';
+
+  if (!spellCheckEnabled) return null;
+
+  const issues =
+    propIssues && propIssues.length > 0
+      ? propIssues.map((iss, idx) => ({
+          word: iss.word,
+          suggestions: iss.suggestions,
+          index: iss.index ?? idx,
+        }))
+      : content.trim()
+      ? scanDocumentSpellCheck(content, spellCheckLang, 12)
+      : [];
+  if (issues.length === 0) return null;
+
+  return (
+    <div
+      data-testid="inline-spell-wavy-error-bar"
+      data-dict-tick={dictTick}
+      className="px-3 sm:px-5 py-1.5 bg-rose-50/90 dark:bg-rose-950/35 border-b border-rose-200/80 dark:border-rose-800/50 flex flex-wrap items-center justify-between gap-2 text-[11px] no-print"
+    >
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="inline-flex items-center gap-1 font-semibold text-rose-700 dark:text-rose-300">
+          <SpellCheck className="w-3.5 h-3.5" />
+          <span>
+            {lang === 'id'
+              ? `Auto-Spell (${spellCheckLang.toUpperCase()}):`
+              : `Auto-Spell (${spellCheckLang.toUpperCase()}):`}
+          </span>
+        </span>
+
+        {issues.slice(0, 6).map((iss) => (
+          <div
+            key={`${iss.word}-${iss.index}`}
+            data-testid={`inline-spell-error-chip-${iss.word.toLowerCase()}`}
+            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-white dark:bg-[#13161C] border border-rose-200 dark:border-rose-800/70 shadow-2xs"
+          >
+            <span className="font-mono font-bold text-rose-600 dark:text-rose-400 vz-spell-wavy-error">
+              {iss.word}
+            </span>
+            {iss.suggestions.slice(0, 2).map((sug) => (
+              <button
+                key={sug}
+                type="button"
+                onClick={() => onReplaceWord(iss.word, sug)}
+                title={
+                  lang === 'id'
+                    ? `Ganti "${iss.word}" menjadi "${sug}"`
+                    : `Replace "${iss.word}" with "${sug}"`
+                }
+                className="px-1.5 py-0.2 rounded bg-blue-600 hover:bg-blue-700 text-white font-mono text-[10px] font-semibold cursor-pointer"
+              >
+                → {sug}
+              </button>
+            ))}
+            <button
+              type="button"
+              onClick={() => {
+                addWordToPersonalDictionary(iss.word, spellCheckLang);
+                setDictTick((n) => n + 1);
+                onAddWordToDictionary?.();
+              }}
+              title={lang === 'id' ? 'Simpan kata ke kamus pribadi' : 'Add word to dictionary'}
+              className="px-1 py-0.2 rounded text-[10px] text-slate-500 hover:text-emerald-600 font-mono cursor-pointer"
+            >
+              +Kamus
+            </button>
+          </div>
+        ))}
+      </div>
+
+      {onOpenSpellModal && (
+        <button
+          type="button"
+          onClick={onOpenSpellModal}
+          className="font-mono text-[10px] font-semibold text-rose-700 dark:text-rose-300 hover:underline cursor-pointer shrink-0"
+        >
+          {lang === 'id'
+            ? `Lihat Semua (${issues.length}) & Kamus GitHub →`
+            : `View All (${issues.length}) & GitHub Dict →`}
+        </button>
+      )}
+    </div>
+  );
+}
+
+/* ============================================================================
+ * 6C. EXPANDED RICH FLOATING TEXT SELECTION TOOLBAR (Cross-App)
+ * ============================================================================ */
+export interface RichTextSelectionToolbarProps {
+  lang: Language;
+  position: { top: number; left: number } | null;
+  activeFontId?: string;
+  activeFontSizePt?: number;
+  onAction: (
+    kind:
+      | 'bold'
+      | 'italic'
+      | 'underline'
+      | 'strike'
+      | 'doubleStrike'
+      | 'code'
+      | 'h1'
+      | 'h2'
+      | 'blockquote'
+      | 'ul'
+      | 'ol'
+      | 'align'
+      | 'color'
+      | 'highlight'
+      | 'fontFamily'
+      | 'fontSize'
+      | 'case'
+      | 'link'
+      | 'clearFormat'
+      | 'copy'
+      | 'reviewComment',
+    arg?: string
+  ) => void;
+  onClose?: () => void;
+}
+
+export function RichTextSelectionToolbar({
+  lang,
+  position,
+  activeFontId = 'sans',
+  activeFontSizePt = 12,
+  onAction,
+  onClose,
+}: RichTextSelectionToolbarProps) {
+  if (!position) return null;
+
+  const highlightSwatches = [
+    { hex: '#fef08a', label: 'Kuning' },
+    { hex: '#bbf7d0', label: 'Hijau' },
+    { hex: '#bae6fd', label: 'Biru' },
+    { hex: '#fbcfe8', label: 'Merah Muda' },
+    { hex: '#fed7aa', label: 'Oranye' },
+    { hex: '#e9d5ff', label: 'Ungu' },
+  ];
+
+  const textSwatches = [
+    { hex: '#0f172a', label: 'Hitam' },
+    { hex: '#2563eb', label: 'Biru' },
+    { hex: '#dc2626', label: 'Merah' },
+    { hex: '#16a34a', label: 'Hijau' },
+    { hex: '#9333ea', label: 'Ungu' },
+  ];
+
+  return (
+    <div
+      data-testid="docs-floating-selection-toolbar"
+      style={{
+        top: `${Math.max(4, position.top)}px`,
+        left: `${Math.max(4, position.left)}px`,
+      }}
+      onMouseDown={(e) => {
+        // Allow <select> interaction while preventing focus loss on buttons
+        if ((e.target as HTMLElement).tagName !== 'SELECT') {
+          e.preventDefault();
+        }
+      }}
+      className="absolute z-40 max-w-[92vw] sm:max-w-[560px] p-1.5 rounded-xl bg-slate-900/95 text-white shadow-2xl border border-slate-700 text-[11px] space-y-1 no-print backdrop-blur-xs"
+    >
+      {/* Row 1: Font Family, Font Size, Inline Formatting (B, I, U, S, S=, Code), Headings & Lists */}
+      <div className="flex flex-wrap items-center gap-1">
+        <select
+          aria-label="Floating selection font family"
+          data-testid="floating-toolbar-font-select"
+          value={activeFontId}
+          onChange={(e) => onAction('fontFamily', e.target.value)}
+          className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-[10px] text-white max-w-[115px] cursor-pointer"
+        >
+          {BUILTIN_DESK_FONTS.map((f) => (
+            <option key={f.id} value={f.id}>
+              {f.label}
+            </option>
+          ))}
+        </select>
+
+        <select
+          aria-label="Floating selection font size"
+          data-testid="floating-toolbar-fontsize-select"
+          value={activeFontSizePt}
+          onChange={(e) => onAction('fontSize', e.target.value)}
+          className="px-1 py-0.5 rounded bg-slate-800 border border-slate-700 text-[10px] font-mono text-white cursor-pointer"
+        >
+          {[9, 10, 11, 12, 14, 16, 18, 20, 24, 28, 32, 36].map((pt) => (
+            <option key={pt} value={pt}>
+              {pt}pt
+            </option>
+          ))}
+        </select>
+
+        <div className="h-3.5 w-px bg-slate-700" />
+
+        <button
+          type="button"
+          onClick={() => onAction('bold')}
+          className="p-1 rounded hover:bg-slate-800 cursor-pointer"
+          title="Bold (Ctrl+B)"
+        >
+          <Bold className="w-3.5 h-3.5" />
+        </button>
+        <button
+          type="button"
+          onClick={() => onAction('italic')}
+          className="p-1 rounded hover:bg-slate-800 cursor-pointer"
+          title="Italic (Ctrl+I)"
+        >
+          <Italic className="w-3.5 h-3.5" />
+        </button>
+        <button
+          type="button"
+          onClick={() => onAction('underline')}
+          className="p-1 rounded hover:bg-slate-800 cursor-pointer"
+          title="Underline (Ctrl+U)"
+        >
+          <Underline className="w-3.5 h-3.5" />
+        </button>
+        <button
+          type="button"
+          onClick={() => onAction('strike')}
+          className="p-1 rounded hover:bg-slate-800 cursor-pointer"
+          title="Strikethrough"
+        >
+          <Strikethrough className="w-3.5 h-3.5" />
+        </button>
+        <button
+          type="button"
+          onClick={() => onAction('doubleStrike')}
+          className="px-1 py-0.5 rounded hover:bg-slate-800 font-mono text-[10px] font-bold cursor-pointer"
+          title={lang === 'id' ? 'Coret Ganda (Double Strikethrough)' : 'Double Strikethrough'}
+        >
+          S=
+        </button>
+        <button
+          type="button"
+          onClick={() => onAction('code')}
+          className="p-1 rounded hover:bg-slate-800 cursor-pointer"
+          title="Inline Code"
+        >
+          <Code className="w-3.5 h-3.5" />
+        </button>
+
+        <div className="h-3.5 w-px bg-slate-700" />
+
+        <button
+          type="button"
+          onClick={() => onAction('h1')}
+          className="p-1 rounded hover:bg-slate-800 cursor-pointer"
+          title="Heading 1"
+        >
+          <Heading1 className="w-3.5 h-3.5" />
+        </button>
+        <button
+          type="button"
+          onClick={() => onAction('h2')}
+          className="p-1 rounded hover:bg-slate-800 cursor-pointer"
+          title="Heading 2"
+        >
+          <Heading2 className="w-3.5 h-3.5" />
+        </button>
+        <button
+          type="button"
+          onClick={() => onAction('blockquote')}
+          className="p-1 rounded hover:bg-slate-800 cursor-pointer"
+          title="Blockquote"
+        >
+          <Quote className="w-3.5 h-3.5" />
+        </button>
+        <button
+          type="button"
+          onClick={() => onAction('ul')}
+          className="p-1 rounded hover:bg-slate-800 cursor-pointer"
+          title="Bullet List"
+        >
+          <List className="w-3.5 h-3.5" />
+        </button>
+        <button
+          type="button"
+          onClick={() => onAction('ol')}
+          className="p-1 rounded hover:bg-slate-800 cursor-pointer"
+          title="Numbered List"
+        >
+          <ListOrdered className="w-3.5 h-3.5" />
+        </button>
+      </div>
+
+      {/* Row 2: Highlight Swatches, Text Colors, Case Transform (Aa), Alignment, Link, Copy, Clear, + Revisi */}
+      <div className="flex flex-wrap items-center gap-1 pt-1 border-t border-slate-800">
+        <span className="inline-flex items-center gap-0.5 text-[10px] text-slate-400 mr-0.5">
+          <Highlighter className="w-3 h-3 text-yellow-300" />
+        </span>
+        {highlightSwatches.map((sw) => (
+          <button
+            key={sw.hex}
+            type="button"
+            onClick={() => onAction('highlight', sw.hex)}
+            title={`Sorot ${sw.label}`}
+            style={{ backgroundColor: sw.hex }}
+            className="w-3.5 h-3.5 rounded-full border border-slate-600 hover:scale-110 transition-transform cursor-pointer"
+          />
+        ))}
+
+        <div className="h-3.5 w-px bg-slate-700 mx-0.5" />
+
+        {textSwatches.map((sw) => (
+          <button
+            key={sw.hex}
+            type="button"
+            onClick={() => onAction('color', sw.hex)}
+            title={`Warna Teks ${sw.label}`}
+            style={{ backgroundColor: sw.hex }}
+            className="w-3.5 h-3.5 rounded-xs border border-slate-500 hover:scale-110 transition-transform cursor-pointer"
+          />
+        ))}
+
+        <div className="h-3.5 w-px bg-slate-700 mx-0.5" />
+
+        {/* Case transformation quick buttons */}
+        <select
+          aria-label="Floating selection text case"
+          data-testid="floating-toolbar-case-select"
+          defaultValue=""
+          onChange={(e) => {
+            const val = e.target.value;
+            if (val) {
+              onAction('case', val);
+              e.target.value = '';
+            }
+          }}
+          className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-[10px] font-mono text-white cursor-pointer"
+        >
+          <option value="" disabled>
+            Aa Case
+          </option>
+          <option value="upper">UPPERCASE</option>
+          <option value="lower">lowercase</option>
+          <option value="title">Title Case</option>
+          <option value="sentence">Sentence case</option>
+        </select>
+
+        {/* Alignment */}
+        <button
+          type="button"
+          onClick={() => onAction('align', 'left')}
+          className="p-1 rounded hover:bg-slate-800 cursor-pointer"
+          title="Rata Kiri"
+        >
+          <AlignLeft className="w-3 h-3" />
+        </button>
+        <button
+          type="button"
+          onClick={() => onAction('align', 'center')}
+          className="p-1 rounded hover:bg-slate-800 cursor-pointer"
+          title="Rata Tengah"
+        >
+          <AlignCenter className="w-3 h-3" />
+        </button>
+        <button
+          type="button"
+          onClick={() => onAction('align', 'right')}
+          className="p-1 rounded hover:bg-slate-800 cursor-pointer"
+          title="Rata Kanan"
+        >
+          <AlignRight className="w-3 h-3" />
+        </button>
+        <button
+          type="button"
+          onClick={() => onAction('align', 'justify')}
+          className="p-1 rounded hover:bg-slate-800 cursor-pointer"
+          title="Rata Kiri-Kanan"
+        >
+          <AlignJustify className="w-3 h-3" />
+        </button>
+
+        <div className="h-3.5 w-px bg-slate-700 mx-0.5" />
+
+        <button
+          type="button"
+          onClick={() => onAction('link')}
+          className="p-1 rounded hover:bg-slate-800 text-blue-300 cursor-pointer"
+          title={lang === 'id' ? 'Sisipkan Tautan' : 'Insert Link'}
+        >
+          <Link2 className="w-3 h-3" />
+        </button>
+        <button
+          type="button"
+          onClick={() => onAction('copy')}
+          className="p-1 rounded hover:bg-slate-800 cursor-pointer"
+          title={lang === 'id' ? 'Salin Teks' : 'Copy Text'}
+        >
+          <Copy className="w-3 h-3" />
+        </button>
+        <button
+          type="button"
+          onClick={() => onAction('clearFormat')}
+          className="p-1 rounded hover:bg-slate-800 text-rose-300 cursor-pointer"
+          title={lang === 'id' ? 'Bersihkan Format' : 'Clear Formatting'}
+        >
+          <Eraser className="w-3 h-3" />
+        </button>
+        <button
+          type="button"
+          onClick={() => onAction('reviewComment')}
+          className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 hover:bg-amber-500/30 font-semibold cursor-pointer"
+        >
+          + {lang === 'id' ? 'Revisi' : 'Comment'}
+        </button>
+        {onClose && (
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-0.5 rounded hover:bg-slate-800 text-slate-400 cursor-pointer ml-auto"
+            title="Tutup"
+          >
+            <X className="w-3 h-3" />
+          </button>
+        )}
       </div>
     </div>
   );

@@ -1,7 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Copy,
   Download,
   FileSpreadsheet,
@@ -11,6 +13,7 @@ import {
   Link2,
   Palette,
   Plus,
+  SpellCheck,
   Table2,
   Trash2,
 } from 'lucide-react';
@@ -35,6 +38,12 @@ import {
 import { downloadTextFile, slugifyFilename } from '../../utils/download';
 import { downloadRowsOds, sanitizeCsvCell } from '../../utils/exportFormats';
 import { buildUnlistedShareUrl } from '../../utils/hybridRouter';
+import {
+  checkMultilingualSpelling,
+  transformTextCase,
+  type SpellCheckLangCode,
+  type TextCaseMode,
+} from '../../utils/hunspellEngine';
 import type { PrintExportOptions } from '../../utils/pdfPrintEngine';
 import { isSafeDesignImageHref } from '../../utils/quantEngine';
 import {
@@ -45,8 +54,13 @@ import {
 import { getWorkspaceAssetUrl } from '../../utils/workspaceAssets';
 import { ColorPickerPopover } from '../ColorPickerPopover';
 import { CustomFontManagerModal } from '../CustomFontManagerModal';
+import { EditorTextStatusBar } from '../EditorTextStatusBar';
 import { PrintExportButtons } from '../PrintExportButtons';
 import { TemplatesModal } from '../TemplatesModal';
+import {
+  HunspellSpellCheckModal,
+  InlineSpellErrorBar,
+} from './DocsAdvancedDrawers';
 
 function isSafeFormMediaHref(url?: string): boolean {
   if (!url || typeof url !== 'string') return false;
@@ -104,6 +118,10 @@ export function FormsEditor({
   const [themeDrawerOpen, setThemeDrawerOpen] = useState(false);
   const [assetPickerTarget, setAssetPickerTarget] = useState<FormAssetPickerTarget>(null);
   const [customFonts, setCustomFonts] = useState<UserCustomFont[]>(() => loadUserCustomFonts());
+  const [ribbonCollapsed, setRibbonCollapsed] = useState(false);
+  const [spellCheckEnabled, setSpellCheckEnabled] = useState(true);
+  const [spellCheckLang, setSpellCheckLang] = useState<SpellCheckLangCode>(lang === 'id' ? 'id' : 'en');
+  const [spellModalOpen, setSpellModalOpen] = useState(false);
 
   useEffect(() => {
     const sync = () => setCustomFonts(loadUserCustomFonts());
@@ -121,6 +139,40 @@ export function FormsEditor({
 
   const updateTheme = (patch: Partial<FormThemeConfig>) => {
     onChangeForm({ ...form, theme: { ...formTheme, ...patch } });
+  };
+
+  const formFullText = useMemo(
+    () => [form.description, ...form.fields.map((f) => f.label)].join('\n'),
+    [form.description, form.fields]
+  );
+
+  const formSpellIssues = useMemo(
+    () => (spellCheckEnabled ? checkMultilingualSpelling(formFullText, spellCheckLang) : []),
+    [spellCheckEnabled, formFullText, spellCheckLang]
+  );
+
+  const handleReplaceFormSpellWord = (wrongWord: string, suggestion: string) => {
+    const escaped = wrongWord.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const regex = new RegExp(`\\b${escaped}\\b`, 'gi');
+    onChangeForm({
+      ...form,
+      description: form.description.replace(regex, suggestion),
+      fields: form.fields.map((f) => ({
+        ...f,
+        label: f.label.replace(regex, suggestion),
+      })),
+    });
+  };
+
+  const handleFormCaseTransform = (mode: TextCaseMode) => {
+    onChangeForm({
+      ...form,
+      description: transformTextCase(form.description, mode),
+      fields: form.fields.map((f) => ({
+        ...f,
+        label: transformTextCase(f.label, mode),
+      })),
+    });
   };
 
   const isPublicFormActive =
@@ -259,7 +311,7 @@ export function FormsEditor({
   return (
     <div className="flex flex-col h-[calc(100dvh-3.5rem)] max-w-full overflow-x-hidden bg-[#FAFAFA] dark:bg-[#0B0D11]">
       {/* Mode Tabs & Actions (wraps cleanly so no buttons clip on mobile/desktop) */}
-      <div className="px-3 sm:px-6 py-2 bg-white dark:bg-[#13161C] border-b border-slate-200 dark:border-[#232732] flex flex-wrap items-center justify-between gap-2 no-print">
+      <div className="px-3 sm:px-6 py-1.5 bg-white dark:bg-[#13161C] border-b border-slate-200 dark:border-[#232732] flex flex-wrap items-center justify-between gap-2 no-print">
         <div className="flex flex-wrap items-center gap-2">
           <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-[#1C202B]">
             {(
@@ -322,10 +374,54 @@ export function FormsEditor({
                 : 'Enable & Copy forms.vz.gay'}
             </span>
           </button>
+
+          {/* 18 Fonts quick selector */}
+          <select
+            aria-label="Form font family"
+            value={formTheme.fontFamily || 'sans'}
+            onChange={(e) => updateTheme({ fontFamily: e.target.value })}
+            className="px-2 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-[#FAFAFA] dark:bg-[#0B0D11] text-xs max-w-[140px]"
+          >
+            {BUILTIN_DESK_FONTS.map((f) => (
+              <option key={f.id} value={f.id}>{f.label}</option>
+            ))}
+            {customFonts.map((f) => (
+              <option key={f.id} value={f.familyName}>{f.familyName}</option>
+            ))}
+          </select>
+
+          {/* Aa Capitalization selector */}
+          <select
+            aria-label="Form text capitalization"
+            defaultValue=""
+            onChange={(e) => {
+              const mode = e.target.value as TextCaseMode;
+              if (mode) handleFormCaseTransform(mode);
+              e.target.value = '';
+            }}
+            className="px-2 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-[#FAFAFA] dark:bg-[#0B0D11] text-xs font-semibold"
+          >
+            <option value="" disabled>
+              Aa
+            </option>
+            <option value="uppercase">UPPERCASE</option>
+            <option value="lowercase">lowercase</option>
+            <option value="titlecase">Title Case</option>
+            <option value="sentencecase">Sentence case</option>
+          </select>
+
+          <button
+            type="button"
+            onClick={() => setSpellModalOpen(true)}
+            className="px-2.5 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50/70 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-xs font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+          >
+            <SpellCheck className="w-3.5 h-3.5" />
+            <span>Hunspell ({formSpellIssues.length})</span>
+          </button>
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
-          {tab === 'builder' && (
+          {!ribbonCollapsed && tab === 'builder' && (
             <>
               <button
                 type="button"
@@ -366,7 +462,7 @@ export function FormsEditor({
               </button>
             </>
           )}
-          {tab === 'responses' && (
+          {!ribbonCollapsed && tab === 'responses' && (
             <>
               <button
                 type="button"
@@ -394,13 +490,43 @@ export function FormsEditor({
               </button>
             </>
           )}
-          <PrintExportButtons
-            doc={doc}
-            lang={lang}
-            onOpenPrintPreview={onOpenPrintPreview}
-          />
+          {!ribbonCollapsed && (
+            <PrintExportButtons
+              doc={doc}
+              lang={lang}
+              onOpenPrintPreview={onOpenPrintPreview}
+            />
+          )}
+          <button
+            type="button"
+            data-testid="forms-collapse-ribbon-btn"
+            onClick={() => setRibbonCollapsed((v) => !v)}
+            title={
+              ribbonCollapsed
+                ? lang === 'id'
+                  ? 'Tampilkan Pita Alat'
+                  : 'Expand Ribbon'
+                : lang === 'id'
+                ? 'Sembunyikan Pita Alat'
+                : 'Collapse Ribbon'
+            }
+            className="p-1.5 rounded-md text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer"
+          >
+            {ribbonCollapsed ? <ChevronDown className="w-4 h-4" /> : <ChevronUp className="w-4 h-4" />}
+          </button>
         </div>
       </div>
+
+      {/* Red Wavy Auto-Spell Inline Error Bar */}
+      <InlineSpellErrorBar
+        enabled={spellCheckEnabled}
+        langCode={spellCheckLang}
+        issues={formSpellIssues}
+        uiLang={lang}
+        onReplaceWord={handleReplaceFormSpellWord}
+        onAddWordToDictionary={() => {}}
+        onOpenSpellModal={() => setSpellModalOpen(true)}
+      />
 
       {/* Main Content */}
       <div className="flex-1 overflow-y-auto p-4 sm:p-8">
@@ -957,6 +1083,29 @@ export function FormsEditor({
           </div>
         )}
       </div>
+
+      <EditorTextStatusBar
+        doc={doc}
+        lang={lang}
+        contextLabel={`${form.fields.length} ${lang === 'id' ? 'pertanyaan' : 'fields'} · ${form.responses.length} ${lang === 'id' ? 'respons' : 'responses'}`}
+        spellCheckEnabled={spellCheckEnabled}
+        spellCheckLang={spellCheckLang}
+        spellIssueCount={formSpellIssues.length}
+        onToggleSpellCheck={() => setSpellCheckEnabled((v) => !v)}
+        onChangeSpellCheckLang={setSpellCheckLang}
+        onOpenManualSpellCheck={() => setSpellModalOpen(true)}
+      />
+
+      <HunspellSpellCheckModal
+        open={spellModalOpen}
+        lang={lang}
+        spellLang={spellCheckLang}
+        issues={formSpellIssues}
+        onChangeSpellLang={setSpellCheckLang}
+        onReplaceWord={handleReplaceFormSpellWord}
+        onDictionaryChanged={() => {}}
+        onClose={() => setSpellModalOpen(false)}
+      />
 
       <TemplatesModal
         isOpen={templatesModalOpen}

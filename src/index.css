@@ -34,18 +34,35 @@
   }
 
   html,
-  body,
-  #root {
+  body {
     max-width: 100%;
     overflow-x: clip;
     overscroll-behavior-x: none;
-    overscroll-behavior-y: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  #root {
+    max-width: 100%;
     -webkit-tap-highlight-color: transparent;
   }
 
   .editor-scroll-guard {
-    overscroll-behavior: contain;
+    overscroll-behavior-y: auto;
     -webkit-overflow-scrolling: touch;
+  }
+
+  /* MS Word / Google Docs style red wavy underline for Hunspell Auto-Spell errors */
+  ::highlight(vz-spell-error) {
+    text-decoration: underline wavy #ef4444;
+    text-decoration-color: #ef4444;
+    background-color: rgba(239, 68, 68, 0.06);
+  }
+
+  .vz-spell-wavy-error {
+    text-decoration: underline wavy #ef4444;
+    text-decoration-color: #ef4444;
+    text-decoration-thickness: 1.5px;
+    text-underline-offset: 3px;
   }
 
   html {

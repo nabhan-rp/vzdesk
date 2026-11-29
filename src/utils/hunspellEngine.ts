@@ -1627,6 +1627,9 @@ export function scanDocumentSpellCheck(
 }
 
 export type TextCaseTransformMode = 'lower' | 'upper' | 'title' | 'toggle' | 'sentence';
+export type TextCaseMode = TextCaseTransformMode;
+export type SpellCheckLangCode = DocSpellCheckLang;
+export const checkMultilingualSpelling = scanDocumentSpellCheck;
 
 /**
  * Transforms text capitalization according to the selected mode:

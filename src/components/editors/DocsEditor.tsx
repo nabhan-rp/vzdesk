@@ -145,9 +145,13 @@ import {
   ContextualTableToolbar,
   CrossAppEmbedModal,
   HunspellSpellCheckModal,
+  InlineSpellErrorBar,
   InteractivePaperRuler,
+  InteractiveVerticalPaperRuler,
   ReviewCommentsSidebar,
+  RichTextSelectionToolbar,
   TableGridPickerPopover,
+  useHunspellDomHighlight,
   type ImageTransformMode,
 } from './DocsAdvancedDrawers';
 
@@ -309,12 +313,38 @@ export function DocsEditor({
       const rootRect = root.getBoundingClientRect();
       if (rect.width > 0 && rootRect.width > 0) {
         setFloatingToolbarPos({
-          top: Math.max(0, rect.top - rootRect.top - 42),
-          left: Math.max(8, Math.min(rootRect.width - 260, rect.left - rootRect.left)),
+          top: Math.max(0, rect.top - rootRect.top - 72),
+          left: Math.max(4, Math.min(Math.max(8, rootRect.width - 420), rect.left - rootRect.left)),
         });
       }
     } else {
       setFloatingToolbarPos(null);
+    }
+  };
+
+  // Paint MS Word / Google Docs style red wavy underlines under misspelled words when Auto-Spell is enabled
+  useHunspellDomHighlight(
+    cleanEditableRef,
+    content,
+    pageLayout.spellCheckEnabled !== false,
+    pageLayout.spellCheckLang || 'id',
+    cleanHydrateTick
+  );
+
+  const handleReplaceWordInDocument = (oldWord: string, newWord: string) => {
+    const escaped = oldWord.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const regex = new RegExp(`\\b${escaped}\\b`, 'g');
+    const next = content.replace(regex, newWord);
+    applyProgrammaticEdit(next);
+    if (editorMode === 'clean' && cleanEditableRef.current) {
+      isCleanLocalInputRef.current = false;
+      const normalized = autoMarkdownTagging ? stripMarkdownLiteralGuards(next) : next;
+      lastCleanDomMarkdownRef.current = normalized;
+      cleanEditableRef.current.innerHTML = normalized.trim()
+        ? markdownToSafeHtml(normalized)
+        : '';
+      setCleanHasDomContent(Boolean(normalized.trim()));
+      setCleanHydrateTick((n) => n + 1);
     }
   };
 
@@ -1802,7 +1832,7 @@ export function DocsEditor({
   };
 
   return (
-    <div className="flex flex-col flex-1 min-h-0 h-full max-w-full overflow-x-hidden">
+    <div className="flex flex-col h-[calc(100dvh-3.5rem)] max-w-full overflow-x-hidden">
       {/* Categorized Office / Google Docs Ribbon Tabs */}
       <div className="px-3 sm:px-6 pt-1.5 bg-white dark:bg-[#13161C] border-b border-slate-200 dark:border-[#232732] flex flex-wrap items-center justify-between gap-2 no-print">
         <div className="flex flex-wrap items-center gap-1">
@@ -3403,6 +3433,16 @@ export function DocsEditor({
         </div>
       )}
 
+      {/* Real-time Red Wavy Auto-Spell Error Bar (MS Word / Google Docs style) */}
+      <InlineSpellErrorBar
+        lang={lang}
+        content={content}
+        spellCheckEnabled={spellCheckEnabled}
+        spellCheckLang={spellCheckLang}
+        onReplaceWord={handleReplaceWordInDocument}
+        onOpenSpellModal={() => setSpellCheckModalOpen(true)}
+      />
+
       {/* Editor Body */}
       <div className="flex-1 min-h-0 flex">
         {/* Dynamic Table of Contents (TOC) Sidebar */}
@@ -3421,8 +3461,11 @@ export function DocsEditor({
         )}
 
         {editorMode === 'clean' ? (
-          /* Clean Paper Mode: Google Docs-style rendered paper canvas — supports Interactive Ruler, Contextual Table/Picture toolbars, Paper-only Zoom, Multi-page Grid, and Marginal Review Comments */
-          <div className="flex-1 min-w-0 overflow-y-auto editor-scroll-guard bg-[#F1F5F9] dark:bg-[#0E1117] px-3 sm:px-8 py-4">
+          /* Clean Paper Mode: Google Docs-style rendered paper canvas — supports Interactive Horizontal & Vertical Rulers, Contextual Table/Picture toolbars, Paper-only Zoom, Multi-page Grid, and Marginal Review Comments */
+          <div
+            data-testid="docs-clean-scroll-container"
+            className="flex-1 min-w-0 min-h-0 overflow-y-auto editor-scroll-guard bg-[#F1F5F9] dark:bg-[#0E1117] px-3 sm:px-8 py-4"
+          >
             {/* Interactive Horizontal Ruler (Toggleable) */}
             {!isFixedMd && pageLayout.showRuler !== false && (
               <InteractivePaperRuler
@@ -3502,8 +3545,19 @@ export function DocsEditor({
                 )}
               </div>
             ) : (
-              /* Primary Editable Paper Surface (Scaled ONLY by paperZoomFactor, keeping Ribbon at 100%) */
-              <div style={{ zoom: paperZoomFactor }}>
+              /* Primary Editable Paper Surface + Left Vertical Ruler (Scaled ONLY by paperZoomFactor, keeping Ribbon at 100%) */
+              <div
+                style={{ zoom: paperZoomFactor }}
+                className="flex items-start justify-center gap-2.5 mx-auto"
+              >
+                {!isFixedMd && pageLayout.showRuler !== false && (
+                  <InteractiveVerticalPaperRuler
+                    lang={lang}
+                    pageLayout={pageLayout}
+                    onUpdatePageLayout={updatePageLayout}
+                    heightPx={720}
+                  />
+                )}
                 <article
                   style={{
                     ...customPaperStyle,
@@ -3516,7 +3570,7 @@ export function DocsEditor({
                       : undefined,
                     backgroundSize: pageLayout.showGridlines ? '24px 24px' : undefined,
                   }}
-                  className={`relative ${paperMaxWidthClass} mx-auto min-h-[720px] rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] ${marginPaddingClass} flex flex-col justify-between shadow-xs`}
+                  className={`relative flex-1 ${paperMaxWidthClass} min-h-[720px] rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] ${marginPaddingClass} flex flex-col justify-between shadow-xs`}
                 >
                   {/* Interactive Header Zone (Empty by default unless hovered/clicked or filled) */}
                   {!isFixedMd && (
@@ -3578,73 +3632,39 @@ export function DocsEditor({
                   )}
 
                   <div className="relative flex-1 flex flex-col">
-                    {/* Floating Quick-Format Selection Toolbar */}
-                    {floatingToolbarPos && (
-                      <div
-                        data-testid="docs-floating-selection-toolbar"
-                        style={{
-                          top: `${floatingToolbarPos.top}px`,
-                          left: `${floatingToolbarPos.left}px`,
-                        }}
-                        onMouseDown={(e) => e.preventDefault()}
-                        className="absolute z-30 inline-flex items-center gap-1 px-2 py-1 rounded-xl bg-slate-900 text-white shadow-xl border border-slate-700 text-[11px] no-print"
-                      >
-                        <button
-                          type="button"
-                          onClick={() => applyCleanInlineOrBlockFormat('bold')}
-                          className="p-1 rounded hover:bg-slate-800 cursor-pointer"
-                          title="Bold"
-                        >
-                          <Bold className="w-3 h-3" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => applyCleanInlineOrBlockFormat('italic')}
-                          className="p-1 rounded hover:bg-slate-800 cursor-pointer"
-                          title="Italic"
-                        >
-                          <Italic className="w-3 h-3" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => applyCleanInlineOrBlockFormat('underline')}
-                          className="p-1 rounded hover:bg-slate-800 cursor-pointer"
-                          title="Underline"
-                        >
-                          <Underline className="w-3 h-3" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            applyCleanInlineOrBlockFormat(
-                              'highlight',
-                              pageLayout.highlightColor || '#fef08a'
-                            )
+                    {/* Expanded Rich Floating Selection Toolbar */}
+                    <RichTextSelectionToolbar
+                      lang={lang}
+                      position={floatingToolbarPos}
+                      activeFontId={pageLayout.fontFamily || 'sans'}
+                      activeFontSizePt={activeFontSizePt}
+                      onClose={() => setFloatingToolbarPos(null)}
+                      onAction={(kind, arg) => {
+                        if (kind === 'reviewComment') {
+                          setShowReviewComments(true);
+                          setFloatingToolbarPos(null);
+                          return;
+                        }
+                        if (kind === 'copy') {
+                          if (selectedQuoteText && typeof navigator !== 'undefined' && navigator.clipboard) {
+                            void navigator.clipboard.writeText(selectedQuoteText);
                           }
-                          className="px-1.5 py-0.5 rounded bg-yellow-400/20 text-yellow-300 hover:bg-yellow-400/30 font-semibold cursor-pointer"
-                        >
-                          Sorot
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => applyCleanInlineOrBlockFormat('case', 'upper')}
-                          className="px-1.5 py-0.5 rounded hover:bg-slate-800 font-mono cursor-pointer"
-                          title="UPPERCASE"
-                        >
-                          AA
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setShowReviewComments(true);
-                            setFloatingToolbarPos(null);
-                          }}
-                          className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 hover:bg-amber-500/30 font-semibold cursor-pointer"
-                        >
-                          + Revisi
-                        </button>
-                      </div>
-                    )}
+                          return;
+                        }
+                        if (kind === 'clearFormat') {
+                          if (typeof document !== 'undefined') {
+                            document.execCommand('removeFormat');
+                            syncCleanDomNow(true);
+                          }
+                          return;
+                        }
+                        if (kind === 'link') {
+                          insertSnippet('[', '](https://vz.gay)', selectedQuoteText || 'Tautan');
+                          return;
+                        }
+                        applyCleanInlineOrBlockFormat(kind, arg);
+                      }}
+                    />
 
                     {/* 8-Handle Overlay around Selected Picture / Figure */}
                     {selectedFigureEl && cleanEditableRef.current?.contains(selectedFigureEl) && (
@@ -3757,7 +3777,7 @@ export function DocsEditor({
                             : undefined,
                         columnGap: pageLayout.columns > 1 ? '28px' : undefined,
                       }}
-                      className="vz-doc-preview flex-1 w-full min-h-[580px] bg-transparent text-slate-900 dark:text-slate-100 focus:outline-none editor-scroll-guard"
+                      className="vz-doc-preview flex-1 w-full min-h-[580px] bg-transparent text-slate-900 dark:text-slate-100 focus:outline-none"
                     />
                   </div>
 
@@ -4148,16 +4168,7 @@ export function DocsEditor({
         onChangeSpellCheckLang={(nextLang) =>
           updatePageLayout({ spellCheckLang: nextLang })
         }
-        onReplaceWordInDoc={(oldWord, newWord) => {
-          const escaped = oldWord.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-          const regex = new RegExp(`\\b${escaped}\\b`, 'g');
-          const next = content.replace(regex, newWord);
-          applyProgrammaticEdit(next);
-          if (editorMode === 'clean' && cleanEditableRef.current) {
-            isCleanLocalInputRef.current = false;
-            setCleanHydrateTick((n) => n + 1);
-          }
-        }}
+        onReplaceWordInDoc={handleReplaceWordInDocument}
         onClose={() => setSpellCheckModalOpen(false)}
       />
 
