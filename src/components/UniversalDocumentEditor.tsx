@@ -295,6 +295,7 @@ export function UniversalDocumentEditor({
           lang={lang}
           onChangeMath={(mathData: MathData) => onPatchDocument({ mathData })}
           onOpenPrintPreview={fallbackPrint}
+          onOpenAppHelp={() => onOpenAppHelp?.('math')}
         />
       )}
 
@@ -306,6 +307,7 @@ export function UniversalDocumentEditor({
             onPatchDocument({ ekonometricsData })
           }
           onOpenPrintPreview={fallbackPrint}
+          onOpenAppHelp={() => onOpenAppHelp?.('ekonometrics')}
         />
       )}
 
@@ -317,6 +319,9 @@ export function UniversalDocumentEditor({
           documents={safeDocuments}
           onChangeMetrics={(metricsData: MetricsData) => onPatchDocument({ metricsData })}
           onOpenPrintPreview={fallbackPrint}
+          onOpenAppHelp={() => onOpenAppHelp?.('metrics')}
+          onOpenDocument={onOpenDocument}
+          onNotify={onNotify}
         />
       )}
 

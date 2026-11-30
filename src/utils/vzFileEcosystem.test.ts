@@ -5,8 +5,10 @@ import JSZip from 'jszip';
 import { ALL_DESK_DOC_TYPES, type DeskDocument, type WorkspaceAssetItem } from '../types/desk';
 import {
   buildDedicatedSubdomainDocUrl,
+  buildPwaFileHandlersSpec,
   buildVzCloudShortcut,
   buildVzNativePackage,
+  computeVzDocumentDiffSummary,
   getVzFileFormat,
   isSupportedVzEcosystemFileName,
   parseVzEcosystemFile,
@@ -70,6 +72,8 @@ describe('VZ Desk 17-Extension Native File Ecosystem (ZIP v2 + .vzdesk)', () => 
     assert.equal(getVzFileFormat('diary').extension, '.vzdiary');
     assert.equal(isSupportedVzEcosystemFileName('tautan.vzdesk'), true);
     assert.equal(isSupportedVzEcosystemFileName('lama.vzdoc.json'), true);
+    assert.equal(isSupportedVzEcosystemFileName('package.json'), false);
+    assert.equal(isSupportedVzEcosystemFileName('tsconfig.json'), false);
   });
 
   it('packs & unpacks VZ Open Package v2 ZIP with manifest, SHA-256, docSettings, and binary embedded assets', async () => {
@@ -251,7 +255,7 @@ describe('VZ Desk 17-Extension Native File Ecosystem (ZIP v2 + .vzdesk)', () => 
     assert.equal(decrypted.restoredDeskDoc?.patch.diaryData?.notebookName, 'Jurnal Rahasia');
   });
 
-  it('registers all 17 .vz* extensions and .vzdesk in PWA manifest file_handlers', () => {
+  it('registers all 17 .vz* extensions and .vzdesk in PWA manifest file_handlers WITHOUT claiming application/json', () => {
     const viteCfg = readFileSync(new URL('../../vite.config.ts', import.meta.url), 'utf8');
     assert.equal(viteCfg.includes('file_handlers:'), true);
     for (const fmt of VZ_FILE_FORMATS) {
@@ -262,5 +266,37 @@ describe('VZ Desk 17-Extension Native File Ecosystem (ZIP v2 + .vzdesk)', () => 
       );
     }
     assert.equal(viteCfg.includes(`'${VZ_SHORTCUT_EXTENSION}'`), true);
+    // Crucial: must NOT register application/json in PWA file_handlers so OS never hijacks .json files
+    assert.equal(viteCfg.includes("'application/json'"), false);
+
+    const spec = buildPwaFileHandlersSpec();
+    assert.equal('application/json' in spec[0].accept, false);
+  });
+
+  it('computes detailed side-by-side diff summary between cloud workspace doc and imported local .vz* package', async () => {
+    const cloudDoc = makeDoc({
+      id: 'doc-diff-1',
+      type: 'docs',
+      title: 'Laporan Q3',
+      version: 2,
+      docContent: '<p>Isi awal laporan kuartal ketiga di cloud.</p>',
+    });
+    const localDoc = makeDoc({
+      id: 'doc-diff-1',
+      type: 'docs',
+      title: 'Laporan Q3 (Revisi Lokal)',
+      version: 5,
+      docContent: '<p>Isi baru hasil revisi lokal yang lebih panjang dengan tambahan paragraf evaluasi.</p>',
+    });
+    const pkg = await buildVzNativePackage(localDoc);
+    const parsed = await parseVzEcosystemFile(pkg.bytes, pkg.fileName);
+    assert.equal(parsed.kind, 'package');
+
+    const diff = computeVzDocumentDiffSummary(cloudDoc, parsed);
+    assert.equal(diff.titleChanged, true);
+    assert.equal(diff.cloudVersion, 2);
+    assert.equal(diff.localVersion, 5);
+    assert.equal(diff.changedFields.length >= 2, true);
+    assert.equal(diff.localSnippet.includes('revisi lokal'), true);
   });
 });

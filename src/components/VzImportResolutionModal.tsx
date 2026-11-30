@@ -1,18 +1,20 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import {
   CloudUpload,
   Eye,
   FileCheck2,
   FolderOpen,
+  GitCompare,
   RefreshCw,
   ShieldCheck,
   UserCheck,
   X,
 } from 'lucide-react';
 import type { Language } from '../types/desk';
-import type {
-  ParsedVzEcosystemFile,
-  VzWorkspaceMatchResolution,
+import {
+  computeVzDocumentDiffSummary,
+  type ParsedVzEcosystemFile,
+  type VzWorkspaceMatchResolution,
 } from '../utils/vzFileEcosystem';
 
 export type VzImportActionChoice =
@@ -43,6 +45,17 @@ export const VzImportResolutionModal: React.FC<VzImportResolutionModalProps> = (
   onSelect,
   onClose,
 }) => {
+  const diffSummary = useMemo(() => {
+    if (!request?.resolution.matchedDoc) return null;
+    if (
+      request.resolution.kind !== 'owned_modified' &&
+      request.resolution.kind !== 'shared_edit_modified'
+    ) {
+      return null;
+    }
+    return computeVzDocumentDiffSummary(request.resolution.matchedDoc, request.parsed, lang);
+  }, [request, lang]);
+
   if (!request) return null;
 
   const { parsed, resolution, isOffline, fileName } = request;
@@ -62,8 +75,8 @@ export const VzImportResolutionModal: React.FC<VzImportResolutionModalProps> = (
     }
     if (resolution.kind === 'owned_modified' || resolution.kind === 'shared_edit_modified') {
       return lang === 'id'
-        ? 'Berkas Sudah Ada di Ruang Kerja (Versi Berbeda)'
-        : 'File Already Exists in Workspace (Different Version)';
+        ? 'Deteksi Perbedaan (Smart Diff): Versi Berkas vs. Ruang Kerja'
+        : 'Smart Diff Detected: Local File vs. Workspace Version';
     }
     return lang === 'id'
       ? `Buka Berkas ${parsed.format.extension}`
@@ -78,8 +91,8 @@ export const VzImportResolutionModal: React.FC<VzImportResolutionModalProps> = (
     }
     if (resolution.kind === 'owned_modified' || resolution.kind === 'shared_edit_modified') {
       return lang === 'id'
-        ? `"${docTitle}" sudah terdaftar di akun Anda, tetapi isi paket lokal ini berbeda dengan versi cloud saat ini. Pilih tindakan yang Anda inginkan untuk menghindari duplikat yang tidak perlu.`
-        : `"${docTitle}" already exists in your workspace, but this local package differs from the cloud version. Choose how to proceed without creating unwanted duplicates.`;
+        ? `"${docTitle}" sudah ada di ruang kerja Anda, namun ditemukan perbedaan antara versi Cloud saat ini dan berkas ${parsed.format.extension} yang Anda buka. Tinjau perbandingannya di bawah sebelum memilih tindakan.`
+        : `"${docTitle}" already exists in your workspace, and differences were detected between the Cloud version and this ${parsed.format.extension} file. Review the diff below before choosing how to proceed.`;
     }
     return lang === 'id'
       ? `Pilih apakah Anda ingin mengunggah "${docTitle}" ke akun SSO VZ Desk (termasuk aset gambar ke R2), atau membukanya dalam Mode Baca Saja Lokal tanpa mengunggah ke akun Anda.`
@@ -93,8 +106,8 @@ export const VzImportResolutionModal: React.FC<VzImportResolutionModalProps> = (
       aria-modal="true"
       aria-labelledby="vz-import-resolution-title"
     >
-      <div className="w-full max-w-lg rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xl overflow-hidden">
-        <div className="flex items-start justify-between gap-3 px-5 py-4 border-b border-slate-200 dark:border-slate-800">
+      <div className="w-full max-w-2xl rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xl overflow-hidden max-h-[90vh] flex flex-col">
+        <div className="flex items-start justify-between gap-3 px-5 py-4 border-b border-slate-200 dark:border-slate-800 shrink-0">
           <div className="min-w-0">
             <div className="flex items-center gap-2 text-xs font-medium text-blue-600 dark:text-blue-400 mb-1">
               <span>{parsed.format.appName[lang]}</span>
@@ -118,15 +131,17 @@ export const VzImportResolutionModal: React.FC<VzImportResolutionModalProps> = (
             type="button"
             onClick={onClose}
             disabled={busy}
-            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
             aria-label={lang === 'id' ? 'Tutup' : 'Close'}
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        <div className="px-5 py-4 space-y-4">
-          <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">{description}</p>
+        <div className="px-5 py-4 space-y-4 overflow-y-auto">
+          <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+            {description}
+          </p>
 
           <div className="rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700/80 px-3.5 py-2.5 text-xs text-slate-600 dark:text-slate-300 flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0">
@@ -148,13 +163,82 @@ export const VzImportResolutionModal: React.FC<VzImportResolutionModalProps> = (
             </div>
           </div>
 
+          {/* Side-by-Side Diff Comparison Panel when Existing Document Differs */}
+          {diffSummary && (
+            <div
+              data-testid="vz-import-diff-comparison"
+              className="rounded-xl border border-amber-200 dark:border-amber-500/30 bg-amber-50/40 dark:bg-amber-950/20 p-3.5 space-y-3"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="inline-flex items-center gap-1.5 text-xs font-bold text-amber-800 dark:text-amber-300">
+                  <GitCompare className="w-4 h-4" />
+                  <span>
+                    {lang === 'id'
+                      ? 'Perbandingan Perbedaan (Diff Preview)'
+                      : 'Side-by-Side Diff Preview'}
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-1">
+                  {diffSummary.changedFields.map((field) => (
+                    <span
+                      key={field}
+                      className="px-2 py-0.5 rounded-md bg-amber-100 dark:bg-amber-500/20 text-amber-900 dark:text-amber-200 font-mono text-[10px] font-semibold"
+                    >
+                      Δ {field}
+                    </span>
+                  ))}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+                {/* Cloud Workspace Version */}
+                <div className="rounded-lg border border-blue-200 dark:border-blue-800/70 bg-white dark:bg-slate-900 p-2.5 space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold text-blue-700 dark:text-blue-400">
+                      {lang === 'id' ? 'Versi Ruang Kerja (Cloud)' : 'Workspace Version (Cloud)'}
+                    </span>
+                    <span className="font-mono text-[10px] text-slate-500">
+                      v{diffSummary.cloudVersion} · {diffSummary.cloudMetricLabel}
+                    </span>
+                  </div>
+                  <div className="font-medium text-slate-900 dark:text-white truncate">
+                    {diffSummary.cloudTitle}
+                  </div>
+                  <div className="font-mono text-[11px] text-slate-600 dark:text-slate-300 bg-slate-50 dark:bg-slate-800/80 p-2 rounded border border-slate-200/70 dark:border-slate-700/70 line-clamp-3 break-words">
+                    {diffSummary.cloudSnippet}
+                  </div>
+                </div>
+
+                {/* Incoming Local File Version */}
+                <div className="rounded-lg border border-emerald-200 dark:border-emerald-800/70 bg-white dark:bg-slate-900 p-2.5 space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold text-emerald-700 dark:text-emerald-400">
+                      {lang === 'id'
+                        ? `Berkas Lokal (${parsed.format.extension})`
+                        : `Local File (${parsed.format.extension})`}
+                    </span>
+                    <span className="font-mono text-[10px] text-slate-500">
+                      v{diffSummary.localVersion} · {diffSummary.localMetricLabel}
+                    </span>
+                  </div>
+                  <div className="font-medium text-slate-900 dark:text-white truncate">
+                    {diffSummary.localTitle}
+                  </div>
+                  <div className="font-mono text-[11px] text-slate-600 dark:text-slate-300 bg-slate-50 dark:bg-slate-800/80 p-2 rounded border border-slate-200/70 dark:border-slate-700/70 line-clamp-3 break-words">
+                    {diffSummary.localSnippet}
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
           <div className="space-y-2.5">
             {resolution.kind === 'shared_view_only' && resolution.matchedDoc && (
               <button
                 type="button"
                 disabled={busy}
                 onClick={() => onSelect('open_existing')}
-                className="w-full text-left px-4 py-3 rounded-xl border border-blue-200 dark:border-blue-800 bg-blue-50/70 dark:bg-blue-950/40 hover:bg-blue-100/80 dark:hover:bg-blue-900/50 transition-colors flex items-start gap-3"
+                className="w-full text-left px-4 py-3 rounded-xl border border-blue-200 dark:border-blue-800 bg-blue-50/70 dark:bg-blue-950/40 hover:bg-blue-100/80 dark:hover:bg-blue-900/50 transition-colors flex items-start gap-3 cursor-pointer"
               >
                 <FolderOpen className="w-5 h-5 text-blue-600 dark:text-blue-400 shrink-0 mt-0.5" />
                 <div className="min-w-0">
@@ -179,19 +263,19 @@ export const VzImportResolutionModal: React.FC<VzImportResolutionModalProps> = (
                     type="button"
                     disabled={busy}
                     onClick={() => onSelect('open_existing')}
-                    className="w-full text-left px-4 py-3 rounded-xl border border-blue-200 dark:border-blue-800 bg-blue-50/70 dark:bg-blue-950/40 hover:bg-blue-100/80 dark:hover:bg-blue-900/50 transition-colors flex items-start gap-3"
+                    className="w-full text-left px-4 py-3 rounded-xl border border-blue-200 dark:border-blue-800 bg-blue-50/70 dark:bg-blue-950/40 hover:bg-blue-100/80 dark:hover:bg-blue-900/50 transition-colors flex items-start gap-3 cursor-pointer"
                   >
                     <FolderOpen className="w-5 h-5 text-blue-600 dark:text-blue-400 shrink-0 mt-0.5" />
                     <div className="min-w-0">
                       <div className="text-sm font-semibold text-slate-900 dark:text-white">
                         {lang === 'id'
-                          ? 'Buka Versi Cloud yang Sudah Ada'
-                          : 'Open Existing Cloud Version'}
+                          ? 'Pertahankan & Buka Versi Cloud Saat Ini'
+                          : 'Keep & Open Existing Cloud Version'}
                       </div>
                       <div className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">
                         {lang === 'id'
-                          ? 'Tidak ada unggahan ulang dan tidak menimpa perubahan terbaru di akun Anda.'
-                          : 'Zero upload and preserves your latest cloud edits.'}
+                          ? 'Tidak menimpa perubahan di akun Anda dan membuka berkas langsung.'
+                          : 'Preserves your latest cloud edits and opens the document immediately.'}
                       </div>
                     </div>
                   </button>
@@ -201,19 +285,19 @@ export const VzImportResolutionModal: React.FC<VzImportResolutionModalProps> = (
                       type="button"
                       disabled={busy}
                       onClick={() => onSelect('update_existing')}
-                      className="w-full text-left px-4 py-3 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800/80 transition-colors flex items-start gap-3"
+                      className="w-full text-left px-4 py-3 rounded-xl border border-amber-300 dark:border-amber-700 bg-amber-50/40 dark:bg-amber-950/30 hover:bg-amber-100/60 dark:hover:bg-amber-900/40 transition-colors flex items-start gap-3 cursor-pointer"
                     >
                       <RefreshCw className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
                       <div className="min-w-0">
                         <div className="text-sm font-semibold text-slate-900 dark:text-white">
                           {lang === 'id'
-                            ? 'Perbarui Berkas yang Ada dengan Isi Paket Ini'
-                            : 'Update Existing File with This Package'}
+                            ? 'Perbarui Berkas di Akun dengan Versi Paket Lokal Ini'
+                            : 'Update Workspace File with This Local Package'}
                         </div>
                         <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                           {lang === 'id'
-                            ? 'Memperbarui dokumen lama tanpa menambah duplikat baru di ruang kerja.'
-                            : 'Updates the existing document in place without creating a duplicate.'}
+                            ? 'Menerapkan perubahan dari paket lokal ke dokumen yang ada tanpa membuat duplikat.'
+                            : 'Applies changes from this local package to the existing document without duplicating.'}
                         </div>
                       </div>
                     </button>
@@ -226,7 +310,7 @@ export const VzImportResolutionModal: React.FC<VzImportResolutionModalProps> = (
               type="button"
               disabled={busy}
               onClick={() => onSelect('open_local_readonly')}
-              className="w-full text-left px-4 py-3 rounded-xl border border-emerald-200 dark:border-emerald-800/80 bg-emerald-50/60 dark:bg-emerald-950/30 hover:bg-emerald-100/70 dark:hover:bg-emerald-900/40 transition-colors flex items-start gap-3"
+              className="w-full text-left px-4 py-3 rounded-xl border border-emerald-200 dark:border-emerald-800/80 bg-emerald-50/60 dark:bg-emerald-950/30 hover:bg-emerald-100/70 dark:hover:bg-emerald-900/40 transition-colors flex items-start gap-3 cursor-pointer"
             >
               <Eye className="w-5 h-5 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
               <div className="min-w-0">
@@ -248,7 +332,7 @@ export const VzImportResolutionModal: React.FC<VzImportResolutionModalProps> = (
                 type="button"
                 disabled={busy}
                 onClick={() => onSelect('upload_as_new')}
-                className="w-full text-left px-4 py-3 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800/80 transition-colors flex items-start gap-3"
+                className="w-full text-left px-4 py-3 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800/80 transition-colors flex items-start gap-3 cursor-pointer"
               >
                 <CloudUpload className="w-5 h-5 text-indigo-600 dark:text-indigo-400 shrink-0 mt-0.5" />
                 <div className="min-w-0">
@@ -262,8 +346,8 @@ export const VzImportResolutionModal: React.FC<VzImportResolutionModalProps> = (
                         ? `Buka, Edit & Unggah "${docTitle}" ke Akun Anda`
                         : `Open, Edit & Upload "${docTitle}" to Your Account`
                       : lang === 'id'
-                      ? 'Unggah sebagai Salinan Baru di Akun Anda'
-                      : 'Upload as New Copy to Your Account'}
+                      ? 'Simpan sebagai Salinan Baru di Akun Anda'
+                      : 'Save as New Copy in Your Account'}
                   </div>
                   <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                     {assetCount > 0

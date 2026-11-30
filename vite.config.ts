@@ -74,7 +74,6 @@ export default defineConfig(() => {
                 'application/vnd.vzdesk.group+zip': ['.vzgroup'],
                 'application/vnd.vzdesk.contact+zip': ['.vzcontact'],
                 'application/vnd.vzdesk.shortcut+json': ['.vzdesk'],
-                'application/json': ['.vzdoc.json'],
               },
             },
           ],

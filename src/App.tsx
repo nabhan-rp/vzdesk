@@ -6,7 +6,10 @@ import { AppHelpGuideModal } from './components/AppHelpGuideModal';
 import { Auth0Gate } from './components/Auth0Gate';
 import { Auth0Modal } from './components/Auth0Modal';
 import { BlockConfirmModal, type BlockUserTarget } from './components/BlockConfirmModal';
-import { GetStartedTourModal } from './components/GetStartedTourModal';
+import {
+  GetStartedTourModal,
+  isWelcomeDontShowAgainEnabled,
+} from './components/GetStartedTourModal';
 import { BrandFooter } from './components/BrandFooter';
 import { BugReportModal } from './components/BugReportModal';
 import { ChangelogView } from './components/ChangelogView';
@@ -450,15 +453,21 @@ export default function App() {
 
   useEffect(() => {
     if (!auth0Authenticated || loading || hostContext.mode !== 'hub') return;
-    try {
-      const done = window.localStorage.getItem('vz_desk_onboarding_tour_done_v1');
-      if (!done) {
-        setOnboardingTourOpen(true);
-      }
-    } catch {
-      // ignore storage errors
+    if (activeView === 'editor' || pendingLaunchFilesRef.current.length > 0 || pendingVzImport) {
+      setOnboardingTourOpen(false);
+      return;
     }
-  }, [auth0Authenticated, loading, hostContext.mode]);
+    if (typeof window !== 'undefined') {
+      const hasDocParam = Boolean(new URLSearchParams(window.location.search).get('doc')?.trim());
+      if (hasDocParam) {
+        setOnboardingTourOpen(false);
+        return;
+      }
+    }
+    if (!isWelcomeDontShowAgainEnabled()) {
+      setOnboardingTourOpen(true);
+    }
+  }, [activeView, auth0Authenticated, loading, hostContext.mode, pendingVzImport]);
 
   const handleOpenPrintPreview = useCallback(
     (docToPrint: DeskDocument, overrides?: Partial<PrintExportOptions>) => {
@@ -1700,6 +1709,7 @@ export default function App() {
       if (activeDocId && activeDocId !== doc.id && pendingPatchesRef.current.has(activeDocId)) {
         void flushDocumentSave(activeDocId);
       }
+      setOnboardingTourOpen(false);
       setLocalReadOnlyState(null);
       setActiveDocId(doc.id);
       setActiveView('editor');
@@ -1742,6 +1752,7 @@ export default function App() {
         isLocalReadOnlyPreview: true,
       };
       clearSpecialPathIfNeeded();
+      setOnboardingTourOpen(false);
       setLocalReadOnlyState({ doc: localDoc, fileName, parsed });
       setActiveDocId(previewId);
       setActiveView('editor');
@@ -1897,6 +1908,7 @@ export default function App() {
       const files = Array.from(fileList || []);
       if (files.length === 0) return;
 
+      setOnboardingTourOpen(false);
       const currentlyOffline =
         isOffline || (typeof navigator !== 'undefined' && navigator.onLine === false);
 
@@ -1927,20 +1939,38 @@ export default function App() {
             continue;
           }
 
-          // When offline, immediately open in Local Read-Only Mode without failing on upload!
-          if (currentlyOffline) {
+          // When offline or unauthenticated, immediately open in Local Read-Only Mode without failing on upload!
+          if (currentlyOffline || !user) {
             openVzPackageInLocalReadOnlyMode(parsed, file.name);
             continue;
+          }
+
+          // Hydrate any matching candidate workspace doc before checking SHA-256 diff so we don't get false diffs
+          const sourceId = parsed.kind === 'package' ? parsed.manifest.sourceDocId : undefined;
+          let currentWorkspaceDocs = documentsRef.current;
+          const unhydratedCandidate = currentWorkspaceDocs.find(
+            (d) =>
+              !d.deletedAt &&
+              d.type === parsed.restoredDoc.type &&
+              d.payloadHydrated === false &&
+              ((sourceId && d.id === sourceId) ||
+                d.title.trim().toLowerCase() === (parsed.restoredDoc.title || '').trim().toLowerCase())
+          );
+          if (unhydratedCandidate) {
+            const hydrated = await ensureDocumentHydrated(unhydratedCandidate);
+            currentWorkspaceDocs = currentWorkspaceDocs.map((d) =>
+              d.id === hydrated.id ? hydrated : d
+            );
           }
 
           // Verify hash + structure + ownership/permissions against workspace to prevent duplicates
           const resolution = await resolveVzPackageAgainstWorkspace(
             parsed,
-            documentsRef.current,
+            currentWorkspaceDocs,
             user ? { sub: user.sub, email: user.email, name: user.name } : null
           );
 
-          // Owned or Shared-with-Edit & identical hash -> open existing document directly (0 duplicate, 0 upload!)
+          // 1. Owned or Shared-with-Edit & identical hash -> open existing document directly (0 duplicate, 0 upload!)
           if (
             (resolution.kind === 'owned_exact' || resolution.kind === 'shared_edit_exact') &&
             resolution.matchedDoc
@@ -1949,13 +1979,19 @@ export default function App() {
             handleOpenDocument(resolution.matchedDoc);
             showActionToast(
               lang === 'id'
-                ? `Berkas "${resolution.matchedDoc.title}" sudah ada di akun Anda — dibuka langsung tanpa duplikat atau unggah ulang.`
-                : `"${resolution.matchedDoc.title}" already exists in your workspace — opened directly with zero duplicate.`
+                ? `Berkas "${resolution.matchedDoc.title}" identik dengan ruang kerja — dibuka langsung tanpa duplikat.`
+                : `"${resolution.matchedDoc.title}" matches your workspace — opened directly with zero duplicate.`
             );
             continue;
           }
 
-          // Shared View-Only, Modified Owned/Shared, or External New -> let user pick (including Local Read-Only No-Upload!)
+          // 2. Brand-new file not in workspace yet -> open directly in editor without unnecessary modal friction!
+          if (resolution.kind === 'external_new') {
+            await uploadAndOpenVzPackage(parsed);
+            continue;
+          }
+
+          // 3. Existing document has differences (owned_modified / shared_edit_modified) or is shared_view_only -> show Side-by-Side Diff modal!
           setPendingVzImport({
             fileName: file.name,
             parsed,
@@ -1974,11 +2010,13 @@ export default function App() {
     },
     [
       clearSpecialPathIfNeeded,
+      ensureDocumentHydrated,
       handleOpenDocument,
       isOffline,
       lang,
       openVzPackageInLocalReadOnlyMode,
       showActionToast,
+      uploadAndOpenVzPackage,
       user,
     ]
   );

@@ -682,14 +682,25 @@ export interface EkonometricsRow {
   x: number;
   y: number;
   x2?: number;
+  x3?: number;
 }
+
+export type EkonometricsModelType =
+  | 'ols'
+  | 'multiple_ols'
+  | 'log_linear'
+  | 'timeseries_acf'
+  | 'arima_ma';
 
 export interface EkonometricsData {
   xLabel: string;
+  x2Label?: string;
+  x3Label?: string;
   yLabel: string;
   notes: string;
-  modelType?: 'ols' | 'log_linear' | 'timeseries_acf';
+  modelType?: EkonometricsModelType;
   forecastSteps?: number;
+  maWindow?: number;
   rows: EkonometricsRow[];
 }
 
@@ -716,6 +727,35 @@ export interface MetricsConnector {
   lastSyncedAt?: string;
 }
 
+export type MetricsChartType =
+  | 'bar'
+  | 'horizontal_bar'
+  | 'line'
+  | 'area'
+  | 'pie'
+  | 'scatter'
+  | 'stacked_bar'
+  | 'radar';
+
+export type MetricsColorPalette = 'ocean' | 'emerald' | 'amber' | 'sunset' | 'monochrome';
+
+export interface MetricsChartConfig {
+  chartType: MetricsChartType;
+  chartTitle?: string;
+  xAxisLabel?: string;
+  yAxisLabel?: string;
+  seriesLabels?: {
+    views: string;
+    visitors: string;
+    ugcReads: string;
+  };
+  palette?: MetricsColorPalette;
+  showValues?: boolean;
+  showLegend?: boolean;
+  showGrid?: boolean;
+  activeMetricKey?: 'views' | 'visitors' | 'ugcReads' | 'all';
+}
+
 export interface MetricsData {
   siteDomain: string;
   period: '7d' | '30d' | '90d';
@@ -724,6 +764,7 @@ export interface MetricsData {
   referrers: { source: string; count: number }[];
   connectors?: MetricsConnector[];
   linkedSheetDocId?: string;
+  chartConfig?: MetricsChartConfig;
 }
 
 // 15. VZ Chat

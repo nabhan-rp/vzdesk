@@ -47,3 +47,50 @@ export function slugifyFilename(title: string, ext: string): string {
     .slice(0, 60);
   return `${base || 'vz-desk-file'}.${ext.replace(/^\./, '')}`;
 }
+
+export function rasterizeSvgToPngBlob(
+  svgMarkup: string,
+  width = 1520,
+  height = 840
+): Promise<Blob> {
+  return new Promise((resolve, reject) => {
+    const svgBlob = new Blob([svgMarkup], { type: 'image/svg+xml;charset=utf-8' });
+    const url = URL.createObjectURL(svgBlob);
+    const img = new window.Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      try {
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          URL.revokeObjectURL(url);
+          reject(new Error('Canvas 2D context unavailable'));
+          return;
+        }
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(0, 0, width, height);
+        ctx.drawImage(img, 0, 0, width, height);
+        canvas.toBlob(
+          (pngBlob) => {
+            URL.revokeObjectURL(url);
+            if (pngBlob) resolve(pngBlob);
+            else reject(new Error('Failed to encode PNG blob'));
+          },
+          'image/png',
+          0.95
+        );
+      } catch (err) {
+        URL.revokeObjectURL(url);
+        reject(err);
+      }
+    };
+    img.onerror = (err) => {
+      URL.revokeObjectURL(url);
+      reject(err);
+    };
+    img.src = url;
+  });
+}
+

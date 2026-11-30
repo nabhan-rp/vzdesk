@@ -47,6 +47,7 @@ import type {
   DocReviewComment,
   DocSpellCheckLang,
   Language,
+  MetricsChartType,
 } from '../../types/desk';
 import { BUILTIN_DESK_FONTS } from '../../utils/customFonts';
 import {
@@ -57,6 +58,7 @@ import {
   importCustomHunspellFiles,
   scanDocumentSpellCheck,
 } from '../../utils/hunspellEngine';
+import { buildMetricsChartSvg } from '../../utils/quantEngine';
 
 /* ============================================================================
  * 1. INTERACTIVE 20x20 GOOGLE DOCS STYLE TABLE GRID PICKER
@@ -1255,24 +1257,56 @@ export function CrossAppEmbedModal({
   onInsertEmbedHtml,
   onClose,
 }: CrossAppEmbedModalProps) {
+  const [quickChartType, setQuickChartType] = useState<MetricsChartType>('bar');
+  const [quickChartTitle, setQuickChartTitle] = useState('Pertumbuhan Kuartalan VZ Desk (Q1–Q4)');
+  const [quickSeries, setQuickSeries] = useState([
+    { date: 'Q1 2026', views: 1380, visitors: 920, ugcReads: 210 },
+    { date: 'Q2 2026', views: 1740, visitors: 1180, ugcReads: 295 },
+    { date: 'Q3 2026', views: 2150, visitors: 1490, ugcReads: 380 },
+    { date: 'Q4 2026', views: 2680, visitors: 1890, ugcReads: 490 },
+  ]);
+
   if (!open) return null;
 
   const embeddableDocs = allDocuments.filter((d) =>
     ['metrics', 'sheets', 'ekonometrics', 'flowcharts', 'draw', 'craft', 'design'].includes(d.type)
   );
 
+  const quickChartSvg = buildMetricsChartSvg(quickSeries, {
+    chartType: quickChartType,
+    chartTitle: quickChartTitle,
+    xAxisLabel: 'Periode / Kategori',
+    yAxisLabel: 'Nilai',
+    seriesLabels: {
+      views: 'Realisasi',
+      visitors: 'Target',
+      ugcReads: 'Konversi',
+    },
+    palette: 'ocean',
+    showValues: true,
+    showLegend: true,
+    showGrid: true,
+  });
+
+  const handleInsertQuickChart = () => {
+    const svgDataUri = `data:image/svg+xml;utf8,${encodeURIComponent(quickChartSvg)}`;
+    const html = `<div data-vz-embed="metrics-chart" data-chart-type="${quickChartType}" style="margin:14px 0;padding:14px;border-radius:12px;border:1px solid #bfdbfe;background:#f8fafc;text-align:center;"><div style="font-weight:700;font-size:11pt;color:#1e3a8a;margin-bottom:8px;">📊 ${quickChartTitle} (VZ Metrics — ${quickChartType.toUpperCase()})</div><img src="${svgDataUri}" alt="${quickChartTitle}" style="max-width:100%;height:auto;border-radius:8px;border:1px solid #e2e8f0;background:#ffffff;" /></div><p><br></p>`;
+    onInsertEmbedHtml(html);
+    onClose();
+  };
+
   const starterEmbeds = [
     {
       id: 'starter-metrics',
       app: 'VZ Metrics (metrics.vz.gay)',
-      title: 'Grafik Statistik Pertumbuhan Kuartalan (Q1–Q4)',
+      title: 'Tabel Statistik Pertumbuhan Kuartalan (Q1–Q4)',
       html: `<div data-vz-embed="metrics" style="margin:14px 0;padding:14px;border-radius:10px;border:1px solid #bfdbfe;background:#eff6ff"><div style="font-weight:700;font-size:11pt;color:#1e3a8a;margin-bottom:8px">📊 VZ Metrics — Statistik Pertumbuhan Kuartalan (Q1–Q4)</div><table style="width:100%;border-collapse:collapse;font-size:10pt;background:#ffffff"><thead><tr><th style="border:1px solid #cbd5e1;padding:6px 8px;text-align:left">Kuartal</th><th style="border:1px solid #cbd5e1;padding:6px 8px;text-align:left">Target</th><th style="border:1px solid #cbd5e1;padding:6px 8px;text-align:left">Realisasi</th><th style="border:1px solid #cbd5e1;padding:6px 8px;text-align:left">Pertumbuhan</th></tr></thead><tbody><tr><td style="border:1px solid #cbd5e1;padding:6px 8px">Q1 2026</td><td style="border:1px solid #cbd5e1;padding:6px 8px">1.200</td><td style="border:1px solid #cbd5e1;padding:6px 8px">1.380</td><td style="border:1px solid #cbd5e1;padding:6px 8px;color:#15803d;font-weight:600">+15.0%</td></tr><tr><td style="border:1px solid #cbd5e1;padding:6px 8px">Q2 2026</td><td style="border:1px solid #cbd5e1;padding:6px 8px">1.500</td><td style="border:1px solid #cbd5e1;padding:6px 8px">1.740</td><td style="border:1px solid #cbd5e1;padding:6px 8px;color:#15803d;font-weight:600">+16.0%</td></tr></tbody></table></div><p><br></p>`,
     },
     {
       id: 'starter-ekonometrics',
-      app: 'VZ Ekonometrics (ekonometrics.vz.gay)',
-      title: 'Ringkasan Regresi OLS & Uji Signifikansi (R² = 0.894)',
-      html: `<div data-vz-embed="ekonometrics" style="margin:14px 0;padding:14px;border-radius:10px;border:1px solid #c7d2fe;background:#eef2ff"><div style="font-weight:700;font-size:11pt;color:#312e81;margin-bottom:6px">📈 VZ Ekonometrics — Model Regresi Linier Berganda (OLS)</div><p style="font-family:monospace;font-size:10pt;margin:4px 0">Y = 14.280 + 0.742·X₁ + 0.318·X₂ (R² = 0.894, F-stat = 42.6, p-value &lt; 0.001)</p></div><p><br></p>`,
+      app: 'VZ Ekonometrics (ekon.vz.gay)',
+      title: 'Ringkasan Regresi Berganda Multi-X & Uji Asumsi Klasik (R² = 0.894)',
+      html: `<div data-vz-embed="ekonometrics" style="margin:14px 0;padding:14px;border-radius:10px;border:1px solid #c7d2fe;background:#eef2ff"><div style="font-weight:700;font-size:11pt;color:#312e81;margin-bottom:6px">📈 VZ Ekonometrics — Model Regresi Linier Berganda (Multi-X OLS)</div><p style="font-family:monospace;font-size:10pt;margin:4px 0">Y = 14.280 + 0.742·X₁ + 0.318·X₂ (R² = 0.894, Adj R² = 0.871, F-stat = 42.6, JB p = 0.64, BP p = 0.51, VIF &lt; 2.1)</p></div><p><br></p>`,
     },
     {
       id: 'starter-flowcharts',
@@ -1283,6 +1317,30 @@ export function CrossAppEmbedModal({
   ];
 
   const handleEmbedWorkspaceDoc = (d: DeskDocument) => {
+    if (d.type === 'metrics' && d.metricsData?.series && d.metricsData.series.length > 0) {
+      const cfg = d.metricsData.chartConfig || {
+        chartType: 'bar',
+        chartTitle: d.title,
+        xAxisLabel: 'Kategori / Tanggal',
+        yAxisLabel: 'Nilai',
+        seriesLabels: {
+          views: 'Tayangan (Views)',
+          visitors: 'Pengunjung Unik',
+          ugcReads: 'Konversi',
+        },
+        palette: 'ocean',
+        showValues: true,
+        showLegend: true,
+        showGrid: true,
+      };
+      const svgMarkup = buildMetricsChartSvg(d.metricsData.series, cfg);
+      const svgDataUri = `data:image/svg+xml;utf8,${encodeURIComponent(svgMarkup)}`;
+      const html = `<div data-vz-embed="metrics" data-vz-doc-id="${d.id}" style="margin:14px 0;padding:14px;border-radius:12px;border:1px solid #cbd5e1;background:#f8fafc;text-align:center;"><div style="font-weight:700;font-size:11pt;color:#0f172a;margin-bottom:8px;">📊 ${d.title} (metrics.vz.gay — ${cfg.chartType.toUpperCase()})</div><img src="${svgDataUri}" alt="${d.title}" style="max-width:100%;height:auto;border-radius:8px;border:1px solid #e2e8f0;background:#ffffff;" /></div><p><br></p>`;
+      onInsertEmbedHtml(html);
+      onClose();
+      return;
+    }
+
     const summary =
       d.metricsData?.series?.map((k) => `${k.date}: ${k.views} views`).join(' · ') ||
       d.flowchartData?.nodes?.map((n) => n.label).join(' → ') ||
@@ -1292,19 +1350,30 @@ export function CrossAppEmbedModal({
     onClose();
   };
 
+  const chartTypeLabels: { id: MetricsChartType; label: string }[] = [
+    { id: 'bar', label: 'Batang Vertikal' },
+    { id: 'horizontal_bar', label: 'Batang Horizontal' },
+    { id: 'line', label: 'Garis (Line)' },
+    { id: 'area', label: 'Area' },
+    { id: 'pie', label: 'Lingkaran / Donat' },
+    { id: 'scatter', label: 'Sebar (Scatter)' },
+    { id: 'stacked_bar', label: 'Batang Bertumpuk' },
+    { id: 'radar', label: 'Radar' },
+  ];
+
   return (
     <div
       data-testid="docs-cross-app-embed-modal"
       className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4"
     >
-      <div className="w-full max-w-2xl rounded-2xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] shadow-2xl overflow-hidden">
+      <div className="w-full max-w-3xl rounded-2xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] shadow-2xl overflow-hidden">
         <div className="px-5 py-3.5 border-b border-slate-200 dark:border-[#232732] flex items-center justify-between">
           <div className="flex items-center gap-2">
             <BarChart3 className="w-4 h-4 text-blue-600" />
             <h3 className="font-bold text-sm text-slate-900 dark:text-white">
               {lang === 'id'
-                ? 'Sisipkan Diagram, Grafik & Statistik Lintas Aplikasi (VZ Suite)'
-                : 'Insert Cross-App Diagrams, Charts & Statistics'}
+                ? 'Buat & Sisipkan Bagan (8 Jenis Diagram VZ Metrics) & Statistik Suite'
+                : 'Build & Insert Charts (8 VZ Metrics Chart Types) & Cross-App Suite'}
             </h3>
           </div>
           <button
@@ -1316,7 +1385,119 @@ export function CrossAppEmbedModal({
           </button>
         </div>
 
-        <div className="p-5 max-h-[70vh] overflow-y-auto space-y-4 text-xs">
+        <div className="p-5 max-h-[75vh] overflow-y-auto space-y-5 text-xs">
+          {/* Interactive 8-Type Quick Chart Builder */}
+          <div className="p-4 rounded-xl border border-blue-200 dark:border-blue-500/30 bg-blue-50/40 dark:bg-blue-950/15 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h4 className="font-bold text-slate-900 dark:text-white">
+                  {lang === 'id'
+                    ? 'Pembuat Bagan & Diagram Instan (8 Jenis Visualisasi VZ Metrics)'
+                    : 'Instant Chart & Diagram Builder (8 VZ Metrics Visualizations)'}
+                </h4>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  {lang === 'id'
+                    ? 'Pilih jenis diagram, ubah judul atau angka seri di bawah, lalu sisipkan bagan SVG resolusi tinggi ke dokumen.'
+                    : 'Choose a chart type, customize title or values below, and insert the SVG chart into your document.'}
+                </p>
+              </div>
+              <button
+                type="button"
+                data-testid="docs-insert-quick-chart-btn"
+                onClick={handleInsertQuickChart}
+                className="px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold cursor-pointer"
+              >
+                {lang === 'id' ? '+ Sisipkan Bagan Ini ke Dokumen' : '+ Insert Chart into Document'}
+              </button>
+            </div>
+
+            <div className="flex flex-wrap gap-1.5">
+              {chartTypeLabels.map((ct) => (
+                <button
+                  key={ct.id}
+                  type="button"
+                  data-testid={`docs-quick-chart-type-${ct.id}`}
+                  onClick={() => setQuickChartType(ct.id)}
+                  className={`px-2.5 py-1 rounded-lg font-semibold border cursor-pointer transition-colors ${
+                    quickChartType === ct.id
+                      ? 'bg-blue-600 text-white border-blue-600'
+                      : 'bg-white dark:bg-[#0E1117] text-slate-700 dark:text-slate-300 border-slate-200 dark:border-[#232732]'
+                  }`}
+                >
+                  {ct.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 items-start">
+              <div className="space-y-2">
+                <input
+                  type="text"
+                  value={quickChartTitle}
+                  onChange={(e) => setQuickChartTitle(e.target.value)}
+                  placeholder="Judul Bagan..."
+                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#0E1117] text-slate-800 dark:text-slate-100 font-semibold"
+                />
+                <div className="space-y-1">
+                  {quickSeries.map((row, idx) => (
+                    <div key={idx} className="grid grid-cols-4 gap-1">
+                      <input
+                        type="text"
+                        value={row.date}
+                        onChange={(e) =>
+                          setQuickSeries((prev) =>
+                            prev.map((r, i) => (i === idx ? { ...r, date: e.target.value } : r))
+                          )
+                        }
+                        className="px-2 py-1 rounded border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#0E1117]"
+                      />
+                      <input
+                        type="number"
+                        value={row.views}
+                        onChange={(e) =>
+                          setQuickSeries((prev) =>
+                            prev.map((r, i) =>
+                              i === idx ? { ...r, views: Number(e.target.value) || 0 } : r
+                            )
+                          )
+                        }
+                        className="px-2 py-1 rounded border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#0E1117] font-mono"
+                      />
+                      <input
+                        type="number"
+                        value={row.visitors}
+                        onChange={(e) =>
+                          setQuickSeries((prev) =>
+                            prev.map((r, i) =>
+                              i === idx ? { ...r, visitors: Number(e.target.value) || 0 } : r
+                            )
+                          )
+                        }
+                        className="px-2 py-1 rounded border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#0E1117] font-mono"
+                      />
+                      <input
+                        type="number"
+                        value={row.ugcReads}
+                        onChange={(e) =>
+                          setQuickSeries((prev) =>
+                            prev.map((r, i) =>
+                              i === idx ? { ...r, ugcReads: Number(e.target.value) || 0 } : r
+                            )
+                          )
+                        }
+                        className="px-2 py-1 rounded border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#0E1117] font-mono"
+                      />
+                    </div>
+                  ))}
+                </div>
+              </div>
+              <div
+                className="rounded-xl border border-slate-200 dark:border-[#232732] bg-white p-2 overflow-hidden"
+                dangerouslySetInnerHTML={{ __html: quickChartSvg }}
+              />
+            </div>
+          </div>
+
           <div>
             <h4 className="font-semibold text-slate-700 dark:text-slate-300 mb-2">
               {lang === 'id'
@@ -1379,7 +1560,7 @@ export function CrossAppEmbedModal({
                       onClick={() => handleEmbedWorkspaceDoc(d)}
                       className="px-2.5 py-1 rounded-lg border border-blue-500 text-blue-600 dark:text-blue-400 hover:bg-blue-50 font-semibold cursor-pointer"
                     >
-                      {lang === 'id' ? 'Sematkan' : 'Embed'}
+                      {lang === 'id' ? 'Sematkan Bagan / Data' : 'Embed Chart / Data'}
                     </button>
                   </div>
                 ))}

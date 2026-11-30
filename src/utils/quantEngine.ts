@@ -4,6 +4,8 @@ import type {
   DesignData,
   DrawData,
   EkonometricsRow,
+  MetricsChartConfig,
+  MetricsPoint,
   MotionData,
 } from '../types/desk';
 
@@ -16,8 +18,56 @@ type Token =
   | { type: 'rparen' }
   | { type: 'comma' };
 
+const KNOWN_MATH_FUNCTIONS = new Set([
+  'sin',
+  'cos',
+  'tan',
+  'sec',
+  'csc',
+  'cot',
+  'asin',
+  'acos',
+  'atan',
+  'sinh',
+  'cosh',
+  'tanh',
+  'sqrt',
+  'cbrt',
+  'root',
+  'abs',
+  'sign',
+  'log',
+  'log10',
+  'log2',
+  'ln',
+  'exp',
+  'floor',
+  'ceil',
+  'round',
+  'trunc',
+  'pow',
+  'fact',
+  'factorial',
+  'mod',
+  'gcd',
+  'lcm',
+  'ncr',
+  'npr',
+  'hypot',
+  'deg',
+  'rad',
+  'min',
+  'max',
+  'sum',
+  'mean',
+  'avg',
+  'median',
+  'stdev',
+  'variance',
+]);
+
 function tokenizeMath(input: string): Token[] {
-  const tokens: Token[] = [];
+  const rawTokens: Token[] = [];
   let i = 0;
   while (i < input.length) {
     const ch = input[i];
@@ -33,7 +83,22 @@ function tokenizeMath(input: string): Token[] {
         numStr += input[i++];
       }
       if (dots > 1 || numStr === '.') throw new Error('Invalid number');
-      tokens.push({ type: 'num', value: Number(numStr) });
+      // Support scientific notation e.g. 1.5e-4 or 6.02e23 when followed by digits
+      if (
+        i < input.length &&
+        (input[i] === 'e' || input[i] === 'E') &&
+        ((i + 1 < input.length && /[0-9]/.test(input[i + 1])) ||
+          (i + 2 < input.length && (input[i + 1] === '+' || input[i + 1] === '-') && /[0-9]/.test(input[i + 2])))
+      ) {
+        numStr += input[i++];
+        if (input[i] === '+' || input[i] === '-') {
+          numStr += input[i++];
+        }
+        while (i < input.length && /[0-9]/.test(input[i])) {
+          numStr += input[i++];
+        }
+      }
+      rawTokens.push({ type: 'num', value: Number(numStr) });
       continue;
     }
     if (/[a-zA-Z_]/.test(ch)) {
@@ -41,30 +106,68 @@ function tokenizeMath(input: string): Token[] {
       while (i < input.length && /[a-zA-Z0-9_]/.test(input[i])) {
         id += input[i++];
       }
-      tokens.push({ type: 'ident', value: id.toLowerCase() });
+      rawTokens.push({ type: 'ident', value: id.toLowerCase() });
       continue;
     }
     if (ch === '+' || ch === '-' || ch === '*' || ch === '/' || ch === '^' || ch === '%') {
-      tokens.push({ type: 'op', value: ch });
+      rawTokens.push({ type: 'op', value: ch });
+      i++;
+      continue;
+    }
+    if (ch === '×' || ch === '⋅') {
+      rawTokens.push({ type: 'op', value: '*' });
+      i++;
+      continue;
+    }
+    if (ch === '÷') {
+      rawTokens.push({ type: 'op', value: '/' });
       i++;
       continue;
     }
     if (ch === '(') {
-      tokens.push({ type: 'lparen' });
+      rawTokens.push({ type: 'lparen' });
       i++;
       continue;
     }
     if (ch === ')') {
-      tokens.push({ type: 'rparen' });
+      rawTokens.push({ type: 'rparen' });
       i++;
       continue;
     }
     if (ch === ',') {
-      tokens.push({ type: 'comma' });
+      rawTokens.push({ type: 'comma' });
       i++;
       continue;
     }
     throw new Error(`Unexpected token "${ch}"`);
+  }
+
+  // Insert implicit multiplication '*' where mathematically standard:
+  // e.g. 2x -> 2*x, 2(x+1) -> 2*(x+1), (x+1)(x-1) -> (x+1)*(x-1), 3sin(x) -> 3*sin(x), x(x+1) -> x*(x+1)
+  const tokens: Token[] = [];
+  for (let idx = 0; idx < rawTokens.length; idx++) {
+    const curr = rawTokens[idx];
+    tokens.push(curr);
+    const next = rawTokens[idx + 1];
+    if (!next) continue;
+
+    const isCurrNumOrRparen = curr.type === 'num' || curr.type === 'rparen';
+    const isNextIdentOrLparenOrNum =
+      next.type === 'ident' || next.type === 'lparen' || (curr.type === 'rparen' && next.type === 'num');
+
+    if (isCurrNumOrRparen && isNextIdentOrLparenOrNum) {
+      tokens.push({ type: 'op', value: '*' });
+      continue;
+    }
+
+    // Variable/constant identifier followed by '(' or number (when identifier is NOT a known function)
+    if (
+      curr.type === 'ident' &&
+      !KNOWN_MATH_FUNCTIONS.has(curr.value) &&
+      (next.type === 'lparen' || next.type === 'num' || next.type === 'ident')
+    ) {
+      tokens.push({ type: 'op', value: '*' });
+    }
   }
   return tokens;
 }
@@ -73,6 +176,7 @@ const MATH_CONSTANTS: Record<string, number> = {
   pi: Math.PI,
   e: Math.E,
   tau: Math.PI * 2,
+  phi: (1 + Math.sqrt(5)) / 2,
   g: 9.80665,
   c: 299792458,
   r_gas: 8.314462618,
@@ -80,6 +184,25 @@ const MATH_CONSTANTS: Record<string, number> = {
   k_b: 1.380649e-23,
   h_planck: 6.62607015e-34,
 };
+
+function factorialInt(nRaw: number): number {
+  const n = Math.floor(nRaw);
+  if (n < 0 || n > 170) throw new Error('Factorial domain 0..170');
+  let res = 1;
+  for (let k = 2; k <= n; k++) res *= k;
+  return res;
+}
+
+function gcdPair(aRaw: number, bRaw: number): number {
+  let a = Math.abs(Math.round(aRaw));
+  let b = Math.abs(Math.round(bRaw));
+  while (b !== 0) {
+    const t = b;
+    b = a % b;
+    a = t;
+  }
+  return a;
+}
 
 function applyMathFn(name: string, args: number[], angleUnit: 'rad' | 'deg' = 'rad'): number {
   const a = args[0] ?? 0;
@@ -92,6 +215,12 @@ function applyMathFn(name: string, args: number[], angleUnit: 'rad' | 'deg' = 'r
       return Math.cos(toRad(a));
     case 'tan':
       return Math.tan(toRad(a));
+    case 'sec':
+      return 1 / Math.cos(toRad(a));
+    case 'csc':
+      return 1 / Math.sin(toRad(a));
+    case 'cot':
+      return 1 / Math.tan(toRad(a));
     case 'asin':
       return fromRad(Math.asin(a));
     case 'acos':
@@ -108,9 +237,21 @@ function applyMathFn(name: string, args: number[], angleUnit: 'rad' | 'deg' = 'r
       return Math.sqrt(a);
     case 'cbrt':
       return Math.cbrt(a);
+    case 'root': {
+      const deg = args[1] ?? 2;
+      if (deg === 0) throw new Error('Root degree cannot be zero');
+      return Math.pow(a, 1 / deg);
+    }
     case 'abs':
       return Math.abs(a);
+    case 'sign':
+      return Math.sign(a);
     case 'log':
+      if (args.length >= 2 && args[1] !== undefined) {
+        if (args[1] <= 0 || args[1] === 1) throw new Error('Invalid log base');
+        return Math.log(a) / Math.log(args[1]);
+      }
+      return Math.log10(a);
     case 'log10':
       return Math.log10(a);
     case 'log2':
@@ -124,20 +265,69 @@ function applyMathFn(name: string, args: number[], angleUnit: 'rad' | 'deg' = 'r
     case 'ceil':
       return Math.ceil(a);
     case 'round':
-      return Math.round(a);
+      return args.length >= 2 ? Number(a.toFixed(Math.max(0, Math.min(12, Math.floor(args[1]))))) : Math.round(a);
+    case 'trunc':
+      return Math.trunc(a);
+    case 'deg':
+      return (a * 180) / Math.PI;
+    case 'rad':
+      return (a * Math.PI) / 180;
     case 'pow':
       return Math.pow(a, args[1] ?? 1);
-    case 'fact': {
-      const n = Math.floor(a);
-      if (n < 0 || n > 170) throw new Error('Factorial domain 0..170');
-      let res = 1;
-      for (let k = 2; k <= n; k++) res *= k;
-      return res;
+    case 'mod': {
+      const m = args[1] ?? 1;
+      if (m === 0) throw new Error('Modulo by zero');
+      return ((a % m) + m) % m;
     }
+    case 'gcd':
+      return args.reduce((acc, v) => gcdPair(acc, v), Math.abs(Math.round(a)));
+    case 'lcm':
+      return args.reduce((acc, v) => {
+        const g = gcdPair(acc, v);
+        return g === 0 ? 0 : Math.abs(Math.round(acc * v)) / g;
+      }, Math.abs(Math.round(a)));
+    case 'fact':
+    case 'factorial':
+      return factorialInt(a);
+    case 'ncr': {
+      const n = Math.floor(a);
+      const r = Math.floor(args[1] ?? 0);
+      if (r < 0 || n < 0 || r > n) return 0;
+      return Math.round(factorialInt(n) / (factorialInt(r) * factorialInt(n - r)));
+    }
+    case 'npr': {
+      const n = Math.floor(a);
+      const r = Math.floor(args[1] ?? 0);
+      if (r < 0 || n < 0 || r > n) return 0;
+      return Math.round(factorialInt(n) / factorialInt(n - r));
+    }
+    case 'hypot':
+      return Math.hypot(...args);
     case 'min':
       return Math.min(...args);
     case 'max':
       return Math.max(...args);
+    case 'sum':
+      return args.reduce((acc, v) => acc + v, 0);
+    case 'mean':
+    case 'avg':
+      return args.length ? args.reduce((acc, v) => acc + v, 0) / args.length : 0;
+    case 'median': {
+      if (!args.length) return 0;
+      const sorted = [...args].sort((x, y) => x - y);
+      const mid = Math.floor(sorted.length / 2);
+      return sorted.length % 2 !== 0 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+    }
+    case 'variance': {
+      if (args.length <= 1) return 0;
+      const m = args.reduce((acc, v) => acc + v, 0) / args.length;
+      return args.reduce((acc, v) => acc + (v - m) ** 2, 0) / (args.length - 1);
+    }
+    case 'stdev': {
+      if (args.length <= 1) return 0;
+      const m = args.reduce((acc, v) => acc + v, 0) / args.length;
+      return Math.sqrt(args.reduce((acc, v) => acc + (v - m) ** 2, 0) / (args.length - 1));
+    }
     default:
       throw new Error(`Unknown function "${name}"`);
   }
@@ -174,7 +364,7 @@ export function evaluateScientificExpr(
     }
 
     function parseMulDiv(): number {
-      let left = parsePower();
+      let left = parseUnary();
       while (
         peek()?.type === 'op' &&
         ((peek() as { value: string }).value === '*' ||
@@ -182,7 +372,7 @@ export function evaluateScientificExpr(
           (peek() as { value: string }).value === '%')
       ) {
         const op = (consume() as { type: 'op'; value: '*' | '/' | '%' }).value;
-        const right = parsePower();
+        const right = parseUnary();
         if (op === '/') {
           if (right === 0) throw new Error('Division by zero');
           left = left / right;
@@ -195,16 +385,7 @@ export function evaluateScientificExpr(
       return left;
     }
 
-    function parsePower(): number {
-      const base = parseUnary();
-      if (peek()?.type === 'op' && (peek() as { value: string }).value === '^') {
-        consume();
-        const exp = parsePower();
-        return Math.pow(base, exp);
-      }
-      return base;
-    }
-
+    // Standard math precedence: unary minus binds looser than exponentiation (-2^2 = -4, while 2^-3 = 0.125)
     function parseUnary(): number {
       if (peek()?.type === 'op' && (peek() as { value: string }).value === '-') {
         consume();
@@ -214,7 +395,17 @@ export function evaluateScientificExpr(
         consume();
         return parseUnary();
       }
-      return parsePrimary();
+      return parsePower();
+    }
+
+    function parsePower(): number {
+      const base = parsePrimary();
+      if (peek()?.type === 'op' && (peek() as { value: string }).value === '^') {
+        consume();
+        const exp = parseUnary();
+        return Math.pow(base, exp);
+      }
+      return base;
     }
 
     function parsePrimary(): number {
@@ -1010,3 +1201,1123 @@ export function exportMotionToAnimatedSvg(data: MotionData): string {
 
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 360" width="720" height="360">\n  <rect width="100%" height="100%" fill="${escapeSvg(data.background)}" />\n${els}\n</svg>`;
 }
+
+// ============================================================================
+// VZ MATH SOLVERS: QUADRATIC EQUATIONS, NUMERICAL ROOTS, MATRICES & STATS
+// ============================================================================
+
+export interface QuadraticSolution {
+  valid: boolean;
+  a: number;
+  b: number;
+  c: number;
+  discriminant: number;
+  nature: 'two_real' | 'one_real' | 'complex_conjugate' | 'linear' | 'degenerate';
+  root1: string;
+  root2: string;
+  realRoots: number[];
+  vertexX: number;
+  vertexY: number;
+  axisOfSymmetry: number;
+}
+
+export function solveQuadraticEquation(a: number, b: number, c: number): QuadraticSolution {
+  if (!Number.isFinite(a) || !Number.isFinite(b) || !Number.isFinite(c)) {
+    return {
+      valid: false,
+      a,
+      b,
+      c,
+      discriminant: 0,
+      nature: 'degenerate',
+      root1: 'N/A',
+      root2: 'N/A',
+      realRoots: [],
+      vertexX: 0,
+      vertexY: 0,
+      axisOfSymmetry: 0,
+    };
+  }
+  if (Math.abs(a) < 1e-12) {
+    if (Math.abs(b) < 1e-12) {
+      return {
+        valid: false,
+        a,
+        b,
+        c,
+        discriminant: 0,
+        nature: 'degenerate',
+        root1: 'N/A',
+        root2: 'N/A',
+        realRoots: [],
+        vertexX: 0,
+        vertexY: c,
+        axisOfSymmetry: 0,
+      };
+    }
+    const r = -c / b;
+    return {
+      valid: true,
+      a,
+      b,
+      c,
+      discriminant: b * b,
+      nature: 'linear',
+      root1: r.toFixed(6).replace(/\.?0+$/, ''),
+      root2: '— (Linear)',
+      realRoots: [r],
+      vertexX: r,
+      vertexY: 0,
+      axisOfSymmetry: r,
+    };
+  }
+
+  const disc = b * b - 4 * a * c;
+  const vx = -b / (2 * a);
+  const vy = a * vx * vx + b * vx + c;
+
+  if (disc > 1e-12) {
+    const sqrtD = Math.sqrt(disc);
+    const r1 = (-b + sqrtD) / (2 * a);
+    const r2 = (-b - sqrtD) / (2 * a);
+    return {
+      valid: true,
+      a,
+      b,
+      c,
+      discriminant: disc,
+      nature: 'two_real',
+      root1: r1.toFixed(6).replace(/\.?0+$/, ''),
+      root2: r2.toFixed(6).replace(/\.?0+$/, ''),
+      realRoots: [r1, r2],
+      vertexX: vx,
+      vertexY: vy,
+      axisOfSymmetry: vx,
+    };
+  }
+  if (Math.abs(disc) <= 1e-12) {
+    const r = -b / (2 * a);
+    const fmt = r.toFixed(6).replace(/\.?0+$/, '');
+    return {
+      valid: true,
+      a,
+      b,
+      c,
+      discriminant: 0,
+      nature: 'one_real',
+      root1: fmt,
+      root2: fmt,
+      realRoots: [r],
+      vertexX: vx,
+      vertexY: vy,
+      axisOfSymmetry: vx,
+    };
+  }
+
+  const realPart = -b / (2 * a);
+  const imagPart = Math.sqrt(-disc) / Math.abs(2 * a);
+  const rFmt = realPart.toFixed(4).replace(/\.?0+$/, '');
+  const iFmt = imagPart.toFixed(4).replace(/\.?0+$/, '');
+  return {
+    valid: true,
+    a,
+    b,
+    c,
+    discriminant: disc,
+    nature: 'complex_conjugate',
+    root1: `${rFmt} + ${iFmt}i`,
+    root2: `${rFmt} - ${iFmt}i`,
+    realRoots: [],
+    vertexX: vx,
+    vertexY: vy,
+    axisOfSymmetry: vx,
+  };
+}
+
+export function findNumericalRoot(
+  expr: string,
+  initialGuess = 1,
+  vars: Record<string, number> = {},
+  angleUnit: 'rad' | 'deg' = 'rad'
+): { ok: true; root: number; fAtRoot: number; iterations: number } | { ok: false; error: string } {
+  let x = Number.isFinite(initialGuess) ? initialGuess : 1;
+  const maxIter = 60;
+  const tol = 1e-9;
+
+  for (let iter = 1; iter <= maxIter; iter++) {
+    const fx = evaluateScientificExpr(expr, { ...vars, x }, angleUnit);
+    if (!fx.ok) return fx;
+    if (Math.abs(fx.value) <= tol) {
+      return { ok: true, root: Number(x.toFixed(8)), fAtRoot: fx.value, iterations: iter };
+    }
+    const dfx = numericalDerivative(expr, x, vars, angleUnit);
+    if (!dfx.ok) return dfx;
+    if (Math.abs(dfx.value) < 1e-12) {
+      x += 0.37; // Perturb away from stationary point
+      continue;
+    }
+    const nextX = x - fx.value / dfx.value;
+    if (!Number.isFinite(nextX)) {
+      return { ok: false, error: 'Diverged during root search' };
+    }
+    if (Math.abs(nextX - x) <= tol) {
+      const fCheck = evaluateScientificExpr(expr, { ...vars, x: nextX }, angleUnit);
+      return {
+        ok: true,
+        root: Number(nextX.toFixed(8)),
+        fAtRoot: fCheck.ok ? fCheck.value : 0,
+        iterations: iter,
+      };
+    }
+    x = nextX;
+  }
+  const finalCheck = evaluateScientificExpr(expr, { ...vars, x }, angleUnit);
+  if (finalCheck.ok && Math.abs(finalCheck.value) < 1e-4) {
+    return { ok: true, root: Number(x.toFixed(6)), fAtRoot: finalCheck.value, iterations: maxIter };
+  }
+  return { ok: false, error: 'No real root converged near initial guess' };
+}
+
+/**
+ * Solves a square linear system A * x = b via Gaussian elimination with partial pivoting.
+ */
+export function solveLinearSystemGauss(A: number[][], b: number[]): number[] | null {
+  const n = A.length;
+  if (n === 0 || b.length !== n) return null;
+  const aug = A.map((row, i) => [...row.slice(0, n), b[i]]);
+
+  for (let col = 0; col < n; col++) {
+    let pivotRow = col;
+    let maxVal = Math.abs(aug[col][col]);
+    for (let r = col + 1; r < n; r++) {
+      if (Math.abs(aug[r][col]) > maxVal) {
+        maxVal = Math.abs(aug[r][col]);
+        pivotRow = r;
+      }
+    }
+    if (maxVal < 1e-11) return null;
+    if (pivotRow !== col) {
+      const tmp = aug[col];
+      aug[col] = aug[pivotRow];
+      aug[pivotRow] = tmp;
+    }
+    const pivot = aug[col][col];
+    for (let j = col; j <= n; j++) {
+      aug[col][j] /= pivot;
+    }
+    for (let r = 0; r < n; r++) {
+      if (r === col) continue;
+      const factor = aug[r][col];
+      for (let j = col; j <= n; j++) {
+        aug[r][j] -= factor * aug[col][j];
+      }
+    }
+  }
+  return aug.map((row) => row[n]);
+}
+
+export function invertSquareMatrix(A: number[][]): number[][] | null {
+  const n = A.length;
+  if (n === 0) return null;
+  const cols: number[][] = [];
+  for (let j = 0; j < n; j++) {
+    const e = Array.from({ length: n }, (_, idx) => (idx === j ? 1 : 0));
+    const colSol = solveLinearSystemGauss(A, e);
+    if (!colSol) return null;
+    cols.push(colSol);
+  }
+  return Array.from({ length: n }, (_, r) => cols.map((c) => c[r]));
+}
+
+export interface MatrixComputationResult {
+  size: number;
+  determinant: number;
+  trace: number;
+  transpose: number[][];
+  inverse: number[][] | null;
+  productAB: number[][] | null;
+  systemSolutionX: number[] | null;
+}
+
+export function computeMatrixOperations(
+  matrixA: number[][],
+  matrixB?: number[][],
+  vectorB?: number[]
+): MatrixComputationResult {
+  const n = matrixA.length;
+  const trace = matrixA.reduce((acc, row, idx) => acc + (row[idx] || 0), 0);
+  const transpose = Array.from({ length: n }, (_, r) =>
+    Array.from({ length: n }, (__, c) => matrixA[c]?.[r] ?? 0)
+  );
+
+  let determinant = 0;
+  if (n === 2) {
+    determinant =
+      (matrixA[0]?.[0] || 0) * (matrixA[1]?.[1] || 0) -
+      (matrixA[0]?.[1] || 0) * (matrixA[1]?.[0] || 0);
+  } else if (n === 3) {
+    const a = matrixA[0]?.[0] || 0;
+    const b = matrixA[0]?.[1] || 0;
+    const c = matrixA[0]?.[2] || 0;
+    const d = matrixA[1]?.[0] || 0;
+    const e = matrixA[1]?.[1] || 0;
+    const f = matrixA[1]?.[2] || 0;
+    const g = matrixA[2]?.[0] || 0;
+    const h = matrixA[2]?.[1] || 0;
+    const k = matrixA[2]?.[2] || 0;
+    determinant = a * (e * k - f * h) - b * (d * k - f * g) + c * (d * h - e * g);
+  }
+
+  const inverse = Math.abs(determinant) > 1e-11 ? invertSquareMatrix(matrixA) : null;
+  const productAB =
+    matrixB && matrixB.length === n
+      ? Array.from({ length: n }, (_, r) =>
+          Array.from({ length: n }, (__, c) =>
+            Array.from({ length: n }, (___, m) => (matrixA[r]?.[m] || 0) * (matrixB[m]?.[c] || 0)).reduce(
+              (acc, v) => acc + v,
+              0
+            )
+          )
+        )
+      : null;
+  const systemSolutionX =
+    vectorB && vectorB.length === n ? solveLinearSystemGauss(matrixA, vectorB) : null;
+
+  return {
+    size: n,
+    determinant,
+    trace,
+    transpose,
+    inverse,
+    productAB,
+    systemSolutionX,
+  };
+}
+
+export interface DescriptiveStatsSummary {
+  count: number;
+  sum: number;
+  mean: number;
+  median: number;
+  min: number;
+  max: number;
+  range: number;
+  variance: number;
+  stdev: number;
+  q1: number;
+  q3: number;
+  iqr: number;
+  skewness: number;
+  kurtosis: number;
+}
+
+export function computeDescriptiveStatsList(values: number[]): DescriptiveStatsSummary {
+  const clean = values.filter((v) => Number.isFinite(v));
+  const n = clean.length;
+  if (n === 0) {
+    return {
+      count: 0,
+      sum: 0,
+      mean: 0,
+      median: 0,
+      min: 0,
+      max: 0,
+      range: 0,
+      variance: 0,
+      stdev: 0,
+      q1: 0,
+      q3: 0,
+      iqr: 0,
+      skewness: 0,
+      kurtosis: 0,
+    };
+  }
+  const sorted = [...clean].sort((a, b) => a - b);
+  const sum = clean.reduce((acc, v) => acc + v, 0);
+  const mean = sum / n;
+  const quantile = (q: number) => {
+    const pos = (sorted.length - 1) * q;
+    const base = Math.floor(pos);
+    const rest = pos - base;
+    return sorted[base + 1] !== undefined
+      ? sorted[base] + rest * (sorted[base + 1] - sorted[base])
+      : sorted[base];
+  };
+  const median = quantile(0.5);
+  const q1 = quantile(0.25);
+  const q3 = quantile(0.75);
+  const variance =
+    n > 1 ? clean.reduce((acc, v) => acc + (v - mean) ** 2, 0) / (n - 1) : 0;
+  const stdev = Math.sqrt(variance);
+  const popStd = Math.sqrt(clean.reduce((acc, v) => acc + (v - mean) ** 2, 0) / n) || 1;
+  const skewness =
+    n >= 3 ? clean.reduce((acc, v) => acc + ((v - mean) / popStd) ** 3, 0) / n : 0;
+  const kurtosis =
+    n >= 4 ? clean.reduce((acc, v) => acc + ((v - mean) / popStd) ** 4, 0) / n : 3;
+
+  return {
+    count: n,
+    sum,
+    mean,
+    median,
+    min: sorted[0],
+    max: sorted[sorted.length - 1],
+    range: sorted[sorted.length - 1] - sorted[0],
+    variance,
+    stdev,
+    q1,
+    q3,
+    iqr: q3 - q1,
+    skewness,
+    kurtosis,
+  };
+}
+
+// ============================================================================
+// VZ EKONOMETRICS: MULTIPLE OLS (MULTI-X), CLASSICAL ASSUMPTION TESTS & ARIMA/MA
+// ============================================================================
+
+export interface MultipleOlsCoefficient {
+  name: string;
+  beta: number;
+  stdErr: number;
+  tStat: number;
+  pValue: number;
+}
+
+export interface MultipleOlsResult {
+  n: number;
+  k: number;
+  coefficients: MultipleOlsCoefficient[];
+  r2: number;
+  adjR2: number;
+  fStat: number;
+  stdErr: number;
+  fittedValues: number[];
+  residuals: number[];
+}
+
+function approxTwoTailedNormalPValue(tAbs: number): number {
+  const z = Math.abs(tAbs);
+  // Error function approximation for normal two-tailed p-value
+  const t = 1 / (1 + 0.2316419 * z);
+  const d = 0.3989422804 * Math.exp((-z * z) / 2);
+  const p =
+    d *
+    t *
+    (0.31938153 +
+      t * (-0.356563782 + t * (1.781477937 + t * (-1.821255978 + t * 1.330274429))));
+  return Math.max(0, Math.min(1, 2 * p));
+}
+
+export function computeMultipleOlsRegression(
+  rows: EkonometricsRow[],
+  predictors: ('x' | 'x2' | 'x3')[] = ['x', 'x2'],
+  labels: { x?: string; x2?: string; x3?: string } = {}
+): MultipleOlsResult {
+  const n = rows.length;
+  const activePreds = predictors.length > 0 ? predictors : (['x'] as const);
+  const k = activePreds.length;
+
+  if (n <= k + 1) {
+    return {
+      n,
+      k,
+      coefficients: [],
+      r2: 0,
+      adjR2: 0,
+      fStat: 0,
+      stdErr: 0,
+      fittedValues: rows.map((r) => r.y),
+      residuals: rows.map(() => 0),
+    };
+  }
+
+  // Design matrix X with intercept column 1
+  const X = rows.map((r) => [
+    1,
+    ...activePreds.map((key) => {
+      if (key === 'x') return Number(r.x) || 0;
+      if (key === 'x2') return Number(r.x2 ?? 0) || 0;
+      return Number(r.x3 ?? 0) || 0;
+    }),
+  ]);
+  const Y = rows.map((r) => Number(r.y) || 0);
+  const p = k + 1;
+
+  // Compute X^T X and X^T Y
+  const XtX = Array.from({ length: p }, (_, i) =>
+    Array.from({ length: p }, (__, j) => {
+      let s = 0;
+      for (let r = 0; r < n; r++) s += X[r][i] * X[r][j];
+      if (i === j && i > 0) s += 1e-10; // Tiny ridge guard against exact collinearity
+      return s;
+    })
+  );
+  const XtY = Array.from({ length: p }, (_, i) => {
+    let s = 0;
+    for (let r = 0; r < n; r++) s += X[r][i] * Y[r];
+    return s;
+  });
+
+  const betas = solveLinearSystemGauss(XtX, XtY) || Array.from({ length: p }, () => 0);
+  const XtXInv = invertSquareMatrix(XtX);
+
+  const fittedValues = X.map((row) =>
+    row.reduce((acc, xVal, idx) => acc + xVal * (betas[idx] || 0), 0)
+  );
+  const residuals = Y.map((yVal, idx) => yVal - fittedValues[idx]);
+
+  const meanY = Y.reduce((acc, v) => acc + v, 0) / n;
+  const ssTot = Y.reduce((acc, v) => acc + (v - meanY) ** 2, 0);
+  const ssRes = residuals.reduce((acc, u) => acc + u * u, 0);
+  const r2 = ssTot > 0 ? Math.max(0, Math.min(1, 1 - ssRes / ssTot)) : 0;
+  const dof = Math.max(1, n - p);
+  const adjR2 = n > p ? 1 - ((1 - r2) * (n - 1)) / dof : r2;
+  const sigma2 = ssRes / dof;
+  const stdErr = Math.sqrt(sigma2);
+  const fStat =
+    k > 0 && 1 - r2 > 1e-12 ? (r2 / k) / ((1 - r2) / dof) : 0;
+
+  const predNames = [
+    'Intercept (β₀)',
+    ...activePreds.map((key, idx) => {
+      if (key === 'x') return labels.x || `X₁ (β₁)`;
+      if (key === 'x2') return labels.x2 || `X₂ (β₂)`;
+      return labels.x3 || `X₃ (β_${idx + 1})`;
+    }),
+  ];
+
+  const coefficients: MultipleOlsCoefficient[] = betas.map((beta, idx) => {
+    const varBeta = XtXInv ? Math.max(0, sigma2 * (XtXInv[idx]?.[idx] || 0)) : 0;
+    const se = Math.sqrt(varBeta);
+    const tStat = se > 1e-12 ? beta / se : 0;
+    return {
+      name: predNames[idx] || `β_${idx}`,
+      beta,
+      stdErr: se,
+      tStat,
+      pValue: approxTwoTailedNormalPValue(tStat),
+    };
+  });
+
+  return {
+    n,
+    k,
+    coefficients,
+    r2,
+    adjR2,
+    fStat,
+    stdErr,
+    fittedValues,
+    residuals,
+  };
+}
+
+export interface VifDiagnosticItem {
+  variable: string;
+  r2Aux: number;
+  vif: number;
+  status: 'safe' | 'moderate' | 'high';
+}
+
+export interface ClassicalAssumptionDiagnostics {
+  jarqueBera: {
+    skewness: number;
+    kurtosis: number;
+    jbStat: number;
+    pValue: number;
+    isNormal: boolean;
+  };
+  breuschPagan: {
+    lmStat: number;
+    auxR2: number;
+    pValue: number;
+    isHomoskedastic: boolean;
+  };
+  durbinWatson: {
+    dwStat: number;
+    interpretation: 'positive_autocorr' | 'no_autocorr' | 'negative_autocorr';
+  };
+  vifList: VifDiagnosticItem[];
+}
+
+export function computeClassicalAssumptionTests(
+  rows: EkonometricsRow[],
+  residuals: number[],
+  predictors: ('x' | 'x2' | 'x3')[] = ['x'],
+  labels: { x?: string; x2?: string; x3?: string } = {}
+): ClassicalAssumptionDiagnostics {
+  const n = residuals.length;
+  const stats = computeDescriptiveStatsList(residuals);
+
+  // 1. Jarque-Bera Normality Test: JB = (n/6) * (S^2 + (K - 3)^2 / 4)
+  const jbStat =
+    n >= 3
+      ? (n / 6) * (stats.skewness ** 2 + ((stats.kurtosis - 3) ** 2) / 4)
+      : 0;
+  // Exact survival function for Chi-Square with df = 2 is exp(-x / 2)
+  const jbPValue = Math.exp(-jbStat / 2);
+  const isNormal = jbStat < 5.991; // 5% critical value for Chi-Sq(2)
+
+  // 2. Breusch-Pagan Test: regress squared residuals u_i^2 on predictors X
+  const uSqRows: EkonometricsRow[] = rows.map((r, idx) => ({
+    ...r,
+    y: (residuals[idx] || 0) ** 2,
+  }));
+  const auxOls = computeMultipleOlsRegression(uSqRows, predictors, labels);
+  const lmStat = n * auxOls.r2;
+  const bpPValue = Math.exp(-lmStat / 2);
+  const isHomoskedastic = lmStat < 3.841 * Math.max(1, predictors.length);
+
+  // 3. Durbin-Watson d statistic
+  let dwNum = 0;
+  let dwDen = 0;
+  for (let i = 0; i < n; i++) {
+    dwDen += residuals[i] ** 2;
+    if (i > 0) {
+      dwNum += (residuals[i] - residuals[i - 1]) ** 2;
+    }
+  }
+  const dwStat = dwDen > 0 ? dwNum / dwDen : 2;
+  const interpretation =
+    dwStat < 1.5
+      ? 'positive_autocorr'
+      : dwStat > 2.5
+      ? 'negative_autocorr'
+      : 'no_autocorr';
+
+  // 4. VIF (Variance Inflation Factor) across active predictors
+  const getVal = (r: EkonometricsRow, key: 'x' | 'x2' | 'x3') =>
+    key === 'x' ? r.x : key === 'x2' ? Number(r.x2 ?? 0) : Number(r.x3 ?? 0);
+  const getLabel = (key: 'x' | 'x2' | 'x3') =>
+    key === 'x' ? labels.x || 'X₁' : key === 'x2' ? labels.x2 || 'X₂' : labels.x3 || 'X₃';
+
+  const vifList: VifDiagnosticItem[] = predictors.map((targetKey) => {
+    const others = predictors.filter((k) => k !== targetKey);
+    if (others.length === 0) {
+      return {
+        variable: getLabel(targetKey),
+        r2Aux: 0,
+        vif: 1,
+        status: 'safe',
+      };
+    }
+    const auxRows: EkonometricsRow[] = rows.map((r) => ({
+      id: r.id,
+      label: r.label,
+      y: getVal(r, targetKey),
+      x: getVal(r, others[0]),
+      x2: others[1] ? getVal(r, others[1]) : 0,
+    }));
+    const auxPreds: ('x' | 'x2')[] = others.length > 1 ? ['x', 'x2'] : ['x'];
+    const res = computeMultipleOlsRegression(auxRows, auxPreds);
+    const r2Aux = Math.min(0.999, Math.max(0, res.r2));
+    const vif = 1 / (1 - r2Aux);
+    return {
+      variable: getLabel(targetKey),
+      r2Aux,
+      vif,
+      status: vif >= 10 ? 'high' : vif >= 5 ? 'moderate' : 'safe',
+    };
+  });
+
+  return {
+    jarqueBera: {
+      skewness: stats.skewness,
+      kurtosis: stats.kurtosis,
+      jbStat,
+      pValue: jbPValue,
+      isNormal,
+    },
+    breuschPagan: {
+      lmStat,
+      auxR2: auxOls.r2,
+      pValue: bpPValue,
+      isHomoskedastic,
+    },
+    durbinWatson: {
+      dwStat,
+      interpretation,
+    },
+    vifList,
+  };
+}
+
+export interface TimeSeriesArimaMaResult {
+  smaSeries: number[];
+  emaSeries: number[];
+  arimaFitted: number[];
+  forecasts: { step: number; label: string; sma: number; ema: number; arima: number }[];
+  ar1Phi: number;
+  drift: number;
+  mae: number;
+  rmse: number;
+  mape: number;
+}
+
+export function computeTimeSeriesArimaMa(
+  rows: EkonometricsRow[],
+  windowSize = 3,
+  forecastSteps = 3
+): TimeSeriesArimaMaResult {
+  const n = rows.length;
+  const w = Math.max(2, Math.min(Math.max(2, n), Math.round(windowSize)));
+  const y = rows.map((r) => Number(r.y) || 0);
+
+  if (n === 0) {
+    return {
+      smaSeries: [],
+      emaSeries: [],
+      arimaFitted: [],
+      forecasts: [],
+      ar1Phi: 0,
+      drift: 0,
+      mae: 0,
+      rmse: 0,
+      mape: 0,
+    };
+  }
+
+  // 1. Simple Moving Average (SMA)
+  const smaSeries = y.map((_, idx) => {
+    const start = Math.max(0, idx - w + 1);
+    const slice = y.slice(start, idx + 1);
+    return slice.reduce((a, b) => a + b, 0) / slice.length;
+  });
+
+  // 2. Exponential Moving Average (EMA)
+  const alpha = 2 / (w + 1);
+  const emaSeries: number[] = [];
+  for (let i = 0; i < n; i++) {
+    if (i === 0) emaSeries.push(y[0]);
+    else emaSeries.push(alpha * y[i] + (1 - alpha) * emaSeries[i - 1]);
+  }
+
+  // 3. ARIMA(1,1,0): First-difference AR(1) -> Δy_t = c + φ Δy_{t-1}
+  const diffs: number[] = [];
+  for (let i = 1; i < n; i++) {
+    diffs.push(y[i] - y[i - 1]);
+  }
+  const drift = diffs.length > 0 ? diffs.reduce((a, b) => a + b, 0) / diffs.length : 0;
+  let num = 0;
+  let den = 0;
+  for (let i = 1; i < diffs.length; i++) {
+    num += (diffs[i - 1] - drift) * (diffs[i] - drift);
+    den += (diffs[i - 1] - drift) ** 2;
+  }
+  const ar1Phi = den > 1e-12 ? Math.max(-0.98, Math.min(0.98, num / den)) : 0;
+
+  const arimaFitted: number[] = [y[0]];
+  for (let i = 1; i < n; i++) {
+    const prevDiff = i >= 2 ? y[i - 1] - y[i - 2] : drift;
+    const predDiff = drift + ar1Phi * (prevDiff - drift);
+    arimaFitted.push(y[i - 1] + predDiff);
+  }
+
+  // Accuracy metrics (MAE, RMSE, MAPE) on ARIMA(1,1,0)
+  let absErrSum = 0;
+  let sqErrSum = 0;
+  let apeSum = 0;
+  let apeCount = 0;
+  for (let i = 1; i < n; i++) {
+    const err = y[i] - arimaFitted[i];
+    absErrSum += Math.abs(err);
+    sqErrSum += err * err;
+    if (Math.abs(y[i]) > 1e-9) {
+      apeSum += Math.abs(err / y[i]) * 100;
+      apeCount++;
+    }
+  }
+  const denom = Math.max(1, n - 1);
+  const mae = absErrSum / denom;
+  const rmse = Math.sqrt(sqErrSum / denom);
+  const mape = apeCount > 0 ? apeSum / apeCount : 0;
+
+  // Multi-step forecasts
+  const steps = Math.max(1, Math.min(12, Math.round(forecastSteps)));
+  const lastSma = smaSeries[n - 1] ?? 0;
+  const lastEma = emaSeries[n - 1] ?? 0;
+  let prevY = y[n - 1] ?? 0;
+  let prevDelta = diffs.length > 0 ? diffs[diffs.length - 1] : drift;
+
+  const forecasts: TimeSeriesArimaMaResult['forecasts'] = [];
+  for (let s = 1; s <= steps; s++) {
+    const nextDelta = drift + ar1Phi * (prevDelta - drift);
+    const nextArima = prevY + nextDelta;
+    forecasts.push({
+      step: s,
+      label: `T+${s}`,
+      sma: lastSma + drift * s * 0.5,
+      ema: lastEma + drift * s * 0.75,
+      arima: nextArima,
+    });
+    prevY = nextArima;
+    prevDelta = nextDelta;
+  }
+
+  return {
+    smaSeries,
+    emaSeries,
+    arimaFitted,
+    forecasts,
+    ar1Phi,
+    drift,
+    mae,
+    rmse,
+    mape,
+  };
+}
+
+// ============================================================================
+// VZ METRICS 8-TYPE INTERACTIVE SVG CHART & DIAGRAM GENERATOR
+// ============================================================================
+
+const METRICS_PALETTES: Record<
+  NonNullable<MetricsChartConfig['palette']>,
+  [string, string, string, string, string, string]
+> = {
+  ocean: ['#2563EB', '#06B6D4', '#6366F1', '#0EA5E9', '#3B82F6', '#1D4ED8'],
+  emerald: ['#059669', '#10B981', '#14B8A6', '#84CC16', '#047857', '#34D399'],
+  amber: ['#D97706', '#F59E0B', '#EA580C', '#EAB308', '#B45309', '#F97316'],
+  sunset: ['#E11D48', '#8B5CF6', '#EC4899', '#F43F5E', '#6366F1', '#D946EF'],
+  monochrome: ['#1E293B', '#475569', '#64748B', '#94A3B8', '#334155', '#0F172A'],
+};
+
+export function buildMetricsChartSvg(
+  series: MetricsPoint[],
+  config?: Partial<MetricsChartConfig>
+): string {
+  const chartType = config?.chartType || 'bar';
+  const title = config?.chartTitle || 'VZ Metrics Chart';
+  const xAxisLabel = config?.xAxisLabel || '';
+  const yAxisLabel = config?.yAxisLabel || '';
+  const palette = METRICS_PALETTES[config?.palette || 'ocean'] || METRICS_PALETTES.ocean;
+  const showValues = config?.showValues !== false;
+  const showLegend = config?.showLegend !== false;
+  const showGrid = config?.showGrid !== false;
+  const activeKey = config?.activeMetricKey || 'all';
+  const labels = {
+    views: config?.seriesLabels?.views || 'Tayangan (Views)',
+    visitors: config?.seriesLabels?.visitors || 'Pengunjung (Visitors)',
+    ugcReads: config?.seriesLabels?.ugcReads || 'Pembaca UGC',
+  };
+
+  const pts = series.length > 0 ? series.slice(-14) : [{ date: 'Day 1', views: 100, visitors: 65, ugcReads: 40 }];
+  const W = 760;
+  const H = 420;
+  const padL = 68;
+  const padR = 36;
+  const padT = 62;
+  const padB = 68;
+  const plotW = W - padL - padR;
+  const plotH = H - padT - padB;
+
+  const activeSeriesKeys: ('views' | 'visitors' | 'ugcReads')[] =
+    activeKey === 'all' ? ['views', 'visitors', 'ugcReads'] : [activeKey];
+
+  const maxSingle = Math.max(
+    1,
+    ...pts.flatMap((p) => activeSeriesKeys.map((k) => Number(p[k]) || 0))
+  );
+  const maxStacked = Math.max(
+    1,
+    ...pts.map((p) => activeSeriesKeys.reduce((acc, k) => acc + (Number(p[k]) || 0), 0))
+  );
+
+  const elements: string[] = [];
+
+  // Title & Background
+  elements.push(
+    `  <rect width="${W}" height="${H}" rx="14" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1.5" />`
+  );
+  elements.push(
+    `  <text x="${padL}" y="34" fill="#0F172A" font-family="Plus Jakarta Sans, sans-serif" font-size="16" font-weight="700">${escapeSvg(title)}</text>`
+  );
+
+  // Legend
+  if (showLegend) {
+    const legendItems =
+      chartType === 'pie'
+        ? pts.slice(0, 6).map((p, i) => ({ label: p.date, color: palette[i % palette.length] }))
+        : activeSeriesKeys.map((k, i) => ({ label: labels[k], color: palette[i % palette.length] }));
+    let lx = W - padR;
+    for (let i = legendItems.length - 1; i >= 0; i--) {
+      const item = legendItems[i];
+      const textWidth = item.label.length * 6.5 + 22;
+      lx -= textWidth;
+      elements.push(
+        `  <g transform="translate(${Math.max(260, lx)}, 22)"><rect x="0" y="0" width="11" height="11" rx="3" fill="${item.color}" /><text x="16" y="10" fill="#475569" font-family="Plus Jakarta Sans, sans-serif" font-size="11" font-weight="600">${escapeSvg(item.label)}</text></g>`
+      );
+    }
+  }
+
+  // Axis Titles
+  if (xAxisLabel && chartType !== 'pie' && chartType !== 'radar') {
+    elements.push(
+      `  <text x="${padL + plotW / 2}" y="${H - 14}" text-anchor="middle" fill="#64748B" font-family="Plus Jakarta Sans, sans-serif" font-size="11" font-weight="600">${escapeSvg(xAxisLabel)}</text>`
+    );
+  }
+  if (yAxisLabel && chartType !== 'pie' && chartType !== 'radar') {
+    elements.push(
+      `  <text x="18" y="${padT + plotH / 2}" text-anchor="middle" transform="rotate(-90 18 ${padT + plotH / 2})" fill="#64748B" font-family="Plus Jakarta Sans, sans-serif" font-size="11" font-weight="600">${escapeSvg(yAxisLabel)}</text>`
+    );
+  }
+
+  // 1. PIE / DONUT CHART
+  if (chartType === 'pie') {
+    const primaryKey = activeKey === 'all' ? 'views' : activeKey;
+    const total = Math.max(
+      1,
+      pts.reduce((acc, p) => acc + Math.max(0, Number(p[primaryKey]) || 0), 0)
+    );
+    const cx = W / 2 - 40;
+    const cy = padT + plotH / 2 + 10;
+    const rOuter = Math.min(plotW, plotH) * 0.44;
+    const rInner = rOuter * 0.48;
+    let startAngle = -Math.PI / 2;
+
+    pts.forEach((pt, idx) => {
+      const val = Math.max(0, Number(pt[primaryKey]) || 0);
+      const frac = val / total;
+      const angle = Math.max(0.01, frac * Math.PI * 2);
+      const endAngle = startAngle + angle;
+      const largeArc = angle > Math.PI ? 1 : 0;
+      const x1 = cx + rOuter * Math.cos(startAngle);
+      const y1 = cy + rOuter * Math.sin(startAngle);
+      const x2 = cx + rOuter * Math.cos(endAngle);
+      const y2 = cy + rOuter * Math.sin(endAngle);
+      const ix1 = cx + rInner * Math.cos(endAngle);
+      const iy1 = cy + rInner * Math.sin(endAngle);
+      const ix2 = cx + rInner * Math.cos(startAngle);
+      const iy2 = cy + rInner * Math.sin(startAngle);
+      const color = palette[idx % palette.length];
+
+      const pathData =
+        pts.length === 1
+          ? `M ${cx - rOuter} ${cy} A ${rOuter} ${rOuter} 0 1 0 ${cx + rOuter} ${cy} A ${rOuter} ${rOuter} 0 1 0 ${cx - rOuter} ${cy} Z`
+          : `M ${x1.toFixed(1)} ${y1.toFixed(1)} A ${rOuter.toFixed(1)} ${rOuter.toFixed(1)} 0 ${largeArc} 1 ${x2.toFixed(1)} ${y2.toFixed(1)} L ${ix1.toFixed(1)} ${iy1.toFixed(1)} A ${rInner.toFixed(1)} ${rInner.toFixed(1)} 0 ${largeArc} 0 ${ix2.toFixed(1)} ${iy2.toFixed(1)} Z`;
+      elements.push(`  <path d="${pathData}" fill="${color}" stroke="#FFFFFF" stroke-width="2" />`);
+
+      if (showValues && frac >= 0.04) {
+        const midAngle = startAngle + angle / 2;
+        const lx = cx + (rOuter + 22) * Math.cos(midAngle);
+        const ly = cy + (rOuter + 22) * Math.sin(midAngle);
+        elements.push(
+          `  <text x="${lx.toFixed(1)}" y="${ly.toFixed(1)}" text-anchor="middle" fill="#334155" font-family="JetBrains Mono, monospace" font-size="10.5" font-weight="700">${escapeSvg(pt.date)} (${(frac * 100).toFixed(1)}%)</text>`
+        );
+      }
+      startAngle = endAngle;
+    });
+
+    elements.push(
+      `  <text x="${cx}" y="${cy - 4}" text-anchor="middle" fill="#64748B" font-family="Plus Jakarta Sans, sans-serif" font-size="11" font-weight="600">Total</text>`,
+      `  <text x="${cx}" y="${cy + 16}" text-anchor="middle" fill="#0F172A" font-family="JetBrains Mono, monospace" font-size="15" font-weight="700">${total.toLocaleString()}</text>`
+    );
+    return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}">\n${elements.join('\n')}\n</svg>`;
+  }
+
+  // 2. RADAR CHART
+  if (chartType === 'radar') {
+    const cx = W / 2;
+    const cy = padT + plotH / 2 + 8;
+    const radius = Math.min(plotW, plotH) * 0.42;
+    const count = Math.max(3, pts.length);
+
+    for (let ring = 1; ring <= 4; ring++) {
+      const rRing = (radius * ring) / 4;
+      const ringPts = pts
+        .map((_, idx) => {
+          const ang = (Math.PI * 2 * idx) / count - Math.PI / 2;
+          return `${(cx + rRing * Math.cos(ang)).toFixed(1)},${(cy + rRing * Math.sin(ang)).toFixed(1)}`;
+        })
+        .join(' ');
+      elements.push(
+        `  <polygon points="${ringPts}" fill="none" stroke="#E2E8F0" stroke-width="1" />`
+      );
+    }
+
+    pts.forEach((pt, idx) => {
+      const ang = (Math.PI * 2 * idx) / count - Math.PI / 2;
+      const xEnd = cx + radius * Math.cos(ang);
+      const yEnd = cy + radius * Math.sin(ang);
+      elements.push(
+        `  <line x1="${cx}" y1="${cy}" x2="${xEnd.toFixed(1)}" y2="${yEnd.toFixed(1)}" stroke="#CBD5E1" stroke-width="1" />`,
+        `  <text x="${(cx + (radius + 22) * Math.cos(ang)).toFixed(1)}" y="${(cy + (radius + 22) * Math.sin(ang) + 4).toFixed(1)}" text-anchor="middle" fill="#334155" font-family="JetBrains Mono, monospace" font-size="10.5" font-weight="600">${escapeSvg(pt.date)}</text>`
+      );
+    });
+
+    activeSeriesKeys.forEach((k, sIdx) => {
+      const color = palette[sIdx % palette.length];
+      const polyPts = pts
+        .map((pt, idx) => {
+          const val = Math.max(0, Number(pt[k]) || 0);
+          const rVal = (val / maxSingle) * radius;
+          const ang = (Math.PI * 2 * idx) / count - Math.PI / 2;
+          return `${(cx + rVal * Math.cos(ang)).toFixed(1)},${(cy + rVal * Math.sin(ang)).toFixed(1)}`;
+        })
+        .join(' ');
+      elements.push(
+        `  <polygon points="${polyPts}" fill="${color}" fill-opacity="0.2" stroke="${color}" stroke-width="2.2" />`
+      );
+    });
+
+    return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}">\n${elements.join('\n')}\n</svg>`;
+  }
+
+  // 3. HORIZONTAL BAR CHART
+  if (chartType === 'horizontal_bar') {
+    const primaryKey = activeKey === 'all' ? 'views' : activeKey;
+    const rowH = plotH / Math.max(1, pts.length);
+    const barH = Math.max(10, Math.min(28, rowH * 0.62));
+
+    for (let g = 0; g <= 4; g++) {
+      const gx = padL + (plotW * g) / 4;
+      const gVal = Math.round((maxSingle * g) / 4);
+      if (showGrid) {
+        elements.push(
+          `  <line x1="${gx.toFixed(1)}" y1="${padT}" x2="${gx.toFixed(1)}" y2="${padT + plotH}" stroke="#F1F5F9" stroke-width="1" />`
+        );
+      }
+      elements.push(
+        `  <text x="${gx.toFixed(1)}" y="${padT + plotH + 18}" text-anchor="middle" fill="#64748B" font-family="JetBrains Mono, monospace" font-size="10">${gVal}</text>`
+      );
+    }
+
+    pts.forEach((pt, idx) => {
+      const val = Math.max(0, Number(pt[primaryKey]) || 0);
+      const wBar = Math.max(4, (val / maxSingle) * plotW);
+      const yBar = padT + idx * rowH + (rowH - barH) / 2;
+      const color = palette[idx % palette.length];
+      elements.push(
+        `  <text x="${padL - 8}" y="${(yBar + barH / 2 + 4).toFixed(1)}" text-anchor="end" fill="#334155" font-family="JetBrains Mono, monospace" font-size="10.5">${escapeSvg(pt.date.slice(0, 10))}</text>`,
+        `  <rect x="${padL}" y="${yBar.toFixed(1)}" width="${wBar.toFixed(1)}" height="${barH.toFixed(1)}" rx="5" fill="${color}" />`
+      );
+      if (showValues) {
+        elements.push(
+          `  <text x="${(padL + wBar + 6).toFixed(1)}" y="${(yBar + barH / 2 + 4).toFixed(1)}" fill="#0F172A" font-family="JetBrains Mono, monospace" font-size="10" font-weight="700">${val.toLocaleString()}</text>`
+        );
+      }
+    });
+
+    return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}">\n${elements.join('\n')}\n</svg>`;
+  }
+
+  // Standard Cartesian Grid for Bar, Stacked Bar, Line, Area, and Scatter
+  const yMax = chartType === 'stacked_bar' ? maxStacked : maxSingle;
+  for (let g = 0; g <= 4; g++) {
+    const gy = padT + plotH - (plotH * g) / 4;
+    const gVal = Math.round((yMax * g) / 4);
+    if (showGrid) {
+      elements.push(
+        `  <line x1="${padL}" y1="${gy.toFixed(1)}" x2="${padL + plotW}" y2="${gy.toFixed(1)}" stroke="#F1F5F9" stroke-width="1" />`
+      );
+    }
+    elements.push(
+      `  <text x="${padL - 10}" y="${(gy + 4).toFixed(1)}" text-anchor="end" fill="#64748B" font-family="JetBrains Mono, monospace" font-size="10">${gVal.toLocaleString()}</text>`
+    );
+  }
+
+  const colW = plotW / Math.max(1, pts.length);
+
+  // X-axis date/category labels
+  pts.forEach((pt, idx) => {
+    const cx = padL + idx * colW + colW / 2;
+    elements.push(
+      `  <text x="${cx.toFixed(1)}" y="${padT + plotH + 20}" text-anchor="middle" fill="#475569" font-family="JetBrains Mono, monospace" font-size="10.5">${escapeSvg(pt.date.slice(0, 10))}</text>`
+    );
+  });
+
+  // 4. STACKED BAR CHART
+  if (chartType === 'stacked_bar') {
+    const barW = Math.max(14, Math.min(48, colW * 0.58));
+    pts.forEach((pt, idx) => {
+      const xBar = padL + idx * colW + (colW - barW) / 2;
+      let accY = padT + plotH;
+      let totalVal = 0;
+      activeSeriesKeys.forEach((k, sIdx) => {
+        const val = Math.max(0, Number(pt[k]) || 0);
+        totalVal += val;
+        const hBar = (val / yMax) * plotH;
+        accY -= hBar;
+        elements.push(
+          `  <rect x="${xBar.toFixed(1)}" y="${accY.toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(1, hBar).toFixed(1)}" rx="3" fill="${palette[sIdx % palette.length]}" />`
+        );
+      });
+      if (showValues) {
+        elements.push(
+          `  <text x="${(xBar + barW / 2).toFixed(1)}" y="${Math.max(padT + 10, accY - 6).toFixed(1)}" text-anchor="middle" fill="#0F172A" font-family="JetBrains Mono, monospace" font-size="10" font-weight="700">${totalVal.toLocaleString()}</text>`
+        );
+      }
+    });
+  }
+
+  // 5. VERTICAL GROUPED BAR CHART
+  if (chartType === 'bar') {
+    const groupW = Math.max(16, Math.min(58, colW * 0.68));
+    const singleBarW = groupW / Math.max(1, activeSeriesKeys.length);
+    pts.forEach((pt, idx) => {
+      const startX = padL + idx * colW + (colW - groupW) / 2;
+      activeSeriesKeys.forEach((k, sIdx) => {
+        const val = Math.max(0, Number(pt[k]) || 0);
+        const hBar = Math.max(3, (val / yMax) * plotH);
+        const xBar = startX + sIdx * singleBarW;
+        const yBar = padT + plotH - hBar;
+        elements.push(
+          `  <rect x="${xBar.toFixed(1)}" y="${yBar.toFixed(1)}" width="${Math.max(4, singleBarW - 2).toFixed(1)}" height="${hBar.toFixed(1)}" rx="4" fill="${palette[sIdx % palette.length]}" />`
+        );
+        if (showValues && (activeSeriesKeys.length === 1 || sIdx === 0)) {
+          elements.push(
+            `  <text x="${(xBar + singleBarW / 2).toFixed(1)}" y="${Math.max(padT + 10, yBar - 5).toFixed(1)}" text-anchor="middle" fill="#334155" font-family="JetBrains Mono, monospace" font-size="9.5" font-weight="700">${val.toLocaleString()}</text>`
+          );
+        }
+      });
+    });
+  }
+
+  // 6 & 7 & 8. LINE, AREA, AND SCATTER CHARTS
+  if (chartType === 'line' || chartType === 'area' || chartType === 'scatter') {
+    activeSeriesKeys.forEach((k, sIdx) => {
+      const color = palette[sIdx % palette.length];
+      const coords = pts.map((pt, idx) => {
+        const val = Math.max(0, Number(pt[k]) || 0);
+        const cx = padL + idx * colW + colW / 2;
+        const cy = padT + plotH - (val / yMax) * plotH;
+        return { cx, cy, val };
+      });
+
+      if (chartType === 'area' && coords.length > 0) {
+        const areaPath = [
+          `M ${coords[0].cx.toFixed(1)} ${(padT + plotH).toFixed(1)}`,
+          ...coords.map((c) => `L ${c.cx.toFixed(1)} ${c.cy.toFixed(1)}`),
+          `L ${coords[coords.length - 1].cx.toFixed(1)} ${(padT + plotH).toFixed(1)}`,
+          'Z',
+        ].join(' ');
+        elements.push(`  <path d="${areaPath}" fill="${color}" fill-opacity="0.18" />`);
+      }
+
+      if ((chartType === 'line' || chartType === 'area') && coords.length > 1) {
+        const linePath = coords
+          .map((c, i) => `${i === 0 ? 'M' : 'L'} ${c.cx.toFixed(1)} ${c.cy.toFixed(1)}`)
+          .join(' ');
+        elements.push(
+          `  <path d="${linePath}" fill="none" stroke="${color}" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" />`
+        );
+      }
+
+      coords.forEach((c) => {
+        elements.push(
+          `  <circle cx="${c.cx.toFixed(1)}" cy="${c.cy.toFixed(1)}" r="${chartType === 'scatter' ? '5.5' : '4'}" fill="${color}" stroke="#FFFFFF" stroke-width="1.5" />`
+        );
+        if (showValues && (activeSeriesKeys.length === 1 || sIdx === 0)) {
+          elements.push(
+            `  <text x="${c.cx.toFixed(1)}" y="${Math.max(padT + 10, c.cy - 8).toFixed(1)}" text-anchor="middle" fill="#1E293B" font-family="JetBrains Mono, monospace" font-size="9.5" font-weight="700">${c.val.toLocaleString()}</text>`
+          );
+        }
+      });
+    });
+  }
+
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}">\n${elements.join('\n')}\n</svg>`;
+}
+

@@ -1154,7 +1154,8 @@ export function downloadDeskCloudShortcut(doc: DeskDocument): {
 }
 
 /**
- * Generates PWA `file_handlers` manifest definitions for all 17 VZ Desk extensions + .vzdesk + .vzdoc.json.
+ * Generates PWA `file_handlers` manifest definitions strictly for the 17 native VZ Desk extensions + .vzdesk
+ * (Excludes generic application/json or .json so installing the PWA never hijacks developer .json files in OS).
  */
 export function buildPwaFileHandlersSpec(): Array<{
   action: string;
@@ -1165,7 +1166,6 @@ export function buildPwaFileHandlersSpec(): Array<{
     accept[fmt.mimeType] = [fmt.extension];
   }
   accept[VZ_SHORTCUT_MIME_TYPE] = [VZ_SHORTCUT_EXTENSION];
-  accept['application/json'] = ['.vzdoc.json'];
   return [
     {
       action: '/',
@@ -1527,3 +1527,119 @@ export async function resolveVzPackageAgainstWorkspace(
     idMatches,
   };
 }
+
+export interface VzDocumentDiffSummary {
+  titleChanged: boolean;
+  cloudTitle: string;
+  localTitle: string;
+  cloudVersion: number;
+  localVersion: number;
+  cloudUpdatedAt: string;
+  localUpdatedAt: string;
+  cloudMetricLabel: string;
+  localMetricLabel: string;
+  cloudSnippet: string;
+  localSnippet: string;
+  changedFields: string[];
+}
+
+function summarizeDocPayloadForDiff(
+  type: DeskDocType,
+  patch: Partial<DeskDocument>,
+  lang: Language = 'id'
+): { metricLabel: string; snippet: string } {
+  if (type === 'docs') {
+    const text = (patch.docContent || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+    const words = text ? text.split(/\s+/).length : 0;
+    return {
+      metricLabel: `${words} ${lang === 'id' ? 'kata' : 'words'} · ${(patch.docContent || '').length} char`,
+      snippet: text.slice(0, 180) || (lang === 'id' ? '(Dokumen kosong)' : '(Empty document)'),
+    };
+  }
+  if (type === 'sheets') {
+    const cells = patch.sheetData?.cells || {};
+    const entries = Object.entries(cells).filter(([, v]) => String(v || '').trim().length > 0);
+    return {
+      metricLabel: `${entries.length} ${lang === 'id' ? 'sel terisi' : 'filled cells'}`,
+      snippet:
+        entries
+          .slice(0, 6)
+          .map(([k, v]) => `${k}: ${v}`)
+          .join(' | ') || (lang === 'id' ? '(Lembar kosong)' : '(Empty sheet)'),
+    };
+  }
+  if (type === 'presentations') {
+    const md = patch.presentationData?.markdown || '';
+    const slides = md.split(/\n---\n/).length;
+    return {
+      metricLabel: `${slides} slide · ${md.length} char`,
+      snippet: md.replace(/\s+/g, ' ').trim().slice(0, 180) || '(Empty presentation)',
+    };
+  }
+  if (type === 'diary') {
+    const entries = patch.diaryData?.entries || [];
+    return {
+      metricLabel: `${entries.length} ${lang === 'id' ? 'entri jurnal' : 'journal entries'}`,
+      snippet: entries.map((e) => e.title).join(', ').slice(0, 180) || '(No entries)',
+    };
+  }
+  const raw = JSON.stringify(patch);
+  return {
+    metricLabel: `${raw.length.toLocaleString()} bytes`,
+    snippet: raw.slice(0, 180),
+  };
+}
+
+/**
+ * Builds a side-by-side diff summary between an existing workspace document and an incoming `.vz*` package.
+ */
+export function computeVzDocumentDiffSummary(
+  existingDoc: DeskDocument,
+  parsed: Extract<ParsedVzEcosystemFile, { kind: 'package' | 'legacy_v1' }>,
+  lang: Language = 'id'
+): VzDocumentDiffSummary {
+  const cloudSummary = summarizeDocPayloadForDiff(existingDoc.type, existingDoc, lang);
+  const localSummary = summarizeDocPayloadForDiff(
+    parsed.restoredDoc.type,
+    parsed.restoredDoc.patch,
+    lang
+  );
+  const localTitle = parsed.restoredDoc.title || existingDoc.title;
+  const titleChanged = localTitle.trim() !== existingDoc.title.trim();
+  const changedFields: string[] = [];
+  if (titleChanged) {
+    changedFields.push(lang === 'id' ? 'Judul Dokumen' : 'Document Title');
+  }
+  if (cloudSummary.snippet !== localSummary.snippet || cloudSummary.metricLabel !== localSummary.metricLabel) {
+    changedFields.push(lang === 'id' ? 'Isi / Konten Utama' : 'Main Content / Payload');
+  }
+  if (
+    existingDoc.type === 'docs' &&
+    JSON.stringify(existingDoc.docSettings || {}) !==
+      JSON.stringify(parsed.restoredDoc.patch.docSettings || {})
+  ) {
+    changedFields.push(lang === 'id' ? 'Tata Letak & Pengaturan Kertas' : 'Page Layout & Settings');
+  }
+  if (changedFields.length === 0) {
+    changedFields.push(lang === 'id' ? 'Metadata / Waktu Ekspor' : 'Metadata / Export Timestamp');
+  }
+
+  return {
+    titleChanged,
+    cloudTitle: existingDoc.title,
+    localTitle,
+    cloudVersion: existingDoc.version || 1,
+    localVersion: parsed.kind === 'package' ? parsed.manifest.version || 1 : 1,
+    cloudUpdatedAt: existingDoc.updatedAt || '',
+    localUpdatedAt:
+      parsed.kind === 'package'
+        ? parsed.manifest.updatedAt || parsed.manifest.exportedAt || ''
+        : '',
+    cloudMetricLabel: cloudSummary.metricLabel,
+    localMetricLabel: localSummary.metricLabel,
+    cloudSnippet: cloudSummary.snippet,
+    localSnippet: localSummary.snippet,
+    changedFields,
+  };
+}
+

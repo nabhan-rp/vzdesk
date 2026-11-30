@@ -303,16 +303,83 @@ export const ALL_17_APP_GUIDES: Record<DeskDocType, AppHelpGuideEntry> = {
     appName: 'VZ Math',
     domain: 'math.vz.gay',
     tagline: {
-      id: 'Buku kerja persamaan Matematika, Fisika & Kimia dengan pembuat grafik fungsi f(x) dan variabel.',
-      en: 'Mathematics, Physics & Chemistry symbolic workbook with f(x) function plotting and custom variables.',
+      id: 'Buku kerja persamaan Matematika, Fisika & Kimia dengan perkalian implisit, kalkulus numerik, matriks Ax=b, pencari akar, dan statistik.',
+      en: 'Mathematics, Physics & Chemistry symbolic workbook with implicit multiplication, numerical calculus, Ax=b matrix solver, root finder, and statistics.',
     },
     sections: [
       {
-        title: { id: '1. Evaluasi Ekspresi & Plot Fungsi f(x)', en: '1. Evaluating Expressions & Function Plotting' },
+        title: {
+          id: '1. Sintaks Rumus, Perkalian Implisit & Fungsi Ilmiah',
+          en: '1. Formula Syntax, Implicit Multiplication & Scientific Functions',
+        },
         steps: [
           {
-            id: 'Tulis rumus di blok persamaan dan masukkan fungsi f(x) seperti sin(x)*x untuk menggambar kurva secara otomatis.',
-            en: 'Write formulas in equation blocks and enter an f(x) expression like sin(x)*x to plot the curve automatically.',
+            id: 'Gunakan penulisan aljabar alami seperti 2x^2 - 4x + 1, 3(x+1), (x+1)(x-1), 2pi, atau 4sin(x). Mesin VZ Math otomatis mengenali perkalian implisit dan prioritas pangkat (-x^2 = -(x^2), 2^-3 = 0.125).',
+            en: 'Use natural algebraic notation such as 2x^2 - 4x + 1, 3(x+1), (x+1)(x-1), 2pi, or 4sin(x). VZ Math automatically parses implicit multiplication and standard power precedence (-x^2 = -(x^2), 2^-3 = 0.125).',
+          },
+          {
+            id: 'Fungsi yang didukung: sin, cos, tan, sec, csc, cot, asin, acos, atan, sinh, cosh, tanh, sqrt, cbrt, root(x,n), ln, log(x,base), exp, abs, fact(n), gamma(x), ncr(n,r), npr(n,r), gcd(a,b), lcm(a,b), mod(a,b), mean(...), stdev(...), dan median(...).',
+            en: 'Supported functions: sin, cos, tan, sec, csc, cot, asin, acos, atan, sinh, cosh, tanh, sqrt, cbrt, root(x,n), ln, log(x,base), exp, abs, fact(n), gamma(x), ncr(n,r), npr(n,r), gcd(a,b), lcm(a,b), mod(a,b), mean(...), stdev(...), and median(...).',
+          },
+        ],
+      },
+      {
+        title: {
+          id: '2. Plot Kurva f(x) & Kalkulus Numerik (Turunan, Integral, Tabel Nilai)',
+          en: '2. f(x) Curve Plotting & Numerical Calculus (Derivative, Integral, Value Table)',
+        },
+        steps: [
+          {
+            id: 'Masukkan fungsi f(x) serta batas domain [X min, X max] untuk menggambar grafik SVG beresolusi tinggi beserta garis singgung di titik x₀.',
+            en: 'Enter an f(x) expression and domain [X min, X max] to plot a high-resolution SVG curve along with the tangent line at x₀.',
+          },
+          {
+            id: 'Baca hasil Turunan Pertama f\'(x₀), Turunan Kedua f\'\'(x₀) (selisih pusat), Integral Tentu ∫ f(x) dx (Aturan Simpson), dan Tabel Evaluasi (x, f(x), f\'(x)) secara instan.',
+            en: 'Inspect the First Derivative f\'(x₀), Second Derivative f\'\'(x₀) (central difference), Definite Integral ∫ f(x) dx (Simpson\'s Rule), and Evaluation Table (x, f(x), f\'(x)) instantly.',
+          },
+        ],
+      },
+      {
+        title: {
+          id: '3. Pencari Akar Persamaan Kuadrat & Newton-Raphson',
+          en: '3. Quadratic Equation & Newton-Raphson Root Solver',
+        },
+        steps: [
+          {
+            id: 'Buka tab "Solver Persamaan & Akar" untuk menyelesaikan ax² + bx + c = 0 lengkap dengan Diskriminan (Δ), akar real/kompleks (x₁, x₂), dan titik puncak parabola.',
+            en: 'Open the "Equation & Root Solver" tab to solve ax² + bx + c = 0 complete with Discriminant (Δ), real/complex roots (x₁, x₂), and parabola vertex.',
+          },
+          {
+            id: 'Gunakan Pencari Akar Numerik Newton-Raphson / Secant untuk mencari solusi f(x) = 0 pada persamaan non-linier apa pun dari tebakan awal x₀.',
+            en: 'Use the Newton-Raphson / Secant Numerical Root Finder to find f(x) = 0 solutions for any non-linear function starting from initial guess x₀.',
+          },
+        ],
+      },
+      {
+        title: {
+          id: '4. Kalkulator Matriks (2×2 & 3×3), Invers A⁻¹, dan SPL Ax = b',
+          en: '4. Matrix Calculator (2×2 & 3×3), Inverse A⁻¹, and Linear System Ax = b',
+        },
+        steps: [
+          {
+            id: 'Buka tab "Kalkulator Matriks & Ax=b", pilih ukuran 2×2 atau 3×3, lalu isi elemen Matriks A, Matriks B, dan vektor b.',
+            en: 'Open the "Matrix & Ax=b Calculator" tab, choose 2×2 or 3×3 dimension, and fill in Matrix A, Matrix B, and vector b.',
+          },
+          {
+            id: 'VZ Math otomatis menghitung Determinan det(A), Trace tr(A), Transpose Aᵀ, Invers A⁻¹, Perkalian A × B, serta solusi Sistem Persamaan Linier Ax = b dengan eliminasi Gauss-Jordan.',
+            en: 'VZ Math automatically computes Determinant det(A), Trace tr(A), Transpose Aᵀ, Inverse A⁻¹, Product A × B, and the Linear System Ax = b solution via Gauss-Jordan elimination.',
+          },
+        ],
+      },
+      {
+        title: {
+          id: '5. Statistik Deskriptif & Variabel Kustom',
+          en: '5. Descriptive Statistics & Custom Variables',
+        },
+        steps: [
+          {
+            id: 'Buka tab "Statistik Deskriptif" dan masukkan deret angka untuk menghitung Mean, Median, Standar Deviasi Sampel (s) & Populasi (σ), Varians, IQR (Q1, Q3), Skewness, dan Kurtosis.',
+            en: 'Open the "Descriptive Statistics" tab and enter a number series to compute Mean, Median, Sample (s) & Population (σ) Standard Deviation, Variance, IQR (Q1, Q3), Skewness, and Kurtosis.',
           },
         ],
       },
@@ -323,16 +390,59 @@ export const ALL_17_APP_GUIDES: Record<DeskDocType, AppHelpGuideEntry> = {
     appName: 'VZ Ekonometrics',
     domain: 'ekon.vz.gay',
     tagline: {
-      id: 'Laboratorium regresi OLS, Log-Linear, deret waktu ACF, R², nilai-t, dan proyeksi peramalan.',
-      en: 'OLS regression, Log-Linear, Time-Series ACF, R², t-stat, and forecasting laboratory.',
+      id: 'Laboratorium ekonometrika Regresi Berganda Multi-X, Uji Asumsi Klasik (Jarque-Bera, Breusch-Pagan, VIF, DW), Plot Residual, & Peramalan ARIMA/MA.',
+      en: 'Multiple Regression (Multi-X OLS), Classical Assumption Diagnostics (Jarque-Bera, Breusch-Pagan, VIF, DW), Residual Plot, & ARIMA/MA Forecasting lab.',
     },
     sections: [
       {
-        title: { id: '1. Menjalankan Regresi & Proyeksi', en: '1. Running Regressions & Forecasts' },
+        title: {
+          id: '1. Memilih Model: OLS Sederhana, Regresi Berganda Multi-X, Log-Linear & ARIMA/MA',
+          en: '1. Choosing Models: Simple OLS, Multiple OLS (Multi-X), Log-Linear & ARIMA/MA',
+        },
         steps: [
           {
-            id: 'Masukkan pasangan observasi X dan Y, pilih model (OLS, Log-Linear, atau Time-Series), dan lihat garis regresi beserta estimasi parameter β₀ dan β₁.',
-            en: 'Enter X and Y observations, select the model (OLS, Log-Linear, or Time-Series), and inspect the regression line and β₀/β₁ parameters.',
+            id: 'Pilih jenis model di bilah atas: Simple OLS (Y terhadap X₁), Multiple OLS Multi-X (Y = β₀ + β₁X₁ + β₂X₂ + β₃X₃), Log-Linear (ln Y), Time-Series ACF, atau Peramalan ARIMA(1,1,0) & Moving Average.',
+            en: 'Select the model type in the top toolbar: Simple OLS (Y on X₁), Multiple OLS Multi-X (Y = β₀ + β₁X₁ + β₂X₂ + β₃X₃), Log-Linear (ln Y), Time-Series ACF, or ARIMA(1,1,0) & Moving Average Forecasting.',
+          },
+          {
+            id: 'Masukkan data observasi pada tabel (Periode, Y, X₁, X₂, X₃). Tabel koefisien akan menampilkan Estimasi βⱼ, Standard Error (SE), t-statistik, dan p-value (signifikansi *** p<0.01, ** p<0.05, * p<0.10) beserta R², Adjusted R², dan F-stat.',
+            en: 'Enter observations in the data grid (Period, Y, X₁, X₂, X₃). The coefficient table displays βⱼ Estimates, Standard Error (SE), t-statistics, and p-values (*** p<0.01, ** p<0.05, * p<0.10) along with R², Adjusted R², and F-stat.',
+          },
+        ],
+      },
+      {
+        title: {
+          id: '2. Interpretasi Uji Asumsi Klasik Lengkap (BLUE Diagnostics)',
+          en: '2. Interpreting Classical Assumption Tests (BLUE Diagnostics)',
+        },
+        steps: [
+          {
+            id: 'Uji Normalitas Jarque-Bera (JB): Menguji kemencengan (skewness) dan keruncingan (kurtosis) residual. Jika p-value > 0.05 (Hijau), residual berdistribusi normal.',
+            en: 'Jarque-Bera (JB) Normality Test: Tests residual skewness and kurtosis. If p-value > 0.05 (Green), residuals are normally distributed.',
+          },
+          {
+            id: 'Uji Heteroskedastisitas Breusch-Pagan (BP): Meregresikan kuadrat residual (uᵢ²) terhadap variabel independen. Jika p-value > 0.05 (Hijau), varians residual homoskedastis.',
+            en: 'Breusch-Pagan (BP) Heteroskedasticity Test: Regresses squared residuals (uᵢ²) on independent variables. If p-value > 0.05 (Green), residual variance is homoskedastic.',
+          },
+          {
+            id: 'Multikolinearitas (VIF) & Autokorelasi (Durbin-Watson): Nilai VIF < 5 (atau < 10) menandakan bebas multikolinearitas antar variabel X₁, X₂, X₃. Nilai Durbin-Watson di sekitar 1.5–2.5 menandakan tidak ada autokorelasi serial.',
+            en: 'Multicollinearity (VIF) & Autocorrelation (Durbin-Watson): VIF < 5 (or < 10) indicates no severe multicollinearity among X₁, X₂, X₃. Durbin-Watson near 1.5–2.5 indicates no serial autocorrelation.',
+          },
+        ],
+      },
+      {
+        title: {
+          id: '3. Plot Residual (uᵢ vs Ŷᵢ) & Peramalan Deret Waktu ARIMA / Moving Average',
+          en: '3. Residual Plot (uᵢ vs Ŷᵢ) & ARIMA / Moving Average Time-Series Forecasting',
+        },
+        steps: [
+          {
+            id: 'Klik tab "Plot Residual (uᵢ vs Ŷᵢ)" untuk memeriksa pola sebaran titik residual secara visual di sekitar garis nol dan pita ±1 SD.',
+            en: 'Click the "Residual Plot (uᵢ vs Ŷᵢ)" tab to visually inspect the residual scatter around the zero line and ±1 SD bands.',
+          },
+          {
+            id: 'Klik tab "Peramalan ARIMA / MA" dan atur jendela Moving Average (k) serta Horizon Peramalan (H) untuk membandingkan kurva Aktual vs SMA(k) vs EMA(k) vs ARIMA(1,1,0) lengkap dengan metrik akurasi MAE, RMSE, dan MAPE (%).',
+            en: 'Click the "ARIMA / MA Forecast" tab and configure the Moving Average window (k) and Forecast Horizon (H) to compare Actual vs SMA(k) vs EMA(k) vs ARIMA(1,1,0) curves with MAE, RMSE, and MAPE (%) accuracy metrics.',
           },
         ],
       },
@@ -343,16 +453,55 @@ export const ALL_17_APP_GUIDES: Record<DeskDocType, AppHelpGuideEntry> = {
     appName: 'VZ Metrics',
     domain: 'metrics.vz.gay',
     tagline: {
-      id: 'Dasbor analitik trafik web, pembaca publikasi UGC view.vz.gay, dan sinkronisasi ke VZ Sheets.',
-      en: 'Web traffic analytics dashboard, view.vz.gay UGC readership metrics, and VZ Sheets sync.',
+      id: 'Studio pembuat bagan & diagram interaktif (8 jenis grafik), analitik KPI real-time, dan penyisipan 1-klik ke VZ Docs, Slides & Press.',
+      en: 'Interactive 8-type chart & diagram studio, real-time KPI analytics, and 1-click insertion into VZ Docs, Slides & Press.',
     },
     sections: [
       {
-        title: { id: '1. Memantau Trafik & Ekspor ke VZ Docs/Sheets', en: '1. Monitoring Traffic & Exporting to VZ Docs/Sheets' },
+        title: {
+          id: '1. Membuat 8 Jenis Bagan & Diagram Interaktif',
+          en: '1. Building 8 Interactive Chart & Diagram Types',
+        },
         steps: [
           {
-            id: 'Pantau tren tayangan 7/30/90 hari, halaman terpopuler, dan sematkan grafik statistiknya langsung ke dokumen VZ Docs Anda.',
-            en: 'Monitor 7/30/90-day view trends, top pages, and embed statistical charts directly into your VZ Docs manuscripts.',
+            id: 'Pilih salah satu dari 8 jenis visualisasi di Studio Pembuat Bagan: Diagram Batang Vertikal (Bar), Batang Horizontal, Garis (Line), Area, Lingkaran/Donat (Pie/Donut), Sebar (Scatter), Batang Bertumpuk (Stacked Bar), atau Radar.',
+            en: 'Choose any of the 8 visualization types in the Chart Studio: Vertical Bar, Horizontal Bar, Line, Area, Pie/Donut, Scatter, Stacked Bar, or Radar chart.',
+          },
+          {
+            id: 'Sesuaikan Judul Bagan, Label Sumbu X & Y, Nama Seri 1/2/3, Palet Warna (VZ Ocean, Emerald Forest, Sunset Amber, Royal Violet, Monochrome), serta toggle Label Nilai Data, Legenda, dan Garis Grid.',
+            en: 'Customize the Chart Title, X & Y Axis Labels, Series 1/2/3 Names, Color Palette (VZ Ocean, Emerald Forest, Sunset Amber, Royal Violet, Monochrome), and toggle Data Value Labels, Legend, and Grid Lines.',
+          },
+        ],
+      },
+      {
+        title: {
+          id: '2. Mengedit Tabel Seri Data & Kartu KPI',
+          en: '2. Editing the Data Series Table & KPI Cards',
+        },
+        steps: [
+          {
+            id: 'Seluruh tabel data di VZ Metrics bersifat interaktif (bukan read-only): ubah nama Kategori/Periode serta angka Seri 1, Seri 2, dan Seri 3 secara langsung, atau klik "+ Tambah Baris" untuk menambah titik data baru.',
+            en: 'The entire data table in VZ Metrics is fully editable (not read-only): edit Category/Period labels and Series 1, Series 2, and Series 3 numbers directly, or click "+ Add Row" to add new data points.',
+          },
+          {
+            id: 'Setiap perubahan angka di tabel langsung memperbarui grafik SVG di sebelah kiri serta ringkasan statistik rata-rata dan konversi secara real-time.',
+            en: 'Every number change in the table immediately updates the live SVG chart on the left as well as the average and conversion summary metrics in real time.',
+          },
+        ],
+      },
+      {
+        title: {
+          id: '3. Menyisipkan Bagan ke VZ Docs, VZ Presentations & VZ Press + Ekspor SVG/PNG',
+          en: '3. Inserting Charts into VZ Docs, VZ Presentations & VZ Press + SVG/PNG Export',
+        },
+        steps: [
+          {
+            id: 'Pada panel "Sisipkan Bagan ke Dokumen / Slide", pilih berkas VZ Docs, VZ Presentations, atau VZ Press dari daftar ruang kerja Anda, lalu klik "+ Sisipkan ke Dokumen" untuk menyematkan bagan langsung ke naskah atau slide tersebut.',
+            en: 'In the "Insert Chart into Doc / Slide" panel, select a VZ Docs, VZ Presentations, or VZ Press file from your workspace list and click "+ Insert into Document" to embed the chart directly into that manuscript or slide.',
+          },
+          {
+            id: 'Anda juga dapat mengunduh bagan sebagai berkas vektor (.SVG) atau gambar beresolusi tinggi (.PNG), menyinkronkan data dari VZ Sheets, atau membuka menu "Sisipkan > Bagan & Statistik Suite" langsung dari dalam editor VZ Docs.',
+            en: 'You can also download the chart as a vector file (.SVG) or high-resolution image (.PNG), sync data from VZ Sheets, or open "Insert > Suite Chart / Diagram" directly from within the VZ Docs editor.',
           },
         ],
       },
