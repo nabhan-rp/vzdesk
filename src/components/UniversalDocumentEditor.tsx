@@ -293,9 +293,12 @@ export function UniversalDocumentEditor({
         <MathEditor
           doc={doc}
           lang={lang}
+          documents={safeDocuments}
           onChangeMath={(mathData: MathData) => onPatchDocument({ mathData })}
           onOpenPrintPreview={fallbackPrint}
           onOpenAppHelp={() => onOpenAppHelp?.('math')}
+          onOpenDocument={onOpenDocument}
+          onNotify={onNotify}
         />
       )}
 
@@ -392,9 +395,10 @@ export function UniversalDocumentEditor({
         />
       )}
 
-      {doc.type !== 'docs' && doc.type !== 'press' && doc.type !== 'diary' && (
-        <EditorTextStatusBar doc={doc} lang={lang} />
-      )}
+      {doc.type !== 'docs' &&
+        doc.type !== 'press' &&
+        doc.type !== 'diary' &&
+        doc.type !== 'presentations' && <EditorTextStatusBar doc={doc} lang={lang} />}
     </div>
   );
 }

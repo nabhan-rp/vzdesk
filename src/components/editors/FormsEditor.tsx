@@ -293,8 +293,45 @@ export function FormsEditor({
     ];
     downloadTextFile(
       slugifyFilename(`${doc.title}-responses`, 'csv'),
-      lines.join('\n'),
-      'text/csv;charset=utf-8'
+      `\uFEFF${lines.join('\n')}`,
+      'text/csv;charset=utf-8',
+      {
+        category: 'log_archive',
+        sourceFeature: 'forms',
+        docId: doc.id,
+        docTitle: doc.title,
+        docType: 'forms',
+        recordCount: form.responses.length,
+        summaryNote: `${form.responses.length} form responses (.csv)`,
+      }
+    );
+  };
+
+  const exportResponsesJson = () => {
+    const payload = {
+      schema: 'vz-forms-response-log/v2',
+      exportedAt: new Date().toISOString(),
+      documentId: doc.id,
+      formTitle: doc.title,
+      storageStrategy: 'append_only',
+      fieldCount: form.fields.length,
+      responseCount: form.responses.length,
+      fields: form.fields.map((f) => ({ id: f.id, label: f.label, type: f.type })),
+      responses: form.responses,
+    };
+    downloadTextFile(
+      slugifyFilename(`${doc.title}-responses-log`, 'json'),
+      JSON.stringify(payload, null, 2),
+      'application/json;charset=utf-8',
+      {
+        category: 'log_archive',
+        sourceFeature: 'forms',
+        docId: doc.id,
+        docTitle: doc.title,
+        docType: 'forms',
+        recordCount: form.responses.length,
+        summaryNote: `${form.responses.length} form responses (.json)`,
+      }
     );
   };
 
@@ -466,11 +503,21 @@ export function FormsEditor({
             <>
               <button
                 type="button"
+                data-testid="forms-export-csv-btn"
                 onClick={exportResponsesCsv}
                 className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer whitespace-nowrap"
               >
                 <Download className="w-3.5 h-3.5" />
                 <span>.csv</span>
+              </button>
+              <button
+                type="button"
+                data-testid="forms-export-json-btn"
+                onClick={exportResponsesJson}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer whitespace-nowrap"
+              >
+                <Download className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                <span>Log .json</span>
               </button>
               <button
                 type="button"

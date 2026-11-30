@@ -2027,10 +2027,10 @@ export function InlineSpellErrorBar({
     <div
       data-testid="inline-spell-wavy-error-bar"
       data-dict-tick={dictTick}
-      className="px-3 sm:px-5 py-1.5 bg-rose-50/90 dark:bg-rose-950/35 border-b border-rose-200/80 dark:border-rose-800/50 flex flex-wrap items-center justify-between gap-2 text-[11px] no-print"
+      className="px-2.5 sm:px-5 py-1 sm:py-1.5 bg-rose-50/90 dark:bg-rose-950/35 border-b border-rose-200/80 dark:border-rose-800/50 flex flex-nowrap sm:flex-wrap items-center justify-between gap-2 overflow-x-auto no-scrollbar text-[11px] shrink-0 no-print"
     >
-      <div className="flex flex-wrap items-center gap-2">
-        <span className="inline-flex items-center gap-1 font-semibold text-rose-700 dark:text-rose-300">
+      <div className="flex flex-nowrap sm:flex-wrap items-center gap-1.5 sm:gap-2 whitespace-nowrap shrink-0">
+        <span className="inline-flex items-center gap-1 font-semibold text-rose-700 dark:text-rose-300 shrink-0">
           <SpellCheck className="w-3.5 h-3.5" />
           <span>
             {lang === 'id'
@@ -2043,7 +2043,7 @@ export function InlineSpellErrorBar({
           <div
             key={`${iss.word}-${iss.index}`}
             data-testid={`inline-spell-error-chip-${iss.word.toLowerCase()}`}
-            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-white dark:bg-[#13161C] border border-rose-200 dark:border-rose-800/70 shadow-2xs"
+            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-white dark:bg-[#13161C] border border-rose-200 dark:border-rose-800/70 shadow-2xs shrink-0"
           >
             <span className="font-mono font-bold text-rose-600 dark:text-rose-400 vz-spell-wavy-error">
               {iss.word}

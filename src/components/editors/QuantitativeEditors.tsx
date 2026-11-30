@@ -5,11 +5,13 @@ import {
   BookOpen,
   Calculator,
   CheckCircle2,
+  Copy,
   Download,
   FilePlus2,
   FlaskConical,
   Globe,
   HelpCircle,
+  LayoutGrid,
   LayoutTemplate,
   LineChart,
   PieChart,
@@ -62,27 +64,36 @@ import {
   PHYSICS_CHEMISTRY_PRESETS,
   solveQuadraticEquation,
 } from '../../utils/quantEngine';
+import { mathExprToLatex, renderLatexToHtml } from '../../utils/latexEngine';
+import { createDefaultDashboardWidgets } from '../../utils/metricsDashboardLayout';
+import { MathLatexEditor } from '../MathLatexEditor';
+import { MetricsDashboardGrid } from '../MetricsDashboardGrid';
 import { PrintExportButtons } from '../PrintExportButtons';
 import { TemplatesModal } from '../TemplatesModal';
 
 // ============================================================================
 // 12. VZ MATH — Mathematics, Physics & Chemistry Symbolic/Numeric Workbook
-//     + Quadratic & Root Solver + Matrix Calculator (2x2 & 3x3) + Quick Stats
+//     + Real-Time KaTeX LaTeX Editor + Quadratic & Root Solver + Matrix + Stats
 // ============================================================================
 interface MathEditorProps {
   doc: DeskDocument;
   lang: Language;
+  documents?: DeskDocument[];
   onChangeMath: (next: MathData) => void;
   onOpenPrintPreview?: (doc: DeskDocument, overrides?: Partial<PrintExportOptions>) => void;
   onOpenAppHelp?: () => void;
+  onOpenDocument?: (targetDoc: DeskDocument) => void;
+  onNotify?: (msg: string) => void;
 }
 
 export function MathEditor({
   doc,
   lang,
+  documents = [],
   onChangeMath,
   onOpenPrintPreview,
   onOpenAppHelp,
+  onNotify,
 }: MathEditorProps) {
   const data: MathData = doc.mathData ?? {
     blocks: [
@@ -107,6 +118,9 @@ export function MathEditor({
   const [calcDiffX, setCalcDiffX] = useState(2);
   const [calcIntA, setCalcIntA] = useState(0);
   const [calcIntB, setCalcIntB] = useState(5);
+
+  // Primary VZ Math workspace tab: Workbook & Calculus vs dedicated KaTeX LaTeX Formula Editor
+  const [mathViewTab, setMathViewTab] = useState<'workbook' | 'latex'>('workbook');
 
   // Advanced Math Lab Tabs: 'quadratic_root' | 'matrix' | 'stats'
   const [activeLabTab, setActiveLabTab] = useState<'quadratic_root' | 'matrix' | 'stats'>('quadratic_root');
@@ -145,6 +159,7 @@ export function MathEditor({
   const addBlock = (preset?: {
     label: string;
     expression: string;
+    latex?: string;
     domain: 'math' | 'physics' | 'chemistry';
     note?: string;
     vars?: Record<string, number>;
@@ -155,6 +170,7 @@ export function MathEditor({
         preset?.label ??
         (lang === 'id' ? `Persamaan ${data.blocks.length + 1}` : `Equation ${data.blocks.length + 1}`),
       expression: preset?.expression ?? '2x + 10',
+      latex: preset?.latex,
       domain: preset?.domain ?? 'math',
       note: preset?.note,
     };
@@ -342,6 +358,68 @@ export function MathEditor({
         </div>
       </div>
 
+      {/* VZ Math Mode Tabs: Workbook vs Dedicated KaTeX LaTeX Formula Editor */}
+      <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 dark:border-[#232732] pb-2 no-print">
+        <button
+          type="button"
+          data-testid="math-tab-workbook"
+          onClick={() => setMathViewTab('workbook')}
+          className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+            mathViewTab === 'workbook'
+              ? 'bg-blue-600 text-white shadow-2xs'
+              : 'bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#1C202B]'
+          }`}
+        >
+          <Calculator className="w-3.5 h-3.5" />
+          <span>{lang === 'id' ? 'Workbook, Grafik & Kalkulus' : 'Workbook, Plotter & Calculus'}</span>
+        </button>
+        <button
+          type="button"
+          data-testid="math-tab-latex"
+          onClick={() => setMathViewTab('latex')}
+          className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+            mathViewTab === 'latex'
+              ? 'bg-blue-600 text-white shadow-2xs'
+              : 'bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#1C202B]'
+          }`}
+        >
+          <Sigma className="w-3.5 h-3.5" />
+          <span>{lang === 'id' ? 'Editor LaTeX (KaTeX)' : 'LaTeX Editor (KaTeX)'}</span>
+        </button>
+      </div>
+
+      {mathViewTab === 'latex' ? (
+        <MathLatexEditor
+          lang={lang}
+          latex={
+            data.latexDraft ??
+            '\\int_{0}^{\\infty} e^{-x^2}\\,dx = \\frac{\\sqrt{\\pi}}{2}'
+          }
+          displayMode={data.latexDisplayMode ?? 'block'}
+          onChangeLatex={(latexDraft) => onChangeMath({ ...data, latexDraft })}
+          onChangeDisplayMode={(latexDisplayMode) =>
+            onChangeMath({ ...data, latexDisplayMode })
+          }
+          onAddToWorkbook={(expr, latexFormula) => {
+            addBlock({
+              label: lang === 'id' ? `Rumus LaTeX ${data.blocks.length + 1}` : `LaTeX Formula ${data.blocks.length + 1}`,
+              expression: expr,
+              latex: latexFormula,
+              domain: 'math',
+              note: `LaTeX: ${latexFormula}`,
+            });
+            setMathViewTab('workbook');
+            onNotify?.(
+              lang === 'id'
+                ? 'Rumus LaTeX ditambahkan ke blok persamaan VZ Math.'
+                : 'LaTeX formula added to VZ Math workbook blocks.'
+            );
+          }}
+          documents={documents}
+          onNotify={onNotify}
+        />
+      ) : (
+        <>
       {/* Physics, Chemistry & Math Presets */}
       <div className="p-4 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] space-y-3 no-print">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -477,13 +555,16 @@ export function MathEditor({
         </div>
       </div>
 
-      {/* Equation Blocks */}
+      {/* Equation Blocks with Real-Time Inline KaTeX Conversion & Preview */}
       <div className="space-y-2.5">
         {data.blocks.map((block) => {
           const evaluated = evaluateScientificExpr(block.expression, variables, angleUnit);
+          const autoLatex = block.latex?.trim() || mathExprToLatex(block.expression);
+          const katexPreview = renderLatexToHtml(autoLatex, false);
           return (
             <div
               key={block.id}
+              data-testid={`math-block-card-${block.id}`}
               className="p-3.5 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] space-y-2"
             >
               <div className="flex flex-col sm:flex-row sm:items-center gap-3">
@@ -498,7 +579,9 @@ export function MathEditor({
                   type="text"
                   aria-label="Math expression"
                   value={block.expression}
-                  onChange={(e) => updateBlock(block.id, { expression: e.target.value })}
+                  onChange={(e) =>
+                    updateBlock(block.id, { expression: e.target.value, latex: undefined })
+                  }
                   placeholder="2x^2 - 4x + 1, sin(pi/4), ncr(10,3), gcd(48,18)..."
                   className="flex-1 px-3 py-1.5 rounded-lg bg-slate-50 dark:bg-[#0F1115] border border-slate-200 dark:border-[#232732] font-mono text-sm text-slate-900 dark:text-white focus:outline-none focus:border-blue-600"
                 />
@@ -516,6 +599,56 @@ export function MathEditor({
                   <Trash2 className="w-4 h-4" />
                 </button>
               </div>
+
+              {/* Real-Time Inline KaTeX Preview & LaTeX Conversion Strip */}
+              {autoLatex && (
+                <div
+                  data-testid={`math-block-katex-${block.id}`}
+                  className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 rounded-lg bg-slate-50/80 dark:bg-[#0E1117] border border-slate-200/70 dark:border-[#232732]"
+                >
+                  <div className="flex flex-wrap items-center gap-2.5 min-w-0">
+                    <span className="text-[10px] font-mono font-semibold uppercase text-indigo-600 dark:text-indigo-400 shrink-0">
+                      KaTeX
+                    </span>
+                    <span
+                      className="text-sm text-slate-900 dark:text-slate-100 overflow-x-auto"
+                      dangerouslySetInnerHTML={{ __html: katexPreview.html }}
+                    />
+                    <span className="hidden md:inline text-[11px] font-mono text-slate-400 truncate max-w-[260px]">
+                      {autoLatex}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0 no-print">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void navigator.clipboard?.writeText(autoLatex);
+                        onNotify?.(
+                          lang === 'id'
+                            ? 'Sintaks LaTeX berhasil disalin.'
+                            : 'LaTeX syntax copied.'
+                        );
+                      }}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-[10px] font-medium text-slate-600 dark:text-slate-300 hover:border-blue-500 cursor-pointer"
+                    >
+                      <Copy className="w-2.5 h-2.5" />
+                      <span>LaTeX</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onChangeMath({ ...data, latexDraft: autoLatex, latexDisplayMode: 'block' });
+                        setMathViewTab('latex');
+                      }}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-indigo-50 dark:bg-indigo-500/15 border border-indigo-200 dark:border-indigo-500/30 text-[10px] font-semibold text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 cursor-pointer"
+                    >
+                      <Sigma className="w-2.5 h-2.5" />
+                      <span>{lang === 'id' ? 'Edit KaTeX' : 'Edit in KaTeX'}</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {block.note && (
                 <div className="text-[11px] text-slate-500 dark:text-slate-400 pl-1">
                   {block.note}
@@ -1052,6 +1185,8 @@ export function MathEditor({
           </div>
         )}
       </div>
+        </>
+      )}
 
       <TemplatesModal
         isOpen={templatesModalOpen}
@@ -2010,6 +2145,7 @@ export function MetricsEditor({
     activeMetricKey: 'all',
   };
 
+  const [metricsViewTab, setMetricsViewTab] = useState<'studio' | 'dashboard'>('studio');
   const [newLabel, setNewLabel] = useState('');
   const [newViews, setNewViews] = useState('1450');
   const [newVisitors, setNewVisitors] = useState('940');
@@ -2279,6 +2415,53 @@ export function MetricsEditor({
         </div>
       </div>
 
+      {/* Mode Tabs: Chart Studio vs Interactive Multi-Chart Dashboard Grid */}
+      <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 dark:border-[#232732] pb-2 no-print">
+        <button
+          type="button"
+          data-testid="metrics-tab-studio"
+          onClick={() => setMetricsViewTab('studio')}
+          className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+            metricsViewTab === 'studio'
+              ? 'bg-blue-600 text-white shadow-2xs'
+              : 'bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#1C202B]'
+          }`}
+        >
+          <BarChart3 className="w-3.5 h-3.5" />
+          <span>{lang === 'id' ? 'Studio Bagan (8 Jenis) & Data' : 'Chart Studio (8 Types) & Data'}</span>
+        </button>
+        <button
+          type="button"
+          data-testid="metrics-tab-dashboard"
+          onClick={() => setMetricsViewTab('dashboard')}
+          className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+            metricsViewTab === 'dashboard'
+              ? 'bg-blue-600 text-white shadow-2xs'
+              : 'bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#1C202B]'
+          }`}
+        >
+          <LayoutGrid className="w-3.5 h-3.5" />
+          <span>{lang === 'id' ? 'Dasbor Grid Multi-Bagan' : 'Multi-Chart Dashboard Grid'}</span>
+        </button>
+      </div>
+
+      {metricsViewTab === 'dashboard' ? (
+        <MetricsDashboardGrid
+          lang={lang}
+          mode="single_doc"
+          doc={doc}
+          widgets={
+            data.dashboardWidgets && data.dashboardWidgets.length > 0
+              ? data.dashboardWidgets
+              : createDefaultDashboardWidgets(doc.title, doc.id)
+          }
+          onChangeWidgets={(dashboardWidgets) =>
+            onChangeMetrics({ ...data, dashboardWidgets })
+          }
+          onUpdateSeries={(series) => onChangeMetrics({ ...data, series })}
+        />
+      ) : (
+        <>
       {/* STUDIO PEMBUAT BAGAN & DIAGRAM (8 CHART TYPES) */}
       <div className="p-5 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 dark:border-[#1E232D] pb-3">
@@ -2788,6 +2971,8 @@ export function MetricsEditor({
           ))}
         </div>
       </div>
+        </>
+      )}
 
       <TemplatesModal
         isOpen={templatesModalOpen}

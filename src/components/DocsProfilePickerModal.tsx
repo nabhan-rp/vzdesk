@@ -153,10 +153,10 @@ export const DocsProfilePickerModal: React.FC<DocsProfilePickerModalProps> = ({
                     : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900'
                 }`}
               >
-                <div className="flex items-start justify-between gap-3">
-                  <div className="flex items-center gap-2.5">
+                <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2 sm:gap-3">
+                  <div className="flex items-start gap-2.5 min-w-0">
                     <div
-                      className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${
+                      className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 mt-0.5 ${
                         item.id === 'flexi'
                           ? 'bg-blue-600 text-white'
                           : item.id === 'fixed_md'
@@ -166,21 +166,21 @@ export const DocsProfilePickerModal: React.FC<DocsProfilePickerModalProps> = ({
                     >
                       <Icon className="w-4 h-4" />
                     </div>
-                    <div>
-                      <div className="text-sm font-bold text-slate-900 dark:text-white">
+                    <div className="min-w-0">
+                      <div className="text-sm font-bold text-slate-900 dark:text-white leading-snug">
                         {item.title[lang]}
                       </div>
-                      <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                      <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 leading-relaxed">
                         {item.subtitle[lang]}
                       </div>
                     </div>
                   </div>
-                  <span className="text-[11px] font-mono text-blue-600 dark:text-blue-400 whitespace-nowrap shrink-0">
+                  <span className="text-[11px] font-mono text-blue-600 dark:text-blue-400 whitespace-nowrap shrink-0 pl-10 sm:pl-0">
                     {item.badge[lang]}
                   </span>
                 </div>
 
-                <ul className="mt-3 space-y-1 text-xs text-slate-600 dark:text-slate-300 pl-10 list-disc">
+                <ul className="mt-3 space-y-1 text-xs text-slate-600 dark:text-slate-300 pl-5 sm:pl-10 list-disc">
                   {item.bullets[lang].map((b, idx) => (
                     <li key={idx}>{b}</li>
                   ))}

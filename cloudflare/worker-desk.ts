@@ -59,6 +59,11 @@ import {
   pickOwnerColumnFromPragma,
 } from '../src/utils/ecosystemOwnership';
 import {
+  applyOwnershipTransfer,
+  sanitizeDocumentTags,
+  validateOwnershipTransfer,
+} from '../src/utils/ownershipAndTags';
+import {
   ANF_CLOUD_BACKUP_MAX_BYTES,
   ANF_CLOUD_BACKUP_MAX_ITEMS,
   ANF_CLOUD_BACKUP_MAX_TOTAL_BYTES,
@@ -139,20 +144,36 @@ import {
   sanitizeSafetyReason,
   validateUserBlockRequest,
 } from '../src/utils/safetyPolicy';
+import {
+  computeCowStorageStats,
+  isAppendOnlyDocType,
+  planCowRevisionCommit,
+  reconstructCowPayload,
+  utf8ByteLength,
+} from '../src/utils/cowDeltaEngine';
+import { classifyExportFile, sanitizeVaultAuditMeta } from '../src/utils/logExportEngine';
 import type {
   AbuseModerationAction,
   AbuseReportRecord,
   BugReportRecord,
+  ChatMessageEventRecord,
   CloudAnfBackupItem,
+  CowMasterBlobRecord,
+  CowRevisionDeltaRecord,
+  CowStorageStrategy,
   DeskDocType,
   DeskDocument,
   DocumentPublicComment,
+  ExportCategory,
   FormResponseRecord,
+  LogMasterRecord,
   PlatformBanRecord,
   SharedBucket,
   SharePolicy,
   ShareRole,
   ShareVisibility,
+  UnifiedAuditLogEvent,
+  UnifiedLogDomain,
   UserBlockRecord,
   UserCustomFont,
   WorkspaceAssetItem,
@@ -430,6 +451,532 @@ async function ensureSafetyTables(env: DeskWorkerEnv): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+let unifiedLogTablesEnsured = false;
+
+async function ensureUnifiedLogTables(env: DeskWorkerEnv): Promise<boolean> {
+  if (!env.DESK_DB) return false;
+  if (unifiedLogTablesEnsured) return true;
+  try {
+    await env.DESK_DB.prepare(
+      `CREATE TABLE IF NOT EXISTS log_masters (
+        master_id TEXT PRIMARY KEY,
+        entity_type TEXT NOT NULL,
+        entity_id TEXT NOT NULL,
+        doc_type TEXT,
+        owner_sub TEXT NOT NULL,
+        title TEXT NOT NULL,
+        latest_rev_id TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      )`
+    ).run();
+    await env.DESK_DB.prepare(
+      `CREATE TABLE IF NOT EXISTS cow_master_blobs (
+        blob_hash TEXT PRIMARY KEY,
+        owner_sub TEXT NOT NULL,
+        encoding TEXT NOT NULL DEFAULT 'json',
+        payload_text TEXT NOT NULL,
+        byte_size INTEGER NOT NULL,
+        ref_count INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL
+      )`
+    ).run();
+    await env.DESK_DB.prepare(
+      `CREATE TABLE IF NOT EXISTS cow_revision_deltas (
+        rev_id TEXT PRIMARY KEY,
+        master_id TEXT NOT NULL,
+        doc_id TEXT NOT NULL,
+        version INTEGER NOT NULL,
+        base_blob_hash TEXT NOT NULL,
+        parent_rev_id TEXT,
+        chain_depth INTEGER NOT NULL DEFAULT 0,
+        strategy TEXT NOT NULL,
+        delta_json TEXT NOT NULL,
+        changed_keys_json TEXT NOT NULL DEFAULT '[]',
+        delta_bytes INTEGER NOT NULL DEFAULT 0,
+        logical_full_bytes INTEGER NOT NULL DEFAULT 0,
+        actor_sub TEXT NOT NULL,
+        actor_name TEXT NOT NULL,
+        summary_label TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      )`
+    ).run();
+    await env.DESK_DB.prepare(
+      `CREATE INDEX IF NOT EXISTS idx_cow_revs_doc_created ON cow_revision_deltas (doc_id, created_at DESC)`
+    ).run();
+    await env.DESK_DB.prepare(
+      `CREATE TABLE IF NOT EXISTS unified_audit_logs (
+        id TEXT PRIMARY KEY,
+        master_id TEXT NOT NULL,
+        owner_sub TEXT NOT NULL,
+        domain TEXT NOT NULL,
+        action_code TEXT NOT NULL,
+        storage_strategy TEXT NOT NULL DEFAULT 'metadata_only',
+        entity_id TEXT,
+        doc_type TEXT,
+        title TEXT NOT NULL,
+        category TEXT,
+        format TEXT,
+        file_name TEXT,
+        mime_type TEXT,
+        size_bytes INTEGER,
+        delta_bytes INTEGER DEFAULT 0,
+        logical_full_bytes INTEGER,
+        cow_rev_id TEXT,
+        record_count INTEGER,
+        summary_note TEXT,
+        meta_delta_json TEXT,
+        actor_sub TEXT,
+        actor_name TEXT NOT NULL,
+        actor_email TEXT,
+        created_at TEXT NOT NULL
+      )`
+    ).run();
+    await env.DESK_DB.prepare(
+      `CREATE INDEX IF NOT EXISTS idx_unified_logs_owner_created ON unified_audit_logs (owner_sub, created_at DESC)`
+    ).run();
+    await env.DESK_DB.prepare(
+      `CREATE TABLE IF NOT EXISTS chat_message_events (
+        id TEXT PRIMARY KEY,
+        document_id TEXT NOT NULL,
+        channel_id TEXT NOT NULL,
+        channel_name TEXT NOT NULL,
+        seq_id INTEGER NOT NULL,
+        sender_sub TEXT,
+        sender_name TEXT NOT NULL,
+        sender_email TEXT NOT NULL,
+        message_text TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      )`
+    ).run();
+    await env.DESK_DB.prepare(
+      `CREATE INDEX IF NOT EXISTS idx_chat_events_doc_channel_seq ON chat_message_events (document_id, channel_id, seq_id DESC)`
+    ).run();
+    unifiedLogTablesEnsured = true;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function d1UpsertLogMaster(
+  env: DeskWorkerEnv,
+  input: {
+    entityType: LogMasterRecord['entityType'];
+    entityId: string;
+    ownerSub: string;
+    title: string;
+    docType?: DeskDocType;
+    latestRevId?: string | null;
+    nowIso: string;
+  }
+): Promise<string> {
+  const masterId = `${input.entityType}:${input.entityId}`;
+  if (!env.DESK_DB || !(await ensureUnifiedLogTables(env))) return masterId;
+  await env.DESK_DB.prepare(
+    `INSERT INTO log_masters (master_id, entity_type, entity_id, doc_type, owner_sub, title, latest_rev_id, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(master_id) DO UPDATE SET
+       title = excluded.title,
+       owner_sub = excluded.owner_sub,
+       latest_rev_id = COALESCE(excluded.latest_rev_id, log_masters.latest_rev_id),
+       updated_at = excluded.updated_at`
+  )
+    .bind(
+      masterId,
+      input.entityType,
+      input.entityId,
+      input.docType || null,
+      input.ownerSub,
+      input.title.slice(0, 160),
+      input.latestRevId || null,
+      input.nowIso,
+      input.nowIso
+    )
+    .run();
+  return masterId;
+}
+
+async function d1RecordUnifiedEvent(
+  env: DeskWorkerEnv,
+  input: {
+    id?: string;
+    ownerSub: string;
+    entityType?: LogMasterRecord['entityType'];
+    entityId?: string;
+    docType?: DeskDocType;
+    title: string;
+    domain: UnifiedLogDomain;
+    actionCode: string;
+    storageStrategy?: CowStorageStrategy;
+    category?: ExportCategory;
+    format?: string;
+    fileName?: string;
+    mimeType?: string;
+    sizeBytes?: number;
+    deltaBytes?: number;
+    logicalFullBytes?: number;
+    cowRevId?: string;
+    recordCount?: number;
+    summaryNote?: string;
+    metaDelta?: Record<string, unknown>;
+    actorSub?: string;
+    actorName: string;
+    actorEmail?: string;
+    createdAt?: string;
+  }
+): Promise<UnifiedAuditLogEvent | null> {
+  if (!env.DESK_DB || !(await ensureUnifiedLogTables(env))) return null;
+  const nowIso = input.createdAt || new Date().toISOString();
+  const entityType: LogMasterRecord['entityType'] =
+    input.entityType ||
+    (input.domain === 'vault_anf'
+      ? 'vault'
+      : input.domain === 'moderation'
+      ? 'moderation'
+      : input.domain === 'citation'
+      ? 'citation'
+      : input.domain === 'ecosystem'
+      ? 'ecosystem'
+      : input.domain === 'workspace_assets'
+      ? 'asset'
+      : 'document');
+  const entityId = input.entityId || `${input.domain}_root`;
+  const masterId = await d1UpsertLogMaster(env, {
+    entityType,
+    entityId,
+    ownerSub: input.ownerSub,
+    title: input.title,
+    docType: input.docType,
+    nowIso,
+  });
+
+  const classified = input.fileName ? classifyExportFile(input.fileName, input.mimeType) : undefined;
+  const cleanMeta =
+    input.domain === 'vault_anf' && input.metaDelta
+      ? sanitizeVaultAuditMeta(input.metaDelta)
+      : input.metaDelta;
+  const metaJson = cleanMeta ? JSON.stringify(cleanMeta) : null;
+  const safeMetaBytes = metaJson ? utf8ByteLength(metaJson) : 0;
+
+  let linkedCowRevId = input.cowRevId;
+  if (!linkedCowRevId && input.domain === 'export' && input.entityId) {
+    const latest = await env.DESK_DB.prepare(
+      `SELECT rev_id FROM cow_revision_deltas WHERE doc_id = ? ORDER BY created_at DESC LIMIT 1`
+    )
+      .bind(input.entityId)
+      .first<{ rev_id: string }>();
+    if (latest?.rev_id) linkedCowRevId = latest.rev_id;
+  }
+
+  const strategy: CowStorageStrategy =
+    input.storageStrategy ||
+    (input.domain === 'chat' || input.domain === 'forms'
+      ? 'append_only'
+      : linkedCowRevId
+      ? 'cow_symlink'
+      : 'metadata_only');
+
+  const id = input.id || `ulog_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`;
+  const event: UnifiedAuditLogEvent = {
+    id,
+    masterId,
+    ownerSub: input.ownerSub,
+    domain: input.domain,
+    actionCode: input.actionCode.slice(0, 64),
+    storageStrategy: strategy,
+    entityId: input.entityId,
+    docType: input.docType,
+    title: input.title.slice(0, 160),
+    category: input.category || classified?.category,
+    format: input.format || classified?.format,
+    fileName: input.fileName?.slice(0, 180),
+    mimeType: input.mimeType?.slice(0, 120),
+    sizeBytes: typeof input.sizeBytes === 'number' ? Math.max(0, input.sizeBytes) : undefined,
+    deltaBytes: typeof input.deltaBytes === 'number' ? Math.max(0, input.deltaBytes) : safeMetaBytes,
+    logicalFullBytes:
+      typeof input.logicalFullBytes === 'number' ? Math.max(0, input.logicalFullBytes) : undefined,
+    cowRevId: linkedCowRevId,
+    recordCount: typeof input.recordCount === 'number' ? Math.max(0, input.recordCount) : undefined,
+    summaryNote: input.summaryNote?.slice(0, 240),
+    metaDelta: cleanMeta,
+    actorSub: input.actorSub,
+    actorName: (input.actorName || 'VZ Desk User').slice(0, 80),
+    actorEmail: input.actorEmail?.slice(0, 120),
+    createdAt: nowIso,
+    syncStatus: 'synced',
+  };
+
+  await env.DESK_DB.prepare(
+    `INSERT OR REPLACE INTO unified_audit_logs (
+       id, master_id, owner_sub, domain, action_code, storage_strategy,
+       entity_id, doc_type, title, category, format, file_name, mime_type,
+       size_bytes, delta_bytes, logical_full_bytes, cow_rev_id, record_count,
+       summary_note, meta_delta_json, actor_sub, actor_name, actor_email, created_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  )
+    .bind(
+      event.id,
+      event.masterId,
+      event.ownerSub,
+      event.domain,
+      event.actionCode,
+      event.storageStrategy,
+      event.entityId || null,
+      event.docType || null,
+      event.title,
+      event.category || null,
+      event.format || null,
+      event.fileName || null,
+      event.mimeType || null,
+      event.sizeBytes ?? null,
+      event.deltaBytes ?? 0,
+      event.logicalFullBytes ?? null,
+      event.cowRevId || null,
+      event.recordCount ?? null,
+      event.summaryNote || null,
+      metaJson,
+      event.actorSub || null,
+      event.actorName,
+      event.actorEmail || null,
+      event.createdAt
+    )
+    .run();
+
+  return event;
+}
+
+async function d1RecordDocumentCowChange(
+  env: DeskWorkerEnv,
+  params: {
+    doc: DeskDocument;
+    previousDoc?: DeskDocument | null;
+    actionCode: string;
+    summaryLabel: string;
+    actorSub: string;
+    actorName: string;
+    actorEmail?: string;
+  }
+): Promise<void> {
+  if (!env.DESK_DB || !(await ensureUnifiedLogTables(env))) return;
+  const nowIso = new Date().toISOString();
+  const ownerSub = params.doc.ownerSub || params.actorSub;
+
+  if (isAppendOnlyDocType(params.doc.type)) {
+    let appended = 0;
+    const prevIds = new Set<string>();
+    for (const ch of params.previousDoc?.chatData?.channels || []) {
+      for (const m of ch.messages) prevIds.add(m.id);
+    }
+    for (const ch of params.doc.chatData?.channels || []) {
+      for (const m of ch.messages) {
+        if (prevIds.has(m.id)) continue;
+        const seqRow = await env.DESK_DB.prepare(
+          `SELECT COALESCE(MAX(seq_id), 0) AS max_seq FROM chat_message_events WHERE document_id = ? AND channel_id = ?`
+        )
+          .bind(params.doc.id, ch.id)
+          .first<{ max_seq: number }>();
+        const nextSeq = Number(seqRow?.max_seq || 0) + 1;
+        await env.DESK_DB.prepare(
+          `INSERT OR IGNORE INTO chat_message_events
+             (id, document_id, channel_id, channel_name, seq_id, sender_sub, sender_name, sender_email, message_text, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+          .bind(
+            m.id,
+            params.doc.id,
+            ch.id,
+            ch.name.slice(0, 80),
+            nextSeq,
+            params.actorSub,
+            (m.senderName || 'User').slice(0, 80),
+            (m.senderEmail || '').slice(0, 120),
+            String(m.text || '').slice(0, 4000),
+            m.sentAt || nowIso
+          )
+          .run();
+        appended += 1;
+      }
+    }
+    await d1RecordUnifiedEvent(env, {
+      ownerSub,
+      entityType: 'document',
+      entityId: params.doc.id,
+      docType: 'chat',
+      title: params.doc.title,
+      domain: 'chat',
+      actionCode: params.actionCode,
+      storageStrategy: 'append_only',
+      recordCount: appended > 0 ? appended : undefined,
+      summaryNote: params.summaryLabel,
+      actorSub: params.actorSub,
+      actorName: params.actorName,
+      actorEmail: params.actorEmail,
+      createdAt: nowIso,
+    });
+    return;
+  }
+
+  const masterId = await d1UpsertLogMaster(env, {
+    entityType: params.doc.tags?.includes('vz-cite') ? 'citation' : 'document',
+    entityId: params.doc.id,
+    ownerSub,
+    title: params.doc.title,
+    docType: params.doc.type,
+    nowIso,
+  });
+
+  const latestRow = await env.DESK_DB.prepare(
+    `SELECT rev_id, master_id, doc_id, version, base_blob_hash, parent_rev_id, chain_depth, strategy,
+            delta_json, changed_keys_json, delta_bytes, logical_full_bytes, actor_sub, actor_name, summary_label, created_at
+     FROM cow_revision_deltas WHERE doc_id = ? ORDER BY created_at DESC LIMIT 1`
+  )
+    .bind(params.doc.id)
+    .first<Record<string, unknown>>();
+
+  const latestRevision: CowRevisionDeltaRecord | null = latestRow
+    ? {
+        revId: String(latestRow.rev_id),
+        masterId: String(latestRow.master_id),
+        docId: String(latestRow.doc_id),
+        version: Number(latestRow.version || 1),
+        baseBlobHash: String(latestRow.base_blob_hash),
+        parentRevId: latestRow.parent_rev_id ? String(latestRow.parent_rev_id) : null,
+        chainDepth: Number(latestRow.chain_depth || 0),
+        strategy: String(latestRow.strategy) as CowStorageStrategy,
+        deltaJson: String(latestRow.delta_json || '[]'),
+        changedKeys: JSON.parse(String(latestRow.changed_keys_json || '[]')) as string[],
+        deltaBytes: Number(latestRow.delta_bytes || 0),
+        logicalFullBytes: Number(latestRow.logical_full_bytes || 0),
+        actorSub: String(latestRow.actor_sub || ''),
+        actorName: String(latestRow.actor_name || ''),
+        summaryLabel: String(latestRow.summary_label || ''),
+        createdAt: String(latestRow.created_at || nowIso),
+      }
+    : null;
+
+  // Prefetch existing blob if latest exists to detect duplicates without extra queries
+  const blobCache = new Map<string, CowMasterBlobRecord>();
+  const existingHashes = await env.DESK_DB.prepare(
+    `SELECT blob_hash, owner_sub, encoding, byte_size, ref_count, created_at
+     FROM cow_master_blobs WHERE owner_sub = ? ORDER BY created_at DESC LIMIT 60`
+  )
+    .bind(ownerSub)
+    .all<Record<string, unknown>>();
+  for (const b of existingHashes.results || []) {
+    blobCache.set(String(b.blob_hash), {
+      blobHash: String(b.blob_hash),
+      ownerSub: String(b.owner_sub),
+      encoding: 'json',
+      payloadText: '',
+      byteSize: Number(b.byte_size || 0),
+      refCount: Number(b.ref_count || 1),
+      createdAt: String(b.created_at || nowIso),
+    });
+  }
+
+  const revId = `rev_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`;
+  const plan = planCowRevisionCommit({
+    revId,
+    masterId,
+    doc: params.doc,
+    previousDoc: params.previousDoc,
+    latestRevision,
+    existingBlobLookup: (hash) => blobCache.get(hash),
+    actorSub: params.actorSub,
+    actorName: params.actorName,
+    summaryLabel: params.summaryLabel,
+    nowIso,
+  });
+
+  if (plan.newBlob) {
+    await env.DESK_DB.prepare(
+      `INSERT OR IGNORE INTO cow_master_blobs (blob_hash, owner_sub, encoding, payload_text, byte_size, ref_count, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`
+    )
+      .bind(
+        plan.newBlob.blobHash,
+        plan.newBlob.ownerSub,
+        plan.newBlob.encoding,
+        plan.newBlob.payloadText,
+        plan.newBlob.byteSize,
+        1,
+        plan.newBlob.createdAt
+      )
+      .run();
+  } else if (plan.incrementBlobHash) {
+    await env.DESK_DB.prepare(
+      `UPDATE cow_master_blobs SET ref_count = ref_count + 1 WHERE blob_hash = ?`
+    )
+      .bind(plan.incrementBlobHash)
+      .run();
+  }
+
+  if (plan.revision) {
+    const r = plan.revision;
+    await env.DESK_DB.prepare(
+      `INSERT INTO cow_revision_deltas (
+         rev_id, master_id, doc_id, version, base_blob_hash, parent_rev_id, chain_depth,
+         strategy, delta_json, changed_keys_json, delta_bytes, logical_full_bytes,
+         actor_sub, actor_name, summary_label, created_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+      .bind(
+        r.revId,
+        r.masterId,
+        r.docId,
+        r.version,
+        r.baseBlobHash,
+        r.parentRevId || null,
+        r.chainDepth,
+        r.strategy,
+        r.deltaJson,
+        JSON.stringify(r.changedKeys),
+        r.deltaBytes,
+        r.logicalFullBytes,
+        r.actorSub,
+        r.actorName,
+        r.summaryLabel,
+        r.createdAt
+      )
+      .run();
+
+    await d1UpsertLogMaster(env, {
+      entityType: params.doc.tags?.includes('vz-cite') ? 'citation' : 'document',
+      entityId: params.doc.id,
+      ownerSub,
+      title: params.doc.title,
+      docType: params.doc.type,
+      latestRevId: r.revId,
+      nowIso,
+    });
+  }
+
+  await d1RecordUnifiedEvent(env, {
+    ownerSub,
+    entityType: params.doc.tags?.includes('vz-cite') ? 'citation' : 'document',
+    entityId: params.doc.id,
+    docType: params.doc.type,
+    title: params.doc.title,
+    domain: params.doc.tags?.includes('vz-cite') ? 'citation' : 'document_activity',
+    actionCode: params.actionCode,
+    storageStrategy: plan.revision?.strategy || 'metadata_only',
+    cowRevId: plan.revision?.revId,
+    deltaBytes: plan.revision?.deltaBytes,
+    logicalFullBytes: plan.revision?.logicalFullBytes,
+    summaryNote: params.summaryLabel,
+    metaDelta: {
+      version: params.doc.version,
+      changedKeys: plan.revision?.changedKeys || [],
+      chainDepth: plan.revision?.chainDepth ?? 0,
+    },
+    actorSub: params.actorSub,
+    actorName: params.actorName,
+    actorEmail: params.actorEmail,
+    createdAt: nowIso,
+  });
 }
 
 async function loadAllUserBlocks(env: DeskWorkerEnv): Promise<UserBlockRecord[]> {
@@ -1002,6 +1549,7 @@ function applyDocumentPayloadPatch(
       typeof patch.folder === 'string' && patch.folder.trim()
         ? patch.folder.trim().slice(0, 80)
         : existing.folder,
+    tags: patch.tags !== undefined ? sanitizeDocumentTags(patch.tags) : existing.tags,
     starred: typeof patch.starred === 'boolean' ? patch.starred : existing.starred,
     docContent: typeof patch.docContent === 'string' ? patch.docContent : existing.docContent,
     docSettings: patch.docSettings ?? existing.docSettings,
@@ -2531,7 +3079,7 @@ export default {
 
     // Sub-routes under /api/documents/:id...
     const docMatch = pathname.match(
-      /^\/api\/documents\/([a-zA-Z0-9_-]{1,64})(?:\/(snapshot|sharing|responses|restore|copy|shortcut))?$/
+      /^\/api\/documents\/([a-zA-Z0-9_-]{1,64})(?:\/(snapshot|sharing|responses|restore|copy|shortcut|transfer-ownership))?$/
     );
     if (docMatch) {
       const docId = docMatch[1];
@@ -2775,6 +3323,16 @@ export default {
             }
           : updatedBase;
         const saved = await saveDocument(env, updated);
+        const patchSummary = describeDocumentPatchActivity(existing, sanitizedBody);
+        await d1RecordDocumentCowChange(env, {
+          doc: saved,
+          previousDoc: existing,
+          actionCode: patchSummary.action,
+          summaryLabel: patchSummary.summary,
+          actorSub: user.sub,
+          actorName: actor.name || user.name || saved.ownerName,
+          actorEmail: actor.email || user.email || saved.ownerEmail,
+        }).catch(() => {});
         await syncDocumentToRoom(env, saved, typeof body.clientId === 'string' ? body.clientId : undefined);
         return jsonRes({ document: sanitizeDocumentForCaller(saved, user, allDocs, env, buckets) });
       }
@@ -3228,6 +3786,97 @@ export default {
         return jsonRes({
           document: sanitizeDocumentForCaller(saved, user, allDocsForShare, env, bucketsForShare),
           seoMeta: buildUgcSeoMeta(saved),
+        });
+      }
+
+      // POST /api/documents/:id/transfer-ownership — Google Drive-style ownership transfer for ALL 17 types + Citation files
+      if (subAction === 'transfer-ownership' && request.method === 'POST') {
+        const existing = await loadDocumentById(env, docId);
+        if (!existing || existing.deletedAt) {
+          return jsonRes({ error: 'Document not found.' }, 404);
+        }
+        const activeBan = await getActiveBanForWorkerUser(env, user);
+        if (activeBan) {
+          return jsonRes(
+            { error: `Akun Anda dibatasi oleh tim moderasi VZ Desk: ${activeBan.reason}` },
+            403
+          );
+        }
+        if (!canUserManageDoc(existing, user, env)) {
+          return jsonRes(
+            { error: 'Forbidden — hanya pemilik berkas saat ini yang dapat mentransfer kepemilikan.' },
+            403
+          );
+        }
+
+        let body: {
+          targetEmail?: string;
+          targetName?: string;
+          keepPreviousOwnerAsEditor?: boolean;
+          actor?: ActivityActor;
+        };
+        try {
+          body = (await request.json()) as typeof body;
+        } catch {
+          return jsonRes({ error: 'Invalid JSON payload.' }, 400);
+        }
+
+        const trustedEmail = getTrustedAuthEmail(user) || user.email;
+        const isAdminCaller = isOwnerSsoEmail(trustedEmail, env.ADMIN_OWNER_EMAIL);
+        const check = validateOwnershipTransfer({
+          doc: existing,
+          callerEmail: trustedEmail,
+          callerSub: user.sub,
+          isAdmin: isAdminCaller,
+          targetEmail: typeof body.targetEmail === 'string' ? body.targetEmail : '',
+        });
+        if (!check.ok) {
+          return jsonRes({ error: check.errorId }, 400);
+        }
+
+        const allBlocks = await loadAllUserBlocks(env);
+        const blockingRecipients = findRecipientsWhoBlockedSender(
+          [check.normalizedTarget],
+          trustedEmail,
+          allBlocks
+        );
+        if (blockingRecipients.length > 0) {
+          return jsonRes(
+            {
+              error: `Tidak dapat mentransfer kepemilikan ke ${blockingRecipients.join(', ')} karena akun tersebut memblokir Anda.`,
+            },
+            403
+          );
+        }
+
+        const keepPreviousOwnerAsEditor = body.keepPreviousOwnerAsEditor !== false;
+        const updated = applyOwnershipTransfer(existing, {
+          targetEmail: check.normalizedTarget,
+          targetName: typeof body.targetName === 'string' ? body.targetName : undefined,
+          keepPreviousOwnerAsEditor,
+          actorName: user.name || body.actor?.name,
+          actorEmail: trustedEmail || body.actor?.email,
+          actorColor: body.actor?.color,
+        });
+
+        const [allDocsAfter, bucketsAfter] = await Promise.all([
+          loadAllDocuments(env),
+          loadAllSharedBuckets(env),
+        ]);
+        const saved = await saveDocument(env, updated);
+        await d1RecordDocumentCowChange(env, {
+          doc: saved,
+          previousDoc: existing,
+          actionCode: 'transfer_ownership',
+          summaryLabel: `Transferred ownership to ${check.normalizedTarget}`,
+          actorSub: user.sub,
+          actorName: user.name || body.actor?.name || existing.ownerName,
+          actorEmail: trustedEmail || body.actor?.email || existing.ownerEmail,
+        }).catch(() => {});
+        await syncDocumentToRoom(env, saved);
+        return jsonRes({
+          transferred: true,
+          document: sanitizeDocumentForCaller(saved, user, allDocsAfter, env, bucketsAfter),
         });
       }
     }
@@ -6141,6 +6790,392 @@ export default {
         await env.DESK_KV.delete(`bug:${ticketId}`);
       }
       return jsonRes({ deleted: true, ticketId }, 200, { 'X-Robots-Tag': 'noindex, nofollow, noarchive' });
+    }
+
+    // 7.9 Server-First Unified Logs & Btrfs-Style Copy-on-Write Revision API (Cloudflare D1)
+    if (pathname === '/api/logs/unified' && request.method === 'GET') {
+      const auth = await verifyAuth0Bearer(request, env);
+      const user = auth.user;
+      if (!auth.authenticated || !user) {
+        return buildWorkerUnauthorizedResponse(auth, 'Auth0 SSO sign-in required.');
+      }
+      const isOwner = isOwnerSsoEmail(getTrustedAuthEmail(user), env.ADMIN_OWNER_EMAIL);
+      const domainParam = url.searchParams.get('domain') || 'all';
+      if (domainParam === 'moderation' && !isOwner) {
+        return jsonRes({ error: 'Forbidden — Owner SSO access required.' }, 403);
+      }
+      if (!env.DESK_DB || !(await ensureUnifiedLogTables(env))) {
+        return jsonRes({
+          events: [],
+          stats: {
+            totalEvents: 0,
+            totalCowRevisions: 0,
+            totalAppendOnlyEvents: 0,
+            uniqueMasterBlobs: 0,
+            cowStoredBytes: 0,
+            cowLogicalBytes: 0,
+            savedBytes: 0,
+            savedPercent: 0,
+          },
+          hasMore: false,
+          nextCursor: null,
+        });
+      }
+      const limit = Math.min(200, Math.max(10, Number(url.searchParams.get('limit')) || 60));
+      const categoryParam = url.searchParams.get('category') || 'all';
+      const qParam = (url.searchParams.get('q') || '').trim().toLowerCase();
+
+      const rowsRes = await env.DESK_DB.prepare(
+        `SELECT * FROM unified_audit_logs
+         WHERE (owner_sub = ? OR actor_sub = ? OR (? = 1 AND domain = 'moderation'))
+         ORDER BY created_at DESC LIMIT 400`
+      )
+        .bind(user.sub, user.sub, isOwner ? 1 : 0)
+        .all<Record<string, unknown>>();
+
+      const allEvents: UnifiedAuditLogEvent[] = (rowsRes.results || []).map((r) => ({
+        id: String(r.id),
+        masterId: String(r.master_id),
+        ownerSub: String(r.owner_sub),
+        domain: String(r.domain) as UnifiedLogDomain,
+        actionCode: String(r.action_code),
+        storageStrategy: String(r.storage_strategy || 'metadata_only') as CowStorageStrategy,
+        entityId: r.entity_id ? String(r.entity_id) : undefined,
+        docType: r.doc_type ? (String(r.doc_type) as DeskDocType) : undefined,
+        title: String(r.title),
+        category: r.category ? (String(r.category) as ExportCategory) : undefined,
+        format: r.format ? String(r.format) : undefined,
+        fileName: r.file_name ? String(r.file_name) : undefined,
+        mimeType: r.mime_type ? String(r.mime_type) : undefined,
+        sizeBytes: typeof r.size_bytes === 'number' ? r.size_bytes : undefined,
+        deltaBytes: typeof r.delta_bytes === 'number' ? r.delta_bytes : undefined,
+        logicalFullBytes: typeof r.logical_full_bytes === 'number' ? r.logical_full_bytes : undefined,
+        cowRevId: r.cow_rev_id ? String(r.cow_rev_id) : undefined,
+        recordCount: typeof r.record_count === 'number' ? r.record_count : undefined,
+        summaryNote: r.summary_note ? String(r.summary_note) : undefined,
+        metaDelta: r.meta_delta_json
+          ? (JSON.parse(String(r.meta_delta_json)) as Record<string, unknown>)
+          : undefined,
+        actorSub: r.actor_sub ? String(r.actor_sub) : undefined,
+        actorName: String(r.actor_name || 'VZ Desk User'),
+        actorEmail: r.actor_email ? String(r.actor_email) : undefined,
+        createdAt: String(r.created_at),
+        syncStatus: 'synced',
+      }));
+
+      const revRows = await env.DESK_DB.prepare(
+        `SELECT base_blob_hash, delta_bytes, logical_full_bytes FROM cow_revision_deltas WHERE actor_sub = ? LIMIT 1000`
+      )
+        .bind(user.sub)
+        .all<Record<string, unknown>>();
+      const blobRows = await env.DESK_DB.prepare(
+        `SELECT blob_hash, byte_size FROM cow_master_blobs WHERE owner_sub = ? LIMIT 1000`
+      )
+        .bind(user.sub)
+        .all<Record<string, unknown>>();
+
+      const stats = computeCowStorageStats({
+        totalEvents: allEvents.length,
+        totalAppendOnlyEvents: allEvents.filter((e) => e.storageStrategy === 'append_only').length,
+        revisions: (revRows.results || []).map((r) => ({
+          baseBlobHash: String(r.base_blob_hash),
+          deltaBytes: Number(r.delta_bytes || 0),
+          logicalFullBytes: Number(r.logical_full_bytes || 0),
+        })),
+        blobs: (blobRows.results || []).map((b) => ({
+          blobHash: String(b.blob_hash),
+          byteSize: Number(b.byte_size || 0),
+        })),
+      });
+
+      const filtered = allEvents.filter((evt) => {
+        if (domainParam !== 'all' && evt.domain !== domainParam) return false;
+        if (categoryParam !== 'all' && evt.category !== categoryParam) return false;
+        if (qParam) {
+          const hay = `${evt.title} ${evt.fileName || ''} ${evt.format || ''} ${evt.actionCode} ${evt.actorName} ${evt.summaryNote || ''}`.toLowerCase();
+          if (!hay.includes(qParam)) return false;
+        }
+        return true;
+      });
+      const page = filtered.slice(0, limit);
+      return jsonRes({
+        events: page,
+        stats,
+        hasMore: filtered.length > limit,
+        nextCursor: filtered.length > limit && page.length > 0 ? page[page.length - 1].id : null,
+      });
+    }
+
+    if (pathname === '/api/logs/events' && request.method === 'POST') {
+      const auth = await verifyAuth0Bearer(request, env);
+      const user = auth.user;
+      if (!auth.authenticated || !user) {
+        return buildWorkerUnauthorizedResponse(auth, 'Auth0 SSO sign-in required.');
+      }
+      const activeBan = await getActiveBanForWorkerUser(env, user);
+      if (activeBan) {
+        return jsonRes({ error: 'Account restricted from writing logs.' }, 403);
+      }
+      const isOwner = isOwnerSsoEmail(getTrustedAuthEmail(user), env.ADMIN_OWNER_EMAIL);
+      const body = (await request.json().catch(() => ({}))) as { events?: Partial<UnifiedAuditLogEvent>[] };
+      const list = Array.isArray(body.events) ? body.events.slice(0, 50) : [];
+      const saved: UnifiedAuditLogEvent[] = [];
+      for (const item of list) {
+        if (!item || typeof item !== 'object' || !item.domain) continue;
+        if (item.domain === 'moderation' && !isOwner) continue;
+        const recorded = await d1RecordUnifiedEvent(env, {
+          id: typeof item.id === 'string' ? item.id.slice(0, 64) : undefined,
+          ownerSub: user.sub,
+          entityId: typeof item.entityId === 'string' ? item.entityId.slice(0, 80) : undefined,
+          docType: item.docType,
+          title: typeof item.title === 'string' && item.title.trim() ? item.title : 'VZ Desk Event',
+          domain: item.domain,
+          actionCode: typeof item.actionCode === 'string' ? item.actionCode : 'recorded',
+          storageStrategy: item.storageStrategy,
+          category: item.category,
+          format: item.format,
+          fileName: item.fileName,
+          mimeType: item.mimeType,
+          sizeBytes: item.sizeBytes,
+          cowRevId: item.cowRevId,
+          recordCount: item.recordCount,
+          summaryNote: item.summaryNote,
+          metaDelta: item.metaDelta,
+          actorSub: user.sub,
+          actorName: user.name || user.email || 'VZ Desk User',
+          actorEmail: getTrustedAuthEmail(user) || user.email,
+          createdAt: item.createdAt,
+        });
+        if (recorded) saved.push(recorded);
+      }
+      return jsonRes({ syncedIds: saved.map((e) => e.id), events: saved }, 201);
+    }
+
+    if (pathname === '/api/logs/events' && request.method === 'DELETE') {
+      const auth = await verifyAuth0Bearer(request, env);
+      const user = auth.user;
+      if (!auth.authenticated || !user) {
+        return buildWorkerUnauthorizedResponse(auth, 'Auth0 SSO sign-in required.');
+      }
+      const domain = url.searchParams.get('domain') || 'export';
+      if (domain === 'moderation') return jsonRes({ error: 'Protected domain.' }, 400);
+      if (env.DESK_DB && (await ensureUnifiedLogTables(env))) {
+        await env.DESK_DB.prepare(
+          `DELETE FROM unified_audit_logs WHERE owner_sub = ? AND domain = ?`
+        )
+          .bind(user.sub, domain)
+          .run();
+      }
+      return jsonRes({ cleared: true, domain });
+    }
+
+    const delLogMatch = pathname.match(/^\/api\/logs\/events\/([A-Za-z0-9_-]{1,64})$/);
+    if (delLogMatch && request.method === 'DELETE') {
+      const auth = await verifyAuth0Bearer(request, env);
+      const user = auth.user;
+      if (!auth.authenticated || !user) {
+        return buildWorkerUnauthorizedResponse(auth, 'Auth0 SSO sign-in required.');
+      }
+      if (env.DESK_DB && (await ensureUnifiedLogTables(env))) {
+        await env.DESK_DB.prepare(
+          `DELETE FROM unified_audit_logs WHERE id = ? AND owner_sub = ? AND domain != 'moderation'`
+        )
+          .bind(delLogMatch[1], user.sub)
+          .run();
+      }
+      return jsonRes({ deleted: true, id: delLogMatch[1] });
+    }
+
+    const docRevsMatch = pathname.match(/^\/api\/documents\/([A-Za-z0-9_-]{1,64})\/revisions$/);
+    if (docRevsMatch && request.method === 'GET') {
+      const auth = await verifyAuth0Bearer(request, env);
+      const user = auth.user;
+      if (!auth.authenticated || !user) {
+        return buildWorkerUnauthorizedResponse(auth, 'Auth0 SSO sign-in required.');
+      }
+      const doc = await loadDocumentById(env, docRevsMatch[1]);
+      if (!doc) return jsonRes({ error: 'Document not found.' }, 404);
+      const allDocs = await loadAllDocuments(env);
+      const buckets = await loadAllSharedBuckets(env);
+      if (!canUserReadDoc(doc, user, allDocs, env, buckets)) {
+        return jsonRes({ error: 'Forbidden.' }, 403);
+      }
+      const revisions: CowRevisionDeltaRecord[] = [];
+      const blobs: CowMasterBlobRecord[] = [];
+      if (env.DESK_DB && (await ensureUnifiedLogTables(env))) {
+        const rows = await env.DESK_DB.prepare(
+          `SELECT * FROM cow_revision_deltas WHERE doc_id = ? ORDER BY created_at DESC LIMIT 100`
+        )
+          .bind(doc.id)
+          .all<Record<string, unknown>>();
+        for (const r of rows.results || []) {
+          revisions.push({
+            revId: String(r.rev_id),
+            masterId: String(r.master_id),
+            docId: String(r.doc_id),
+            version: Number(r.version || 1),
+            baseBlobHash: String(r.base_blob_hash),
+            parentRevId: r.parent_rev_id ? String(r.parent_rev_id) : null,
+            chainDepth: Number(r.chain_depth || 0),
+            strategy: String(r.strategy) as CowStorageStrategy,
+            deltaJson: String(r.delta_json || '[]'),
+            changedKeys: JSON.parse(String(r.changed_keys_json || '[]')) as string[],
+            deltaBytes: Number(r.delta_bytes || 0),
+            logicalFullBytes: Number(r.logical_full_bytes || 0),
+            actorSub: String(r.actor_sub || ''),
+            actorName: String(r.actor_name || ''),
+            summaryLabel: String(r.summary_label || ''),
+            createdAt: String(r.created_at),
+          });
+        }
+        const hashes = Array.from(new Set(revisions.map((r) => r.baseBlobHash)));
+        for (const h of hashes) {
+          const b = await env.DESK_DB.prepare(
+            `SELECT blob_hash, owner_sub, byte_size, ref_count, created_at FROM cow_master_blobs WHERE blob_hash = ?`
+          )
+            .bind(h)
+            .first<Record<string, unknown>>();
+          if (b) {
+            blobs.push({
+              blobHash: String(b.blob_hash),
+              ownerSub: String(b.owner_sub),
+              encoding: 'json',
+              payloadText: '',
+              byteSize: Number(b.byte_size || 0),
+              refCount: Number(b.ref_count || 1),
+              createdAt: String(b.created_at),
+            });
+          }
+        }
+      }
+      return jsonRes({
+        storageMode: isAppendOnlyDocType(doc.type) ? 'append_only' : 'cow_btrfs',
+        revisions,
+        stats: computeCowStorageStats({
+          totalEvents: revisions.length,
+          totalAppendOnlyEvents: 0,
+          revisions,
+          blobs,
+        }),
+      });
+    }
+
+    const docRevReconMatch = pathname.match(
+      /^\/api\/documents\/([A-Za-z0-9_-]{1,64})\/revisions\/([A-Za-z0-9_-]{1,64})\/reconstruct$/
+    );
+    if (docRevReconMatch && request.method === 'GET') {
+      const auth = await verifyAuth0Bearer(request, env);
+      const user = auth.user;
+      if (!auth.authenticated || !user) {
+        return buildWorkerUnauthorizedResponse(auth, 'Auth0 SSO sign-in required.');
+      }
+      const doc = await loadDocumentById(env, docRevReconMatch[1]);
+      if (!doc) return jsonRes({ error: 'Document not found.' }, 404);
+      const allDocs = await loadAllDocuments(env);
+      const buckets = await loadAllSharedBuckets(env);
+      if (!canUserReadDoc(doc, user, allDocs, env, buckets)) {
+        return jsonRes({ error: 'Forbidden.' }, 403);
+      }
+      if (!env.DESK_DB || !(await ensureUnifiedLogTables(env))) {
+        return jsonRes({ error: 'CoW D1 store unavailable.' }, 503);
+      }
+      const rows = await env.DESK_DB.prepare(
+        `SELECT * FROM cow_revision_deltas WHERE doc_id = ? ORDER BY created_at DESC LIMIT 200`
+      )
+        .bind(doc.id)
+        .all<Record<string, unknown>>();
+      const byId = new Map<string, CowRevisionDeltaRecord>();
+      for (const r of rows.results || []) {
+        byId.set(String(r.rev_id), {
+          revId: String(r.rev_id),
+          masterId: String(r.master_id),
+          docId: String(r.doc_id),
+          version: Number(r.version || 1),
+          baseBlobHash: String(r.base_blob_hash),
+          parentRevId: r.parent_rev_id ? String(r.parent_rev_id) : null,
+          chainDepth: Number(r.chain_depth || 0),
+          strategy: String(r.strategy) as CowStorageStrategy,
+          deltaJson: String(r.delta_json || '[]'),
+          changedKeys: JSON.parse(String(r.changed_keys_json || '[]')) as string[],
+          deltaBytes: Number(r.delta_bytes || 0),
+          logicalFullBytes: Number(r.logical_full_bytes || 0),
+          actorSub: String(r.actor_sub || ''),
+          actorName: String(r.actor_name || ''),
+          summaryLabel: String(r.summary_label || ''),
+          createdAt: String(r.created_at),
+        });
+      }
+      const target = byId.get(docRevReconMatch[2]);
+      if (!target) return jsonRes({ error: 'Revision not found.' }, 404);
+      const chain: CowRevisionDeltaRecord[] = [];
+      let cur: CowRevisionDeltaRecord | undefined = target;
+      let guard = 0;
+      while (cur && guard < 40) {
+        chain.unshift(cur);
+        if (cur.chainDepth === 0) break;
+        cur = cur.parentRevId ? byId.get(cur.parentRevId) : undefined;
+        guard += 1;
+      }
+      const blobRow = await env.DESK_DB.prepare(
+        `SELECT payload_text FROM cow_master_blobs WHERE blob_hash = ?`
+      )
+        .bind(chain[0].baseBlobHash)
+        .first<{ payload_text: string }>();
+      if (!blobRow) return jsonRes({ error: 'Base CoW blob missing.' }, 404);
+      const payload = reconstructCowPayload(blobRow.payload_text, chain.slice(1));
+      return jsonRes({
+        revision: target,
+        document: sanitizeDocumentForCaller(
+          payload as unknown as DeskDocument,
+          user,
+          allDocs,
+          env,
+          buckets
+        ),
+      });
+    }
+
+    const docChatLogMatch = pathname.match(/^\/api\/documents\/([A-Za-z0-9_-]{1,64})\/chat-log$/);
+    if (docChatLogMatch && request.method === 'GET') {
+      const auth = await verifyAuth0Bearer(request, env);
+      const user = auth.user;
+      if (!auth.authenticated || !user) {
+        return buildWorkerUnauthorizedResponse(auth, 'Auth0 SSO sign-in required.');
+      }
+      const doc = await loadDocumentById(env, docChatLogMatch[1]);
+      if (!doc || doc.type !== 'chat') return jsonRes({ error: 'Chat document not found.' }, 404);
+      const allDocs = await loadAllDocuments(env);
+      const buckets = await loadAllSharedBuckets(env);
+      const chatAccess = resolveWorkerChatAccess(doc, user, allDocs, env, buckets);
+      if (!chatAccess.hasRoomAccess) {
+        return jsonRes({ error: 'Forbidden.' }, 403);
+      }
+      const allowedChannels = !chatAccess.isFullRoomAccess ? new Set(chatAccess.allowedChannelIds) : null;
+      const messages: ChatMessageEventRecord[] = [];
+      if (env.DESK_DB && (await ensureUnifiedLogTables(env))) {
+        const rows = await env.DESK_DB.prepare(
+          `SELECT * FROM chat_message_events WHERE document_id = ? ORDER BY created_at ASC LIMIT 2000`
+        )
+          .bind(doc.id)
+          .all<Record<string, unknown>>();
+        for (const r of rows.results || []) {
+          const channelId = String(r.channel_id);
+          if (allowedChannels && !allowedChannels.has(channelId)) continue;
+          messages.push({
+            id: String(r.id),
+            documentId: String(r.document_id),
+            channelId,
+            channelName: String(r.channel_name),
+            seqId: Number(r.seq_id || 1),
+            senderSub: r.sender_sub ? String(r.sender_sub) : undefined,
+            senderName: String(r.sender_name),
+            senderEmail: String(r.sender_email),
+            messageText: String(r.message_text),
+            createdAt: String(r.created_at),
+          });
+        }
+      }
+      return jsonRes({ storageMode: 'append_only', messages });
     }
 
     // 8. Server-side Deep Thinking AI Assistant (Gemini REST API via GEMINI_API_KEY secret)

@@ -16,6 +16,7 @@ import {
 import { DESK_COPY } from '../data/i18n';
 import { copyTextToClipboard } from '../utils/browserCompat';
 import type {
+  AuthUser,
   ContactEntry,
   DeskDocument,
   Language,
@@ -25,6 +26,7 @@ import type {
   ShareRole,
   ShareVisibility,
   TeamGroup,
+  TransferOwnershipPayload,
 } from '../types/desk';
 import {
   DEFAULT_SHARE_PERMISSIONS,
@@ -41,6 +43,7 @@ import {
 } from '../utils/hybridRouter';
 import { resolveUnlistedRole } from '../utils/commChannelAccess';
 import { describeSavedSharingSummary } from '../utils/unlistedCollabPolicy';
+import { TransferOwnershipPanel } from './TransferOwnershipPanel';
 
 interface SharePublishModalProps {
   isOpen: boolean;
@@ -48,8 +51,14 @@ interface SharePublishModalProps {
   lang: Language;
   contacts: ContactEntry[];
   groups: TeamGroup[];
+  currentUser?: AuthUser | null;
+  isAdmin?: boolean;
   onClose: () => void;
   onSaveSharing: (docId: string, policy: SharePolicy) => Promise<DeskDocument>;
+  onTransferOwnership?: (
+    docId: string,
+    payload: TransferOwnershipPayload
+  ) => Promise<DeskDocument>;
   onShortenUrl: (targetUrl: string, title: string) => Promise<string>;
   onPreviewUnlisted: (token: string) => void;
   onPreviewUgc: (slug: string, asAlias?: boolean) => void;
@@ -62,8 +71,11 @@ export function SharePublishModal({
   lang,
   contacts,
   groups,
+  currentUser = null,
+  isAdmin = false,
   onClose,
   onSaveSharing,
+  onTransferOwnership,
   onShortenUrl,
   onPreviewUnlisted,
   onPreviewUgc,
@@ -770,6 +782,24 @@ export function SharePublishModal({
                 })}
               </div>
             </div>
+          )}
+
+          {onTransferOwnership && (
+            <TransferOwnershipPanel
+              doc={doc}
+              lang={lang}
+              currentUser={currentUser}
+              isAdmin={isAdmin}
+              contacts={contacts}
+              onTransferOwnership={onTransferOwnership}
+              onTransferred={(updated) => {
+                onSavedNotice?.(
+                  lang === 'id'
+                    ? `Kepemilikan "${updated.title}" ditransfer ke ${updated.ownerEmail}.`
+                    : `Ownership of "${updated.title}" transferred to ${updated.ownerEmail}.`
+                );
+              }}
+            />
           )}
         </div>
 

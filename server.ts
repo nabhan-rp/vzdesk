@@ -55,6 +55,11 @@ import {
   validateDeskGeneratedAnfForCloudBackup,
 } from './src/utils/vaultCrypto';
 import {
+  applyOwnershipTransfer,
+  sanitizeDocumentTags,
+  validateOwnershipTransfer,
+} from './src/utils/ownershipAndTags';
+import {
   buildSoftDeleteTimestamps,
   collectOwnerScopedGroupMemberEmails,
   evaluateSharePermissionsMatrix,
@@ -116,6 +121,9 @@ import {
   sanitizeSafetyReason,
   validateUserBlockRequest,
 } from './src/utils/safetyPolicy';
+import { isAppendOnlyDocType } from './src/utils/cowDeltaEngine';
+import { sanitizeVaultAuditMeta } from './src/utils/logExportEngine';
+import { LocalUnifiedLogStore } from './src/utils/serverUnifiedLogStore';
 import type {
   AbuseModerationAction,
   AbuseReportRecord,
@@ -138,6 +146,8 @@ import type {
   ShareVisibility,
   UserBlockRecord,
   UserCustomFont,
+  UnifiedAuditLogEvent,
+  UnifiedLogDomain,
   WorkspaceAssetItem,
 } from './src/types/desk';
 
@@ -529,6 +539,7 @@ const bugReportsStore = loadBugReports();
 let sharedBucketsStore = loadSharedBuckets();
 let userBlocksStore: UserBlockRecord[] = loadUserBlocks();
 let platformBansStore: PlatformBanRecord[] = loadPlatformBans();
+const unifiedLogStore = new LocalUnifiedLogStore(DATA_DIR);
 const abuseRateWindow = new Map<string, number[]>();
 const formRateWindow = new Map<string, number[]>();
 
@@ -1123,6 +1134,7 @@ function applyDocumentPayloadPatch(
       typeof patch.folder === 'string' && patch.folder.trim()
         ? patch.folder.trim().slice(0, 80)
         : existing.folder,
+    tags: patch.tags !== undefined ? sanitizeDocumentTags(patch.tags) : existing.tags,
     starred: typeof patch.starred === 'boolean' ? patch.starred : existing.starred,
     docContent: typeof patch.docContent === 'string' ? patch.docContent : existing.docContent,
     docSettings: patch.docSettings ?? existing.docSettings,
@@ -1794,6 +1806,16 @@ async function startServer() {
     ];
 
     const saved = await saveDocumentTieredLocal(merged);
+    unifiedLogStore.recordDocumentChange({
+      doc: saved,
+      previousDoc: null,
+      actionCode: 'created',
+      summaryLabel: `Created "${saved.title}"`,
+      actorSub: caller.sub,
+      actorName: saved.ownerName,
+      actorEmail: saved.ownerEmail,
+      metaDelta: { folder: saved.folder, docType: saved.type },
+    });
     res.status(201).json({ document: saved });
   });
 
@@ -1894,6 +1916,17 @@ async function startServer() {
         }
       : updatedBase;
     const saved = await saveDocumentTieredLocal(updated);
+    const patchSummary = describeDocumentPatchActivity(existing, sanitizedBody);
+    unifiedLogStore.recordDocumentChange({
+      doc: saved,
+      previousDoc: existing,
+      actionCode: patchSummary.action,
+      summaryLabel: patchSummary.summary,
+      actorSub: caller.sub,
+      actorName: actor.name || caller.name || saved.ownerName,
+      actorEmail: actor.email || caller.email || saved.ownerEmail,
+      metaDelta: { detail: patchSummary.detail },
+    });
 
     broadcastDocSyncToRoom(
       id,
@@ -1992,6 +2025,16 @@ async function startServer() {
       createdAt: nowIso,
     });
     localDocRevisionsStore.set(id, existingRevs.slice(0, 50));
+    unifiedLogStore.recordDocumentChange({
+      doc: saved,
+      previousDoc: existing,
+      actionCode: 'snapshot',
+      summaryLabel: cleanNote ? `Saved snapshot: ${cleanNote}` : 'Saved manual snapshot',
+      actorSub: caller.sub,
+      actorName: normalizedActor.actorName,
+      actorEmail: normalizedActor.actorEmail,
+      metaDelta: { note: cleanNote || undefined, revisionId: revId },
+    });
     broadcastDocSyncToRoom(id, saved);
 
     res.status(201).json({ document: sanitizeDocumentForCaller(saved, caller) });
@@ -2205,6 +2248,102 @@ async function startServer() {
     });
   });
 
+  // Google Drive-style Transfer Ownership endpoint for ALL 17 DeskDocument types + Citation Library files
+  app.post('/api/documents/:id/transfer-ownership', authGuard, async (req, res) => {
+    const { id } = req.params;
+    if (!ID_PATTERN.test(id)) {
+      res.status(400).json({ error: 'Invalid document ID.' });
+      return;
+    }
+    const caller = await resolveCallerFromRequest(req);
+    if (caller.provider !== 'auth0' || !caller.sub) {
+      res.status(401).json({ error: 'Auth0 SSO sign-in required.' });
+      return;
+    }
+    const activeBan = getActiveBanForCaller(caller);
+    if (activeBan) {
+      res.status(403).json({
+        error: `Akun Anda dibatasi oleh tim moderasi VZ Desk: ${activeBan.reason}`,
+      });
+      return;
+    }
+    const existing = documentsStore.get(id);
+    if (!existing || existing.deletedAt) {
+      res.status(404).json({ error: 'Document not found.' });
+      return;
+    }
+    if (!canCallerManageDoc(existing, caller)) {
+      res.status(403).json({
+        error: 'Forbidden — hanya pemilik berkas saat ini yang dapat mentransfer kepemilikan.',
+      });
+      return;
+    }
+
+    const body = (req.body || {}) as {
+      targetEmail?: string;
+      targetName?: string;
+      keepPreviousOwnerAsEditor?: boolean;
+      actor?: ActivityActor;
+    };
+    const trustedEmail = getTrustedCallerEmail(caller) || caller.email;
+    const isAdminCaller = isOwnerSsoEmail(trustedEmail);
+    const check = validateOwnershipTransfer({
+      doc: existing,
+      callerEmail: trustedEmail,
+      callerSub: caller.sub,
+      isAdmin: isAdminCaller,
+      targetEmail: typeof body.targetEmail === 'string' ? body.targetEmail : '',
+    });
+    if (!check.ok) {
+      res.status(400).json({ error: check.errorId });
+      return;
+    }
+
+    const blockingRecipients = findRecipientsWhoBlockedSender(
+      [check.normalizedTarget],
+      trustedEmail,
+      userBlocksStore
+    );
+    if (blockingRecipients.length > 0) {
+      res.status(403).json({
+        error: `Tidak dapat mentransfer kepemilikan ke ${blockingRecipients.join(', ')} karena akun tersebut memblokir Anda.`,
+      });
+      return;
+    }
+
+    const keepPreviousOwnerAsEditor = body.keepPreviousOwnerAsEditor !== false;
+    const updated = applyOwnershipTransfer(existing, {
+      targetEmail: check.normalizedTarget,
+      targetName: typeof body.targetName === 'string' ? body.targetName : undefined,
+      keepPreviousOwnerAsEditor,
+      actorName: caller.name || body.actor?.name,
+      actorEmail: trustedEmail || body.actor?.email,
+      actorColor: body.actor?.color,
+    });
+
+    const saved = await saveDocumentTieredLocal(updated);
+    unifiedLogStore.recordDocumentChange({
+      doc: saved,
+      previousDoc: existing,
+      actionCode: 'transfer_ownership',
+      summaryLabel: `Transferred ownership to ${check.normalizedTarget}`,
+      actorSub: caller.sub,
+      actorName: caller.name || body.actor?.name || existing.ownerName,
+      actorEmail: trustedEmail || body.actor?.email || existing.ownerEmail,
+      metaDelta: {
+        previousOwner: existing.ownerEmail,
+        newOwner: check.normalizedTarget,
+        keepPreviousOwnerAsEditor,
+      },
+    });
+    broadcastDocSyncToRoom(id, saved);
+
+    res.json({
+      transferred: true,
+      document: sanitizeDocumentForCaller(saved, caller),
+    });
+  });
+
   app.delete('/api/documents/:id', authGuard, async (req, res) => {
     const { id } = req.params;
     if (!ID_PATTERN.test(id)) {
@@ -2241,6 +2380,20 @@ async function startServer() {
     const { deletedAt, purgeAt } = buildSoftDeleteTimestamps();
     documentsStore.set(id, { ...existing, deletedAt, purgeAt, updatedAt: deletedAt });
     persistDocumentsToStore(documentsStore);
+    unifiedLogStore.recordEvent({
+      ownerSub: existing.ownerSub || caller.sub,
+      entityType: 'document',
+      entityId: existing.id,
+      docType: existing.type,
+      title: existing.title,
+      domain: 'document_activity',
+      actionCode: 'trashed',
+      storageStrategy: 'metadata_only',
+      summaryNote: `Moved to Recycle Bin (auto-purge ${purgeAt.slice(0, 10)})`,
+      actorSub: caller.sub,
+      actorName: caller.name || existing.ownerName,
+      actorEmail: caller.email || existing.ownerEmail,
+    });
     res.json({ deleted: true, permanent: false, trashed: true, id, purgeAt });
   });
 
@@ -2264,6 +2417,20 @@ async function startServer() {
     const restored: DeskDocument = { ...rest, updatedAt: new Date().toISOString() };
     documentsStore.set(id, restored);
     persistDocumentsToStore(documentsStore);
+    unifiedLogStore.recordEvent({
+      ownerSub: restored.ownerSub || caller.sub,
+      entityType: 'document',
+      entityId: restored.id,
+      docType: restored.type,
+      title: restored.title,
+      domain: 'document_activity',
+      actionCode: 'restored',
+      storageStrategy: 'metadata_only',
+      summaryNote: 'Restored from Recycle Bin',
+      actorSub: caller.sub,
+      actorName: caller.name || restored.ownerName,
+      actorEmail: caller.email || restored.ownerEmail,
+    });
     res.json({ restored: true, document: restored });
   });
 
@@ -3083,6 +3250,21 @@ async function startServer() {
 
     documentsStore.set(id, updated);
     persistDocumentsToStore(documentsStore);
+    unifiedLogStore.recordEvent({
+      ownerSub: existing.ownerSub || 'system',
+      entityType: 'document',
+      entityId: existing.id,
+      docType: 'forms',
+      title: existing.title,
+      domain: 'forms',
+      actionCode: 'form_response',
+      storageStrategy: 'append_only',
+      recordCount: updated.formData?.responses.length || 1,
+      summaryNote: `New response from ${record.respondent}`,
+      metaDelta: { responseId: record.id, respondent: record.respondent },
+      actorName: record.respondent,
+      createdAt: nowIso,
+    });
     broadcastDocSyncToRoom(id, updated);
     res.status(201).json({ response: record, document: sanitizeDocumentForPublic(updated) });
   });
@@ -3454,6 +3636,34 @@ async function startServer() {
     };
     localVaultBackupsStore = [stored, ...localVaultBackupsStore];
     saveVaultBackups(localVaultBackupsStore);
+    unifiedLogStore.recordEvent({
+      ownerSub: caller.sub,
+      entityType: 'vault',
+      entityId: stored.id,
+      docType: stored.vzDocType,
+      title: stored.vzDocTitle,
+      domain: 'vault_anf',
+      actionCode: 'vault_cloud_upload',
+      storageStrategy: 'metadata_only',
+      category: 'vault_anf',
+      format: 'anf',
+      fileName: stored.fileName,
+      sizeBytes: stored.sizeBytes,
+      summaryNote: `Uploaded Zero-Knowledge .anf backup (${stored.mode})`,
+      metaDelta: sanitizeVaultAuditMeta({
+        action: 'cloud_upload',
+        backupId: stored.id,
+        fileName: stored.fileName,
+        containerMode: stored.mode,
+        vzDocType: stored.vzDocType,
+        vzDocTitle: stored.vzDocTitle,
+        sizeBytes: stored.sizeBytes,
+        status: 'success',
+      }),
+      actorSub: caller.sub,
+      actorName: caller.name || caller.email || 'Vault Owner',
+      actorEmail: caller.email,
+    });
 
     const { ownerSub: _s, anfBase64: _b, ...publicItem } = stored;
     res.status(201).json({ backup: publicItem });
@@ -3472,6 +3682,33 @@ async function startServer() {
       res.status(404).json({ error: 'Cadangan .anf tidak ditemukan.' });
       return;
     }
+    unifiedLogStore.recordEvent({
+      ownerSub: caller.sub,
+      entityType: 'vault',
+      entityId: found.id,
+      docType: found.vzDocType,
+      title: found.vzDocTitle,
+      domain: 'vault_anf',
+      actionCode: 'vault_cloud_download',
+      storageStrategy: 'metadata_only',
+      category: 'vault_anf',
+      format: 'anf',
+      fileName: found.fileName,
+      sizeBytes: found.sizeBytes,
+      summaryNote: `Downloaded Zero-Knowledge .anf backup (${found.mode})`,
+      metaDelta: sanitizeVaultAuditMeta({
+        action: 'cloud_download',
+        backupId: found.id,
+        fileName: found.fileName,
+        containerMode: found.mode,
+        vzDocType: found.vzDocType,
+        sizeBytes: found.sizeBytes,
+        status: 'success',
+      }),
+      actorSub: caller.sub,
+      actorName: caller.name || caller.email || 'Vault Owner',
+      actorEmail: caller.email,
+    });
     res.json({
       id: found.id,
       fileName: found.fileName,
@@ -3488,15 +3725,41 @@ async function startServer() {
       res.status(401).json({ error: 'Auth0 SSO sign-in required.' });
       return;
     }
-    const before = localVaultBackupsStore.length;
-    localVaultBackupsStore = localVaultBackupsStore.filter(
-      (b) => !(b.id === req.params.id && b.ownerSub === caller.sub)
+    const target = localVaultBackupsStore.find(
+      (b) => b.id === req.params.id && b.ownerSub === caller.sub
     );
-    if (localVaultBackupsStore.length === before) {
+    if (!target) {
       res.status(404).json({ error: 'Cadangan .anf tidak ditemukan.' });
       return;
     }
+    localVaultBackupsStore = localVaultBackupsStore.filter(
+      (b) => !(b.id === req.params.id && b.ownerSub === caller.sub)
+    );
     saveVaultBackups(localVaultBackupsStore);
+    unifiedLogStore.recordEvent({
+      ownerSub: caller.sub,
+      entityType: 'vault',
+      entityId: target.id,
+      docType: target.vzDocType,
+      title: target.vzDocTitle,
+      domain: 'vault_anf',
+      actionCode: 'vault_cloud_delete',
+      storageStrategy: 'metadata_only',
+      fileName: target.fileName,
+      sizeBytes: target.sizeBytes,
+      summaryNote: 'Deleted cloud .anf backup',
+      metaDelta: sanitizeVaultAuditMeta({
+        action: 'cloud_delete',
+        backupId: target.id,
+        fileName: target.fileName,
+        containerMode: target.mode,
+        sizeBytes: target.sizeBytes,
+        status: 'success',
+      }),
+      actorSub: caller.sub,
+      actorName: caller.name || caller.email || 'Vault Owner',
+      actorEmail: caller.email,
+    });
     res.json({ deleted: true, id: req.params.id });
   });
 
@@ -3544,6 +3807,24 @@ async function startServer() {
     abuseReportsStore.unshift(report);
     if (abuseReportsStore.length > 500) abuseReportsStore.length = 500;
     saveAbuseReports(abuseReportsStore);
+    unifiedLogStore.recordEvent({
+      ownerSub: 'admin:moderation',
+      entityType: 'moderation',
+      entityId: report.ticketId,
+      title: `Abuse Report ${report.ticketId} (${report.category})`,
+      domain: 'moderation',
+      actionCode: 'abuse_report_received',
+      storageStrategy: 'append_only',
+      summaryNote: report.targetUrl || report.details.slice(0, 120),
+      metaDelta: {
+        ticketId: report.ticketId,
+        category: report.category,
+        targetType: report.targetType,
+      },
+      actorName: report.reporterName || report.reporterEmail,
+      actorEmail: report.reporterEmail,
+      createdAt: report.receivedAt,
+    });
 
     res.status(201).json({ report });
   });
@@ -4443,6 +4724,262 @@ async function startServer() {
     r2FontsStore[idx].trashedAt = new Date().toISOString();
     saveStoredR2Fonts(r2FontsStore);
     res.json({ trashed: true, font: stripOwnerMeta(r2FontsStore[idx]) });
+  });
+
+  // ============================================================================
+  // SERVER-FIRST UNIFIED LOGS & BTRFS-STYLE COPY-ON-WRITE REVISION ENGINE API
+  // ============================================================================
+  const VALID_LOG_DOMAINS = new Set<UnifiedLogDomain>([
+    'export',
+    'document_activity',
+    'forms',
+    'chat',
+    'vault_anf',
+    'moderation',
+    'citation',
+    'workspace_assets',
+    'ecosystem',
+  ]);
+
+  app.get('/api/logs/unified', authGuard, async (req, res) => {
+    const caller = await resolveCallerFromRequest(req);
+    if (caller.provider !== 'auth0' || !caller.sub) {
+      res.status(401).json({ error: 'Auth0 SSO sign-in required.' });
+      return;
+    }
+    const trustedEmail = getTrustedCallerEmail(caller);
+    const isOwner = isOwnerSsoEmail(trustedEmail, process.env.ADMIN_OWNER_EMAIL);
+    const domainParam = typeof req.query.domain === 'string' ? req.query.domain : 'all';
+    if (domainParam === 'moderation' && !isOwner) {
+      res.status(403).json({ error: 'Forbidden — Owner SSO access required for moderation logs.' });
+      return;
+    }
+    const accessibleDocIds = new Set<string>();
+    for (const doc of documentsStore.values()) {
+      if (canCallerReadDoc(doc, caller)) accessibleDocIds.add(doc.id);
+    }
+
+    const result = unifiedLogStore.queryUnifiedLogs({
+      callerSub: caller.sub,
+      isOwner,
+      accessibleDocIds,
+      domain: domainParam,
+      category: typeof req.query.category === 'string' ? req.query.category : 'all',
+      entityId: typeof req.query.entityId === 'string' ? req.query.entityId : undefined,
+      q: typeof req.query.q === 'string' ? req.query.q : undefined,
+      limit: Number(req.query.limit) || 60,
+      cursor: typeof req.query.cursor === 'string' ? req.query.cursor : undefined,
+    });
+    res.json(result);
+  });
+
+  app.post('/api/logs/events', authGuard, async (req, res) => {
+    const caller = await resolveCallerFromRequest(req);
+    if (caller.provider !== 'auth0' || !caller.sub) {
+      res.status(401).json({ error: 'Auth0 SSO sign-in required.' });
+      return;
+    }
+    if (getActiveBanForCaller(caller)) {
+      res.status(403).json({ error: 'Account restricted from writing logs.' });
+      return;
+    }
+    const body = (req.body || {}) as { events?: Partial<UnifiedAuditLogEvent>[] };
+    const rawList = Array.isArray(body.events) ? body.events.slice(0, 50) : [];
+    if (rawList.length === 0) {
+      res.status(400).json({ error: 'No log events provided.' });
+      return;
+    }
+    const trustedEmail = getTrustedCallerEmail(caller);
+    const isOwner = isOwnerSsoEmail(trustedEmail, process.env.ADMIN_OWNER_EMAIL);
+
+    const savedEvents: UnifiedAuditLogEvent[] = [];
+    for (const item of rawList) {
+      if (!item || typeof item !== 'object') continue;
+      const domain = item.domain as UnifiedLogDomain;
+      if (!VALID_LOG_DOMAINS.has(domain)) continue;
+      if (domain === 'moderation' && !isOwner) continue;
+
+      const title = typeof item.title === 'string' && item.title.trim() ? item.title.trim() : 'VZ Desk Event';
+      const actionCode =
+        typeof item.actionCode === 'string' && item.actionCode.trim()
+          ? item.actionCode.trim()
+          : 'recorded';
+
+      const recorded = unifiedLogStore.recordEvent({
+        id: typeof item.id === 'string' && ID_PATTERN.test(item.id) ? item.id : undefined,
+        ownerSub: caller.sub,
+        entityId:
+          typeof item.entityId === 'string' && item.entityId.trim()
+            ? item.entityId.trim().slice(0, 80)
+            : undefined,
+        docType: typeof item.docType === 'string' && isValidDocType(item.docType) ? item.docType : undefined,
+        title,
+        domain,
+        actionCode,
+        storageStrategy: item.storageStrategy,
+        category: item.category,
+        format: typeof item.format === 'string' ? item.format.slice(0, 24) : undefined,
+        fileName: typeof item.fileName === 'string' ? item.fileName.slice(0, 180) : undefined,
+        mimeType: typeof item.mimeType === 'string' ? item.mimeType.slice(0, 120) : undefined,
+        sizeBytes: typeof item.sizeBytes === 'number' ? item.sizeBytes : undefined,
+        cowRevId: typeof item.cowRevId === 'string' ? item.cowRevId.slice(0, 64) : undefined,
+        recordCount: typeof item.recordCount === 'number' ? item.recordCount : undefined,
+        summaryNote: typeof item.summaryNote === 'string' ? item.summaryNote.slice(0, 240) : undefined,
+        metaDelta:
+          item.metaDelta && typeof item.metaDelta === 'object'
+            ? (item.metaDelta as Record<string, unknown>)
+            : undefined,
+        actorSub: caller.sub,
+        actorName: caller.name || caller.email || 'VZ Desk User',
+        actorEmail: trustedEmail || caller.email,
+        createdAt: typeof item.createdAt === 'string' ? item.createdAt : undefined,
+      });
+      savedEvents.push(recorded);
+    }
+
+    res.status(201).json({
+      syncedIds: savedEvents.map((e) => e.id),
+      events: savedEvents,
+    });
+  });
+
+  app.delete('/api/logs/events/:id', authGuard, async (req, res) => {
+    const caller = await resolveCallerFromRequest(req);
+    if (caller.provider !== 'auth0' || !caller.sub) {
+      res.status(401).json({ error: 'Auth0 SSO sign-in required.' });
+      return;
+    }
+    const deleted = unifiedLogStore.deleteEvent(req.params.id, caller.sub);
+    if (!deleted) {
+      res.status(404).json({ error: 'Log event not found or protected.' });
+      return;
+    }
+    res.json({ deleted: true, id: req.params.id });
+  });
+
+  app.delete('/api/logs/events', authGuard, async (req, res) => {
+    const caller = await resolveCallerFromRequest(req);
+    if (caller.provider !== 'auth0' || !caller.sub) {
+      res.status(401).json({ error: 'Auth0 SSO sign-in required.' });
+      return;
+    }
+    const domain = (typeof req.query.domain === 'string' ? req.query.domain : 'export') as UnifiedLogDomain;
+    if (!VALID_LOG_DOMAINS.has(domain) || domain === 'moderation') {
+      res.status(400).json({ error: 'Invalid or protected log domain.' });
+      return;
+    }
+    const removed = unifiedLogStore.clearDomainEvents(domain, caller.sub);
+    res.json({ cleared: true, domain, removed });
+  });
+
+  app.get('/api/documents/:id/revisions', authGuard, async (req, res) => {
+    const { id } = req.params;
+    if (!ID_PATTERN.test(id)) {
+      res.status(400).json({ error: 'Invalid document ID.' });
+      return;
+    }
+    const caller = await resolveCallerFromRequest(req);
+    if (caller.provider !== 'auth0' || !caller.sub) {
+      res.status(401).json({ error: 'Auth0 SSO sign-in required.' });
+      return;
+    }
+    const existing = documentsStore.get(id);
+    if (!existing) {
+      res.status(404).json({ error: 'Document not found.' });
+      return;
+    }
+    if (!canCallerReadDoc(existing, caller)) {
+      res.status(403).json({ error: 'Forbidden — insufficient permission to view revisions.' });
+      return;
+    }
+    const data = unifiedLogStore.getDocumentRevisions(id);
+    res.json({
+      storageMode: isAppendOnlyDocType(existing.type) ? 'append_only' : 'cow_btrfs',
+      revisions: data.revisions,
+      stats: data.stats,
+    });
+  });
+
+  app.get('/api/documents/:id/revisions/:revId/reconstruct', authGuard, async (req, res) => {
+    const { id, revId } = req.params;
+    if (!ID_PATTERN.test(id) || !ID_PATTERN.test(revId)) {
+      res.status(400).json({ error: 'Invalid document or revision ID.' });
+      return;
+    }
+    const caller = await resolveCallerFromRequest(req);
+    if (caller.provider !== 'auth0' || !caller.sub) {
+      res.status(401).json({ error: 'Auth0 SSO sign-in required.' });
+      return;
+    }
+    const existing = documentsStore.get(id);
+    if (!existing) {
+      res.status(404).json({ error: 'Document not found.' });
+      return;
+    }
+    if (!canCallerReadDoc(existing, caller)) {
+      res.status(403).json({ error: 'Forbidden — insufficient permission to reconstruct revision.' });
+      return;
+    }
+    const reconstructed = unifiedLogStore.reconstructDocumentRevision(id, revId);
+    if (!reconstructed) {
+      res.status(404).json({ error: 'Revision not found in CoW store.' });
+      return;
+    }
+    res.json({
+      revision: reconstructed.revision,
+      document: sanitizeDocumentForCaller(reconstructed.payload as unknown as DeskDocument, caller),
+    });
+  });
+
+  app.get('/api/documents/:id/chat-log', authGuard, async (req, res) => {
+    const { id } = req.params;
+    if (!ID_PATTERN.test(id)) {
+      res.status(400).json({ error: 'Invalid document ID.' });
+      return;
+    }
+    const caller = await resolveCallerFromRequest(req);
+    if (caller.provider !== 'auth0' || !caller.sub) {
+      res.status(401).json({ error: 'Auth0 SSO sign-in required.' });
+      return;
+    }
+    const existing = documentsStore.get(id);
+    if (!existing || existing.type !== 'chat') {
+      res.status(404).json({ error: 'VZ Chat document not found.' });
+      return;
+    }
+    if (!canCallerReadDoc(existing, caller)) {
+      res.status(403).json({ error: 'Forbidden — insufficient permission to read chat log.' });
+      return;
+    }
+    const access = resolveServerChatAccess(existing, caller);
+    if (!access.hasRoomAccess) {
+      res.status(403).json({ error: 'Forbidden — insufficient permission to read chat log.' });
+      return;
+    }
+    const allowedSet = !access.isFullRoomAccess ? new Set(access.allowedChannelIds) : null;
+    const messages = unifiedLogStore.getChatMessageEvents(id, allowedSet);
+    res.json({
+      storageMode: 'append_only',
+      messages,
+    });
+  });
+
+  app.get('/api/admin/moderation/logs', authGuard, async (req, res) => {
+    const caller = await resolveCallerFromRequest(req);
+    if (caller.provider !== 'auth0' || !caller.sub) {
+      res.status(401).json({ error: 'Auth0 SSO sign-in required.' });
+      return;
+    }
+    if (!isOwnerSsoEmail(getTrustedCallerEmail(caller), process.env.ADMIN_OWNER_EMAIL)) {
+      res.status(403).json({ error: 'Forbidden — Owner SSO access required.' });
+      return;
+    }
+    res.json({
+      exportedAt: new Date().toISOString(),
+      abuseReports: abuseReportsStore,
+      bugReports: bugReportsStore,
+      platformBans: platformBansStore,
+    });
   });
 
   // Server-side Deep Thinking AI route using @google/genai (Auth0 required + per-user rate limit)

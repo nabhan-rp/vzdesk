@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import {
   ArrowLeft,
+  BarChart3,
   BookMarked,
   Bug,
   ChevronDown,
@@ -49,6 +50,7 @@ interface SidebarProps {
   publishedCount: number;
   sharedWithMeCount?: number;
   sharedBucketsCount?: number;
+  exportHistoryCount?: number;
   trashCount?: number;
   collapsed?: boolean;
   mobileOpen: boolean;
@@ -84,6 +86,7 @@ export function Sidebar({
   publishedCount,
   sharedWithMeCount = 0,
   sharedBucketsCount = 0,
+  exportHistoryCount = 0,
   trashCount = 0,
   collapsed = false,
   mobileOpen,
@@ -310,6 +313,27 @@ export function Sidebar({
 
             <button
               type="button"
+              data-testid="sidebar-metrics-dashboard-btn"
+              onClick={() => handleViewClick('metrics_dashboard')}
+              className={`w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-sm font-medium transition-colors cursor-pointer ${
+                activeView === 'metrics_dashboard'
+                  ? 'bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300'
+                  : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1C202B]'
+              }`}
+            >
+              <span className="inline-flex items-center gap-2.5 truncate">
+                <BarChart3 className="w-4 h-4 shrink-0 text-blue-600 dark:text-blue-400" />
+                <span className="truncate">
+                  {lang === 'id' ? 'Dasbor Analitik' : 'Analytics Dashboard'}
+                </span>
+              </span>
+              <span className="font-mono text-[10px] text-blue-600 dark:text-blue-400">
+                Grid
+              </span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => handleFilterClick('starred')}
               className={`w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-sm font-medium transition-colors cursor-pointer ${
                 activeView === 'home' && homeFilter === 'starred'
@@ -366,6 +390,29 @@ export function Sidebar({
               <span className="font-mono text-xs tabular-nums text-slate-500 dark:text-slate-400">
                 {sharedBucketsCount}
               </span>
+            </button>
+
+            <button
+              type="button"
+              data-testid="sidebar-export-history-btn"
+              onClick={() => handleViewClick('export_history')}
+              className={`w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-sm font-medium transition-colors cursor-pointer ${
+                activeView === 'export_history'
+                  ? 'bg-blue-50 dark:bg-blue-500/10 text-blue-700 dark:text-blue-400'
+                  : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1C202B]'
+              }`}
+            >
+              <span className="inline-flex items-center gap-2.5 truncate">
+                <History className="w-4 h-4 shrink-0" />
+                <span className="truncate">
+                  {lang === 'id' ? 'Riwayat Ekspor & Log' : 'Export & Log History'}
+                </span>
+              </span>
+              {exportHistoryCount > 0 && (
+                <span className="font-mono text-xs tabular-nums text-slate-500 dark:text-slate-400">
+                  {exportHistoryCount}
+                </span>
+              )}
             </button>
 
             <button

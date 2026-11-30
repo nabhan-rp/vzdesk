@@ -33,6 +33,11 @@ import type { CloudAnfBackupItem, DeskDocument, Language } from '../types/desk';
 import { copyTextToClipboard } from '../utils/browserCompat';
 import { downloadBlobFile } from '../utils/download';
 import {
+  exportStructuredLogAsCsv,
+  exportStructuredLogAsJson,
+  sanitizeVaultAuditMeta,
+} from '../utils/logExportEngine';
+import {
   ANF_CLOUD_BACKUP_MAX_ITEMS,
   ANF_CLOUD_BACKUP_MAX_TOTAL_BYTES,
   ANF_EXTENSION,
@@ -2717,12 +2722,89 @@ export function AnfVaultView({
                     : 'All .anf files are encrypted client-side with AES-256-GCM before upload. Neither the server nor developers can read them. To prevent storage abuse, only .anf containers generated from VZ Desk’s 17 native apps are accepted (manual external uploads are blocked). Local .anf downloads remain strongly recommended.'}
                 </p>
               </div>
-              <div className="flex items-center gap-2 shrink-0">
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
                 <div className="px-3 py-1.5 rounded-lg bg-slate-50 dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] font-mono text-[11px] text-slate-700 dark:text-slate-300 tabular-nums">
                   {cloudBackups.length}/{ANF_CLOUD_BACKUP_MAX_ITEMS}{' '}
                   {isId ? 'berkas' : 'files'} · {formatBytes(cloudTotalBytes)} /{' '}
                   {formatBytes(ANF_CLOUD_BACKUP_MAX_TOTAL_BYTES)}
                 </div>
+                <button
+                  type="button"
+                  data-testid="vault-export-audit-csv-btn"
+                  onClick={() => {
+                    const cleanRecords = cloudBackups.map((b) =>
+                      sanitizeVaultAuditMeta({
+                        backupId: b.id,
+                        fileName: b.fileName,
+                        containerMode: b.mode,
+                        vzDocType: b.vzDocType,
+                        vzDocTitle: b.vzDocTitle,
+                        sizeBytes: b.sizeBytes,
+                        action: 'cloud_backup_stored',
+                        status: 'success',
+                      })
+                    );
+                    exportStructuredLogAsCsv({
+                      fileBaseName: 'vz-vault-anf-audit',
+                      reportTitle: isId
+                        ? 'Log Audit Brankas .anf (Zero-Knowledge · Tanpa Kunci)'
+                        : 'VZ .anf Vault Audit Log (Zero-Knowledge · No Keys)',
+                      sourceFeature: 'vault_anf',
+                      headers: ['Created At', 'Backup ID', 'File Name', 'Mode', 'VZ App Type', 'Document Title', 'Size (Bytes)'],
+                      rows: cloudBackups.map((b) => [
+                        b.createdAt,
+                        b.id,
+                        b.fileName,
+                        b.mode,
+                        b.vzDocType,
+                        b.vzDocTitle,
+                        b.sizeBytes,
+                      ]),
+                      jsonRecords: cleanRecords,
+                      lang,
+                      metaSummary: 'Zero-Knowledge Metadata Only (0 passphrases, 0 keys)',
+                    });
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#1C202B] cursor-pointer whitespace-nowrap"
+                >
+                  <Download className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                  <span>{isId ? 'Audit .csv' : 'Audit .csv'}</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="vault-export-audit-json-btn"
+                  onClick={() => {
+                    const cleanRecords = cloudBackups.map((b) => ({
+                      createdAt: b.createdAt,
+                      ...sanitizeVaultAuditMeta({
+                        backupId: b.id,
+                        fileName: b.fileName,
+                        containerMode: b.mode,
+                        vzDocType: b.vzDocType,
+                        vzDocTitle: b.vzDocTitle,
+                        sizeBytes: b.sizeBytes,
+                        action: 'cloud_backup_stored',
+                        status: 'success',
+                      }),
+                    }));
+                    exportStructuredLogAsJson({
+                      fileBaseName: 'vz-vault-anf-audit',
+                      reportTitle: isId
+                        ? 'Log Audit Brankas .anf (Zero-Knowledge · Tanpa Kunci)'
+                        : 'VZ .anf Vault Audit Log (Zero-Knowledge · No Keys)',
+                      sourceFeature: 'vault_anf',
+                      headers: [],
+                      rows: [],
+                      jsonRecords: cleanRecords,
+                      lang,
+                      metaSummary: 'Zero-Knowledge Metadata Only (0 passphrases, 0 keys)',
+                    });
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#1C202B] cursor-pointer whitespace-nowrap"
+                >
+                  <Download className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                  <span>.json</span>
+                </button>
                 <button
                   type="button"
                   onClick={() => void fetchCloudBackups()}

@@ -116,7 +116,9 @@ export function DiaryEditor({ doc, lang, onChangeDiary, onOpenAnfExport, onOpenP
   );
   const [mediaTarget, setMediaTarget] = useState<NextGenImageTarget>('webp');
   const [mediaStatus, setMediaStatus] = useState<string | null>(null);
-  const [ribbonCollapsed, setRibbonCollapsed] = useState(false);
+  const [ribbonCollapsed, setRibbonCollapsed] = useState(
+    () => typeof window !== 'undefined' && window.innerWidth < 768
+  );
   const [showRuler, setShowRuler] = useState(true);
   const [marginsMm, setMarginsMm] = useState({ top: 18, right: 18, bottom: 18, left: 18 });
   const [firstLineIndentMm, setFirstLineIndentMm] = useState(0);
@@ -313,9 +315,9 @@ export function DiaryEditor({ doc, lang, onChangeDiary, onOpenAnfExport, onOpenP
   };
 
   return (
-    <div className="flex flex-col min-h-[calc(100dvh-3.5rem)] lg:h-[calc(100dvh-3.5rem)] max-w-full overflow-x-hidden">
-      <div className="px-3 sm:px-6 py-1.5 bg-white dark:bg-[#13161C] border-b border-slate-200 dark:border-[#232732] flex flex-wrap items-center justify-between gap-2 no-print">
-        <div className="flex flex-wrap items-center gap-1.5">
+    <div className="flex flex-col min-h-[calc(100dvh-3rem)] sm:min-h-[calc(100dvh-3.5rem)] lg:h-[calc(100dvh-3.5rem)] max-w-full overflow-x-hidden">
+      <div className="px-2.5 sm:px-6 py-1 sm:py-1.5 bg-white dark:bg-[#13161C] border-b border-slate-200 dark:border-[#232732] flex flex-nowrap md:flex-wrap items-center justify-between gap-2 overflow-x-auto no-scrollbar shrink-0 no-print">
+        <div className="flex flex-nowrap md:flex-wrap items-center gap-1.5 shrink-0">
           <button
             type="button"
             onClick={addEntry}
@@ -445,7 +447,7 @@ export function DiaryEditor({ doc, lang, onChangeDiary, onOpenAnfExport, onOpenP
       </div>
 
       {!ribbonCollapsed && (
-        <div className="px-3 sm:px-6 py-1.5 bg-[#FAFAFA] dark:bg-[#101319] border-b border-slate-200 dark:border-[#232732] flex flex-wrap items-center justify-between gap-2 no-print">
+        <div className="px-3 sm:px-6 py-1.5 bg-[#FAFAFA] dark:bg-[#101319] border-b border-slate-200 dark:border-[#232732] flex flex-wrap items-center justify-between gap-2 max-h-[36vh] overflow-y-auto md:max-h-none md:overflow-visible shrink-0 no-print">
           <div className="flex flex-wrap items-center gap-1.5">
             <button
               type="button"
@@ -909,7 +911,9 @@ export function PressEditor({ doc, lang, onChangePress, onOpenPrintPreview }: Pr
   const [showPageNumbers, setShowPageNumbers] = useState(true);
   const [showToc, setShowToc] = useState(false);
   const [activeTocId, setActiveTocId] = useState<string | null>(null);
-  const [ribbonCollapsed, setRibbonCollapsed] = useState(false);
+  const [ribbonCollapsed, setRibbonCollapsed] = useState(
+    () => typeof window !== 'undefined' && window.innerWidth < 768
+  );
   const [showRuler, setShowRuler] = useState(true);
   const [marginsMm, setMarginsMm] = useState({ top: 18, right: 18, bottom: 18, left: 18 });
   const [firstLineIndentMm, setFirstLineIndentMm] = useState(0);
@@ -1139,9 +1143,9 @@ export function PressEditor({ doc, lang, onChangePress, onOpenPrintPreview }: Pr
       : 'grid-cols-1';
 
   return (
-    <div className="flex flex-col min-h-[calc(100dvh-3.5rem)] xl:h-[calc(100dvh-3.5rem)] max-w-full overflow-x-hidden">
-      <div className="px-3 sm:px-6 py-1.5 bg-white dark:bg-[#13161C] border-b border-slate-200 dark:border-[#232732] flex flex-wrap items-center justify-between gap-2 no-print">
-        <div className="flex flex-wrap items-center gap-1.5">
+    <div className="flex flex-col min-h-[calc(100dvh-3rem)] sm:min-h-[calc(100dvh-3.5rem)] xl:h-[calc(100dvh-3.5rem)] max-w-full overflow-x-hidden">
+      <div className="px-2.5 sm:px-6 py-1 sm:py-1.5 bg-white dark:bg-[#13161C] border-b border-slate-200 dark:border-[#232732] flex flex-nowrap md:flex-wrap items-center justify-between gap-2 overflow-x-auto no-scrollbar shrink-0 no-print">
+        <div className="flex flex-nowrap md:flex-wrap items-center gap-1.5 shrink-0">
           <select
             aria-label="Print layout format"
             value={data.format}
@@ -1290,7 +1294,7 @@ export function PressEditor({ doc, lang, onChangePress, onOpenPrintPreview }: Pr
       </div>
 
       {!ribbonCollapsed && (
-        <div className="px-3 sm:px-6 py-1.5 bg-[#FAFAFA] dark:bg-[#101319] border-b border-slate-200 dark:border-[#232732] flex flex-wrap items-center justify-between gap-2 no-print">
+        <div className="px-3 sm:px-6 py-1.5 bg-[#FAFAFA] dark:bg-[#101319] border-b border-slate-200 dark:border-[#232732] flex flex-wrap items-center justify-between gap-2 max-h-[36vh] overflow-y-auto md:max-h-none md:overflow-visible shrink-0 no-print">
           <div className="flex flex-wrap items-center gap-1.5">
             <button
               type="button"

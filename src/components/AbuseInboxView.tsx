@@ -7,6 +7,8 @@ import {
   Check,
   Copy,
   ExternalLink,
+  FileCode2,
+  FileSpreadsheet,
   FileX2,
   Inbox,
   Mail,
@@ -27,6 +29,10 @@ import type {
   PlatformBanRecord,
 } from '../types/desk';
 import { copyTextToClipboard } from '../utils/browserCompat';
+import {
+  exportStructuredLogAsCsv,
+  exportStructuredLogAsJson,
+} from '../utils/logExportEngine';
 
 interface AbuseInboxViewProps {
   lang: Language;
@@ -432,6 +438,98 @@ export function AbuseInboxView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            data-testid="moderation-export-csv-btn"
+            onClick={() => {
+              const payload =
+                activeTab === 'abuse'
+                  ? {
+                      fileBaseName: 'vz-desk-moderation-abuse',
+                      reportTitle: isId ? 'Log Laporan Abuse VZ Desk' : 'VZ Desk Abuse Reports Log',
+                      sourceFeature: 'moderation' as const,
+                      headers: ['Ticket ID', 'Received At', 'Category', 'Target Type', 'Reporter Email', 'Target URL', 'Description'],
+                      rows: reports.map((r) => [
+                        r.ticketId,
+                        r.receivedAt,
+                        r.category,
+                        r.targetType || 'general',
+                        r.reporterEmail,
+                        r.targetUrl || '',
+                        r.details,
+                      ]),
+                      jsonRecords: reports.map((r) => ({ ...r })),
+                      lang,
+                    }
+                  : activeTab === 'bugs'
+                  ? {
+                      fileBaseName: 'vz-desk-moderation-bugs',
+                      reportTitle: isId ? 'Log Laporan Bug VZ Desk' : 'VZ Desk Bug Reports Log',
+                      sourceFeature: 'moderation' as const,
+                      headers: ['Ticket ID', 'Received At', 'Severity', 'Area', 'Reporter Email', 'Title', 'Description'],
+                      rows: bugReports.map((b) => [
+                        b.ticketId,
+                        b.receivedAt,
+                        b.severity || 'normal',
+                        b.appType || b.category,
+                        b.reporterEmail,
+                        b.title,
+                        b.details,
+                      ]),
+                      jsonRecords: bugReports.map((b) => ({ ...b })),
+                      lang,
+                    }
+                  : {
+                      fileBaseName: 'vz-desk-moderation-bans',
+                      reportTitle: isId ? 'Log Ban Platform VZ Desk' : 'VZ Desk Platform Bans Log',
+                      sourceFeature: 'moderation' as const,
+                      headers: ['Ban ID', 'Created At', 'Banned Email', 'Reason', 'Related Ticket', 'Banned By'],
+                      rows: bans.map((ban) => [
+                        ban.id,
+                        ban.createdAt,
+                        ban.bannedEmail,
+                        ban.reason,
+                        ban.ticketId || '',
+                        ban.bannedByEmail,
+                      ]),
+                      jsonRecords: bans.map((ban) => ({ ...ban })),
+                      lang,
+                    };
+              exportStructuredLogAsCsv(payload);
+            }}
+            className="inline-flex items-center gap-1.5 px-2.5 py-2 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] transition-colors cursor-pointer whitespace-nowrap"
+          >
+            <FileSpreadsheet className="w-3.5 h-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+            <span>{isId ? 'Log .csv' : 'Log .csv'}</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="moderation-export-json-btn"
+            onClick={() => {
+              const allJson = [
+                ...reports.map((r) => ({ logType: 'abuse_report', ...r })),
+                ...bugReports.map((b) => ({ logType: 'bug_report', ...b })),
+                ...bans.map((ban) => ({ logType: 'platform_ban', ...ban })),
+              ];
+              exportStructuredLogAsJson({
+                fileBaseName: 'vz-desk-moderation-all',
+                reportTitle: isId
+                  ? 'Arsip Log Moderasi Lengkap VZ Desk'
+                  : 'VZ Desk Complete Moderation Log Archive',
+                sourceFeature: 'moderation',
+                headers: [],
+                rows: [],
+                jsonRecords: allJson,
+                lang,
+              });
+            }}
+            className="inline-flex items-center gap-1.5 px-2.5 py-2 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] transition-colors cursor-pointer whitespace-nowrap"
+          >
+            <FileCode2 className="w-3.5 h-3.5 shrink-0 text-blue-600 dark:text-blue-400" />
+            <span>{isId ? 'Arsip .json' : 'Archive .json'}</span>
+          </button>
+
           <button
             type="button"
             onClick={() => void fetchAll()}

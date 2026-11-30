@@ -84,7 +84,9 @@ export function SheetsEditor({
   const [printLandscape, setPrintLandscape] = useState(true);
   const [convertNotice, setConvertNotice] = useState<string | null>(null);
   const [customFonts, setCustomFonts] = useState<UserCustomFont[]>(() => loadUserCustomFonts());
-  const [ribbonCollapsed, setRibbonCollapsed] = useState(false);
+  const [ribbonCollapsed, setRibbonCollapsed] = useState(
+    () => typeof window !== 'undefined' && window.innerWidth < 768
+  );
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -415,10 +417,10 @@ export function SheetsEditor({
   const activeEval = evaluated[selectedRef];
 
   return (
-    <div className="flex flex-col h-[calc(100dvh-3.5rem)] max-w-full overflow-x-hidden bg-white dark:bg-[#13161C]">
+    <div className="flex flex-col h-[calc(100dvh-3rem)] sm:h-[calc(100dvh-3.5rem)] max-w-full overflow-x-hidden bg-white dark:bg-[#13161C]">
       {/* Toolbar */}
-      <div className="px-3 sm:px-6 py-1.5 border-b border-slate-200 dark:border-[#232732] flex flex-wrap items-center justify-between gap-2 no-print">
-        <div className="flex flex-wrap items-center gap-1.5">
+      <div className="px-2.5 sm:px-6 py-1 sm:py-1.5 border-b border-slate-200 dark:border-[#232732] flex flex-nowrap md:flex-wrap items-center justify-between gap-2 overflow-x-auto no-scrollbar shrink-0 no-print">
+        <div className="flex flex-nowrap md:flex-wrap items-center gap-1.5 shrink-0">
           <button
             type="button"
             onClick={addRow}
@@ -573,7 +575,7 @@ export function SheetsEditor({
       </div>
 
       {!ribbonCollapsed && (
-        <div className="px-3 sm:px-6 py-1.5 bg-[#FAFAFA] dark:bg-[#101319] border-b border-slate-200 dark:border-[#232732] flex flex-wrap items-center justify-between gap-2 no-print">
+        <div className="px-3 sm:px-6 py-1.5 bg-[#FAFAFA] dark:bg-[#101319] border-b border-slate-200 dark:border-[#232732] flex flex-wrap items-center justify-between gap-2 max-h-[36vh] overflow-y-auto md:max-h-none md:overflow-visible shrink-0 no-print">
           <div className="flex flex-wrap items-center gap-1.5">
             <button
               type="button"
@@ -1059,8 +1061,8 @@ export function SheetsEditor({
       </div>
 
       {/* Bottom Live Spreadsheet Status Bar */}
-      <div className="px-3 sm:px-6 py-1.5 bg-[#FAFAFA] dark:bg-[#0B0D11] border-t border-slate-200 dark:border-[#232732] flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-slate-500 dark:text-slate-400 no-print">
-        <div className="flex items-center gap-3 tabular-nums">
+      <div className="px-2.5 sm:px-6 py-1 sm:py-1.5 bg-[#FAFAFA] dark:bg-[#0B0D11] border-t border-slate-200 dark:border-[#232732] flex flex-nowrap sm:flex-wrap items-center justify-between gap-3 overflow-x-auto no-scrollbar text-[11px] font-mono text-slate-500 dark:text-slate-400 shrink-0 no-print">
+        <div className="flex items-center gap-2.5 sm:gap-3 tabular-nums whitespace-nowrap shrink-0">
           <span>
             Grid: {sheet.columns}×{sheet.rows}
           </span>
@@ -1071,9 +1073,9 @@ export function SheetsEditor({
         <button
           type="button"
           onClick={() => setPrintLandscape((v) => !v)}
-          className="hover:text-blue-600 cursor-pointer"
+          className="hover:text-blue-600 cursor-pointer whitespace-nowrap shrink-0"
         >
-          {lang === 'id' ? 'Tata Letak Cetak:' : 'Print Layout:'}{' '}
+          <span className="hidden sm:inline">{lang === 'id' ? 'Tata Letak Cetak: ' : 'Print Layout: '}</span>
           {printLandscape ? 'Landscape A4' : 'Portrait A4'}
         </button>
       </div>

@@ -8,6 +8,8 @@ import type {
   DocPaperSize,
   DocPrintPlacement,
   Language,
+  PdfTemplateConfig,
+  PdfTemplateId,
 } from '../types/desk';
 import {
   applyMailMergeToMarkdown,
@@ -53,6 +55,93 @@ export interface PrintExportOptions {
   includeFormResponses: boolean;
   visualSnapshotDataUrl?: string;
   resolvedImages?: Record<string, ResolvedPdfImage>;
+  pdfTemplate?: PdfTemplateConfig;
+}
+
+export const DEFAULT_PDF_TEMPLATE_CONFIG: PdfTemplateConfig = {
+  templateId: 'standard',
+  institution: '',
+  author: '',
+  letterNumber: '',
+  recipient: '',
+  academicTwoColumn: false,
+  accentColor: '#1e40af',
+  watermarkText: '',
+  watermarkOpacity: 0.09,
+};
+
+export function sanitizePdfHexColor(hex?: string, fallback = '#1e40af'): string {
+  const trimmed = (hex || '').trim();
+  if (/^#[0-9a-fA-F]{6}$/.test(trimmed)) return trimmed;
+  if (/^#[0-9a-fA-F]{3}$/.test(trimmed)) {
+    return `#${trimmed[1]}${trimmed[1]}${trimmed[2]}${trimmed[2]}${trimmed[3]}${trimmed[3]}`;
+  }
+  return fallback;
+}
+
+export function resolvePdfTemplateConfig(
+  doc: DeskDocument,
+  raw?: Partial<PdfTemplateConfig>,
+  lang: Language = 'id'
+): PdfTemplateConfig {
+  const cov = doc.docSettings?.coverPage;
+  const templateId: PdfTemplateId =
+    raw?.templateId === 'academic_paper' ||
+    raw?.templateId === 'business_report' ||
+    raw?.templateId === 'formal_letter'
+      ? raw.templateId
+      : 'standard';
+
+  const defaultAccentByTemplate: Record<PdfTemplateId, string> = {
+    standard: '#1e40af',
+    academic_paper: '#1e293b',
+    business_report: '#1d4ed8',
+    formal_letter: '#0f172a',
+  };
+
+  const rawOpacity = typeof raw?.watermarkOpacity === 'number' ? raw.watermarkOpacity : 0.09;
+  const clampedOpacity = Math.max(0.03, Math.min(0.28, rawOpacity));
+
+  return {
+    templateId,
+    institution:
+      raw?.institution !== undefined
+        ? raw.institution
+        : cov?.institution ||
+          (templateId === 'formal_letter'
+            ? lang === 'id'
+              ? 'DIREKTORAT OPERASIONAL · VZ DESK ENTERPRISE'
+              : 'OPERATIONS DIRECTORATE · VZ DESK ENTERPRISE'
+            : templateId === 'business_report'
+            ? 'VZ Desk Enterprise Analytics'
+            : templateId === 'academic_paper'
+            ? lang === 'id'
+              ? 'Fakultas Ilmu Komputer & Riset Terapan'
+              : 'Faculty of Computer Science & Applied Research'
+            : ''),
+    author:
+      raw?.author !== undefined
+        ? raw.author
+        : cov?.author || doc.ownerName || (lang === 'id' ? 'Tim Penyusun' : 'Author'),
+    letterNumber:
+      raw?.letterNumber !== undefined
+        ? raw.letterNumber
+        : templateId === 'formal_letter'
+        ? '042/VZ-DESK/XI/2026'
+        : '',
+    recipient:
+      raw?.recipient !== undefined
+        ? raw.recipient
+        : templateId === 'formal_letter'
+        ? lang === 'id'
+          ? 'Yth. Pimpinan Divisi / Mitra Kerja'
+          : 'To: Division Leadership / Partners'
+        : '',
+    academicTwoColumn: Boolean(raw?.academicTwoColumn),
+    accentColor: sanitizePdfHexColor(raw?.accentColor, defaultAccentByTemplate[templateId]),
+    watermarkText: (raw?.watermarkText || '').trim().slice(0, 48),
+    watermarkOpacity: clampedOpacity,
+  };
 }
 
 function toRomanLower(num: number): string {
@@ -505,9 +594,17 @@ export function getDefaultPrintOptions(
     includeSpeakerNotes: true,
     diaryScope: 'all',
     includeFormResponses: true,
+    pdfTemplate: { ...DEFAULT_PDF_TEMPLATE_CONFIG },
   };
 
-  return { ...base, ...overrides };
+  return {
+    ...base,
+    ...overrides,
+    pdfTemplate: {
+      ...DEFAULT_PDF_TEMPLATE_CONFIG,
+      ...(overrides?.pdfTemplate || {}),
+    },
+  };
 }
 
 /**
@@ -1147,11 +1244,27 @@ class MultiPagePdfWriter {
     }
   }
 
-  stampHeadersAndFooters(): void {
+  stampHeadersAndFooters(watermark?: { text: string; opacity: number }): void {
     const total = this.pdf.getNumberOfPages();
+    const wmText = watermark?.text ? normalizePdfUnicodeText(watermark.text.trim()) : '';
+    const wmOpacity = Math.max(0.03, Math.min(0.28, watermark?.opacity ?? 0.09));
+    // Blend dark slate toward white based on opacity so jsPDF renders subtle watermark reliably without GState dependency
+    const wmTone = Math.round(255 - (255 - 100) * Math.min(1, wmOpacity * 2.4));
+
     for (let p = 1; p <= total; p++) {
-      if (this.skipHeaderFooterOnPages.has(p)) continue;
       this.pdf.setPage(p);
+
+      if (wmText) {
+        this.pdf.setFont('helvetica', 'bold');
+        this.pdf.setFontSize(42);
+        this.pdf.setTextColor(wmTone, wmTone, Math.min(255, wmTone + 6));
+        this.pdf.text(wmText.toUpperCase(), this.pageW / 2, this.pageH / 2 + 10, {
+          align: 'center',
+          angle: 35,
+        });
+      }
+
+      if (this.skipHeaderFooterOnPages.has(p)) continue;
       this.pdf.setFont('helvetica', 'normal');
       this.pdf.setFontSize(8.5);
       this.pdf.setTextColor(100, 116, 139);
@@ -1689,13 +1802,22 @@ export function buildDocumentPdfBytes(
     numPlacement
   );
 
+  const tpl = resolvePdfTemplateConfig(doc, options.pdfTemplate, lang);
+  const accentRgb = hexToRgbTuple(tpl.accentColor, [30, 64, 175]);
+  const templateFont: 'helvetica' | 'times' | 'courier' =
+    tpl.templateId === 'academic_paper' || tpl.templateId === 'formal_letter'
+      ? 'times'
+      : tpl.templateId === 'business_report'
+      ? 'helvetica'
+      : getPdfFontFamily(doc);
+
   const writer = new MultiPagePdfWriter(
     pdf,
     margin,
-    getPdfFontFamily(doc),
+    templateFont,
     getLineHeightFactor(doc),
     {
-      headerText: resolvedHeaderText,
+      headerText: resolvedHeaderText || (tpl.templateId === 'business_report' && tpl.institution ? normalizePdfUnicodeText(tpl.institution) : ''),
       footerText: resolvedFooterText,
       showPageNumbers: options.showPageNumbers && numPlacement !== 'none',
       pageNumberPosition: resolvedNumPos,
@@ -1703,6 +1825,118 @@ export function buildDocumentPdfBytes(
       lang,
     }
   );
+
+  // Render PDF Template masthead / letterhead at top of page 1 when a styled template is active
+  if (tpl.templateId === 'academic_paper') {
+    pdf.setDrawColor(accentRgb[0], accentRgb[1], accentRgb[2]);
+    pdf.setLineWidth(0.7);
+    pdf.line(writer.margin, writer.y - 2, writer.pageW - writer.margin, writer.y - 2);
+    writer.y += 2;
+    writer.writeParagraph(doc.title, {
+      fontSize: 17,
+      bold: true,
+      align: 'center',
+      color: accentRgb,
+      spacingAfterMm: 2,
+    });
+    if (tpl.author) {
+      writer.writeParagraph(tpl.author, {
+        fontSize: 10.5,
+        bold: true,
+        align: 'center',
+        color: [30, 41, 59],
+        spacingAfterMm: 1,
+      });
+    }
+    if (tpl.institution) {
+      writer.writeParagraph(tpl.institution, {
+        fontSize: 9.5,
+        italic: true,
+        align: 'center',
+        color: [71, 85, 105],
+        spacingAfterMm: 3,
+      });
+    }
+    writer.writeDivider();
+  } else if (tpl.templateId === 'business_report') {
+    const bannerH = 22;
+    pdf.setFillColor(accentRgb[0], accentRgb[1], accentRgb[2]);
+    pdf.rect(writer.margin, writer.y, writer.contentW, bannerH, 'F');
+    pdf.setFont('helvetica', 'bold');
+    pdf.setFontSize(8.5);
+    pdf.setTextColor(226, 232, 240);
+    pdf.text(
+      normalizePdfUnicodeText((tpl.institution || 'EXECUTIVE BUSINESS REPORT').toUpperCase()),
+      writer.margin + 5,
+      writer.y + 6.5
+    );
+    pdf.setFontSize(15);
+    pdf.setTextColor(255, 255, 255);
+    pdf.text(normalizePdfUnicodeText(doc.title).slice(0, 68), writer.margin + 5, writer.y + 13.5);
+    pdf.setFont('helvetica', 'normal');
+    pdf.setFontSize(8.5);
+    pdf.setTextColor(226, 232, 240);
+    const metaLine = [
+      tpl.author ? `${lang === 'id' ? 'Disusun oleh' : 'Prepared by'}: ${tpl.author}` : '',
+      new Date().toLocaleDateString(lang === 'id' ? 'id-ID' : 'en-US', {
+        year: 'numeric',
+        month: 'long',
+        day: 'numeric',
+      }),
+    ]
+      .filter(Boolean)
+      .join('  |  ');
+    pdf.text(normalizePdfUnicodeText(metaLine), writer.margin + 5, writer.y + 19);
+    writer.y += bannerH + 6;
+  } else if (tpl.templateId === 'formal_letter') {
+    if (tpl.institution) {
+      writer.writeParagraph(tpl.institution.toUpperCase(), {
+        fontSize: 13.5,
+        bold: true,
+        align: 'center',
+        color: accentRgb,
+        spacingAfterMm: 1.5,
+      });
+    }
+    pdf.setDrawColor(accentRgb[0], accentRgb[1], accentRgb[2]);
+    pdf.setLineWidth(0.9);
+    pdf.line(writer.margin, writer.y, writer.pageW - writer.margin, writer.y);
+    pdf.setLineWidth(0.25);
+    pdf.line(writer.margin, writer.y + 1.3, writer.pageW - writer.margin, writer.y + 1.3);
+    writer.y += 5;
+
+    const todayStr = new Date().toLocaleDateString(lang === 'id' ? 'id-ID' : 'en-US', {
+      year: 'numeric',
+      month: 'long',
+      day: 'numeric',
+    });
+    if (tpl.letterNumber) {
+      writer.writeParagraph(
+        `${lang === 'id' ? 'Nomor' : 'Ref No.'}: ${tpl.letterNumber}   |   ${todayStr}`,
+        { fontSize: 9.5, color: [51, 65, 85], spacingAfterMm: 1.5 }
+      );
+    } else {
+      writer.writeParagraph(todayStr, {
+        fontSize: 9.5,
+        align: 'right',
+        color: [51, 65, 85],
+        spacingAfterMm: 1.5,
+      });
+    }
+    writer.writeParagraph(`${lang === 'id' ? 'Perihal' : 'Subject'}: ${doc.title}`, {
+      fontSize: 10,
+      bold: true,
+      color: [15, 23, 42],
+      spacingAfterMm: 2,
+    });
+    if (tpl.recipient) {
+      writer.writeParagraph(tpl.recipient, {
+        fontSize: 10,
+        color: [30, 41, 59],
+        spacingAfterMm: 4,
+      });
+    }
+  }
 
   switch (doc.type) {
     case 'docs': {
@@ -2224,7 +2458,33 @@ export function buildDocumentPdfBytes(
     }
   }
 
-  writer.stampHeadersAndFooters();
+  if (tpl.templateId === 'formal_letter') {
+    writer.y += 6;
+    writer.writeParagraph(lang === 'id' ? 'Hormat kami,' : 'Sincerely,', {
+      fontSize: 10,
+      color: [30, 41, 59],
+      spacingAfterMm: 14,
+    });
+    writer.writeParagraph(tpl.author || (lang === 'id' ? 'Penandatangan' : 'Signatory'), {
+      fontSize: 10.5,
+      bold: true,
+      color: accentRgb,
+      spacingAfterMm: 1,
+    });
+    if (tpl.institution) {
+      writer.writeParagraph(tpl.institution, {
+        fontSize: 9.5,
+        color: [71, 85, 105],
+        spacingAfterMm: 2,
+      });
+    }
+  }
+
+  writer.stampHeadersAndFooters(
+    tpl.watermarkText
+      ? { text: tpl.watermarkText, opacity: tpl.watermarkOpacity ?? 0.09 }
+      : undefined
+  );
   const arrayBuffer = pdf.output('arraybuffer');
   return {
     bytes: new Uint8Array(arrayBuffer),
@@ -2305,14 +2565,26 @@ export function buildIsolatedPrintDocument(
       ? `${options.paperSize.toUpperCase()} ${options.orientation}`
       : `${pageWmm}mm ${pageHmm}mm`;
 
+  const tpl = resolvePdfTemplateConfig(doc, options.pdfTemplate, lang);
+  const accentHex = sanitizePdfHexColor(tpl.accentColor, '#1e40af');
+
   const fontCss =
-    doc.docSettings?.pageLayout?.fontFamily === 'serif'
+    tpl.templateId === 'academic_paper' || tpl.templateId === 'formal_letter'
+      ? `Georgia, 'Times New Roman', serif`
+      : tpl.templateId === 'business_report'
+      ? `'DM Sans', 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif`
+      : doc.docSettings?.pageLayout?.fontFamily === 'serif'
       ? `Georgia, 'Times New Roman', serif`
       : doc.docSettings?.pageLayout?.fontFamily === 'mono'
       ? `'JetBrains Mono', ui-monospace, monospace`
       : `'DM Sans', 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif`;
 
-  const lineHeightCss = doc.docSettings?.pageLayout?.lineSpacing || '1.5';
+  const lineHeightCss =
+    tpl.templateId === 'academic_paper'
+      ? '1.45'
+      : tpl.templateId === 'formal_letter'
+      ? '1.55'
+      : doc.docSettings?.pageLayout?.lineSpacing || '1.5';
   const headerText = doc.docSettings?.pageLayout?.headerText?.trim() || '';
   const footerText = doc.docSettings?.pageLayout?.footerText?.trim() || '';
 
@@ -3025,13 +3297,216 @@ export function buildIsolatedPrintDocument(
     @media print {
       .preview-chrome { display: none !important; }
     }
+
+    /* Template-Based PDF Export Engine Styles */
+    :root { --vz-pdf-accent: ${accentHex}; }
+    .print-sheet-wrapper { position: relative; overflow: hidden; }
+    .pdf-watermark-layer {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      pointer-events: none;
+      z-index: 20;
+      user-select: none;
+      overflow: hidden;
+    }
+    @media print {
+      .pdf-watermark-layer {
+        position: fixed;
+      }
+    }
+    .pdf-watermark-layer span {
+      font-family: 'DM Sans', 'Plus Jakarta Sans', sans-serif;
+      font-size: 48pt;
+      font-weight: 800;
+      letter-spacing: 0.14em;
+      text-transform: uppercase;
+      color: var(--vz-pdf-accent);
+      opacity: ${tpl.watermarkOpacity ?? 0.09};
+      transform: rotate(-32deg);
+      white-space: nowrap;
+    }
+    .print-sheet-content { position: relative; z-index: 1; }
+
+    /* Academic Paper (IEEE / APA / OJS) */
+    .tpl-academic_paper .tpl-academic-head {
+      text-align: center;
+      border-top: 2.5pt solid var(--vz-pdf-accent);
+      border-bottom: 1pt solid #cbd5e1;
+      padding: 12pt 0 10pt;
+      margin-bottom: 16pt;
+    }
+    .tpl-academic_paper .tpl-academic-head h1 {
+      font-size: 18pt;
+      color: var(--vz-pdf-accent);
+      margin-bottom: 6pt;
+    }
+    .tpl-academic_paper .tpl-academic-author { font-size: 10.5pt; font-weight: 700; color: #1e293b; }
+    .tpl-academic_paper .tpl-academic-inst { font-size: 9.5pt; font-style: italic; color: #475569; margin-top: 2pt; }
+    .tpl-academic_paper p { text-align: justify; }
+    .tpl-academic_paper h2 { color: var(--vz-pdf-accent); border-bottom: 0.75pt solid #e2e8f0; padding-bottom: 2pt; }
+    .tpl-academic_paper.tpl-academic-2col .tpl-body-flow { column-count: 2; column-gap: 18pt; }
+
+    /* Executive Business Report */
+    .tpl-business_report .tpl-business-banner {
+      background: var(--vz-pdf-accent);
+      color: #ffffff;
+      padding: 16pt 20pt;
+      border-radius: 6px;
+      margin-bottom: 18pt;
+    }
+    .tpl-business_report .tpl-business-kicker {
+      font-size: 8.5pt;
+      font-weight: 700;
+      letter-spacing: 0.1em;
+      text-transform: uppercase;
+      opacity: 0.85;
+      margin-bottom: 4pt;
+    }
+    .tpl-business_report .tpl-business-banner h1 { color: #ffffff; font-size: 18pt; margin: 0 0 6pt; }
+    .tpl-business_report .tpl-business-meta { font-size: 9pt; opacity: 0.9; }
+    .tpl-business_report h2 {
+      color: var(--vz-pdf-accent);
+      border-left: 3pt solid var(--vz-pdf-accent);
+      padding-left: 8pt;
+    }
+    .tpl-business_report th {
+      background: var(--vz-pdf-accent);
+      color: #ffffff;
+      border-color: var(--vz-pdf-accent);
+    }
+
+    /* Formal Letter (Surat Resmi / Kop Surat) */
+    .tpl-formal_letter .tpl-letter-kop {
+      text-align: center;
+      padding-bottom: 10pt;
+      margin-bottom: 14pt;
+      border-bottom: 3pt double var(--vz-pdf-accent);
+    }
+    .tpl-formal_letter .tpl-letter-inst {
+      font-size: 14pt;
+      font-weight: 800;
+      letter-spacing: 0.05em;
+      text-transform: uppercase;
+      color: var(--vz-pdf-accent);
+    }
+    .tpl-formal_letter .tpl-letter-meta {
+      display: flex;
+      justify-content: space-between;
+      gap: 12pt;
+      font-size: 9.5pt;
+      color: #334155;
+      margin-bottom: 10pt;
+    }
+    .tpl-formal_letter .tpl-letter-recipient {
+      margin-bottom: 14pt;
+      font-size: 10pt;
+      color: #0f172a;
+      white-space: pre-line;
+    }
+    .tpl-formal_letter .tpl-letter-sign {
+      margin-top: 26pt;
+      page-break-inside: avoid;
+      break-inside: avoid;
+    }
+    .tpl-formal_letter .tpl-letter-sign-space { height: 42pt; }
+    .tpl-formal_letter .tpl-letter-sign-name {
+      font-weight: 700;
+      color: var(--vz-pdf-accent);
+      text-decoration: underline;
+    }
   </style>
 </head>
 <body>
-  <div class="print-sheet-wrapper">
-    ${previewHeaderBar}
-    ${bodyHtml}
-    ${previewFooterBar}
+  <div class="print-sheet-wrapper tpl-${escapeHtmlStrict(tpl.templateId)}${
+    tpl.templateId === 'academic_paper' && tpl.academicTwoColumn ? ' tpl-academic-2col' : ''
+  }" data-pdf-template="${escapeHtmlStrict(tpl.templateId)}">
+    ${
+      tpl.watermarkText
+        ? `<div class="pdf-watermark-layer" data-pdf-watermark="true"><span>${escapeHtmlStrict(
+            tpl.watermarkText
+          )}</span></div>`
+        : ''
+    }
+    <div class="print-sheet-content">
+      ${previewHeaderBar}
+      ${
+        doc.type !== 'presentations' && tpl.templateId === 'academic_paper'
+          ? `<header class="tpl-academic-head">
+              <h1>${escapeHtmlStrict(doc.title)}</h1>
+              ${tpl.author ? `<div class="tpl-academic-author">${escapeHtmlStrict(tpl.author)}</div>` : ''}
+              ${tpl.institution ? `<div class="tpl-academic-inst">${escapeHtmlStrict(tpl.institution)}</div>` : ''}
+            </header>`
+          : doc.type !== 'presentations' && tpl.templateId === 'business_report'
+          ? `<header class="tpl-business-banner">
+              <div class="tpl-business-kicker">${escapeHtmlStrict(
+                tpl.institution || (lang === 'id' ? 'LAPORAN BISNIS EKSEKUTIF' : 'EXECUTIVE BUSINESS REPORT')
+              )}</div>
+              <h1>${escapeHtmlStrict(doc.title)}</h1>
+              <div class="tpl-business-meta">${escapeHtmlStrict(
+                [
+                  tpl.author ? `${lang === 'id' ? 'Disusun oleh' : 'Prepared by'}: ${tpl.author}` : '',
+                  new Date().toLocaleDateString(lang === 'id' ? 'id-ID' : 'en-US', {
+                    year: 'numeric',
+                    month: 'long',
+                    day: 'numeric',
+                  }),
+                ]
+                  .filter(Boolean)
+                  .join(' · ')
+              )}</div>
+            </header>`
+          : doc.type !== 'presentations' && tpl.templateId === 'formal_letter'
+          ? `<header class="tpl-letter-kop">
+              <div class="tpl-letter-inst">${escapeHtmlStrict(
+                tpl.institution || (lang === 'id' ? 'KOP SURAT INSTANSI' : 'OFFICIAL LETTERHEAD')
+              )}</div>
+            </header>
+            <div class="tpl-letter-meta">
+              <div>
+                ${
+                  tpl.letterNumber
+                    ? `<div><strong>${lang === 'id' ? 'Nomor' : 'Ref No.'}:</strong> ${escapeHtmlStrict(
+                        tpl.letterNumber
+                      )}</div>`
+                    : ''
+                }
+                <div><strong>${lang === 'id' ? 'Perihal' : 'Subject'}:</strong> ${escapeHtmlStrict(
+              doc.title
+            )}</div>
+              </div>
+              <div>${escapeHtmlStrict(
+                new Date().toLocaleDateString(lang === 'id' ? 'id-ID' : 'en-US', {
+                  year: 'numeric',
+                  month: 'long',
+                  day: 'numeric',
+                })
+              )}</div>
+            </div>
+            ${
+              tpl.recipient
+                ? `<div class="tpl-letter-recipient">${escapeHtmlStrict(tpl.recipient)}</div>`
+                : ''
+            }`
+          : ''
+      }
+      <div class="tpl-body-flow">${bodyHtml}</div>
+      ${
+        doc.type !== 'presentations' && tpl.templateId === 'formal_letter'
+          ? `<div class="tpl-letter-sign">
+              <div>${lang === 'id' ? 'Hormat kami,' : 'Sincerely,'}</div>
+              <div class="tpl-letter-sign-space"></div>
+              <div class="tpl-letter-sign-name">${escapeHtmlStrict(
+                tpl.author || (lang === 'id' ? 'Penandatangan' : 'Signatory')
+              )}</div>
+              ${tpl.institution ? `<div style="font-size:9.5pt;color:#475569">${escapeHtmlStrict(tpl.institution)}</div>` : ''}
+            </div>`
+          : ''
+      }
+      ${previewFooterBar}
+    </div>
   </div>
 </body>
 </html>`;

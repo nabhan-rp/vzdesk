@@ -15,6 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  AuthUser,
   ChatChannelPermission,
   ChatChannelSharePolicy,
   ContactEntry,
@@ -25,6 +26,7 @@ import type {
   ShareRole,
   ShareVisibility,
   TeamGroup,
+  TransferOwnershipPayload,
 } from '../types/desk';
 import { copyTextToClipboard } from '../utils/browserCompat';
 import {
@@ -38,6 +40,7 @@ import {
   normalizeSsoEmail,
 } from '../utils/hybridRouter';
 import { normalizeSharePermissions } from '../utils/securityPolicy';
+import { TransferOwnershipPanel } from './TransferOwnershipPanel';
 
 interface ChatShareModalProps {
   isOpen: boolean;
@@ -45,12 +48,18 @@ interface ChatShareModalProps {
   lang: Language;
   contacts: ContactEntry[];
   groups: TeamGroup[];
+  currentUser?: AuthUser | null;
+  isAdmin?: boolean;
   isOwner: boolean;
   canShareChannels: boolean;
   initialTab?: 'room' | 'channel';
   initialChannelId?: string;
   onClose: () => void;
   onSaveSharing: (docId: string, policy: SharePolicy) => Promise<DeskDocument>;
+  onTransferOwnership?: (
+    docId: string,
+    payload: TransferOwnershipPayload
+  ) => Promise<DeskDocument>;
   onPreviewUnlisted: (token: string) => void;
   onSavedNotice?: (message: string) => void;
 }
@@ -74,12 +83,15 @@ export function ChatShareModal({
   lang,
   contacts,
   groups,
+  currentUser = null,
+  isAdmin = false,
   isOwner,
   canShareChannels,
   initialTab = 'room',
   initialChannelId,
   onClose,
   onSaveSharing,
+  onTransferOwnership,
   onPreviewUnlisted,
   onSavedNotice,
 }: ChatShareModalProps) {
@@ -976,6 +988,26 @@ export function ChatShareModal({
                   )}
                 </>
               )}
+            </div>
+          )}
+
+          {onTransferOwnership && (
+            <div className="pt-2">
+              <TransferOwnershipPanel
+                doc={doc}
+                lang={lang}
+                currentUser={currentUser}
+                isAdmin={isAdmin}
+                contacts={contacts}
+                onTransferOwnership={onTransferOwnership}
+                onTransferred={(updated) => {
+                  onSavedNotice?.(
+                    isId
+                      ? `Kepemilikan Chat Room "${updated.title}" ditransfer ke ${updated.ownerEmail}.`
+                      : `Ownership of Chat Room "${updated.title}" transferred to ${updated.ownerEmail}.`
+                  );
+                }}
+              />
             </div>
           )}
         </div>

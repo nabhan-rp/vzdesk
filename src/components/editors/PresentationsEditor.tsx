@@ -166,7 +166,9 @@ export function PresentationsEditor({
   const [mediaTarget, setMediaTarget] = useState<NextGenImageTarget>('webp');
   const [mediaStatus, setMediaStatus] = useState<string | null>(null);
   const [customFonts, setCustomFonts] = useState<UserCustomFont[]>(() => loadUserCustomFonts());
-  const [ribbonCollapsed, setRibbonCollapsed] = useState(false);
+  const [ribbonCollapsed, setRibbonCollapsed] = useState(
+    () => typeof window !== 'undefined' && window.innerWidth < 768
+  );
   const [tableGridOpen, setTableGridOpen] = useState(false);
   const [spellCheckEnabled, setSpellCheckEnabled] = useState(true);
   const [spellCheckLang, setSpellCheckLang] = useState<SpellCheckLangCode>(lang === 'id' ? 'id' : 'en');
@@ -413,10 +415,10 @@ export function PresentationsEditor({
   }
 
   return (
-    <div className="flex flex-col h-[calc(100dvh-3.5rem)] max-w-full overflow-x-hidden">
-      {/* Toolbar (wraps cleanly on both mobile & desktop so right-most media/action controls never clip) */}
-      <div className="px-3 sm:px-6 py-1.5 bg-white dark:bg-[#13161C] border-b border-slate-200 dark:border-[#232732] flex flex-wrap items-center justify-between gap-2 no-print">
-        <div className="flex flex-wrap items-center gap-1.5">
+    <div className="flex flex-col h-[calc(100dvh-3rem)] sm:h-[calc(100dvh-3.5rem)] max-w-full overflow-x-hidden">
+      {/* Toolbar (single-row horizontal scroll on mobile; wraps cleanly on desktop) */}
+      <div className="px-2.5 sm:px-6 py-1 sm:py-1.5 bg-white dark:bg-[#13161C] border-b border-slate-200 dark:border-[#232732] flex flex-nowrap md:flex-wrap items-center justify-between gap-2 overflow-x-auto no-scrollbar shrink-0 no-print">
+        <div className="flex flex-nowrap md:flex-wrap items-center gap-1.5 shrink-0">
           <button
             type="button"
             onClick={addSlide}
@@ -547,7 +549,7 @@ export function PresentationsEditor({
       </div>
 
       {!ribbonCollapsed && (
-        <div className="px-3 sm:px-6 py-1.5 bg-[#FAFAFA] dark:bg-[#101319] border-b border-slate-200 dark:border-[#232732] flex flex-wrap items-center justify-between gap-2 no-print">
+        <div className="px-3 sm:px-6 py-1.5 bg-[#FAFAFA] dark:bg-[#101319] border-b border-slate-200 dark:border-[#232732] flex flex-wrap items-center justify-between gap-2 max-h-[36vh] overflow-y-auto md:max-h-none md:overflow-visible shrink-0 no-print">
           <div className="flex flex-wrap items-center gap-1.5">
             <ColorPickerPopover
               label={lang === 'id' ? 'Latar' : 'BG'}

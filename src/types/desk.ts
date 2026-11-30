@@ -54,7 +54,27 @@ export type WorkspaceView =
   | 'trash'
   | 'shared_with_me'
   | 'shared_buckets'
-  | 'data';
+  | 'data'
+  | 'metrics_dashboard'
+  | 'export_history';
+
+export type PdfTemplateId =
+  | 'standard'
+  | 'academic_paper'
+  | 'business_report'
+  | 'formal_letter';
+
+export interface PdfTemplateConfig {
+  templateId: PdfTemplateId;
+  institution: string;
+  author: string;
+  letterNumber: string;
+  recipient: string;
+  academicTwoColumn: boolean;
+  accentColor: string;
+  watermarkText: string;
+  watermarkOpacity: number;
+}
 
 export type LegalTab = 'terms' | 'privacy' | 'storage' | 'abuse';
 
@@ -662,6 +682,7 @@ export interface MathBlock {
   id: string;
   label: string;
   expression: string;
+  latex?: string;
   note?: string;
   domain?: 'math' | 'physics' | 'chemistry';
 }
@@ -673,6 +694,8 @@ export interface MathData {
   xMax: number;
   angleUnit?: 'rad' | 'deg';
   variables?: Record<string, number>;
+  latexDraft?: string;
+  latexDisplayMode?: 'block' | 'inline';
 }
 
 // 13. VZ Ekonometrics
@@ -756,6 +779,19 @@ export interface MetricsChartConfig {
   activeMetricKey?: 'views' | 'visitors' | 'ugcReads' | 'all';
 }
 
+export interface MetricsDashboardWidget {
+  id: string;
+  title: string;
+  sourceDocId?: string;
+  chartType: MetricsChartType;
+  palette: MetricsColorPalette;
+  colSpan: 4 | 6 | 8 | 12;
+  rowSpan: 1 | 2 | 3;
+  showValues?: boolean;
+  showLegend?: boolean;
+  showGrid?: boolean;
+}
+
 export interface MetricsData {
   siteDomain: string;
   period: '7d' | '30d' | '90d';
@@ -765,6 +801,7 @@ export interface MetricsData {
   connectors?: MetricsConnector[];
   linkedSheetDocId?: string;
   chartConfig?: MetricsChartConfig;
+  dashboardWidgets?: MetricsDashboardWidget[];
 }
 
 // 15. VZ Chat
@@ -1088,6 +1125,7 @@ export interface DeskDocument {
   type: DeskDocType;
   title: string;
   folder: string;
+  tags?: string[];
   starred: boolean;
   version: number;
   ownerSub?: string;
@@ -1242,5 +1280,172 @@ export interface EcosystemSyncResponse<T> {
   synced: boolean;
   note?: string;
   items: T[];
+}
+
+export interface TransferOwnershipPayload {
+  targetEmail: string;
+  targetName?: string;
+  keepPreviousOwnerAsEditor?: boolean;
+}
+
+export type ExportCategory =
+  | 'pdf'
+  | 'office'
+  | 'vz_native'
+  | 'media_3d'
+  | 'citation'
+  | 'vault_anf'
+  | 'log_archive'
+  | 'other';
+
+export type UnifiedLogDomain =
+  | 'export'
+  | 'document_activity'
+  | 'forms'
+  | 'chat'
+  | 'vault_anf'
+  | 'moderation'
+  | 'citation'
+  | 'workspace_assets'
+  | 'ecosystem';
+
+export type CowStorageStrategy =
+  | 'cow_delta'
+  | 'cow_keyframe'
+  | 'cow_symlink'
+  | 'append_only'
+  | 'metadata_only';
+
+export type CowDeltaOp =
+  | { op: 'set'; path: string[]; value: unknown }
+  | { op: 'del'; path: string[] };
+
+export interface LogMasterRecord {
+  masterId: string;
+  entityType:
+    | 'document'
+    | 'citation'
+    | 'vault'
+    | 'bucket'
+    | 'asset'
+    | 'font'
+    | 'moderation'
+    | 'ecosystem';
+  entityId: string;
+  docType?: DeskDocType;
+  ownerSub: string;
+  title: string;
+  latestRevId?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CowMasterBlobRecord {
+  blobHash: string;
+  ownerSub: string;
+  encoding: 'json';
+  payloadText: string;
+  byteSize: number;
+  refCount: number;
+  createdAt: string;
+}
+
+export interface CowRevisionDeltaRecord {
+  revId: string;
+  masterId: string;
+  docId: string;
+  version: number;
+  baseBlobHash: string;
+  parentRevId?: string | null;
+  chainDepth: number;
+  strategy: CowStorageStrategy;
+  deltaJson: string;
+  changedKeys: string[];
+  deltaBytes: number;
+  logicalFullBytes: number;
+  actorSub: string;
+  actorName: string;
+  summaryLabel: string;
+  createdAt: string;
+}
+
+export interface ChatMessageEventRecord {
+  id: string;
+  documentId: string;
+  channelId: string;
+  channelName: string;
+  seqId: number;
+  senderSub?: string;
+  senderName: string;
+  senderEmail: string;
+  messageText: string;
+  createdAt: string;
+}
+
+export interface UnifiedAuditLogEvent {
+  id: string;
+  masterId: string;
+  ownerSub: string;
+  domain: UnifiedLogDomain;
+  actionCode: string;
+  storageStrategy: CowStorageStrategy;
+  entityId?: string;
+  docType?: DeskDocType;
+  title: string;
+  category?: ExportCategory;
+  format?: string;
+  fileName?: string;
+  mimeType?: string;
+  sizeBytes?: number;
+  deltaBytes?: number;
+  logicalFullBytes?: number;
+  cowRevId?: string;
+  recordCount?: number;
+  summaryNote?: string;
+  metaDelta?: Record<string, unknown>;
+  actorSub?: string;
+  actorName: string;
+  actorEmail?: string;
+  createdAt: string;
+  syncStatus?: 'synced' | 'queued_offline';
+}
+
+export interface UnifiedLogStorageStats {
+  totalEvents: number;
+  totalCowRevisions: number;
+  totalAppendOnlyEvents: number;
+  uniqueMasterBlobs: number;
+  cowStoredBytes: number;
+  cowLogicalBytes: number;
+  savedBytes: number;
+  savedPercent: number;
+}
+
+export interface ExportHistoryEntry {
+  id: string;
+  docId: string;
+  docTitle: string;
+  docType: DeskDocType;
+  fileName: string;
+  category?: ExportCategory;
+  format?: string;
+  mimeType?: string;
+  sizeBytes?: number;
+  sourceFeature?: UnifiedLogDomain;
+  storageStrategy?: CowStorageStrategy;
+  cowRevId?: string;
+  recordCount?: number;
+  summaryNote?: string;
+  pageCount: number;
+  templateId: PdfTemplateId;
+  paperSize: string;
+  orientation: 'portrait' | 'landscape';
+  watermarkText?: string;
+  exportedAt: string;
+  /** Saved PrintExportOptions snapshot for exact 1-click re-download */
+  printOptions: Record<string, unknown>;
+  /** Optional compact snapshot fallback if original doc is later deleted or archived */
+  docSnapshot?: DeskDocument;
+  syncStatus?: 'synced' | 'queued_offline';
 }
 

@@ -9,6 +9,8 @@ import {
   escapeHtmlStrict,
   getDefaultPrintOptions,
   isSafePrintImageUri,
+  resolvePdfTemplateConfig,
+  sanitizePdfHexColor,
 } from './pdfPrintEngine';
 
 const ALL_17_TYPES: DeskDocType[] = [
@@ -240,5 +242,95 @@ describe('VZ Desk PDF & Isolated Print Engine', () => {
     assert.equal(isSafePrintImageUri('data:image/png;base64,iVBORw0KGgo='), true);
     assert.equal(isSafePrintImageUri('https://desk.vz.gay/banner.png'), true);
     assert.equal(escapeHtmlStrict('<b>"a\'&'), '&lt;b&gt;&quot;a&#39;&amp;');
+  });
+
+  it('renders Academic Paper (with 2-column), Business Report, and Formal Letter PDF templates with custom accent & watermark', () => {
+    const baseDoc = seedDocs.find((d) => d.type === 'docs')!;
+
+    assert.equal(sanitizePdfHexColor('#0f766e'), '#0f766e');
+    assert.equal(sanitizePdfHexColor('#abc'), '#aabbcc');
+    assert.equal(sanitizePdfHexColor('javascript:alert(1)', '#1e40af'), '#1e40af');
+
+    // 1. Academic Paper with 2-column & watermark
+    const academicTpl = resolvePdfTemplateConfig(
+      baseDoc,
+      {
+        templateId: 'academic_paper',
+        institution: 'Universitas Riset Nusantara',
+        author: 'Dr. Budi Santoso',
+        academicTwoColumn: true,
+        accentColor: '#4338ca',
+        watermarkText: 'PRATINJAU PEER REVIEW',
+        watermarkOpacity: 0.14,
+      },
+      'id'
+    );
+    assert.equal(academicTpl.templateId, 'academic_paper');
+    assert.equal(academicTpl.academicTwoColumn, true);
+
+    const academicHtml = buildIsolatedPrintDocument(
+      baseDoc,
+      { pdfTemplate: academicTpl },
+      'id'
+    );
+    assert.ok(academicHtml.html.includes('tpl-academic_paper'));
+    assert.ok(academicHtml.html.includes('tpl-academic-2col'));
+    assert.ok(academicHtml.html.includes('Universitas Riset Nusantara'));
+    assert.ok(academicHtml.html.includes('Dr. Budi Santoso'));
+    assert.ok(academicHtml.html.includes('PRATINJAU PEER REVIEW'));
+    assert.ok(academicHtml.html.includes('--vz-pdf-accent: #4338ca'));
+
+    const academicPdf = buildDocumentPdfBytes(baseDoc, { pdfTemplate: academicTpl }, 'id');
+    assert.ok(decodePdfHeader(academicPdf.bytes).startsWith('%PDF-'));
+    assert.ok(academicPdf.pageCount >= 1);
+
+    // 2. Business Report
+    const businessTpl = resolvePdfTemplateConfig(
+      baseDoc,
+      {
+        templateId: 'business_report',
+        institution: 'PT VZ Teknologi Nusantara',
+        author: 'Divisi Keuangan',
+        accentColor: '#0f766e',
+        watermarkText: 'RAHASIA INTERNAL',
+      },
+      'id'
+    );
+    const businessHtml = buildIsolatedPrintDocument(
+      baseDoc,
+      { pdfTemplate: businessTpl },
+      'id'
+    );
+    assert.ok(businessHtml.html.includes('tpl-business_report'));
+    assert.ok(businessHtml.html.includes('PT VZ Teknologi Nusantara'));
+    assert.ok(businessHtml.html.includes('RAHASIA INTERNAL'));
+    const businessPdf = buildDocumentPdfBytes(baseDoc, { pdfTemplate: businessTpl }, 'id');
+    assert.ok(decodePdfHeader(businessPdf.bytes).startsWith('%PDF-'));
+
+    // 3. Formal Letter with Kop, Letter Number, Recipient, Signatory
+    const letterTpl = resolvePdfTemplateConfig(
+      baseDoc,
+      {
+        templateId: 'formal_letter',
+        institution: 'DIREKTORAT OPERASIONAL VZ DESK',
+        letterNumber: '042/VZ-OPS/XI/2026',
+        recipient: 'Yth. Kepala Bagian Pengadaan',
+        author: 'Direktur Utama',
+        accentColor: '#9f1239',
+      },
+      'id'
+    );
+    const letterHtml = buildIsolatedPrintDocument(
+      baseDoc,
+      { pdfTemplate: letterTpl },
+      'id'
+    );
+    assert.ok(letterHtml.html.includes('tpl-formal_letter'));
+    assert.ok(letterHtml.html.includes('DIREKTORAT OPERASIONAL VZ DESK'));
+    assert.ok(letterHtml.html.includes('042/VZ-OPS/XI/2026'));
+    assert.ok(letterHtml.html.includes('Yth. Kepala Bagian Pengadaan'));
+    assert.ok(letterHtml.html.includes('Direktur Utama'));
+    const letterPdf = buildDocumentPdfBytes(baseDoc, { pdfTemplate: letterTpl }, 'id');
+    assert.ok(decodePdfHeader(letterPdf.bytes).startsWith('%PDF-'));
   });
 });

@@ -48,6 +48,7 @@ import type {
   TeamGroup,
 } from '../../types/desk';
 import { downloadBinaryFile, downloadTextFile, slugifyFilename } from '../../utils/download';
+import { buildSanitizedCsv } from '../../utils/logExportEngine';
 import { markdownToOdtXml, sanitizeCsvCell, sheetToOdsXml } from '../../utils/exportFormats';
 import { isValidEmailFormat, normalizeSsoEmail } from '../../utils/hybridRouter';
 import { exportContactsToVcf, parseVcfContacts } from '../../utils/quantEngine';
@@ -184,9 +185,82 @@ export function ChatEditor({
     downloadTextFile(
       slugifyFilename(`${doc.title}-chat`, 'txt'),
       txt,
-      'text/plain;charset=utf-8'
+      'text/plain;charset=utf-8',
+      {
+        category: 'log_archive',
+        sourceFeature: 'chat',
+        docId: doc.id,
+        docTitle: doc.title,
+        docType: 'chat',
+      }
     );
     onNotify?.(isId ? 'Transkrip obrolan (.txt) berhasil diunduh.' : 'Chat transcript (.txt) downloaded.');
+  };
+
+  const handleExportChatLogCsv = () => {
+    const headers = ['Channel', 'Topic', 'Sent At (ISO)', 'Sender Name', 'Sender Email', 'Message'];
+    const rows: unknown[][] = [];
+    for (const ch of data.channels) {
+      for (const m of ch.messages) {
+        rows.push([ch.name, ch.topic, m.sentAt, m.senderName, m.senderEmail, m.text]);
+      }
+    }
+    const csv = buildSanitizedCsv(headers, rows);
+    downloadTextFile(
+      slugifyFilename(`${doc.title}-chat-log`, 'csv'),
+      csv,
+      'text/csv;charset=utf-8',
+      {
+        category: 'log_archive',
+        sourceFeature: 'chat',
+        docId: doc.id,
+        docTitle: doc.title,
+        docType: 'chat',
+        recordCount: rows.length,
+        summaryNote: `${rows.length} append-only chat messages (.csv)`,
+      }
+    );
+    onNotify?.(isId ? 'Log pesan VZ Chat (.csv) berhasil diunduh.' : 'VZ Chat message log (.csv) downloaded.');
+  };
+
+  const handleExportChatLogJson = () => {
+    const records = data.channels.flatMap((ch) =>
+      ch.messages.map((m) => ({
+        channelId: ch.id,
+        channelName: ch.name,
+        channelTopic: ch.topic,
+        messageId: m.id,
+        senderName: m.senderName,
+        senderEmail: m.senderEmail,
+        text: m.text,
+        sentAt: m.sentAt,
+      }))
+    );
+    const payload = {
+      schema: 'vz-chat-append-only-log/v2',
+      exportedAt: new Date().toISOString(),
+      documentId: doc.id,
+      workspaceTitle: doc.title,
+      storageStrategy: 'append_only',
+      channelCount: data.channels.length,
+      messageCount: records.length,
+      messages: records,
+    };
+    downloadTextFile(
+      slugifyFilename(`${doc.title}-chat-log`, 'json'),
+      JSON.stringify(payload, null, 2),
+      'application/json;charset=utf-8',
+      {
+        category: 'log_archive',
+        sourceFeature: 'chat',
+        docId: doc.id,
+        docTitle: doc.title,
+        docType: 'chat',
+        recordCount: records.length,
+        summaryNote: `${records.length} append-only chat messages (.json)`,
+      }
+    );
+    onNotify?.(isId ? 'Log pesan VZ Chat (.json) berhasil diunduh.' : 'VZ Chat message log (.json) downloaded.');
   };
 
   return (
@@ -383,6 +457,26 @@ export function ChatEditor({
               </div>
 
               <div className="flex items-center gap-2 shrink-0 flex-wrap no-print">
+                <button
+                  type="button"
+                  data-testid="chat-export-log-csv-btn"
+                  onClick={handleExportChatLogCsv}
+                  className="px-2 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] text-xs font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                  title={isId ? 'Ekspor Log Pesan (.csv)' : 'Export Message Log (.csv)'}
+                >
+                  <Download className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                  <span>Log .csv</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="chat-export-log-json-btn"
+                  onClick={handleExportChatLogJson}
+                  className="px-2 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] text-xs font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                  title={isId ? 'Ekspor Log Pesan (.json)' : 'Export Message Log (.json)'}
+                >
+                  <Download className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                  <span>.json</span>
+                </button>
                 {onOpenChatShare && canShareChannels && (
                   <button
                     type="button"

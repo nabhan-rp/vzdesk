@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import {
   ArrowLeft,
   BrainCircuit,
@@ -14,9 +15,11 @@ import {
   Menu,
   Minimize2,
   Moon,
+  MoreVertical,
   PanelLeftClose,
   PanelLeftOpen,
   Redo2,
+  RefreshCw,
   Share2,
   ShieldCheck,
   Sun,
@@ -45,6 +48,7 @@ import {
   UGC_ALIAS_HOST,
   UGC_CANONICAL_HOST,
 } from '../utils/hybridRouter';
+import { computeSyncQueueStatus } from '../utils/ownershipAndTags';
 import { PWAInstallButton } from './PWAInstallControl';
 import { VzNativeExportMenu } from './VzNativeExportMenu';
 
@@ -62,6 +66,8 @@ interface TopBarProps {
   saveState: 'saved' | 'saving';
   isOffline?: boolean;
   hasLocalDraft?: boolean;
+  queuedSyncCount?: number;
+  onRetrySync?: () => void;
   snapshotSavedFlash: boolean;
   realtimeStatus: RealtimeStatus;
   collaborators: CollaboratorPresence[];
@@ -107,6 +113,8 @@ export function TopBar({
   saveState,
   isOffline = false,
   hasLocalDraft = false,
+  queuedSyncCount = 0,
+  onRetrySync,
   snapshotSavedFlash,
   realtimeStatus,
   collaborators,
@@ -138,6 +146,7 @@ export function TopBar({
   onNotify,
 }: TopBarProps) {
   const t = DESK_COPY[lang];
+  const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
   const isDark =
     theme === 'dark' ||
     (theme === 'system' &&
@@ -165,6 +174,14 @@ export function TopBar({
       ? 'VZ Cite (cite.vz.gay)'
       : activeView === 'data'
       ? 'VZ Data (data.vz.gay)'
+      : activeView === 'metrics_dashboard'
+      ? lang === 'id'
+        ? 'Dasbor Analitik VZ Metrics'
+        : 'VZ Metrics Analytics Dashboard'
+      : activeView === 'export_history'
+      ? lang === 'id'
+        ? 'Riwayat Ekspor & Log'
+        : 'Export & Log History'
       : activeView === 'moderation'
       ? t.nav.abuseInbox
       : activeView === 'trash'
@@ -185,26 +202,41 @@ export function TopBar({
   const isCommApp =
     activeDoc?.type === 'chat' || activeDoc?.type === 'groups' || activeDoc?.type === 'contacts';
 
-  const syncLabel = isOffline
-    ? lang === 'id'
-      ? 'Mode Offline'
-      : 'Offline'
-    : saveState === 'saving'
-    ? t.topBar.saving
-    : hasLocalDraft
-    ? lang === 'id'
-      ? 'Tersimpan Lokal'
-      : 'Saved Locally'
-    : snapshotSavedFlash
-    ? `${t.topBar.snapshotSaved} · v${activeDoc?.version ?? 1}`
-    : lang === 'id'
-    ? 'Tersinkron'
-    : 'Synced';
+  const syncQueueState = computeSyncQueueStatus({
+    isOffline,
+    saveState,
+    queuedCount: queuedSyncCount,
+    hasLocalDraft,
+  });
+
+  const syncLabel =
+    syncQueueState.tone === 'offline' || syncQueueState.tone === 'queued'
+      ? lang === 'id'
+        ? syncQueueState.labelId
+        : syncQueueState.labelEn
+      : saveState === 'saving'
+      ? t.topBar.saving
+      : hasLocalDraft
+      ? lang === 'id'
+        ? 'Tersimpan Lokal'
+        : 'Saved Locally'
+      : snapshotSavedFlash
+      ? `${t.topBar.snapshotSaved} · v${activeDoc?.version ?? 1}`
+      : lang === 'id'
+      ? 'Tersinkron'
+      : 'Synced';
+
+  const syncTooltip =
+    lang === 'id' ? syncQueueState.detailId : syncQueueState.detailEn;
 
   return (
-    <header className="min-h-14 pt-safe px-safe w-full max-w-[100vw] overflow-x-clip sticky top-0 z-30 bg-white/95 dark:bg-[#13161C]/95 backdrop-blur border-b border-slate-200 dark:border-[#232732] px-3 sm:px-5 flex items-center justify-between gap-2 sm:gap-3 no-print">
+    <header
+      className={`${
+        isEditor ? 'min-h-12 sm:min-h-14' : 'min-h-14'
+      } pt-safe px-safe w-full max-w-[100vw] overflow-x-clip sticky top-0 z-30 bg-white/95 dark:bg-[#13161C]/95 backdrop-blur border-b border-slate-200 dark:border-[#232732] px-2.5 sm:px-5 flex items-center justify-between gap-1.5 sm:gap-3 no-print`}
+    >
       {/* Zone 1: Menu/Collapse + Host Switcher + Document Title */}
-      <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1 pr-2">
+      <div className="flex items-center gap-1 sm:gap-2 min-w-0 flex-1 pr-1 sm:pr-2">
         <button
           type="button"
           onClick={onOpenMobileMenu}
@@ -303,7 +335,7 @@ export function TopBar({
         )}
 
         {isEditor && activeDoc ? (
-          <div className="flex items-center gap-1.5 min-w-[150px] sm:min-w-[200px] lg:min-w-[240px] flex-1 overflow-hidden">
+          <div className="flex items-center gap-1.5 min-w-0 flex-1 overflow-hidden">
             <span className="hidden 2xl:inline-flex items-center px-1.5 py-0.5 rounded bg-slate-100 dark:bg-[#1C202B] font-mono text-[10px] text-slate-500 dark:text-slate-400 shrink-0">
               {APP_SUBDOMAIN_MAP[activeDoc.type]}
             </span>
@@ -315,7 +347,7 @@ export function TopBar({
               title={activeDoc.title}
               value={activeDoc.title}
               onChange={(e) => onTitleChange(e.target.value)}
-              className="min-w-[140px] sm:min-w-[180px] w-full flex-1 max-w-lg bg-transparent hover:bg-slate-50 dark:hover:bg-[#1C202B] text-xs sm:text-sm font-semibold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600/40 rounded px-2 py-1 truncate"
+              className="min-w-0 w-full flex-1 max-w-lg bg-transparent hover:bg-slate-50 dark:hover:bg-[#1C202B] text-xs sm:text-sm font-semibold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600/40 rounded px-1.5 sm:px-2 py-1 truncate"
             />
           </div>
         ) : (
@@ -359,7 +391,9 @@ export function TopBar({
           {!isCommApp && onChangeCanvasZoom && (
             <div
               data-testid="canvas-zoom-controls"
-              className="hidden xl:inline-flex items-center rounded-lg border border-slate-200 dark:border-[#232732] bg-[#FAFAFA] dark:bg-[#0B0D11] overflow-hidden"
+              className={`${
+                syncQueueState.showAlways ? 'hidden 2xl:inline-flex' : 'hidden xl:inline-flex'
+              } items-center rounded-lg border border-slate-200 dark:border-[#232732] bg-[#FAFAFA] dark:bg-[#0B0D11] overflow-hidden`}
             >
               <button
                 type="button"
@@ -390,21 +424,38 @@ export function TopBar({
             </div>
           )}
 
-          <div
-            data-testid="sync-status-pill"
-            title={`${syncLabel} · ${collaborators.length + 1} online`}
+          <button
+            type="button"
+            data-testid="topbar-sync-queue-indicator"
+            disabled={!syncQueueState.canRetry || !onRetrySync}
+            onClick={() => {
+              if (syncQueueState.canRetry && onRetrySync) onRetrySync();
+            }}
+            title={`${syncTooltip} · ${collaborators.length + 1} online`}
             className={`${
-              sidebarCollapsed ? 'hidden xl:inline-flex' : 'hidden 2xl:inline-flex'
-            } items-center gap-1.5 px-2 py-1 rounded-md text-[11px] font-mono whitespace-nowrap ${
-              isOffline
-                ? 'bg-amber-50 dark:bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-500/30'
-                : saveState === 'saving'
-                ? 'bg-blue-50 dark:bg-blue-500/10 text-blue-700 dark:text-blue-300'
+              syncQueueState.showAlways
+                ? 'inline-flex'
+                : sidebarCollapsed
+                ? 'hidden xl:inline-flex'
+                : 'hidden 2xl:inline-flex'
+            } items-center gap-1.5 px-2 py-1 rounded-md text-[11px] font-mono whitespace-nowrap transition-colors ${
+              syncQueueState.tone === 'offline'
+                ? 'bg-amber-50 dark:bg-amber-500/15 text-amber-800 dark:text-amber-300 border border-amber-300/80 dark:border-amber-500/40'
+                : syncQueueState.tone === 'queued'
+                ? 'bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-500/35 hover:bg-blue-100 dark:hover:bg-blue-500/25 cursor-pointer'
+                : syncQueueState.tone === 'syncing'
+                ? 'bg-blue-50/80 dark:bg-blue-500/10 text-blue-700 dark:text-blue-300'
                 : 'text-slate-500 dark:text-slate-400'
             }`}
           >
-            {isOffline ? (
-              <CloudOff className="w-3 h-3 shrink-0" />
+            {syncQueueState.tone === 'offline' ? (
+              <CloudOff className="w-3.5 h-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+            ) : syncQueueState.tone === 'queued' || syncQueueState.tone === 'syncing' ? (
+              <RefreshCw
+                className={`w-3 h-3 shrink-0 ${
+                  syncQueueState.tone === 'syncing' ? 'animate-spin' : ''
+                }`}
+              />
             ) : (
               <Cloud
                 className={`w-3 h-3 shrink-0 ${
@@ -417,26 +468,56 @@ export function TopBar({
               />
             )}
             <span className="tabular-nums">{syncLabel}</span>
-          </div>
+          </button>
         </div>
       )}
 
       {/* Zone 3: Functional Controls (Account button hidden inside editor to protect title width!) */}
       <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+        {!isEditor && (syncQueueState.tone === 'offline' || syncQueueState.tone === 'queued') && (
+          <button
+            type="button"
+            data-testid="topbar-sync-queue-indicator"
+            disabled={!syncQueueState.canRetry || !onRetrySync}
+            onClick={() => {
+              if (syncQueueState.canRetry && onRetrySync) onRetrySync();
+            }}
+            title={syncTooltip}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-mono whitespace-nowrap border transition-colors ${
+              syncQueueState.tone === 'offline'
+                ? 'bg-amber-50 dark:bg-amber-500/15 text-amber-800 dark:text-amber-300 border-amber-300/80 dark:border-amber-500/40'
+                : 'bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300 border-blue-200 dark:border-blue-500/35 hover:bg-blue-100 cursor-pointer'
+            }`}
+          >
+            {syncQueueState.tone === 'offline' ? (
+              <CloudOff className="w-3.5 h-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+            ) : (
+              <RefreshCw className="w-3 h-3 shrink-0" />
+            )}
+            <span className="tabular-nums">{syncLabel}</span>
+          </button>
+        )}
         {isEditor && activeDoc && (
           <>
             <button
               type="button"
               onClick={onOpenShare}
               data-testid="topbar-share-btn"
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium transition-colors cursor-pointer whitespace-nowrap"
+              aria-label={
+                activeDoc.type === 'chat'
+                  ? lang === 'id'
+                    ? 'Undang / Bagikan'
+                    : 'Invite / Share'
+                  : t.topBar.share
+              }
+              className="inline-flex items-center gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium transition-colors cursor-pointer whitespace-nowrap"
             >
               {activeDoc.sharing.visibility === 'published' ? (
                 <Globe className="w-3.5 h-3.5 shrink-0" />
               ) : (
                 <Share2 className="w-3.5 h-3.5 shrink-0" />
               )}
-              <span>
+              <span className="hidden sm:inline">
                 {activeDoc.type === 'chat'
                   ? lang === 'id'
                     ? 'Undang / Bagikan'
@@ -445,14 +526,16 @@ export function TopBar({
               </span>
             </button>
 
-            <VzNativeExportMenu doc={activeDoc} lang={lang} onNotify={onNotify} />
+            <div className="hidden md:inline-flex items-center">
+              <VzNativeExportMenu doc={activeDoc} lang={lang} onNotify={onNotify} />
+            </div>
 
             <button
               type="button"
               onClick={onOpenVault}
               title={t.topBar.vault}
               aria-label={t.topBar.vault}
-              className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] transition-colors cursor-pointer whitespace-nowrap"
+              className="hidden md:inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] transition-colors cursor-pointer whitespace-nowrap"
             >
               <Lock className="w-3.5 h-3.5" />
               <span className={sidebarCollapsed ? 'hidden sm:inline' : 'hidden xl:inline'}>
@@ -476,7 +559,7 @@ export function TopBar({
                         : '1 online (You are active in this document)'
                     }`
               }
-              className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50/80 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-xs font-mono font-semibold whitespace-nowrap"
+              className="hidden md:inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50/80 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-xs font-mono font-semibold whitespace-nowrap"
             >
               <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse shrink-0" />
               <Users className="w-3.5 h-3.5 shrink-0" />
@@ -499,7 +582,7 @@ export function TopBar({
                   ? `${t.topBar.activity} (${activityShortcutHint})`
                   : t.topBar.activity
               }
-              className={`inline-flex items-center gap-1.5 p-1.5 sm:px-2 sm:py-1.5 rounded-lg border text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+              className={`hidden md:inline-flex items-center gap-1.5 p-1.5 sm:px-2 sm:py-1.5 rounded-lg border text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
                 activityOpen
                   ? 'bg-slate-900 dark:bg-white border-slate-900 dark:border-white text-white dark:text-slate-900'
                   : 'border-slate-200 dark:border-[#232732] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B]'
@@ -514,7 +597,7 @@ export function TopBar({
               onClick={onToggleAi}
               aria-pressed={aiOpen}
               aria-label={t.topBar.aiThink}
-              className={`inline-flex items-center gap-1.5 p-1.5 sm:px-2 sm:py-1.5 rounded-lg border text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+              className={`hidden md:inline-flex items-center gap-1.5 p-1.5 sm:px-2 sm:py-1.5 rounded-lg border text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
                 aiOpen
                   ? 'bg-slate-900 dark:bg-white border-slate-900 dark:border-white text-white dark:text-slate-900'
                   : 'border-slate-200 dark:border-[#232732] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B]'
@@ -538,7 +621,7 @@ export function TopBar({
                     ? 'Mode Layar Penuh'
                     : 'Fullscreen Mode'
                 }
-                className="hidden sm:inline-flex p-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1C202B] transition-colors cursor-pointer"
+                className="hidden md:inline-flex p-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1C202B] transition-colors cursor-pointer"
               >
                 {isFullscreen ? (
                   <Minimize2 className="w-3.5 h-3.5" />
@@ -547,6 +630,18 @@ export function TopBar({
                 )}
               </button>
             )}
+
+            {/* Mobile Overflow Menu Trigger (< md) so TopBar stays clean and single-row without hiding the title */}
+            <button
+              type="button"
+              data-testid="topbar-mobile-more-btn"
+              onClick={() => setMobileMoreOpen((v) => !v)}
+              aria-expanded={mobileMoreOpen}
+              aria-label={lang === 'id' ? 'Menu aksi dokumen lainnya' : 'More document actions'}
+              className="md:hidden inline-flex items-center justify-center p-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer"
+            >
+              <MoreVertical className="w-4 h-4" />
+            </button>
           </>
         )}
 
@@ -591,7 +686,9 @@ export function TopBar({
             onClick={onOpenHelpGuide}
             aria-label={lang === 'id' ? 'Panduan & Bantuan 17 Aplikasi' : '17-App Help & User Guide'}
             title={lang === 'id' ? 'Panduan & Bantuan 17 Aplikasi' : '17-App Help & User Guide'}
-            className="inline-flex items-center gap-1 p-1.5 sm:px-2 sm:py-1.5 rounded-lg border border-blue-200 dark:border-blue-500/30 bg-blue-50/70 dark:bg-blue-500/10 text-blue-700 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-500/20 text-xs font-medium transition-colors cursor-pointer"
+            className={`${
+              isEditor ? 'hidden md:inline-flex' : 'inline-flex'
+            } items-center gap-1 p-1.5 sm:px-2 sm:py-1.5 rounded-lg border border-blue-200 dark:border-blue-500/30 bg-blue-50/70 dark:bg-blue-500/10 text-blue-700 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-500/20 text-xs font-medium transition-colors cursor-pointer`}
           >
             <HelpCircle className="w-3.5 h-3.5" />
             <span className="hidden xl:inline">{lang === 'id' ? 'Panduan' : 'Guide'}</span>
@@ -624,7 +721,7 @@ export function TopBar({
           onClick={toggleTheme}
           aria-label={isDark ? t.topBar.themeLight : t.topBar.themeDark}
           className={`${
-            isEditor ? 'hidden sm:inline-flex' : 'inline-flex'
+            isEditor ? 'hidden md:inline-flex' : 'inline-flex'
           } p-1.5 sm:p-2 rounded-lg border border-slate-200 dark:border-[#232732] text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1C202B] transition-colors cursor-pointer`}
         >
           {isDark ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
@@ -646,6 +743,144 @@ export function TopBar({
           </button>
         )}
       </div>
+
+      {/* Mobile Overflow Action Drawer for Editor Mode (< md) */}
+      {isEditor && activeDoc && mobileMoreOpen && (
+        <div className="md:hidden fixed inset-0 z-50 no-print">
+          <div
+            className="fixed inset-0 bg-slate-950/35"
+            onClick={() => setMobileMoreOpen(false)}
+            aria-hidden="true"
+          />
+          <div
+            data-testid="topbar-mobile-more-menu"
+            className="fixed top-13 right-2.5 z-50 w-64 max-w-[90vw] rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] shadow-xl p-2 space-y-1.5"
+          >
+            {/* Status & Collaborators summary */}
+            <div className="flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-slate-50 dark:bg-[#0E1117] text-[11px] font-mono">
+              <span className="inline-flex items-center gap-1.5 text-slate-600 dark:text-slate-300 truncate">
+                {isOffline ? (
+                  <CloudOff className="w-3 h-3 text-amber-500 shrink-0" />
+                ) : (
+                  <Cloud className="w-3 h-3 text-emerald-500 shrink-0" />
+                )}
+                <span className="truncate">{syncLabel}</span>
+              </span>
+              <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400 font-semibold shrink-0">
+                <Users className="w-3 h-3" />
+                {collaborators.length + 1} online
+              </span>
+            </div>
+
+            {!isCommApp && onUndo && onRedo && (
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onUndo();
+                    setMobileMoreOpen(false);
+                  }}
+                  disabled={!canUndo}
+                  className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium text-slate-700 dark:text-slate-200 disabled:opacity-40 cursor-pointer"
+                >
+                  <Undo2 className="w-3.5 h-3.5" />
+                  <span>Undo</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onRedo();
+                    setMobileMoreOpen(false);
+                  }}
+                  disabled={!canRedo}
+                  className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium text-slate-700 dark:text-slate-200 disabled:opacity-40 cursor-pointer"
+                >
+                  <Redo2 className="w-3.5 h-3.5" />
+                  <span>Redo</span>
+                </button>
+              </div>
+            )}
+
+            <div className="px-1 pt-0.5">
+              <VzNativeExportMenu doc={activeDoc} lang={lang} onNotify={onNotify} />
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                setMobileMoreOpen(false);
+                onOpenVault();
+              }}
+              className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer"
+            >
+              <Lock className="w-3.5 h-3.5" />
+              <span>{t.topBar.vault} (.anf)</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setMobileMoreOpen(false);
+                onToggleActivity();
+              }}
+              className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer"
+            >
+              <History className="w-3.5 h-3.5" />
+              <span>{t.topBar.activity}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setMobileMoreOpen(false);
+                onToggleAi();
+              }}
+              className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer"
+            >
+              <BrainCircuit className="w-3.5 h-3.5" />
+              <span>{t.topBar.aiThink}</span>
+            </button>
+
+            {onOpenHelpGuide && (
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileMoreOpen(false);
+                  onOpenHelpGuide();
+                }}
+                className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs font-medium text-blue-700 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-500/10 cursor-pointer"
+              >
+                <HelpCircle className="w-3.5 h-3.5" />
+                <span>{lang === 'id' ? 'Panduan & Bantuan' : 'Help & Guide'}</span>
+              </button>
+            )}
+
+            <div className="pt-1 border-t border-slate-200 dark:border-[#232732] grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  onChangeLang(lang === 'id' ? 'en' : 'id');
+                  setMobileMoreOpen(false);
+                }}
+                className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-mono text-slate-700 dark:text-slate-200 cursor-pointer"
+              >
+                <span>{lang === 'id' ? 'Bahasa: ID' : 'Lang: EN'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  toggleTheme();
+                  setMobileMoreOpen(false);
+                }}
+                className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs text-slate-700 dark:text-slate-200 cursor-pointer"
+              >
+                {isDark ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
+                <span>{isDark ? 'Light' : 'Dark'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </header>
   );
 }

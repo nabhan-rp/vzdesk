@@ -172,4 +172,127 @@ CREATE TABLE IF NOT EXISTS platform_bans (
 CREATE INDEX IF NOT EXISTS idx_platform_bans_email
   ON platform_bans (banned_email);
 
+-- =============================================================================
+-- Server-First Unified Audit Logs & Btrfs-Style Copy-on-Write (CoW) Delta Engine
+-- =============================================================================
+
+-- 1. Normalized Master Entity Registry (stored once, referenced by symlink master_id)
+CREATE TABLE IF NOT EXISTS log_masters (
+  master_id TEXT PRIMARY KEY,
+  entity_type TEXT NOT NULL CHECK (
+    entity_type IN ('document', 'citation', 'vault', 'bucket', 'asset', 'font', 'moderation', 'ecosystem')
+  ),
+  entity_id TEXT NOT NULL,
+  doc_type TEXT,
+  owner_sub TEXT NOT NULL,
+  title TEXT NOT NULL,
+  latest_rev_id TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_log_masters_owner
+  ON log_masters (owner_sub, updated_at DESC);
+
+-- 2. Content-Addressed Deduplicated Master Blobs (SHA-256 extents; 0 extra bytes on duplicate)
+CREATE TABLE IF NOT EXISTS cow_master_blobs (
+  blob_hash TEXT PRIMARY KEY,
+  owner_sub TEXT NOT NULL,
+  encoding TEXT NOT NULL DEFAULT 'json',
+  payload_text TEXT NOT NULL,
+  byte_size INTEGER NOT NULL,
+  ref_count INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL
+);
+
+-- 3. Incremental Copy-on-Write Revision Delta Chains (Btrfs-style symlink + tiny JSON patch)
+-- Periodic keyframe checkpoint every 15 deltas keeps reconstruction bounded at O(15).
+-- Excluded for real-time append-only streams like VZ Chat.
+CREATE TABLE IF NOT EXISTS cow_revision_deltas (
+  rev_id TEXT PRIMARY KEY,
+  master_id TEXT NOT NULL,
+  doc_id TEXT NOT NULL,
+  version INTEGER NOT NULL,
+  base_blob_hash TEXT NOT NULL,
+  parent_rev_id TEXT,
+  chain_depth INTEGER NOT NULL DEFAULT 0,
+  strategy TEXT NOT NULL CHECK (
+    strategy IN ('cow_delta', 'cow_keyframe', 'cow_symlink', 'append_only', 'metadata_only')
+  ),
+  delta_json TEXT NOT NULL,
+  changed_keys_json TEXT NOT NULL DEFAULT '[]',
+  delta_bytes INTEGER NOT NULL DEFAULT 0,
+  logical_full_bytes INTEGER NOT NULL DEFAULT 0,
+  actor_sub TEXT NOT NULL,
+  actor_name TEXT NOT NULL,
+  summary_label TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  FOREIGN KEY (master_id) REFERENCES log_masters (master_id) ON DELETE CASCADE,
+  FOREIGN KEY (base_blob_hash) REFERENCES cow_master_blobs (blob_hash)
+);
+
+CREATE INDEX IF NOT EXISTS idx_cow_revs_doc_created
+  ON cow_revision_deltas (doc_id, created_at DESC);
+
+-- 4. Unified Server-First Audit & Export Log Stream (references master_id + compact meta_delta)
+CREATE TABLE IF NOT EXISTS unified_audit_logs (
+  id TEXT PRIMARY KEY,
+  master_id TEXT NOT NULL,
+  owner_sub TEXT NOT NULL,
+  domain TEXT NOT NULL CHECK (
+    domain IN (
+      'export', 'document_activity', 'forms', 'chat', 'vault_anf',
+      'moderation', 'citation', 'workspace_assets', 'ecosystem'
+    )
+  ),
+  action_code TEXT NOT NULL,
+  storage_strategy TEXT NOT NULL DEFAULT 'metadata_only',
+  entity_id TEXT,
+  doc_type TEXT,
+  title TEXT NOT NULL,
+  category TEXT,
+  format TEXT,
+  file_name TEXT,
+  mime_type TEXT,
+  size_bytes INTEGER,
+  delta_bytes INTEGER DEFAULT 0,
+  logical_full_bytes INTEGER,
+  cow_rev_id TEXT,
+  record_count INTEGER,
+  summary_note TEXT,
+  meta_delta_json TEXT,
+  actor_sub TEXT,
+  actor_name TEXT NOT NULL,
+  actor_email TEXT,
+  created_at TEXT NOT NULL,
+  FOREIGN KEY (master_id) REFERENCES log_masters (master_id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_unified_logs_owner_created
+  ON unified_audit_logs (owner_sub, created_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_unified_logs_domain_created
+  ON unified_audit_logs (domain, created_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_unified_logs_entity
+  ON unified_audit_logs (entity_id, created_at DESC);
+
+-- 5. Dedicated Append-Only Real-Time Stream for VZ Chat (Explicitly excluded from CoW diffing)
+CREATE TABLE IF NOT EXISTS chat_message_events (
+  id TEXT PRIMARY KEY,
+  document_id TEXT NOT NULL,
+  channel_id TEXT NOT NULL,
+  channel_name TEXT NOT NULL,
+  seq_id INTEGER NOT NULL,
+  sender_sub TEXT,
+  sender_name TEXT NOT NULL,
+  sender_email TEXT NOT NULL,
+  message_text TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_chat_events_doc_channel_seq
+  ON chat_message_events (document_id, channel_id, seq_id DESC);
+
+
 

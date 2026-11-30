@@ -21,8 +21,10 @@ import { DataDriveView } from './components/DataDriveView';
 import { DocsProfilePickerModal } from './components/DocsProfilePickerModal';
 import { DocumentActivityPanel } from './components/DocumentActivityPanel';
 import { EcosystemSyncView } from './components/EcosystemSyncView';
+import { ExportHistoryView } from './components/ExportHistoryView';
 import { InAppBrowserBanner } from './components/InAppBrowserBanner';
 import { LegalCenterView } from './components/LegalCenterView';
+import { MetricsDashboardGrid } from './components/MetricsDashboardGrid';
 import { MobileBottomNav } from './components/MobileBottomNav';
 import { NewDocumentModal } from './components/NewDocumentModal';
 import { OfflineIndicator } from './components/PWAInstallControl';
@@ -66,11 +68,16 @@ import type {
   DocumentActivityEntry,
   EcosystemFileRecord,
   EcosystemTab,
+  ExportHistoryEntry,
+  UnifiedAuditLogEvent,
+  UnifiedLogStorageStats,
   HostContext,
   LegalTab,
+  MetricsDashboardWidget,
   SharePolicy,
   SharedBucket,
   TeamGroup,
+  TransferOwnershipPayload,
   WorkspaceView,
 } from './types/desk';
 import {
@@ -127,7 +134,30 @@ import {
   convertOfficeOrLibreFileToVzDesk,
   OFFICE_AUTO_CONVERT_ACCEPT,
 } from './utils/officeConverter';
-import type { PrintExportOptions } from './utils/pdfPrintEngine';
+import { createDefaultDashboardWidgets } from './utils/metricsDashboardLayout';
+import { downloadDocumentAsPdf, type PrintExportOptions } from './utils/pdfPrintEngine';
+import {
+  applyOwnershipTransfer,
+  buildCitationSharePayload,
+  sanitizeDocumentTags,
+} from './utils/ownershipAndTags';
+import {
+  appendExportHistoryEntry,
+  clearExportLogsOnServer,
+  deleteUnifiedLogEventOnServer,
+  enqueuePendingLogEvent,
+  fetchUnifiedLogsFromServer,
+  loadExportHistory,
+  loadPendingLogQueue,
+  mergeUnifiedLogEvents,
+  pushUnifiedLogEventsToServer,
+  reconstructDocumentCowRevision,
+  removeExportHistoryEntry,
+  saveExportHistory,
+  savePendingLogQueue,
+} from './utils/exportHistoryStore';
+import { registerDownloadObserver } from './utils/download';
+import { classifyExportFile } from './utils/logExportEngine';
 import { computeRecycleBinPurgeDate } from './utils/securityPolicy';
 import { applyClientSeoMeta, buildSubdomainSeoMeta } from './utils/seoManager';
 import { formatCellRef } from './utils/sheetEngine';
@@ -206,6 +236,7 @@ export default function App() {
   const [isOffline, setIsOffline] = useState(() =>
     typeof navigator !== 'undefined' ? !navigator.onLine : false
   );
+  const [queuedSyncCount, setQueuedSyncCount] = useState(0);
   const activeUserScope = useMemo(
     () =>
       auth0Authenticated && user
@@ -218,6 +249,30 @@ export default function App() {
   setWorkspaceAssetUserScope(activeUserScope);
   setCustomFontUserScope(activeUserScope);
   setDraftUserScope(activeUserScope);
+
+  const [exportHistory, setExportHistory] = useState<ExportHistoryEntry[]>(() =>
+    loadExportHistory(activeUserScope)
+  );
+  const [unifiedLogs, setUnifiedLogs] = useState<UnifiedAuditLogEvent[]>([]);
+  const [pendingLogQueue, setPendingLogQueue] = useState<UnifiedAuditLogEvent[]>(() =>
+    loadPendingLogQueue(activeUserScope)
+  );
+  const [loadingUnifiedLogs, setLoadingUnifiedLogs] = useState(false);
+  const [unifiedLogStats, setUnifiedLogStats] = useState<UnifiedLogStorageStats>({
+    totalEvents: 0,
+    totalCowRevisions: 0,
+    totalAppendOnlyEvents: 0,
+    uniqueMasterBlobs: 0,
+    cowStoredBytes: 0,
+    cowLogicalBytes: 0,
+    savedBytes: 0,
+    savedPercent: 0,
+  });
+
+  useEffect(() => {
+    setExportHistory(loadExportHistory(activeUserScope));
+    setPendingLogQueue(loadPendingLogQueue(activeUserScope));
+  }, [activeUserScope]);
 
   const customFoldersStorageKey =
     activeUserScope === 'anon'
@@ -233,6 +288,32 @@ export default function App() {
       return [];
     }
   });
+  const workspaceDashboardStorageKey =
+    activeUserScope === 'anon'
+      ? 'vz_desk_metrics_workspace_dashboard'
+      : `vz_desk_metrics_workspace_dashboard:${activeUserScope}`;
+  const [workspaceDashboardWidgets, setWorkspaceDashboardWidgets] = useState<
+    MetricsDashboardWidget[]
+  >(() => {
+    try {
+      const raw = window.localStorage.getItem(workspaceDashboardStorageKey);
+      const parsed = raw ? (JSON.parse(raw) as unknown) : [];
+      return Array.isArray(parsed) ? (parsed as MetricsDashboardWidget[]) : [];
+    } catch {
+      return [];
+    }
+  });
+  const handleUpdateWorkspaceDashboardWidgets = useCallback(
+    (next: MetricsDashboardWidget[]) => {
+      setWorkspaceDashboardWidgets(next);
+      try {
+        window.localStorage.setItem(workspaceDashboardStorageKey, JSON.stringify(next));
+      } catch {
+        // Ignore storage quota errors
+      }
+    },
+    [workspaceDashboardStorageKey]
+  );
   const [customFontsModalOpen, setCustomFontsModalOpen] = useState(false);
   const [bugReportModalOpen, setBugReportModalOpen] = useState(false);
   const [aiOpen, setAiOpen] = useState(false);
@@ -281,6 +362,12 @@ export default function App() {
   useEffect(() => {
     activeDocIdRef.current = activeDocId;
   }, [activeDocId]);
+
+  useEffect(() => {
+    if (typeof window !== 'undefined') {
+      window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
+    }
+  }, [activeView, activeDocId]);
 
   useEffect(() => {
     documentsRef.current = documents;
@@ -843,9 +930,16 @@ export default function App() {
 
       const queued = pendingPatchesRef.current.get(docId);
       if (!queued || Object.keys(queued).length === 0) {
+        setQueuedSyncCount(pendingPatchesRef.current.size);
         if (pendingPatchesRef.current.size === 0 && inFlightSaveRef.current.size === 0) {
           setSaveState('saved');
         }
+        return;
+      }
+
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        setIsOffline(true);
+        setQueuedSyncCount(pendingPatchesRef.current.size);
         return;
       }
 
@@ -855,6 +949,7 @@ export default function App() {
       }
 
       pendingPatchesRef.current.delete(docId);
+      setQueuedSyncCount(pendingPatchesRef.current.size);
       inFlightSaveRef.current.add(docId);
       setSaveState('saving');
       const sentSeq = editSeqRef.current[docId] || 0;
@@ -965,9 +1060,11 @@ export default function App() {
           );
         }
       } catch {
+        // Keep failed edit in the local sync queue so TopBar alerts user & retries cleanly
+        const newer = pendingPatchesRef.current.get(docId) || {};
+        pendingPatchesRef.current.set(docId, { ...queued, ...newer });
+        setQueuedSyncCount(pendingPatchesRef.current.size);
         if ((options?.retryAttempt || 0) < 1 && !options?.keepalive) {
-          const newer = pendingPatchesRef.current.get(docId) || {};
-          pendingPatchesRef.current.set(docId, { ...queued, ...newer });
           const retryTimer = window.setTimeout(() => {
             void flushDocumentSave(docId, { retryAttempt: (options?.retryAttempt || 0) + 1 });
           }, 1200);
@@ -975,12 +1072,13 @@ export default function App() {
         } else if (!options?.keepalive) {
           showActionToast(
             lang === 'id'
-              ? 'Koneksi terputus saat menyimpan. Draf lokal tetap aman dan akan dicoba simpan kembali.'
-              : 'Connection lost while saving. Your local draft is preserved.'
+              ? 'Koneksi terputus saat menyimpan. Draf lokal diantrekan dan akan otomatis tersinkron saat online.'
+              : 'Connection lost while saving. Local edit queued for sync when reconnected.'
           );
         }
       } finally {
         inFlightSaveRef.current.delete(docId);
+        setQueuedSyncCount(pendingPatchesRef.current.size);
         // If user kept typing while PUT was in flight, flush the next queued patch immediately
         if (pendingPatchesRef.current.has(docId) && !saveTimersRef.current.has(docId)) {
           const nextTimer = window.setTimeout(() => {
@@ -994,6 +1092,12 @@ export default function App() {
     },
     [bearerToken, clearDraftFromLocalStorage, getAuth0AccessToken, isOwner, lang, showActionToast, user]
   );
+
+  const handleRetryQueuedSync = useCallback(() => {
+    for (const docId of Array.from(pendingPatchesRef.current.keys())) {
+      void flushDocumentSave(docId);
+    }
+  }, [flushDocumentSave]);
 
   // Offline / Online awareness — automatically sync pending local drafts when reconnected
   useEffect(() => {
@@ -1397,6 +1501,7 @@ export default function App() {
         ...patch,
       };
       pendingPatchesRef.current.set(docId, mergedPending);
+      setQueuedSyncCount(pendingPatchesRef.current.size);
       persistDraftToLocalStorage(docId, patch);
 
       setDocuments((prev) =>
@@ -1411,13 +1516,17 @@ export default function App() {
         window.clearTimeout(existingTimer);
       }
 
+      if (isOffline || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+        return;
+      }
+
       const timerId = window.setTimeout(() => {
         saveTimersRef.current.delete(docId);
         void flushDocumentSave(docId);
       }, 650);
       saveTimersRef.current.set(docId, timerId);
     },
-    [activeDocId, flushDocumentSave, lang, localReadOnlyState, persistDraftToLocalStorage, sendPatch, showActionToast]
+    [activeDocId, flushDocumentSave, isOffline, lang, localReadOnlyState, persistDraftToLocalStorage, sendPatch, showActionToast]
   );
 
   const handleUndo = useCallback(() => {
@@ -2638,6 +2747,479 @@ export default function App() {
     return data.document;
   };
 
+  const handleTransferOwnership = async (
+    docId: string,
+    payload: TransferOwnershipPayload
+  ): Promise<DeskDocument> => {
+    const token = bearerToken || (await getAuth0AccessToken());
+    const isLocalPreviewNoToken =
+      typeof window !== 'undefined' &&
+      (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1') &&
+      !token;
+
+    if (isLocalPreviewNoToken) {
+      const targetDoc = documentsRef.current.find((d) => d.id === docId);
+      if (!targetDoc) {
+        throw new Error(lang === 'id' ? 'Berkas tidak ditemukan.' : 'Document not found.');
+      }
+      const updated = applyOwnershipTransfer(targetDoc, {
+        targetEmail: payload.targetEmail,
+        targetName: payload.targetName,
+        keepPreviousOwnerAsEditor: payload.keepPreviousOwnerAsEditor !== false,
+        actorName: user?.name,
+        actorEmail: user?.email,
+        actorColor: user?.color,
+      });
+      setDocuments((prev) => prev.map((d) => (d.id === updated.id ? updated : d)));
+      return updated;
+    }
+
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (token) headers.Authorization = `Bearer ${token}`;
+    const res = await fetch(`/api/documents/${docId}/transfer-ownership`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        ...payload,
+        actor: user
+          ? {
+              name: user.name,
+              email: user.email,
+              color: user.color,
+            }
+          : undefined,
+      }),
+    });
+    const data = (await res.json()) as { document?: DeskDocument; error?: string };
+    if (!res.ok || !data.document) {
+      throw new Error(
+        data.error ||
+          (lang === 'id'
+            ? 'Gagal mentransfer kepemilikan berkas.'
+            : 'Failed to transfer file ownership.')
+      );
+    }
+    setDocuments((prev) =>
+      prev.map((d) => (d.id === data.document!.id ? data.document! : d))
+    );
+    return data.document;
+  };
+
+  const handleUpdateDocumentTags = async (doc: DeskDocument, rawTags: string[]) => {
+    const tags = sanitizeDocumentTags(rawTags);
+    const nowIso = new Date().toISOString();
+    setDocuments((prev) =>
+      prev.map((d) => (d.id === doc.id ? { ...d, tags, updatedAt: nowIso } : d))
+    );
+
+    if (isOffline || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+      const mergedPending = {
+        ...(pendingPatchesRef.current.get(doc.id) || {}),
+        tags,
+      };
+      pendingPatchesRef.current.set(doc.id, mergedPending);
+      setQueuedSyncCount(pendingPatchesRef.current.size);
+      return;
+    }
+
+    try {
+      const token = bearerToken || (await getAuth0AccessToken());
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (token) headers.Authorization = `Bearer ${token}`;
+      const res = await fetch(`/api/documents/${doc.id}`, {
+        method: 'PUT',
+        headers,
+        body: JSON.stringify({
+          tags,
+          clientId: clientIdRef.current,
+          actor: user
+            ? { name: user.name, email: user.email, color: user.color }
+            : undefined,
+        }),
+      });
+      if (res.ok) {
+        const data = (await res.json()) as { document?: DeskDocument };
+        if (data.document) {
+          setDocuments((prev) =>
+            prev.map((d) => (d.id === data.document!.id ? data.document! : d))
+          );
+        }
+      }
+    } catch {
+      const mergedPending = {
+        ...(pendingPatchesRef.current.get(doc.id) || {}),
+        tags,
+      };
+      pendingPatchesRef.current.set(doc.id, mergedPending);
+      setQueuedSyncCount(pendingPatchesRef.current.size);
+    }
+  };
+
+  const handleShareCitationLibrary = async (
+    citations: CitationItem[],
+    style: CitationStyleId,
+    customTitle?: string
+  ) => {
+    if (!user) return;
+    const payload = buildCitationSharePayload(citations, style, customTitle);
+    const token = bearerToken || (await getAuth0AccessToken());
+    const isLocalPreviewNoToken =
+      typeof window !== 'undefined' &&
+      (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1') &&
+      !token;
+
+    if (isLocalPreviewNoToken) {
+      const nowIso = new Date().toISOString();
+      const localCiteDoc: DeskDocument = {
+        id: `cite-${Math.random().toString(36).slice(2, 10)}`,
+        type: 'docs',
+        title: payload.title,
+        folder: payload.folder,
+        tags: payload.tags,
+        starred: false,
+        version: 1,
+        ownerSub: user.sub,
+        ownerName: user.name,
+        ownerEmail: user.email,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        sharing: createDefaultSharePolicy(`tok_${Math.random().toString(36).slice(2, 12)}`),
+        docContent: payload.docContent,
+        docSettings: payload.docSettings,
+      };
+      setDocuments((prev) => [localCiteDoc, ...prev]);
+      setShareDocId(localCiteDoc.id);
+      return;
+    }
+
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (token) headers.Authorization = `Bearer ${token}`;
+    const res = await fetch('/api/documents', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        type: 'docs',
+        title: payload.title,
+        folder: payload.folder,
+        tags: payload.tags,
+        ownerName: user.name,
+        ownerEmail: user.email,
+        ownerColor: user.color,
+        docContent: payload.docContent,
+        docSettings: payload.docSettings,
+      }),
+    });
+    const data = (await res.json()) as { document?: DeskDocument; error?: string };
+    if (!res.ok || !data.document) {
+      throw new Error(
+        data.error ||
+          (lang === 'id'
+            ? 'Gagal membuat berkas pustaka sitasi.'
+            : 'Failed to create citation library file.')
+      );
+    }
+    setDocuments((prev) => [data.document!, ...prev]);
+    setShareDocId(data.document.id);
+  };
+
+  const resolveUnifiedLogAuthHeaders = useCallback(async (): Promise<Record<string, string>> => {
+    const token = bearerToken || (await getAuth0AccessToken());
+    return token ? { Authorization: `Bearer ${token}` } : {};
+  }, [bearerToken, getAuth0AccessToken]);
+
+  const refreshUnifiedLogsFromServer = useCallback(async () => {
+    setLoadingUnifiedLogs(true);
+    try {
+      const authHeaders = await resolveUnifiedLogAuthHeaders();
+      const data = await fetchUnifiedLogsFromServer({ authHeaders, limit: 150 });
+      if (data) {
+        setUnifiedLogs(mergeUnifiedLogEvents(data.events, loadPendingLogQueue(activeUserScope)));
+        setUnifiedLogStats(data.stats);
+      }
+    } catch {
+      // Offline — keep merged local queue visible
+    } finally {
+      setLoadingUnifiedLogs(false);
+    }
+  }, [activeUserScope, resolveUnifiedLogAuthHeaders]);
+
+  const flushPendingLogQueue = useCallback(async () => {
+    const queued = loadPendingLogQueue(activeUserScope);
+    if (queued.length === 0) return;
+    try {
+      const authHeaders = await resolveUnifiedLogAuthHeaders();
+      const res = await pushUnifiedLogEventsToServer({
+        authHeaders,
+        events: queued,
+      });
+      if (res && res.syncedIds.length > 0) {
+        const syncedSet = new Set(res.syncedIds);
+        const remaining = queued.filter((q) => !syncedSet.has(q.id));
+        savePendingLogQueue(activeUserScope, remaining);
+        setPendingLogQueue(remaining);
+        await refreshUnifiedLogsFromServer();
+      }
+    } catch {
+      // Keep queued offline until next reconnect
+    }
+  }, [activeUserScope, refreshUnifiedLogsFromServer, resolveUnifiedLogAuthHeaders]);
+
+  const recordUnifiedClientEvent = useCallback(
+    async (
+      eventInput: Omit<UnifiedAuditLogEvent, 'id' | 'masterId' | 'ownerSub' | 'createdAt'> & {
+        id?: string;
+        createdAt?: string;
+      }
+    ) => {
+      const nowIso = eventInput.createdAt || new Date().toISOString();
+      const eventId =
+        eventInput.id ||
+        `ulog_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+      const localEvt: UnifiedAuditLogEvent = {
+        ...eventInput,
+        id: eventId,
+        masterId: `${eventInput.domain}:${eventInput.entityId || 'root'}`,
+        ownerSub: activeUserScope,
+        createdAt: nowIso,
+        syncStatus: 'queued_offline',
+      };
+
+      // Optimistically render immediately
+      setUnifiedLogs((prev) => mergeUnifiedLogEvents(prev, [localEvt]));
+
+      try {
+        if (typeof navigator !== 'undefined' && !navigator.onLine) {
+          throw new Error('offline');
+        }
+        const authHeaders = await resolveUnifiedLogAuthHeaders();
+        const res = await pushUnifiedLogEventsToServer({
+          authHeaders,
+          events: [localEvt],
+        });
+        if (!res || res.events.length === 0) {
+          throw new Error('server_rejected');
+        }
+        setUnifiedLogs((prev) =>
+          mergeUnifiedLogEvents(
+            [...res.events, ...prev.filter((e) => e.id !== eventId)],
+            loadPendingLogQueue(activeUserScope)
+          )
+        );
+      } catch {
+        const nextQueue = enqueuePendingLogEvent(loadPendingLogQueue(activeUserScope), localEvt);
+        savePendingLogQueue(activeUserScope, nextQueue);
+        setPendingLogQueue(nextQueue);
+      }
+    },
+    [activeUserScope, resolveUnifiedLogAuthHeaders]
+  );
+
+  // Auto-load unified logs on sign-in or when opening Export History view, and auto-flush offline queue on reconnect
+  useEffect(() => {
+    void refreshUnifiedLogsFromServer();
+  }, [activeUserScope, refreshUnifiedLogsFromServer]);
+
+  useEffect(() => {
+    if (activeView === 'export_history') {
+      void flushPendingLogQueue().then(() => refreshUnifiedLogsFromServer());
+    }
+  }, [activeView, flushPendingLogQueue, refreshUnifiedLogsFromServer]);
+
+  useEffect(() => {
+    if (!isOffline && pendingLogQueue.length > 0) {
+      void flushPendingLogQueue();
+    }
+  }, [isOffline, pendingLogQueue.length, flushPendingLogQueue]);
+
+  // Global download observer: automatically logs ALL file exports across all 17 apps, Cite, Vault, & Log Exports
+  useEffect(() => {
+    return registerDownloadObserver((dl) => {
+      const classified = classifyExportFile(dl.fileName, dl.mimeType);
+      // PDF Print Preview exports already record richer template metadata via handleRecordPdfExport
+      if (classified.category === 'pdf' && !dl.sourceFeature) return;
+
+      const currentDoc = activeDocId
+        ? documentsRef.current.find((d) => d.id === activeDocId)
+        : undefined;
+      const docId = dl.docId || currentDoc?.id;
+      const docTitle = dl.docTitle || currentDoc?.title || dl.fileName;
+      const docType = dl.docType || currentDoc?.type;
+
+      const isLogArchive = dl.category === 'log_archive' || classified.category === 'log_archive';
+      void recordUnifiedClientEvent({
+        domain: dl.sourceFeature === 'vault_anf' ? 'vault_anf' : 'export',
+        actionCode: isLogArchive ? 'export_log_archive' : `export_${classified.format}`,
+        storageStrategy: docId && !isLogArchive ? 'cow_symlink' : 'metadata_only',
+        entityId: docId,
+        docType,
+        title: docTitle,
+        category: dl.category || classified.category,
+        format: classified.format,
+        fileName: dl.fileName,
+        mimeType: dl.mimeType,
+        sizeBytes: dl.sizeBytes,
+        recordCount: dl.recordCount,
+        summaryNote:
+          dl.summaryNote ||
+          `${(dl.category || classified.category).toUpperCase()} (.${classified.format})`,
+        actorName: user?.name || user?.email || 'VZ Desk User',
+        actorEmail: user?.email,
+      });
+    });
+  }, [activeDocId, recordUnifiedClientEvent, user]);
+
+  const handleRecordPdfExport = useCallback(
+    (entry: Omit<ExportHistoryEntry, 'id' | 'exportedAt'>) => {
+      const generatedId = `pdfexp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+      const nowIso = new Date().toISOString();
+      setExportHistory((prev) => {
+        const next = appendExportHistoryEntry(prev, {
+          ...entry,
+          id: generatedId,
+          exportedAt: nowIso,
+          category: 'pdf',
+          format: 'pdf',
+          sourceFeature: 'export',
+        });
+        saveExportHistory(activeUserScope, next);
+        return next;
+      });
+      void recordUnifiedClientEvent({
+        id: generatedId,
+        createdAt: nowIso,
+        domain: 'export',
+        actionCode: 'export_pdf',
+        storageStrategy: 'cow_symlink',
+        entityId: entry.docId,
+        docType: entry.docType,
+        title: entry.docTitle,
+        category: 'pdf',
+        format: 'pdf',
+        fileName: entry.fileName,
+        mimeType: 'application/pdf',
+        summaryNote: `${entry.templateId} · ${entry.paperSize} · ${entry.pageCount} pg${
+          entry.watermarkText ? ` · WM: ${entry.watermarkText}` : ''
+        }`,
+        metaDelta: {
+          templateId: entry.templateId,
+          paperSize: entry.paperSize,
+          orientation: entry.orientation,
+          pageCount: entry.pageCount,
+          watermarkText: entry.watermarkText,
+        },
+        actorName: user?.name || user?.email || 'VZ Desk User',
+        actorEmail: user?.email,
+      });
+    },
+    [activeUserScope, recordUnifiedClientEvent, user]
+  );
+
+  const handleRedownloadExportEntry = useCallback(
+    async (entry: ExportHistoryEntry) => {
+      const targetDoc =
+        documentsRef.current.find((d) => d.id === entry.docId) || entry.docSnapshot;
+      if (!targetDoc) {
+        showActionToast(
+          lang === 'id'
+            ? 'Dokumen sumber tidak lagi tersedia untuk diunduh ulang.'
+            : 'Source document is no longer available to re-download.'
+        );
+        return;
+      }
+      const savedOpts = entry.printOptions as unknown as PrintExportOptions;
+      const res = await downloadDocumentAsPdf(targetDoc, savedOpts, lang);
+      showActionToast(
+        lang === 'id'
+          ? `Berhasil mengunduh ulang ${res.fileName} (${res.pageCount} halaman).`
+          : `Re-downloaded ${res.fileName} (${res.pageCount} pages).`
+      );
+    },
+    [lang, showActionToast]
+  );
+
+  const handleOpenExportInPrintPreview = useCallback(
+    (entry: ExportHistoryEntry) => {
+      const targetDoc =
+        documentsRef.current.find((d) => d.id === entry.docId) || entry.docSnapshot;
+      if (!targetDoc) return;
+      setPrintPreviewRequest({
+        doc: targetDoc,
+        overrides: entry.printOptions as Partial<PrintExportOptions>,
+      });
+    },
+    []
+  );
+
+  const handleRestoreCowRevision = useCallback(
+    async (docId: string, revId: string) => {
+      try {
+        const authHeaders = await resolveUnifiedLogAuthHeaders();
+        const result = await reconstructDocumentCowRevision(docId, revId, authHeaders);
+        if (!result?.document) {
+          showActionToast(
+            lang === 'id'
+              ? 'Gagal merekonstruksi revisi CoW dari server.'
+              : 'Failed to reconstruct CoW revision from server.'
+          );
+          return;
+        }
+        const rebuilt = result.document;
+        const {
+          id: _id,
+          createdAt: _c,
+          updatedAt: _u,
+          version: _v,
+          activityLog: _a,
+          ...restorableFields
+        } = rebuilt;
+        setActiveDocId(docId);
+        setActiveView('editor');
+        setTimeout(() => {
+          patchActiveDocument(restorableFields);
+        }, 60);
+        showActionToast(
+          lang === 'id'
+            ? `Berhasil merekonstruksi & memulihkan revisi CoW v${result.revision.version}.`
+            : `Reconstructed & restored CoW revision v${result.revision.version}.`
+        );
+      } catch {
+        showActionToast(
+          lang === 'id'
+            ? 'Tidak dapat memulihkan revisi CoW saat offline.'
+            : 'Unable to restore CoW revision while offline.'
+        );
+      }
+    },
+    [lang, patchActiveDocument, resolveUnifiedLogAuthHeaders, showActionToast]
+  );
+
+  const handleRemoveExportHistoryEntry = useCallback(
+    (id: string) => {
+      setExportHistory((prev) => {
+        const next = removeExportHistoryEntry(prev, id);
+        saveExportHistory(activeUserScope, next);
+        return next;
+      });
+      setUnifiedLogs((prev) => prev.filter((e) => e.id !== id));
+      const nextQueue = loadPendingLogQueue(activeUserScope).filter((e) => e.id !== id);
+      savePendingLogQueue(activeUserScope, nextQueue);
+      setPendingLogQueue(nextQueue);
+      void resolveUnifiedLogAuthHeaders().then((headers) =>
+        deleteUnifiedLogEventOnServer(id, headers).catch(() => {})
+      );
+    },
+    [activeUserScope, resolveUnifiedLogAuthHeaders]
+  );
+
+  const handleClearExportHistory = useCallback(() => {
+    setExportHistory([]);
+    saveExportHistory(activeUserScope, []);
+    setUnifiedLogs((prev) => prev.filter((e) => e.domain !== 'export'));
+    void resolveUnifiedLogAuthHeaders().then((headers) =>
+      clearExportLogsOnServer(headers, 'export').catch(() => {})
+    );
+  }, [activeUserScope, resolveUnifiedLogAuthHeaders]);
+
   const handleShortenViaLinks = async (targetUrl: string, title: string): Promise<string> => {
     const token = bearerToken || (await getAuth0AccessToken());
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
@@ -2995,6 +3577,7 @@ export default function App() {
         publishedCount={publishedDocs.length}
         sharedWithMeCount={sharedWithMeDocs.length}
         sharedBucketsCount={sharedBuckets.length}
+        exportHistoryCount={Math.max(unifiedLogs.length, exportHistory.length)}
         trashCount={trashedDocuments.length}
         collapsed={sidebarCollapsed}
         mobileOpen={mobileMenuOpen}
@@ -3069,7 +3652,9 @@ export default function App() {
           onTitleChange={(title) => patchActiveDocument({ title })}
           saveState={saveState}
           isOffline={isOffline}
-          hasLocalDraft={pendingPatchesRef.current.size > 0}
+          hasLocalDraft={queuedSyncCount + pendingLogQueue.length > 0}
+          queuedSyncCount={queuedSyncCount + pendingLogQueue.length}
+          onRetrySync={handleRetryQueuedSync}
           snapshotSavedFlash={snapshotSavedFlash}
           realtimeStatus={realtimeStatus}
           collaborators={collaborators}
@@ -3180,6 +3765,7 @@ export default function App() {
                   setShareDocId(doc.id);
                 }}
                 onToggleStar={(doc) => void handleToggleStar(doc)}
+                onUpdateDocumentTags={(doc, tags) => void handleUpdateDocumentTags(doc, tags)}
                 onDuplicateDocument={(doc) => void handleDuplicateDocument(doc)}
                 onDeleteDocument={(doc) => void handleDeleteDocument(doc)}
                 onOpenVaultDecrypt={() => setVaultState({ open: true, tab: 'decrypt' })}
@@ -3289,6 +3875,8 @@ export default function App() {
               onCreateAcademicDocWithBibliography={(citations, style) =>
                 void handleCreateAcademicDocWithBibliography(citations, style)
               }
+              onShareCitationLibrary={handleShareCitationLibrary}
+              onOpenShareModal={(doc) => setShareDocId(doc.id)}
               onOpenDoc={(docId) => {
                 const found = documents.find((d) => d.id === docId);
                 if (found) handleOpenDocument(found);
@@ -3302,6 +3890,48 @@ export default function App() {
                 }
               }}
             />
+          )}
+
+          {activeView === 'export_history' && (
+            <ExportHistoryView
+              lang={lang}
+              isOwner={isOwner}
+              entries={exportHistory}
+              unifiedEvents={unifiedLogs}
+              storageStats={unifiedLogStats}
+              pendingQueueCount={pendingLogQueue.length}
+              loadingServer={loadingUnifiedLogs}
+              documents={documents}
+              onRefreshServer={refreshUnifiedLogsFromServer}
+              onFlushOfflineQueue={flushPendingLogQueue}
+              onRedownloadEntry={handleRedownloadExportEntry}
+              onOpenInPrintPreview={handleOpenExportInPrintPreview}
+              onRestoreCowRevision={handleRestoreCowRevision}
+              onRemoveEntry={handleRemoveExportHistoryEntry}
+              onClearAll={handleClearExportHistory}
+              onOpenDocument={handleOpenDocument}
+            />
+          )}
+
+          {activeView === 'metrics_dashboard' && (
+            <div className="max-w-7xl mx-auto px-4 sm:px-6 py-6">
+              <MetricsDashboardGrid
+                lang={lang}
+                mode="workspace"
+                metricsDocuments={documents.filter((d) => d.type === 'metrics' && !d.deletedAt)}
+                widgets={
+                  workspaceDashboardWidgets.length > 0
+                    ? workspaceDashboardWidgets
+                    : createDefaultDashboardWidgets(
+                        documents.find((d) => d.type === 'metrics' && !d.deletedAt)?.title ||
+                          'VZ Metrics',
+                        documents.find((d) => d.type === 'metrics' && !d.deletedAt)?.id
+                      )
+                }
+                onChangeWidgets={handleUpdateWorkspaceDashboardWidgets}
+                onOpenDocument={handleOpenDocument}
+              />
+            </div>
           )}
 
           {activeView === 'ugc_directory' && (
@@ -3555,7 +4185,9 @@ export default function App() {
         lang={lang}
         activeDoc={activeDoc}
         savingSnapshot={savingSnapshot}
+        getAuthHeaders={resolveUnifiedLogAuthHeaders}
         onSaveSnapshot={handleSaveSnapshot}
+        onRestoreCowRevision={handleRestoreCowRevision}
         onClose={() => setActivityOpen(false)}
       />
 
@@ -3580,6 +4212,8 @@ export default function App() {
           lang={lang}
           contacts={allContacts}
           groups={allGroups}
+          currentUser={user}
+          isAdmin={isOwner}
           isOwner={Boolean(
             user &&
               ((user.sub && shareModalDoc.ownerSub === user.sub) ||
@@ -3600,6 +4234,7 @@ export default function App() {
             setChatShareContext({ tab: 'room' });
           }}
           onSaveSharing={handleSaveSharing}
+          onTransferOwnership={handleTransferOwnership}
           onSavedNotice={showActionToast}
           onPreviewUnlisted={navigateToUnlistedPreview}
         />
@@ -3610,8 +4245,11 @@ export default function App() {
           lang={lang}
           contacts={allContacts}
           groups={allGroups}
+          currentUser={user}
+          isAdmin={isOwner}
           onClose={() => setShareDocId(null)}
           onSaveSharing={handleSaveSharing}
+          onTransferOwnership={handleTransferOwnership}
           onSavedNotice={showActionToast}
           onShortenUrl={handleShortenViaLinks}
           onPreviewUnlisted={navigateToUnlistedPreview}
@@ -3701,6 +4339,7 @@ export default function App() {
         doc={printPreviewRequest?.doc ?? null}
         lang={lang}
         initialOverrides={printPreviewRequest?.overrides}
+        onExportRecorded={handleRecordPdfExport}
         onClose={() => setPrintPreviewRequest(null)}
       />
 

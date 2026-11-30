@@ -2,7 +2,9 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   CheckCircle2,
   FileDown,
+  FileText,
   Loader2,
+  Palette,
   Printer,
   SlidersHorizontal,
   X,
@@ -12,14 +14,19 @@ import type {
   DocMarginPreset,
   DocPageOrientation,
   DocPaperSize,
+  ExportHistoryEntry,
   Language,
+  PdfTemplateConfig,
+  PdfTemplateId,
 } from '../types/desk';
 import {
   buildIsolatedPrintDocument,
   captureVisualElementAsDataUrl,
+  DEFAULT_PDF_TEMPLATE_CONFIG,
   downloadDocumentAsPdf,
   getDefaultPrintOptions,
   printDocumentViaIsolatedIframe,
+  resolvePdfTemplateConfig,
   type PrintExportOptions,
 } from '../utils/pdfPrintEngine';
 
@@ -28,6 +35,7 @@ interface PrintPreviewModalProps {
   doc: DeskDocument | null;
   lang: Language;
   initialOverrides?: Partial<PrintExportOptions>;
+  onExportRecorded?: (entry: Omit<ExportHistoryEntry, 'id' | 'exportedAt'>) => void;
   onClose: () => void;
 }
 
@@ -36,6 +44,7 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
   doc,
   lang,
   initialOverrides,
+  onExportRecorded,
   onClose,
 }) => {
   const [options, setOptions] = useState<PrintExportOptions>(() =>
@@ -112,6 +121,35 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
   const isPresentation = doc.type === 'presentations';
   const isDiary = doc.type === 'diary';
   const isForms = doc.type === 'forms';
+  const activeTemplate: PdfTemplateConfig = resolvePdfTemplateConfig(
+    doc,
+    options.pdfTemplate,
+    lang
+  );
+
+  const updatePdfTemplate = (patch: Partial<PdfTemplateConfig>) => {
+    setOptions((prev) => ({
+      ...prev,
+      pdfTemplate: {
+        ...DEFAULT_PDF_TEMPLATE_CONFIG,
+        ...(prev.pdfTemplate || {}),
+        ...patch,
+      },
+    }));
+  };
+
+  const selectTemplatePreset = (templateId: PdfTemplateId) => {
+    const resolvedDefaults = resolvePdfTemplateConfig(doc, { templateId }, lang);
+    setOptions((prev) => ({
+      ...prev,
+      pdfTemplate: {
+        ...resolvedDefaults,
+        // Preserve user's watermark when switching templates
+        watermarkText: prev.pdfTemplate?.watermarkText || '',
+        watermarkOpacity: prev.pdfTemplate?.watermarkOpacity ?? 0.09,
+      },
+    }));
+  };
 
   const handleDownloadBinaryPdf = async () => {
     if (exportingPdf) return;
@@ -119,10 +157,25 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
     setStatusMsg(null);
     try {
       const res = await downloadDocumentAsPdf(doc, options, lang);
+      const resolvedTpl = resolvePdfTemplateConfig(doc, options.pdfTemplate, lang);
+      const { visualSnapshotDataUrl: _dropImg, ...serializableOptions } = options;
+      onExportRecorded?.({
+        docId: doc.id,
+        docTitle: doc.title,
+        docType: doc.type,
+        fileName: res.fileName,
+        pageCount: res.pageCount,
+        templateId: resolvedTpl.templateId,
+        paperSize: options.paperSize.toUpperCase(),
+        orientation: options.orientation,
+        watermarkText: resolvedTpl.watermarkText?.trim() || undefined,
+        printOptions: serializableOptions as Record<string, unknown>,
+        docSnapshot: doc,
+      });
       setStatusMsg(
         lang === 'id'
-          ? `Berkas ${res.fileName} (${res.pageCount} halaman) berhasil diunduh.`
-          : `Downloaded ${res.fileName} (${res.pageCount} pages).`
+          ? `Berkas ${res.fileName} (${res.pageCount} halaman) berhasil diunduh & dicatat ke Riwayat Ekspor.`
+          : `Downloaded ${res.fileName} (${res.pageCount} pages) & logged to Export History.`
       );
     } catch {
       setStatusMsg(
@@ -190,7 +243,231 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
         {/* Body: Settings Sidebar + Live Isolated Preview Frame */}
         <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
           {/* Print Options Controls */}
-          <aside className="max-h-[34vh] lg:max-h-none lg:w-72 shrink-0 border-b lg:border-b-0 lg:border-r border-slate-200 dark:border-[#232732] bg-[#FAFAFA] dark:bg-[#0E1117] p-3.5 sm:p-4 overflow-y-auto space-y-3.5 sm:space-y-4">
+          <aside className="max-h-[38vh] lg:max-h-none lg:w-80 shrink-0 border-b lg:border-b-0 lg:border-r border-slate-200 dark:border-[#232732] bg-[#FAFAFA] dark:bg-[#0E1117] p-3.5 sm:p-4 overflow-y-auto space-y-3.5 sm:space-y-4">
+            {/* Template-Based PDF Export Engine Selector */}
+            {!isPresentation && (
+              <div className="space-y-2.5 pb-3 border-b border-slate-200 dark:border-[#232732]">
+                <div className="flex items-center gap-2 text-xs font-semibold text-slate-800 dark:text-slate-100">
+                  <FileText className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                  <span>{lang === 'id' ? 'Template Gaya PDF' : 'PDF Style Template'}</span>
+                </div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  {(
+                    [
+                      {
+                        id: 'standard',
+                        idTitle: 'Standar',
+                        enTitle: 'Standard',
+                        idSub: 'Tata letak asli',
+                        enSub: 'Original layout',
+                      },
+                      {
+                        id: 'academic_paper',
+                        idTitle: 'Makalah Akademik',
+                        enTitle: 'Academic Paper',
+                        idSub: 'Serif · IEEE/APA',
+                        enSub: 'Serif · IEEE/APA',
+                      },
+                      {
+                        id: 'business_report',
+                        idTitle: 'Laporan Bisnis',
+                        enTitle: 'Business Report',
+                        idSub: 'Banner eksekutif',
+                        enSub: 'Executive banner',
+                      },
+                      {
+                        id: 'formal_letter',
+                        idTitle: 'Surat Resmi',
+                        enTitle: 'Formal Letter',
+                        idSub: 'Kop & Nomor Surat',
+                        enSub: 'Letterhead & Ref',
+                      },
+                    ] as const
+                  ).map((tplOpt) => {
+                    const active = activeTemplate.templateId === tplOpt.id;
+                    return (
+                      <button
+                        key={tplOpt.id}
+                        type="button"
+                        data-testid={`pdf-template-btn-${tplOpt.id}`}
+                        onClick={() => selectTemplatePreset(tplOpt.id)}
+                        className={`text-left px-2.5 py-2 rounded-lg border transition-colors cursor-pointer ${
+                          active
+                            ? 'border-blue-600 bg-blue-50 dark:bg-blue-500/15 text-blue-800 dark:text-blue-200'
+                            : 'border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-slate-700 dark:text-slate-300 hover:border-slate-300 dark:hover:border-[#343B4C]'
+                        }`}
+                      >
+                        <div className="text-[11px] font-semibold leading-tight">
+                          {lang === 'id' ? tplOpt.idTitle : tplOpt.enTitle}
+                        </div>
+                        <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
+                          {lang === 'id' ? tplOpt.idSub : tplOpt.enSub}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Contextual Template Fields */}
+                {activeTemplate.templateId !== 'standard' && (
+                  <div className="space-y-2 pt-1">
+                    <div>
+                      <label className="block text-[10px] font-medium text-slate-500 dark:text-slate-400 mb-0.5">
+                        {activeTemplate.templateId === 'formal_letter'
+                          ? lang === 'id'
+                            ? 'Kop / Nama Instansi'
+                            : 'Letterhead / Institution'
+                          : lang === 'id'
+                          ? 'Institusi / Organisasi'
+                          : 'Institution / Organization'}
+                      </label>
+                      <input
+                        type="text"
+                        data-testid="pdf-template-institution-input"
+                        value={activeTemplate.institution || ''}
+                        onChange={(e) => updatePdfTemplate({ institution: e.target.value })}
+                        placeholder={lang === 'id' ? 'Nama institusi / perusahaan...' : 'Institution name...'}
+                        className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-xs text-slate-900 dark:text-slate-100"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-[10px] font-medium text-slate-500 dark:text-slate-400 mb-0.5">
+                        {activeTemplate.templateId === 'formal_letter'
+                          ? lang === 'id'
+                            ? 'Nama Penandatangan'
+                            : 'Signatory Name'
+                          : lang === 'id'
+                          ? 'Penulis / Penyusun'
+                          : 'Author / Prepared By'}
+                      </label>
+                      <input
+                        type="text"
+                        data-testid="pdf-template-author-input"
+                        value={activeTemplate.author || ''}
+                        onChange={(e) => updatePdfTemplate({ author: e.target.value })}
+                        placeholder={lang === 'id' ? 'Nama penulis...' : 'Author name...'}
+                        className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-xs text-slate-900 dark:text-slate-100"
+                      />
+                    </div>
+
+                    {activeTemplate.templateId === 'formal_letter' && (
+                      <>
+                        <div>
+                          <label className="block text-[10px] font-medium text-slate-500 dark:text-slate-400 mb-0.5">
+                            {lang === 'id' ? 'Nomor Surat' : 'Reference Number'}
+                          </label>
+                          <input
+                            type="text"
+                            data-testid="pdf-template-letter-number-input"
+                            value={activeTemplate.letterNumber || ''}
+                            onChange={(e) => updatePdfTemplate({ letterNumber: e.target.value })}
+                            placeholder="042/VZ-DESK/XI/2026"
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-xs font-mono text-slate-900 dark:text-slate-100"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-medium text-slate-500 dark:text-slate-400 mb-0.5">
+                            {lang === 'id' ? 'Penerima (Kepada Yth.)' : 'Recipient'}
+                          </label>
+                          <input
+                            type="text"
+                            data-testid="pdf-template-recipient-input"
+                            value={activeTemplate.recipient || ''}
+                            onChange={(e) => updatePdfTemplate({ recipient: e.target.value })}
+                            placeholder={lang === 'id' ? 'Yth. Pimpinan Divisi...' : 'To: Division Lead...'}
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-xs text-slate-900 dark:text-slate-100"
+                          />
+                        </div>
+                      </>
+                    )}
+
+                    {activeTemplate.templateId === 'academic_paper' && (
+                      <label className="flex items-center gap-2 pt-0.5 text-xs text-slate-700 dark:text-slate-200 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          data-testid="pdf-template-academic-2col-toggle"
+                          checked={Boolean(activeTemplate.academicTwoColumn)}
+                          onChange={(e) =>
+                            updatePdfTemplate({ academicTwoColumn: e.target.checked })
+                          }
+                          className="rounded border-slate-300"
+                        />
+                        <span>
+                          {lang === 'id' ? 'Tata Letak 2-Kolom (IEEE / Jurnal)' : '2-Column Academic Layout'}
+                        </span>
+                      </label>
+                    )}
+
+                    {/* Accent Color Presets + Custom Picker */}
+                    <div className="space-y-1">
+                      <label className="flex items-center gap-1.5 text-[10px] font-medium text-slate-500 dark:text-slate-400">
+                        <Palette className="w-3 h-3" />
+                        <span>{lang === 'id' ? 'Warna Aksen Template' : 'Template Accent Color'}</span>
+                      </label>
+                      <div className="flex items-center gap-1.5">
+                        {['#1e40af', '#0f172a', '#0f766e', '#991b1b', '#6d28d9'].map((swatch) => (
+                          <button
+                            key={swatch}
+                            type="button"
+                            aria-label={`Accent color ${swatch}`}
+                            onClick={() => updatePdfTemplate({ accentColor: swatch })}
+                            style={{ backgroundColor: swatch }}
+                            className={`w-5 h-5 rounded-md border-2 cursor-pointer ${
+                              activeTemplate.accentColor?.toLowerCase() === swatch
+                                ? 'border-blue-400 ring-2 ring-blue-500/40'
+                                : 'border-white dark:border-slate-800'
+                            }`}
+                          />
+                        ))}
+                        <input
+                          type="color"
+                          aria-label={lang === 'id' ? 'Pilih warna aksen kustom' : 'Custom accent color'}
+                          value={activeTemplate.accentColor || '#1e40af'}
+                          onChange={(e) => updatePdfTemplate({ accentColor: e.target.value })}
+                          className="w-6 h-6 rounded border border-slate-200 dark:border-[#232732] bg-transparent cursor-pointer"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* Watermark Controls (available on all templates) */}
+                <div className="space-y-1.5 pt-1">
+                  <label className="block text-[10px] font-medium text-slate-500 dark:text-slate-400">
+                    {lang === 'id' ? 'Watermark Halaman (Opsional)' : 'Page Watermark (Optional)'}
+                  </label>
+                  <input
+                    type="text"
+                    data-testid="pdf-template-watermark-input"
+                    value={activeTemplate.watermarkText || ''}
+                    onChange={(e) => updatePdfTemplate({ watermarkText: e.target.value })}
+                    placeholder={lang === 'id' ? 'Contoh: RAHASIA, DRAF, INTERNAL' : 'e.g. CONFIDENTIAL, DRAFT'}
+                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-xs font-mono text-slate-900 dark:text-slate-100"
+                  />
+                  {activeTemplate.watermarkText && (
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[10px] text-slate-500 dark:text-slate-400">
+                        {lang === 'id' ? 'Opasitas' : 'Opacity'}:{' '}
+                        {Math.round((activeTemplate.watermarkOpacity ?? 0.09) * 100)}%
+                      </span>
+                      <input
+                        type="range"
+                        aria-label="Watermark opacity"
+                        min={4}
+                        max={25}
+                        value={Math.round((activeTemplate.watermarkOpacity ?? 0.09) * 100)}
+                        onChange={(e) =>
+                          updatePdfTemplate({ watermarkOpacity: Number(e.target.value) / 100 })
+                        }
+                        className="w-28 accent-blue-600"
+                      />
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
             <div className="flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-200">
               <SlidersHorizontal className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
               <span>{lang === 'id' ? 'Pengaturan Halaman' : 'Page Setup'}</span>

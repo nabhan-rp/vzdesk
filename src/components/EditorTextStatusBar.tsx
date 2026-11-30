@@ -48,9 +48,9 @@ export function EditorTextStatusBar({
     <footer
       data-testid={`editor-text-status-bar-${doc.type}`}
       aria-live="polite"
-      className="px-3 sm:px-6 py-1.5 bg-white dark:bg-[#13161C] border-t border-slate-200 dark:border-[#232732] flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-xs text-slate-600 dark:text-slate-400 shrink-0 no-print"
+      className="px-2.5 sm:px-6 py-1 sm:py-1.5 bg-white dark:bg-[#13161C] border-t border-slate-200 dark:border-[#232732] flex flex-nowrap sm:flex-wrap items-center justify-between gap-x-3 gap-y-1 overflow-x-auto no-scrollbar text-[11px] sm:text-xs text-slate-600 dark:text-slate-400 shrink-0 no-print"
     >
-      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 font-mono tabular-nums">
+      <div className="flex flex-nowrap sm:flex-wrap items-center gap-x-2 sm:gap-x-2.5 gap-y-0.5 font-mono tabular-nums whitespace-nowrap shrink-0">
         <span data-testid="status-bar-words" className="text-slate-800 dark:text-slate-200 font-medium">
           {metrics.words.toLocaleString(lang === 'id' ? 'id-ID' : 'en-US')}{' '}
           {lang === 'id' ? 'kata' : metrics.words === 1 ? 'word' : 'words'}
@@ -60,9 +60,10 @@ export function EditorTextStatusBar({
         </span>
         <span data-testid="status-bar-chars">
           {metrics.characters.toLocaleString(lang === 'id' ? 'id-ID' : 'en-US')}{' '}
-          {lang === 'id' ? 'karakter' : 'chars'}
+          {lang === 'id' ? 'kar' : 'ch'}
+          <span className="hidden sm:inline">{lang === 'id' ? 'akter' : 'ars'}</span>
         </span>
-        <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">
+        <span aria-hidden="true" className="hidden sm:inline text-slate-300 dark:text-slate-600">
           ·
         </span>
         <span data-testid="status-bar-chars-nospace" className="hidden sm:inline">
@@ -72,7 +73,7 @@ export function EditorTextStatusBar({
         <span aria-hidden="true" className="hidden sm:inline text-slate-300 dark:text-slate-600">
           ·
         </span>
-        <span data-testid="status-bar-paragraphs">
+        <span data-testid="status-bar-paragraphs" className="hidden sm:inline">
           {metrics.paragraphs.toLocaleString(lang === 'id' ? 'id-ID' : 'en-US')}{' '}
           {lang === 'id' ? 'paragraf' : 'paragraphs'}
         </span>
@@ -84,7 +85,7 @@ export function EditorTextStatusBar({
         </span>
       </div>
 
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="flex flex-nowrap sm:flex-wrap items-center gap-1.5 sm:gap-2 whitespace-nowrap shrink-0">
         {/* Hunspell 12-Language Spell Check Controls */}
         {(onToggleSpellCheck || onOpenManualSpellCheck) && (
           <div className="inline-flex items-center gap-1 rounded-md bg-slate-100 dark:bg-[#1C202B] px-1.5 py-0.5 border border-slate-200/80 dark:border-[#232732]">
@@ -105,7 +106,10 @@ export function EditorTextStatusBar({
                 }`}
               >
                 <SpellCheck className="w-3 h-3" />
-                <span>{spellCheckEnabled ? 'Hunspell ON' : 'Hunspell OFF'}</span>
+                <span className="hidden sm:inline">
+                  {spellCheckEnabled ? 'Hunspell ON' : 'Hunspell OFF'}
+                </span>
+                <span className="sm:hidden">{spellCheckEnabled ? 'ON' : 'OFF'}</span>
               </button>
             )}
             {onChangeSpellCheckLang && (
@@ -114,7 +118,7 @@ export function EditorTextStatusBar({
                 data-testid="status-bar-spellcheck-lang-select"
                 value={spellCheckLang}
                 onChange={(e) => onChangeSpellCheckLang(e.target.value as DocSpellCheckLang)}
-                className="bg-transparent text-[10px] font-mono font-semibold text-slate-700 dark:text-slate-200 focus:outline-none cursor-pointer"
+                className="hidden sm:inline-block bg-transparent text-[10px] font-mono font-semibold text-slate-700 dark:text-slate-200 focus:outline-none cursor-pointer"
               >
                 {HUNSPELL_12_LANGUAGES.map((l) => (
                   <option key={l.code} value={l.code} className="bg-white dark:bg-[#13161C]">
@@ -134,17 +138,20 @@ export function EditorTextStatusBar({
                     : 'bg-white dark:bg-[#13161C] text-slate-700 dark:text-slate-300 hover:text-blue-600'
                 }`}
               >
-                {lang === 'id' ? `Cek Ejaan (${spellIssueCount})` : `Spell Check (${spellIssueCount})`}
+                <span className="hidden sm:inline">
+                  {lang === 'id' ? `Cek Ejaan (${spellIssueCount})` : `Spell Check (${spellIssueCount})`}
+                </span>
+                <span className="sm:hidden">{lang === 'id' ? `Cek (${spellIssueCount})` : `Check (${spellIssueCount})`}</span>
               </button>
             )}
           </div>
         )}
 
-        {/* Multi-Page Grid View Selector (1, 2, 4, 6, 8 pages) */}
+        {/* Multi-Page Grid View Selector (1, 2, 4, 6, 8 pages) — hidden on narrow mobile */}
         {onChangeMultiPageGridCols && (
           <div
             data-testid="status-bar-multipage-grid-selector"
-            className="inline-flex items-center gap-1 rounded-md bg-slate-100 dark:bg-[#1C202B] px-1.5 py-0.5 border border-slate-200/80 dark:border-[#232732]"
+            className="hidden sm:inline-flex items-center gap-1 rounded-md bg-slate-100 dark:bg-[#1C202B] px-1.5 py-0.5 border border-slate-200/80 dark:border-[#232732]"
           >
             <LayoutGrid className="w-3 h-3 text-slate-500" />
             <span className="text-[10px] font-mono text-slate-500 hidden md:inline">
@@ -169,7 +176,7 @@ export function EditorTextStatusBar({
         )}
 
         {contextLabel && (
-          <div className="font-mono text-[11px] text-slate-500 dark:text-slate-400 truncate">
+          <div className="hidden md:block font-mono text-[11px] text-slate-500 dark:text-slate-400 truncate">
             {contextLabel}
           </div>
         )}

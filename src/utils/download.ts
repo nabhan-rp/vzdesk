@@ -1,12 +1,64 @@
-export function downloadTextFile(filename: string, content: string, mimeType = 'text/plain;charset=utf-8') {
+import type { DeskDocType, ExportCategory, UnifiedLogDomain } from '../types/desk';
+
+export interface DownloadObserverEvent {
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+  category?: ExportCategory;
+  sourceFeature?: UnifiedLogDomain;
+  docId?: string;
+  docTitle?: string;
+  docType?: DeskDocType;
+  recordCount?: number;
+  summaryNote?: string;
+  suppressObserver?: boolean;
+}
+
+export type DownloadObserverMeta = Omit<
+  DownloadObserverEvent,
+  'fileName' | 'mimeType' | 'sizeBytes'
+>;
+
+type DownloadObserverListener = (event: DownloadObserverEvent) => void;
+const downloadObservers = new Set<DownloadObserverListener>();
+
+/**
+ * Subscribe to all file downloads across the 17-app VZ Desk suite.
+ * Returns an unsubscribe function.
+ */
+export function registerDownloadObserver(listener: DownloadObserverListener): () => void {
+  downloadObservers.add(listener);
+  return () => {
+    downloadObservers.delete(listener);
+  };
+}
+
+function emitDownloadObserved(event: DownloadObserverEvent): void {
+  if (event.suppressObserver) return;
+  for (const listener of downloadObservers) {
+    try {
+      listener(event);
+    } catch {
+      // Never block file download due to telemetry/logging observer failure
+    }
+  }
+}
+
+export function downloadTextFile(
+  filename: string,
+  content: string,
+  mimeType = 'text/plain;charset=utf-8',
+  meta?: DownloadObserverMeta
+) {
   const blob = new Blob([content], { type: mimeType });
-  downloadBlobFile(filename, blob);
+  downloadBlobFile(filename, blob, mimeType, meta);
 }
 
 export function downloadBlobFile(
   filename: string,
   data: Blob | Uint8Array | ArrayBuffer,
-  mimeType = 'application/octet-stream'
+  mimeType = 'application/octet-stream',
+  meta?: DownloadObserverMeta
 ) {
   let blob: Blob;
   if (data instanceof Blob) {
@@ -29,14 +81,22 @@ export function downloadBlobFile(
   document.body.removeChild(link);
   // Longer revocation delay prevents Safari/iOS and slower mobile downloads from aborting mid-save
   setTimeout(() => URL.revokeObjectURL(url), 10_000);
+
+  emitDownloadObserved({
+    fileName: filename,
+    mimeType: blob.type || mimeType,
+    sizeBytes: blob.size,
+    ...meta,
+  });
 }
 
 export function downloadBinaryFile(
   filename: string,
   data: Blob | Uint8Array | ArrayBuffer,
-  mimeType = 'application/octet-stream'
+  mimeType = 'application/octet-stream',
+  meta?: DownloadObserverMeta
 ) {
-  downloadBlobFile(filename, data, mimeType);
+  downloadBlobFile(filename, data, mimeType, meta);
 }
 
 export function slugifyFilename(title: string, ext: string): string {

@@ -264,7 +264,9 @@ export function DocsEditor({
   );
   const [activeRibbonTab, setActiveRibbonTab] = useState<RibbonTab>('home');
   const [ribbonCollapsed, setRibbonCollapsed] = useState<boolean>(
-    () => Boolean(pageLayout.ribbonCollapsed)
+    () =>
+      Boolean(pageLayout.ribbonCollapsed) ||
+      (typeof window !== 'undefined' && window.innerWidth < 768)
   );
   const [templatesModalOpen, setTemplatesModalOpen] = useState(false);
   const [citationModalOpen, setCitationModalOpen] = useState(false);
@@ -1832,10 +1834,10 @@ export function DocsEditor({
   };
 
   return (
-    <div className="flex flex-col h-[calc(100dvh-3.5rem)] max-w-full overflow-x-hidden">
+    <div className="flex flex-col h-[calc(100dvh-3rem)] sm:h-[calc(100dvh-3.5rem)] max-w-full overflow-x-hidden">
       {/* Categorized Office / Google Docs Ribbon Tabs */}
-      <div className="px-3 sm:px-6 pt-1.5 bg-white dark:bg-[#13161C] border-b border-slate-200 dark:border-[#232732] flex flex-wrap items-center justify-between gap-2 no-print">
-        <div className="flex flex-wrap items-center gap-1">
+      <div className="px-2.5 sm:px-6 pt-1 sm:pt-1.5 bg-white dark:bg-[#13161C] border-b border-slate-200 dark:border-[#232732] flex flex-nowrap md:flex-wrap items-center justify-between gap-2 overflow-x-auto no-scrollbar shrink-0 no-print">
+        <div className="flex flex-nowrap md:flex-wrap items-center gap-1 shrink-0">
           {(
             [
               { id: 'home', idLabel: 'Beranda', enLabel: 'Home', hideInFixedMd: false },
@@ -1861,7 +1863,7 @@ export function DocsEditor({
                     updatePageLayout({ ribbonCollapsed: false });
                   }
                 }}
-                className={`px-3 py-1.5 text-xs font-semibold rounded-t-lg border-b-2 transition-colors whitespace-nowrap cursor-pointer ${
+                className={`px-2.5 sm:px-3 py-1 sm:py-1.5 text-xs font-semibold rounded-t-lg border-b-2 transition-colors whitespace-nowrap cursor-pointer ${
                   activeRibbonTab === tabItem.id && !ribbonCollapsed
                     ? 'border-blue-600 text-blue-600 dark:text-blue-400 bg-blue-50/40 dark:bg-blue-500/10'
                     : 'border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
@@ -1889,7 +1891,7 @@ export function DocsEditor({
                 ? 'Sembunyikan Pita Alat agar Kertas Lebih Luas (Collapse Ribbon)'
                 : 'Collapse Ribbon'
             }
-            className="ml-1 p-1.5 rounded-lg text-slate-500 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer"
+            className="ml-1 p-1.5 rounded-lg text-slate-500 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer shrink-0"
           >
             {ribbonCollapsed ? (
               <ChevronDown className="w-3.5 h-3.5" />
@@ -1899,7 +1901,7 @@ export function DocsEditor({
           </button>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 pb-1.5 shrink-0">
+        <div className={`${ribbonCollapsed ? 'hidden md:flex' : 'flex'} flex-nowrap md:flex-wrap items-center gap-2 pb-1 sm:pb-1.5 shrink-0`}>
           {/* Document Profile Selector (a. Flexi 3-Mode, b. Fixed .md, c. Fixed Complex) */}
           <select
             aria-label={lang === 'id' ? 'Profil Dokumen VZ Docs' : 'VZ Docs Document Profile'}
@@ -2116,7 +2118,7 @@ export function DocsEditor({
 
       {/* Active Ribbon Tab Controls (Hidden when ribbonCollapsed is true) */}
       {!ribbonCollapsed && (
-        <div className="px-3 sm:px-6 py-2 bg-[#FAFAFA] dark:bg-[#0E1117] border-b border-slate-200 dark:border-[#232732] text-xs no-print">
+        <div className="px-3 sm:px-6 py-2 bg-[#FAFAFA] dark:bg-[#0E1117] border-b border-slate-200 dark:border-[#232732] text-xs max-h-[38vh] overflow-y-auto md:max-h-none md:overflow-visible shrink-0 no-print">
           {activeRibbonTab === 'home' && (
             <div className="space-y-2">
               {isFixedMd && (

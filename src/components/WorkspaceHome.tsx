@@ -25,6 +25,7 @@ import {
   Share2,
   ShieldBan,
   Star,
+  Tag,
   Trash2,
   Type,
   Users,
@@ -54,6 +55,13 @@ import {
   OFFICE_AUTO_CONVERT_ACCEPT,
 } from '../utils/officeConverter';
 import { isEmailBlocked } from '../utils/safetyPolicy';
+import {
+  addTagToList,
+  collectWorkspaceTagCounts,
+  filterDocumentsBySelectedTags,
+  removeTagFromList,
+  sanitizeDocumentTags,
+} from '../utils/ownershipAndTags';
 import { evaluateSharePermissionsMatrix } from '../utils/securityPolicy';
 import { computeUserStorageSummary, formatBytesHuman } from '../utils/storageMeter';
 import { getVzFileInputAcceptString } from '../utils/vzFileEcosystem';
@@ -85,6 +93,7 @@ interface WorkspaceHomeProps {
   onOpenDocument: (doc: DeskDocument) => void;
   onOpenShareModal: (doc: DeskDocument) => void;
   onToggleStar: (doc: DeskDocument) => void;
+  onUpdateDocumentTags?: (doc: DeskDocument, tags: string[]) => void;
   onDuplicateDocument: (doc: DeskDocument) => void;
   onDeleteDocument: (doc: DeskDocument) => void;
   onOpenVaultDecrypt: () => void;
@@ -130,6 +139,7 @@ export function WorkspaceHome({
   onOpenDocument,
   onOpenShareModal,
   onToggleStar,
+  onUpdateDocumentTags,
   onDuplicateDocument,
   onDeleteDocument,
   onOpenVaultDecrypt,
@@ -165,6 +175,9 @@ export function WorkspaceHome({
   const [creatingFolder, setCreatingFolder] = useState(false);
   const [newFolderName, setNewFolderName] = useState('');
   const [pendingDeleteDoc, setPendingDeleteDoc] = useState<DeskDocument | null>(null);
+  const [selectedTags, setSelectedTags] = useState<string[]>([]);
+  const [editingTagsDocId, setEditingTagsDocId] = useState<string | null>(null);
+  const [tagDraftInput, setTagDraftInput] = useState('');
   const [appsDropdownOpen, setAppsDropdownOpen] = useState(false);
   const appsDropdownRef = useRef<HTMLDivElement | null>(null);
 
@@ -216,6 +229,27 @@ export function WorkspaceHome({
 
   const userEmailLower = (user?.email || '').trim().toLowerCase();
 
+  const workspaceTagCounts = useMemo(
+    () => collectWorkspaceTagCounts(documents),
+    [documents]
+  );
+
+  const toggleSelectedTag = (tag: string) => {
+    const key = tag.trim().toLowerCase();
+    setSelectedTags((prev) =>
+      prev.some((t) => t.toLowerCase() === key)
+        ? prev.filter((t) => t.toLowerCase() !== key)
+        : [...prev, tag]
+    );
+  };
+
+  const handleAddTagsToDoc = (doc: DeskDocument) => {
+    if (!onUpdateDocumentTags || !tagDraftInput.trim()) return;
+    const nextTags = addTagToList(doc.tags, tagDraftInput);
+    onUpdateDocumentTags(doc, nextTags);
+    setTagDraftInput('');
+  };
+
   const normalizedQuery = searchQuery.trim().toLowerCase();
   const { visibleDocs, hiddenBlockedCount } = useMemo(() => {
     let hiddenCount = 0;
@@ -240,11 +274,12 @@ export function WorkspaceHome({
       if (!normalizedQuery) return true;
       const hay = `${doc.title} ${doc.folder} ${doc.type} ${t.docTypes[doc.type].domain} ${
         doc.sharing.publish?.slug ?? ''
-      }`.toLowerCase();
+      } ${(doc.tags || []).join(' ')}`.toLowerCase();
       return hay.includes(normalizedQuery);
     });
-    return { visibleDocs: filtered, hiddenBlockedCount: hiddenCount };
-  }, [documents, mode, userEmailLower, blockedEmailSet, effectiveFilter, normalizedQuery, t.docTypes]);
+    const tagFiltered = filterDocumentsBySelectedTags(filtered, selectedTags);
+    return { visibleDocs: tagFiltered, hiddenBlockedCount: hiddenCount };
+  }, [documents, mode, userEmailLower, blockedEmailSet, effectiveFilter, normalizedQuery, t.docTypes, selectedTags]);
 
   const allFolderNames = useMemo(() => {
     const set = new Set<string>(customFolders);
@@ -424,6 +459,104 @@ export function WorkspaceHome({
               </div>
             </button>
           </div>
+          {(() => {
+            const docTags = sanitizeDocumentTags(doc.tags);
+            const isEditingTags = editingTagsDocId === doc.id;
+            if (docTags.length === 0 && !isEditingTags && !onUpdateDocumentTags) return null;
+            return (
+              <div className="mt-1.5 pl-9 flex flex-wrap items-center gap-1">
+                {docTags.map((tag) => {
+                  const isActiveTag = selectedTags.some(
+                    (s) => s.toLowerCase() === tag.toLowerCase()
+                  );
+                  return (
+                    <span
+                      key={tag}
+                      className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium border ${
+                        isActiveTag
+                          ? 'bg-blue-600 text-white border-blue-600'
+                          : 'bg-slate-100 dark:bg-[#1C212C] text-slate-600 dark:text-slate-300 border-slate-200 dark:border-[#2A3040]'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => toggleSelectedTag(tag)}
+                        className="hover:underline cursor-pointer"
+                      >
+                        #{tag}
+                      </button>
+                      {onUpdateDocumentTags && isEditingTags && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onUpdateDocumentTags(doc, removeTagFromList(doc.tags, tag))
+                          }
+                          aria-label={`Remove tag ${tag}`}
+                          className="hover:text-rose-500 cursor-pointer"
+                        >
+                          <X className="w-2.5 h-2.5" />
+                        </button>
+                      )}
+                    </span>
+                  );
+                })}
+                {onUpdateDocumentTags && !isEditingTags && (
+                  <button
+                    type="button"
+                    data-testid={`doc-tag-edit-btn-${doc.id}`}
+                    onClick={() => {
+                      setEditingTagsDocId(doc.id);
+                      setTagDraftInput('');
+                    }}
+                    className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-500/10 cursor-pointer"
+                  >
+                    <Tag className="w-2.5 h-2.5" />
+                    <span>+ Tag</span>
+                  </button>
+                )}
+                {onUpdateDocumentTags && isEditingTags && (
+                  <div className="inline-flex items-center gap-1 mt-0.5">
+                    <input
+                      type="text"
+                      data-testid={`doc-tag-input-${doc.id}`}
+                      value={tagDraftInput}
+                      onChange={(e) => setTagDraftInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          handleAddTagsToDoc(doc);
+                        } else if (e.key === 'Escape') {
+                          setEditingTagsDocId(null);
+                          setTagDraftInput('');
+                        }
+                      }}
+                      placeholder={lang === 'id' ? 'tag baru...' : 'new tag...'}
+                      autoFocus
+                      className="w-28 px-1.5 py-0.5 text-[11px] rounded border border-blue-400 dark:border-blue-500 bg-white dark:bg-[#0D1016] text-slate-900 dark:text-white focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      data-testid={`doc-tag-add-confirm-${doc.id}`}
+                      onClick={() => handleAddTagsToDoc(doc)}
+                      className="px-1.5 py-0.5 rounded bg-blue-600 text-white text-[10px] font-semibold cursor-pointer"
+                    >
+                      <Check className="w-3 h-3" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingTagsDocId(null);
+                        setTagDraftInput('');
+                      }}
+                      className="p-0.5 text-slate-400 hover:text-slate-700 cursor-pointer"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
         </td>
         <td className="py-2.5 px-2.5 hidden sm:table-cell whitespace-nowrap">
           <div className="text-xs font-medium text-slate-800 dark:text-slate-200">
@@ -1301,6 +1434,57 @@ export function WorkspaceHome({
             >
               <X className="w-4 h-4" />
             </button>
+          </div>
+        )}
+
+        {/* Custom User-Defined Tag Filter Bar */}
+        {(workspaceTagCounts.length > 0 || selectedTags.length > 0) && (
+          <div
+            data-testid="workspace-tag-filter-bar"
+            className="flex flex-wrap items-center gap-1.5 px-3 py-2 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732]"
+          >
+            <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-500 dark:text-slate-400 mr-1">
+              <Tag className="w-3.5 h-3.5" />
+              <span>{lang === 'id' ? 'Filter Tag:' : 'Filter Tags:'}</span>
+            </span>
+            {workspaceTagCounts.map((item) => {
+              const active = selectedTags.some(
+                (t) => t.toLowerCase() === item.tag.toLowerCase()
+              );
+              return (
+                <button
+                  key={item.tag}
+                  type="button"
+                  data-testid={`workspace-tag-filter-${item.tag.toLowerCase()}`}
+                  onClick={() => toggleSelectedTag(item.tag)}
+                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium border transition-colors cursor-pointer ${
+                    active
+                      ? 'bg-blue-600 text-white border-blue-600'
+                      : 'bg-slate-50 dark:bg-[#0E1117] text-slate-700 dark:text-slate-300 border-slate-200 dark:border-[#232732] hover:border-blue-400'
+                  }`}
+                >
+                  <span>#{item.tag}</span>
+                  <span
+                    className={`font-mono text-[10px] ${
+                      active ? 'text-blue-100' : 'text-slate-400'
+                    }`}
+                  >
+                    {item.count}
+                  </span>
+                </button>
+              );
+            })}
+            {selectedTags.length > 0 && (
+              <button
+                type="button"
+                data-testid="workspace-tag-filter-clear"
+                onClick={() => setSelectedTags([])}
+                className="ml-auto inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 cursor-pointer"
+              >
+                <X className="w-3 h-3" />
+                <span>{lang === 'id' ? 'Reset Filter' : 'Clear Filter'}</span>
+              </button>
+            )}
           </div>
         )}
 
