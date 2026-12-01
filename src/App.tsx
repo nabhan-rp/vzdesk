@@ -48,6 +48,7 @@ import {
   type VzPendingImportRequest,
 } from './components/VzImportResolutionModal';
 import { WorkspaceHome } from './components/WorkspaceHome';
+import { VersionHistoryModal } from './components/VersionHistoryModal';
 import { DESK_COPY } from './data/i18n';
 import { createDefaultPayloadForType } from './data/seedDocuments';
 import { useAnfVault } from './hooks/useAnfVault';
@@ -555,6 +556,19 @@ export default function App() {
       setOnboardingTourOpen(true);
     }
   }, [activeView, auth0Authenticated, loading, hostContext.mode, pendingVzImport]);
+
+  const [versionPreviewTarget, setVersionPreviewTarget] = useState<{
+    doc: DeskDocument;
+    initialRevId?: string;
+    initialVersion?: number;
+  } | null>(null);
+
+  const handleOpenVersionHistory = useCallback(
+    (doc: DeskDocument, initialRevId?: string, initialVersion?: number) => {
+      setVersionPreviewTarget({ doc, initialRevId, initialVersion });
+    },
+    []
+  );
 
   const handleOpenPrintPreview = useCallback(
     (docToPrint: DeskDocument, overrides?: Partial<PrintExportOptions>) => {
@@ -1679,6 +1693,84 @@ export default function App() {
           snapshotFlashTimerRef.current = window.setTimeout(() => {
             setSnapshotSavedFlash(false);
           }, 2200);
+        } else if (res.status === 403) {
+          const currentDoc = documentsRef.current.find((d) => d.id === docId);
+          if (currentDoc && isStarterWorkspaceSeed(currentDoc) && user) {
+            const forkedSource = flushedPatch ? { ...currentDoc, ...flushedPatch } : currentDoc;
+            const forkRes = await fetch('/api/documents', {
+              method: 'POST',
+              headers,
+              body: JSON.stringify({
+                type: forkedSource.type,
+                title: `${forkedSource.title} (${lang === 'id' ? 'Salinan Saya' : 'My Copy'})`,
+                folder: forkedSource.folder || 'Workspace',
+                ownerName: user.name,
+                ownerEmail: user.email,
+                ownerColor: user.color,
+                docContent: forkedSource.docContent,
+                docSettings: forkedSource.docSettings,
+                sheetData: forkedSource.sheetData,
+                presentationData: forkedSource.presentationData,
+                flowchartData: forkedSource.flowchartData,
+                formData: forkedSource.formData,
+                diaryData: forkedSource.diaryData,
+                pressData: forkedSource.pressData,
+                drawData: forkedSource.drawData,
+                craftData: forkedSource.craftData,
+                designData: forkedSource.designData,
+                motionData: forkedSource.motionData,
+                mathData: forkedSource.mathData,
+                ekonometricsData: forkedSource.ekonometricsData,
+                metricsData: forkedSource.metricsData,
+                chatData: forkedSource.chatData,
+                groupsData: forkedSource.groupsData,
+                contactsData: forkedSource.contactsData,
+              }),
+            });
+            if (forkRes.ok) {
+              const forked = (await forkRes.json()) as { document: DeskDocument };
+              let finalDoc = forked.document;
+              const snapForkRes = await fetch(`/api/documents/${forked.document.id}/snapshot`, {
+                method: 'POST',
+                headers,
+                body: JSON.stringify({
+                  note,
+                  actor: {
+                    name: user.name,
+                    email: user.email,
+                    color: user.color,
+                  },
+                }),
+              });
+              if (snapForkRes.ok) {
+                const snapData = (await snapForkRes.json()) as { document: DeskDocument };
+                finalDoc = snapData.document;
+              }
+              clearDraftFromLocalStorage(docId);
+              setDocuments((prev) => [finalDoc, ...prev]);
+              if (activeDocIdRef.current === docId) {
+                setActiveDocId(finalDoc.id);
+              }
+              setSnapshotSavedFlash(true);
+              if (snapshotFlashTimerRef.current !== null) {
+                window.clearTimeout(snapshotFlashTimerRef.current);
+              }
+              snapshotFlashTimerRef.current = window.setTimeout(() => {
+                setSnapshotSavedFlash(false);
+              }, 2200);
+              showActionToast(
+                lang === 'id'
+                  ? 'Berkas contoh disalin otomatis & snapshot berhasil disimpan.'
+                  : 'Sample document copied automatically & snapshot saved.'
+              );
+              return;
+            }
+          }
+          showActionToast(
+            lang === 'id'
+              ? 'Snapshot tidak dapat disimpan — Anda hanya memiliki akses lihat pada berkas ini.'
+              : 'Cannot save snapshot — you only have view access to this file.'
+          );
         }
       } finally {
         setSavingSnapshot(false);
@@ -1687,7 +1779,7 @@ export default function App() {
         }
       }
     },
-    [activeDocId, bearerToken, clearDraftFromLocalStorage, getAuth0AccessToken, savingSnapshot, user]
+    [activeDocId, bearerToken, clearDraftFromLocalStorage, getAuth0AccessToken, lang, savingSnapshot, showActionToast, user]
   );
 
   const handleCreateDocument = useCallback(
@@ -3760,6 +3852,7 @@ export default function App() {
                   void handleCreateDocument(type, title, payload)
                 }
                 onOpenDocument={handleOpenDocument}
+                onOpenVersionHistory={(doc) => handleOpenVersionHistory(doc)}
                 onOpenShareModal={(doc) => {
                   setChatShareContext({ tab: 'room' });
                   setShareDocId(doc.id);
@@ -3807,6 +3900,7 @@ export default function App() {
               user={user}
               loading={loading}
               onOpenDocument={handleOpenDocument}
+              onOpenVersionHistory={handleOpenVersionHistory}
               onOpenNewFilePicker={() => setNewDocModalOpen(true)}
               onOpenShareModal={(doc) => setShareDocId(doc.id)}
               onRenameDocument={handleRenameDocument}
@@ -4188,7 +4282,20 @@ export default function App() {
         getAuthHeaders={resolveUnifiedLogAuthHeaders}
         onSaveSnapshot={handleSaveSnapshot}
         onRestoreCowRevision={handleRestoreCowRevision}
+        onOpenVersionPreview={handleOpenVersionHistory}
         onClose={() => setActivityOpen(false)}
+      />
+
+      <VersionHistoryModal
+        isOpen={Boolean(versionPreviewTarget)}
+        lang={lang}
+        doc={versionPreviewTarget?.doc || null}
+        initialRevId={versionPreviewTarget?.initialRevId}
+        initialVersion={versionPreviewTarget?.initialVersion}
+        canRestore={Boolean(auth0Authenticated)}
+        getAuthHeaders={resolveUnifiedLogAuthHeaders}
+        onRestoreRevision={handleRestoreCowRevision}
+        onClose={() => setVersionPreviewTarget(null)}
       />
 
       <ShortcutsModal

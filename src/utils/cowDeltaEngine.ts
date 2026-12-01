@@ -16,6 +16,95 @@ import type {
 export const COW_KEYFRAME_INTERVAL = 15;
 
 /**
+ * Number of newest revisions kept hot in D1/SQLite per document.
+ * Older revisions (all the way back to v1!) are NEVER deleted—they are automatically
+ * gzip-compressed and archived to Cloudflare R2 (or local gzip archive) for unlimited
+ * time & unlimited revision count retention.
+ */
+export const COW_HOT_REVISION_WINDOW = 50;
+
+/**
+ * Rapid routine autosaves by the same user within this window (90s) are coalesced into
+ * a single clean revision (like Google Docs), while v1, Named Snapshots, renames,
+ * sharing changes, and restores are ALWAYS preserved as distinct permanent checkpoints.
+ */
+export const COW_COALESCE_WINDOW_MS = 90_000;
+
+const NON_COALESCABLE_ACTIONS = new Set([
+  'created',
+  'snapshot',
+  'renamed',
+  'sharing',
+  'transfer_ownership',
+  'restored',
+  'trashed',
+]);
+
+/**
+ * Determine whether an incoming edit should coalesce into the latest revision instead
+ * of spawning noisy per-keystroke micro-revisions.
+ * Guarantees v1 (initial document) and Named Snapshots are NEVER overwritten or merged away.
+ */
+export function shouldCoalesceCowRevision(params: {
+  latestRevision?: CowRevisionDeltaRecord | null;
+  incomingActorSub: string;
+  incomingActionCode: string;
+  incomingIsNamedSnapshot?: boolean;
+  nowIso: string;
+  windowMs?: number;
+}): boolean {
+  const { latestRevision, incomingActorSub, incomingActionCode, incomingIsNamedSnapshot, nowIso } = params;
+  const windowMs = params.windowMs ?? COW_COALESCE_WINDOW_MS;
+  if (!latestRevision) return false;
+  // Never coalesce into or from v1 (original creation state), Named Snapshots, or major events
+  if (latestRevision.version <= 1) return false;
+  if (latestRevision.isNamedSnapshot || incomingIsNamedSnapshot) return false;
+  if (latestRevision.storageTier === 'r2_gzip') return false;
+  if (NON_COALESCABLE_ACTIONS.has(incomingActionCode)) return false;
+  if (latestRevision.strategy !== 'cow_delta') return false;
+  if (latestRevision.actorSub !== incomingActorSub) return false;
+
+  const prevTime = Date.parse(latestRevision.createdAt);
+  const nextTime = Date.parse(nowIso);
+  if (!Number.isFinite(prevTime) || !Number.isFinite(nextTime)) return false;
+  const elapsed = nextTime - prevTime;
+  return elapsed >= 0 && elapsed <= windowMs;
+}
+
+/**
+ * Universal Web-Standard Gzip compression (works in Cloudflare Workers, Node 18+, and modern Browsers).
+ */
+export async function gzipCompressUtf8(text: string): Promise<Uint8Array> {
+  const raw = new TextEncoder().encode(text);
+  if (typeof CompressionStream !== 'undefined') {
+    const cs = new CompressionStream('gzip');
+    const writer = cs.writable.getWriter();
+    await writer.write(raw);
+    await writer.close();
+    const res = new Response(cs.readable);
+    return new Uint8Array(await res.arrayBuffer());
+  }
+  return raw;
+}
+
+/**
+ * Universal Web-Standard Gzip decompression (works in Cloudflare Workers, Node 18+, and modern Browsers).
+ */
+export async function gzipDecompressUtf8(bytes: Uint8Array): Promise<string> {
+  // Detect gzip magic bytes (0x1f 0x8b) so plain UTF-8 fallback works seamlessly
+  const isGzip = bytes.length >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b;
+  if (isGzip && typeof DecompressionStream !== 'undefined') {
+    const ds = new DecompressionStream('gzip');
+    const writer = ds.writable.getWriter();
+    await writer.write(bytes as unknown as BufferSource);
+    await writer.close();
+    const res = new Response(ds.readable);
+    return await res.text();
+  }
+  return new TextDecoder().decode(bytes);
+}
+
+/**
  * Real-time append-only document types excluded from Copy-on-Write diffing.
  * VZ Chat continuously appends new messages rather than mutating historical text.
  */
@@ -299,6 +388,8 @@ export interface PlanCowRevisionInput {
   actorSub: string;
   actorName: string;
   summaryLabel: string;
+  isNamedSnapshot?: boolean;
+  snapshotNote?: string;
   nowIso?: string;
 }
 
@@ -351,6 +442,9 @@ export function planCowRevisionCommit(input: PlanCowRevisionInput): PlanCowRevis
       actorSub: input.actorSub,
       actorName: input.actorName,
       summaryLabel: input.summaryLabel,
+      isNamedSnapshot: Boolean(input.isNamedSnapshot),
+      snapshotNote: input.snapshotNote,
+      storageTier: 'd1_hot',
       createdAt: nowIso,
     };
     return {
@@ -383,6 +477,9 @@ export function planCowRevisionCommit(input: PlanCowRevisionInput): PlanCowRevis
         actorSub: input.actorSub,
         actorName: input.actorName,
         summaryLabel: input.summaryLabel,
+        isNamedSnapshot: Boolean(input.isNamedSnapshot),
+        snapshotNote: input.snapshotNote,
+        storageTier: 'd1_hot',
         createdAt: nowIso,
       };
       return {
@@ -400,6 +497,7 @@ export function planCowRevisionCommit(input: PlanCowRevisionInput): PlanCowRevis
     payloadText: fullPayloadText,
     byteSize: fullBytes,
     refCount: 1,
+    storageTier: 'd1_hot',
     createdAt: nowIso,
   };
 
@@ -419,6 +517,9 @@ export function planCowRevisionCommit(input: PlanCowRevisionInput): PlanCowRevis
     actorSub: input.actorSub,
     actorName: input.actorName,
     summaryLabel: input.summaryLabel,
+    isNamedSnapshot: Boolean(input.isNamedSnapshot),
+    snapshotNote: input.snapshotNote,
+    storageTier: 'd1_hot',
     createdAt: nowIso,
   };
 

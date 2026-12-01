@@ -11,7 +11,11 @@ import {
   patchContainsInlineImageDataUrl,
   sanitizeUnlistedEditorPatch,
 } from '../src/utils/unlistedCollabPolicy';
-import type { ChatData, DeskDocument } from '../src/types/desk';
+import {
+  deduplicateCollaborators,
+  resolveSocketPeerRole,
+} from '../src/utils/presenceDedupe';
+import type { ChatData, CollaboratorPresence, DeskDocument } from '../src/types/desk';
 
 export interface CfWebSocket {
   send(message: string): void;
@@ -40,6 +44,9 @@ interface AttachedPeer {
   email: string;
   color: string;
   canWrite: boolean;
+  role?: CollaboratorPresence['role'];
+  connectedAt?: number;
+  lastSeen?: number;
   isGuest?: boolean;
   isUnlistedSession?: boolean;
   chatAccess?: ChatAccessResolution;
@@ -335,6 +342,34 @@ export class DeskRoomDO {
       ? rawClientId
       : `cli_${crypto.randomUUID().slice(0, 8)}`;
 
+    // Close any lingering duplicate socket for the exact same clientId before accepting
+    for (const oldSock of this.state.getWebSockets(clientId)) {
+      if (oldSock !== serverSocket) {
+        try {
+          oldSock.close(1000, 'Replaced by fresh tab connection');
+        } catch {
+          // Already closing
+        }
+      }
+    }
+
+    const latestDoc = await this.state.storage.get<Record<string, unknown>>('latest_doc');
+    const hasCompleteDoc = Boolean(
+      latestDoc && typeof latestDoc.id === 'string' && typeof latestDoc.type === 'string'
+    );
+    const nowMs = Date.now();
+    const peerRole = resolveSocketPeerRole({
+      isOwner:
+        Boolean(latestDoc?.ownerSub && latestDoc.ownerSub === ticket.user.sub) ||
+        Boolean(
+          latestDoc?.ownerEmail &&
+            ticket.user.email &&
+            String(latestDoc.ownerEmail).toLowerCase() === ticket.user.email.toLowerCase()
+        ),
+      canWrite: ticket.canWrite,
+      isGuest: ticket.isGuest,
+    });
+
     this.state.acceptWebSocket(serverSocket, [clientId]);
     const attachment: AttachedPeer = {
       clientId,
@@ -343,16 +378,14 @@ export class DeskRoomDO {
       email: ticket.user.email,
       color: ticket.user.color,
       canWrite: ticket.canWrite,
+      role: peerRole,
+      connectedAt: nowMs,
+      lastSeen: nowMs,
       isGuest: ticket.isGuest,
       isUnlistedSession: ticket.isUnlistedSession,
       chatAccess: ticket.chatAccess,
     };
     serverSocket.serializeAttachment(attachment);
-
-    const latestDoc = await this.state.storage.get<Record<string, unknown>>('latest_doc');
-    const hasCompleteDoc = Boolean(
-      latestDoc && typeof latestDoc.id === 'string' && typeof latestDoc.type === 'string'
-    );
 
     serverSocket.send(
       JSON.stringify({
@@ -404,9 +437,7 @@ export class DeskRoomDO {
         typeof user.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(user.color)
           ? user.color
           : peer.color;
-      if (nextColor !== peer.color) {
-        ws.serializeAttachment({ ...peer, color: nextColor });
-      }
+      ws.serializeAttachment({ ...peer, color: nextColor, lastSeen: Date.now() });
       this.broadcastPeers();
       return;
     }
@@ -417,6 +448,7 @@ export class DeskRoomDO {
         activeCell: typeof parsed.activeCell === 'string' ? parsed.activeCell.slice(0, 10) : undefined,
         activeSlide: typeof parsed.activeSlide === 'number' ? parsed.activeSlide : undefined,
         activeNodeId: typeof parsed.activeNodeId === 'string' ? parsed.activeNodeId.slice(0, 40) : undefined,
+        lastSeen: Date.now(),
       };
       ws.serializeAttachment(updatedPeer);
       this.broadcastPeers(ws);
@@ -496,26 +528,62 @@ export class DeskRoomDO {
     this.broadcastPeers(ws);
   }
 
-  private collectPeers(): Array<Omit<AttachedPeer, 'sub' | 'canWrite'>> {
-    return this.state
+  webSocketError(ws: CfWebSocket): void {
+    try {
+      ws.close(1011, 'Socket error');
+    } catch {
+      // Ignore already closed socket
+    }
+    this.broadcastPeers(ws);
+  }
+
+  private collectPeers(exclude?: CfWebSocket): CollaboratorPresence[] {
+    const rawPeers: CollaboratorPresence[] = this.state
       .getWebSockets()
-      .map((s) => s.deserializeAttachment() as AttachedPeer | null)
-      .filter((p): p is AttachedPeer => Boolean(p))
-      .map(({ clientId, name, email, color, activeCell, activeSlide, activeNodeId }) => ({
-        clientId,
-        name,
-        email,
-        color,
-        activeCell,
-        activeSlide,
-        activeNodeId,
-      }));
+      .filter((s) => !exclude || s !== exclude)
+      .map((s) => {
+        try {
+          return s.deserializeAttachment() as AttachedPeer | null;
+        } catch {
+          return null;
+        }
+      })
+      .filter((p): p is AttachedPeer => Boolean(p && p.sub))
+      .map(
+        ({
+          clientId,
+          sub,
+          name,
+          email,
+          color,
+          role,
+          connectedAt,
+          lastSeen,
+          activeCell,
+          activeSlide,
+          activeNodeId,
+        }) => ({
+          clientId,
+          sub,
+          name,
+          email,
+          color,
+          role,
+          connectedAt,
+          lastSeen: lastSeen || connectedAt || Date.now(),
+          activeCell,
+          activeSlide,
+          activeNodeId,
+        })
+      );
+
+    return deduplicateCollaborators(rawPeers);
   }
 
   private broadcastPeers(exclude?: CfWebSocket): void {
     const payload = JSON.stringify({
       type: 'presence:list',
-      collaborators: this.collectPeers(),
+      collaborators: this.collectPeers(exclude),
     });
     for (const sock of this.state.getWebSockets()) {
       if (exclude && sock === exclude) continue;

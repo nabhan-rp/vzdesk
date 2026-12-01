@@ -14,6 +14,7 @@ import {
   FolderTree,
   Globe,
   HardDrive,
+  History,
   Image as ImageIcon,
   LayoutGrid,
   LayoutTemplate,
@@ -91,6 +92,7 @@ interface WorkspaceHomeProps {
   onCreateDocument: (type: DeskDocType, docsProfile?: DocProfileMode) => void;
   onCreateFromTemplate?: (type: DeskDocType, title: string, payload: Partial<DeskDocument>) => void;
   onOpenDocument: (doc: DeskDocument) => void;
+  onOpenVersionHistory?: (doc: DeskDocument) => void;
   onOpenShareModal: (doc: DeskDocument) => void;
   onToggleStar: (doc: DeskDocument) => void;
   onUpdateDocumentTags?: (doc: DeskDocument, tags: string[]) => void;
@@ -137,6 +139,7 @@ export function WorkspaceHome({
   onCreateDocument,
   onCreateFromTemplate,
   onOpenDocument,
+  onOpenVersionHistory,
   onOpenShareModal,
   onToggleStar,
   onUpdateDocumentTags,
@@ -670,6 +673,18 @@ export function WorkspaceHome({
                       </option>
                     ))}
                   </select>
+                )}
+                {onOpenVersionHistory && doc.type !== 'chat' && (
+                  <button
+                    type="button"
+                    data-testid={`home-row-history-${doc.id}`}
+                    onClick={() => onOpenVersionHistory(doc)}
+                    aria-label={`${lang === 'id' ? 'Riwayat versi' : 'Version history'} ${doc.title}`}
+                    title={lang === 'id' ? 'Riwayat & Pratinjau Versi' : 'Version History & Preview'}
+                    className="p-1.5 rounded-md text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer"
+                  >
+                    <History className="w-3.5 h-3.5" />
+                  </button>
                 )}
                 <button
                   type="button"

@@ -19,6 +19,7 @@ import {
   FolderTree,
   Globe,
   HardDrive,
+  History,
   Image as ImageIcon,
   Info,
   LayoutGrid,
@@ -97,6 +98,7 @@ interface DataDriveViewProps {
   user: AuthUser | null;
   loading: boolean;
   onOpenDocument: (doc: DeskDocument) => void;
+  onOpenVersionHistory?: (doc: DeskDocument, initialRevId?: string, initialVersion?: number) => void;
   onOpenNewFilePicker: () => void;
   onOpenShareModal: (doc: DeskDocument) => void;
   onRenameDocument: (doc: DeskDocument, newTitle: string) => Promise<void> | void;
@@ -188,6 +190,7 @@ export function DataDriveView({
   user,
   loading,
   onOpenDocument,
+  onOpenVersionHistory,
   onOpenNewFilePicker,
   onOpenShareModal,
   onRenameDocument,
@@ -344,10 +347,12 @@ export function DataDriveView({
     if (!inspectedDocId) return visibleDocs[0] ?? null;
     return (
       documents.find((d) => d.id === inspectedDocId) ||
+      sharedWithMeDocs.find((d) => d.id === inspectedDocId) ||
       trashedDocuments.find((d) => d.id === inspectedDocId) ||
+      visibleDocs.find((d) => d.id === inspectedDocId) ||
       null
     );
-  }, [inspectedDocId, documents, trashedDocuments, visibleDocs]);
+  }, [inspectedDocId, documents, sharedWithMeDocs, trashedDocuments, visibleDocs]);
 
   const selectedDocs = useMemo(
     () => visibleDocs.filter((d) => selectedIds.has(d.id)),
@@ -1334,16 +1339,20 @@ export function DataDriveView({
                         <tr
                           key={doc.id}
                           data-testid={`drive-row-${doc.id}`}
-                          className={`transition-colors ${
+                          onClick={() => openInspectorFor(doc)}
+                          onDoubleClick={() => {
+                            if (section !== 'trash') onOpenDocument(doc);
+                          }}
+                          className={`transition-colors cursor-pointer select-none ${
                             isInspected
-                              ? 'bg-sky-50/70 dark:bg-sky-500/10'
+                              ? 'bg-sky-50/80 dark:bg-sky-500/15'
                               : isSelected
                               ? 'bg-blue-50/50 dark:bg-blue-500/5'
                               : 'hover:bg-slate-50/80 dark:hover:bg-[#181C25]'
                           }`}
                         >
                           {section !== 'trash' && (
-                            <td className="py-2.5 pl-3 pr-1">
+                            <td className="py-2.5 pl-3 pr-1" onClick={(e) => e.stopPropagation()}>
                               <button
                                 type="button"
                                 onClick={() => toggleSelectDoc(doc.id)}
@@ -1368,8 +1377,18 @@ export function DataDriveView({
                                 <div className="flex items-center gap-1.5 min-w-0">
                                   <button
                                     type="button"
-                                    onClick={() =>
-                                      section === 'trash' ? openInspectorFor(doc) : onOpenDocument(doc)
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      openInspectorFor(doc);
+                                    }}
+                                    onDoubleClick={(e) => {
+                                      e.stopPropagation();
+                                      if (section !== 'trash') onOpenDocument(doc);
+                                    }}
+                                    title={
+                                      lang === 'id'
+                                        ? '1× klik untuk Detail & Aktivitas · 2× klik untuk membuka'
+                                        : '1× click for Details & Activity · 2× click to open'
                                     }
                                     className="font-semibold text-slate-900 dark:text-white hover:text-sky-600 dark:hover:text-sky-400 truncate text-left cursor-pointer"
                                   >
@@ -1431,7 +1450,10 @@ export function DataDriveView({
                             {formatStorageBytes(sizeBytes)}
                           </td>
 
-                          <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                          <td
+                            className="py-2.5 px-3 text-right whitespace-nowrap"
+                            onClick={(e) => e.stopPropagation()}
+                          >
                             {section === 'trash' ? (
                               <div className="inline-flex items-center gap-1">
                                 <button
@@ -1453,6 +1475,27 @@ export function DataDriveView({
                               </div>
                             ) : (
                               <div className="inline-flex items-center gap-1 relative">
+                                <button
+                                  type="button"
+                                  onClick={() => onOpenDocument(doc)}
+                                  aria-label={`${lang === 'id' ? 'Buka' : 'Open'} ${doc.title}`}
+                                  title={lang === 'id' ? 'Buka di Editor' : 'Open in Editor'}
+                                  className="p-1.5 rounded-md text-slate-500 hover:text-sky-600 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer"
+                                >
+                                  <ExternalLink className="w-3.5 h-3.5" />
+                                </button>
+                                {onOpenVersionHistory && doc.type !== 'chat' && (
+                                  <button
+                                    type="button"
+                                    data-testid={`drive-row-history-${doc.id}`}
+                                    onClick={() => onOpenVersionHistory(doc)}
+                                    aria-label={`${lang === 'id' ? 'Riwayat versi' : 'Version history'} ${doc.title}`}
+                                    title={lang === 'id' ? 'Riwayat & Pratinjau Versi' : 'Version History & Preview'}
+                                    className="p-1.5 rounded-md text-slate-500 hover:text-blue-600 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer"
+                                  >
+                                    <History className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
                                 <button
                                   type="button"
                                   onClick={() => openInspectorFor(doc)}
@@ -1658,11 +1701,18 @@ export function DataDriveView({
                 const bucket = findBucketForDocument(doc, sharedBuckets);
                 const vis = visibilityLabel(doc.sharing.visibility, lang);
                 const isSelected = selectedIds.has(doc.id);
+                const isInspectedCard = inspectorOpen && inspectedDoc?.id === doc.id;
                 return (
                   <div
                     key={doc.id}
-                    className={`bg-white dark:bg-[#13161C] border rounded-xl p-3.5 flex flex-col justify-between gap-3 transition-colors ${
-                      isSelected
+                    onClick={() => openInspectorFor(doc)}
+                    onDoubleClick={() => {
+                      if (section !== 'trash') onOpenDocument(doc);
+                    }}
+                    className={`bg-white dark:bg-[#13161C] border rounded-xl p-3.5 flex flex-col justify-between gap-3 transition-colors cursor-pointer ${
+                      isInspectedCard
+                        ? 'border-sky-500 ring-2 ring-sky-500/25 bg-sky-50/30 dark:bg-sky-500/10'
+                        : isSelected
                         ? 'border-sky-500 ring-2 ring-sky-500/20'
                         : 'border-slate-200 dark:border-[#232732] hover:border-sky-300 dark:hover:border-sky-500/40'
                     }`}
@@ -1673,7 +1723,10 @@ export function DataDriveView({
                           {section !== 'trash' && (
                             <button
                               type="button"
-                              onClick={() => toggleSelectDoc(doc.id)}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                toggleSelectDoc(doc.id);
+                              }}
                               aria-label={`${lang === 'id' ? 'Pilih' : 'Select'} ${doc.title}`}
                               className="text-slate-400 hover:text-sky-600 cursor-pointer shrink-0"
                             >
@@ -1690,9 +1743,14 @@ export function DataDriveView({
                           <div className="min-w-0">
                             <button
                               type="button"
-                              onClick={() =>
-                                section === 'trash' ? openInspectorFor(doc) : onOpenDocument(doc)
-                              }
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                openInspectorFor(doc);
+                              }}
+                              onDoubleClick={(e) => {
+                                e.stopPropagation();
+                                if (section !== 'trash') onOpenDocument(doc);
+                              }}
                               className="text-xs font-semibold text-slate-900 dark:text-white hover:text-sky-600 truncate block max-w-full text-left cursor-pointer"
                             >
                               {doc.title}
@@ -1704,7 +1762,10 @@ export function DataDriveView({
                         </div>
                         <button
                           type="button"
-                          onClick={() => void onToggleStar(doc)}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void onToggleStar(doc);
+                          }}
                           aria-label={`Star ${doc.title}`}
                           className="p-1 text-slate-400 hover:text-amber-500 cursor-pointer shrink-0"
                         >
@@ -2109,6 +2170,21 @@ export function DataDriveView({
                           <FolderSync className="w-3.5 h-3.5" />
                           <span>{lang === 'id' ? 'Ember Bersama' : 'Move Bucket'}</span>
                         </button>
+                        {onOpenVersionHistory && inspectedDoc.type !== 'chat' && (
+                          <button
+                            type="button"
+                            data-testid="inspector-version-history-btn"
+                            onClick={() => onOpenVersionHistory(inspectedDoc)}
+                            className="col-span-2 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-blue-200 dark:border-blue-500/30 bg-blue-50/70 dark:bg-blue-500/10 text-blue-700 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-500/20 text-xs font-semibold cursor-pointer"
+                          >
+                            <History className="w-3.5 h-3.5" />
+                            <span>
+                              {lang === 'id'
+                                ? 'Riwayat & Pratinjau Versi (Tanpa Batas)'
+                                : 'Unlimited Version History & Preview'}
+                            </span>
+                          </button>
+                        )}
                       </div>
                     )}
 
@@ -2259,34 +2335,60 @@ export function DataDriveView({
                         </div>
                       </dl>
                     ) : (
-                      <div className="space-y-2.5 max-h-80 overflow-y-auto pr-1">
+                      <div className="space-y-2 max-h-80 overflow-y-auto pr-1">
                         {activity.length === 0 ? (
                           <p className="text-xs text-slate-500 dark:text-slate-400">
                             {lang === 'id' ? 'Belum ada catatan aktivitas.' : 'No activity recorded yet.'}
                           </p>
                         ) : (
-                          activity.slice(0, 12).map((entry) => (
-                            <div
-                              key={entry.id}
-                              className="p-2.5 rounded-lg bg-[#FAFAFA] dark:bg-[#0E1117] border border-slate-100 dark:border-[#1E222D] text-xs space-y-0.5"
-                            >
-                              <div className="flex items-center justify-between gap-2">
-                                <span className="font-semibold text-slate-800 dark:text-slate-200 truncate">
-                                  {entry.actorName}
-                                </span>
-                                <span className="font-mono text-[10px] text-slate-400 shrink-0">
-                                  v{entry.version}
-                                </span>
+                          activity.slice(0, 20).map((entry) => {
+                            const canOpenVersion = Boolean(
+                              onOpenVersionHistory && inspectedDoc.type !== 'chat'
+                            );
+                            return (
+                              <div
+                                key={entry.id}
+                                className="p-2.5 rounded-lg bg-[#FAFAFA] dark:bg-[#0E1117] border border-slate-200/80 dark:border-[#1E222D] text-xs space-y-1"
+                              >
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="font-semibold text-slate-800 dark:text-slate-200 truncate">
+                                    {entry.actorName}
+                                  </span>
+                                  <span className="font-mono text-[10px] text-slate-400 shrink-0 tabular-nums">
+                                    v{entry.version}
+                                  </span>
+                                </div>
+                                <p className="text-slate-600 dark:text-slate-300">{entry.summary}</p>
+                                {entry.detail && (
+                                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                                    {entry.detail}
+                                  </p>
+                                )}
+                                <div className="flex items-center justify-between gap-2 pt-0.5">
+                                  <p className="font-mono text-[10px] text-slate-400 tabular-nums">
+                                    {formatDateTime(entry.timestamp, lang)}
+                                  </p>
+                                  {canOpenVersion && onOpenVersionHistory && (
+                                    <button
+                                      type="button"
+                                      data-testid={`inspector-activity-version-btn-${entry.id}`}
+                                      onClick={() =>
+                                        onOpenVersionHistory(
+                                          inspectedDoc,
+                                          entry.cowRevId,
+                                          entry.version
+                                        )
+                                      }
+                                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-blue-200 dark:border-blue-500/30 bg-blue-50/70 dark:bg-blue-500/10 text-blue-700 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-500/20 text-[10px] font-semibold cursor-pointer whitespace-nowrap"
+                                    >
+                                      <History className="w-3 h-3" />
+                                      <span>{lang === 'id' ? 'Lihat Versi' : 'View Version'}</span>
+                                    </button>
+                                  )}
+                                </div>
                               </div>
-                              <p className="text-slate-600 dark:text-slate-300">{entry.summary}</p>
-                              {entry.detail && (
-                                <p className="text-[11px] text-slate-500 dark:text-slate-400">{entry.detail}</p>
-                              )}
-                              <p className="font-mono text-[10px] text-slate-400">
-                                {formatDateTime(entry.timestamp, lang)}
-                              </p>
-                            </div>
-                          ))
+                            );
+                          })
                         )}
                       </div>
                     )}

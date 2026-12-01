@@ -11,6 +11,7 @@ import type {
 } from '../../types/desk';
 import { downloadTextFile, slugifyFilename } from '../../utils/download';
 import { exportSvgElementAsRaster, svgToOdgXml } from '../../utils/exportFormats';
+import { EditorRibbon } from '../EditorRibbon';
 import { PrintExportButtons } from '../PrintExportButtons';
 import { TemplatesModal } from '../TemplatesModal';
 import type { PrintExportOptions } from '../../utils/pdfPrintEngine';
@@ -388,147 +389,178 @@ export function FlowchartsEditor({
 
   return (
     <div className="flex flex-col h-[calc(100dvh-3.5rem)] max-w-full overflow-x-hidden">
-      {/* Toolbar */}
-      <div className="px-3 sm:px-6 py-2 bg-white dark:bg-[#13161C] border-b border-slate-200 dark:border-[#232732] mobile-toolbar-scroll flex md:flex-wrap items-center justify-between gap-2 no-print">
-        <div className="flex items-center gap-1.5 shrink-0">
-          {(
-            [
-              { kind: 'start', label: t.addStart },
-              { kind: 'edge', label: t.addEdge },
-              { kind: 'process', label: t.addProcess },
-              { kind: 'decision', label: t.addDecision },
-              { kind: 'storage', label: t.addStorage },
-            ] as const
-          ).map((btn) => (
-            <button
-              key={btn.kind}
-              type="button"
-              onClick={() => addNode(btn.kind)}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer whitespace-nowrap"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span>{btn.label.replace(/^\+\s*/, '')}</span>
-            </button>
-          ))}
+      {/* Unified Grouped Tabbed Ribbon (VZ Flowcharts) */}
+      <EditorRibbon
+        lang={lang}
+        testIdPrefix="flowcharts-ribbon"
+        defaultTabId="home"
+        rightSlot={
+          <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+            {data.nodes.length} node · {data.edges.length} edge
+          </span>
+        }
+        tabs={[
+          {
+            id: 'home',
+            labelId: 'Beranda & Node',
+            labelEn: 'Home & Nodes',
+            content: (
+              <>
+                {(
+                  [
+                    { kind: 'start', label: t.addStart },
+                    { kind: 'edge', label: t.addEdge },
+                    { kind: 'process', label: t.addProcess },
+                    { kind: 'decision', label: t.addDecision },
+                    { kind: 'storage', label: t.addStorage },
+                  ] as const
+                ).map((btn) => (
+                  <button
+                    key={btn.kind}
+                    type="button"
+                    onClick={() => addNode(btn.kind)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer whitespace-nowrap"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>{btn.label.replace(/^\+\s*/, '')}</span>
+                  </button>
+                ))}
 
-          <button
-            type="button"
-            onClick={() => {
-              setConnectMode((prev) => !prev);
-              setConnectSourceId(null);
-            }}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium cursor-pointer whitespace-nowrap ${
-              connectMode
-                ? 'bg-blue-600 border-blue-600 text-white'
-                : 'border-slate-200 dark:border-[#232732] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B]'
-            }`}
-          >
-            <Link2 className="w-3.5 h-3.5" />
-            <span>{t.connectMode}</span>
-          </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setConnectMode((prev) => !prev);
+                    setConnectSourceId(null);
+                  }}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium cursor-pointer whitespace-nowrap ${
+                    connectMode
+                      ? 'bg-blue-600 border-blue-600 text-white'
+                      : 'border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B]'
+                  }`}
+                >
+                  <Link2 className="w-3.5 h-3.5" />
+                  <span>{t.connectMode}</span>
+                </button>
 
-          <select
-            aria-label="Mode tata letak flowchart"
-            value={layoutMode}
-            onChange={(e) => applyAutoArrange(e.target.value as FlowchartLayoutMode)}
-            className="px-2 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#0B0D11] text-xs font-medium"
-          >
-            <option value="horizontal">Alur Horizontal</option>
-            <option value="vertical">Alur Vertikal</option>
-            <option value="mindmap">Mindmap Radial</option>
-            <option value="orgchart">Struktur Organisasi</option>
-            <option value="roadmap">Roadmap Lajur</option>
-          </select>
+                <button
+                  type="button"
+                  onClick={() => setTemplatesModalOpen(true)}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-blue-200 dark:border-blue-500/30 bg-blue-50/70 dark:bg-blue-500/10 text-blue-700 dark:text-blue-300 text-xs font-medium hover:bg-blue-100 dark:hover:bg-blue-500/20 cursor-pointer whitespace-nowrap"
+                >
+                  <LayoutTemplate className="w-3.5 h-3.5" />
+                  <span>{lang === 'id' ? 'Galeri Template' : 'Templates Gallery'}</span>
+                </button>
+              </>
+            ),
+          },
+          {
+            id: 'layout',
+            labelId: 'Tata Letak & Impor',
+            labelEn: 'Layout & Import',
+            content: (
+              <>
+                <select
+                  aria-label="Mode tata letak flowchart"
+                  value={layoutMode}
+                  onChange={(e) => applyAutoArrange(e.target.value as FlowchartLayoutMode)}
+                  className="px-2 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#0B0D11] text-xs font-medium"
+                >
+                  <option value="horizontal">Alur Horizontal</option>
+                  <option value="vertical">Alur Vertikal</option>
+                  <option value="mindmap">Mindmap Radial</option>
+                  <option value="orgchart">Struktur Organisasi</option>
+                  <option value="roadmap">Roadmap Lajur</option>
+                </select>
 
-          <button
-            type="button"
-            onClick={() => applyAutoArrange(layoutMode)}
-            title={lang === 'id' ? 'Rapikan tata letak node otomatis' : 'Auto-arrange nodes'}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer whitespace-nowrap"
-          >
-            <LayoutGrid className="w-3.5 h-3.5 text-blue-600" />
-            <span>{lang === 'id' ? 'Auto-Tata' : 'Auto-Layout'}</span>
-          </button>
+                <button
+                  type="button"
+                  onClick={() => applyAutoArrange(layoutMode)}
+                  title={lang === 'id' ? 'Rapikan tata letak node otomatis' : 'Auto-arrange nodes'}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-xs font-medium hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer whitespace-nowrap"
+                >
+                  <LayoutGrid className="w-3.5 h-3.5 text-blue-600" />
+                  <span>{lang === 'id' ? 'Auto-Tata' : 'Auto-Layout'}</span>
+                </button>
 
-          <select
-            aria-label="Rasio kanvas"
-            value={data.aspectRatio || '16:9'}
-            onChange={(e) => applyAspectPreset(e.target.value)}
-            className="px-2 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#0B0D11] text-xs font-mono"
-          >
-            <option value="16:9">16:9 (960×540)</option>
-            <option value="4:3">4:3 (900×675)</option>
-            <option value="1:1">1:1 (800×800)</option>
-            <option value="a4_p">A4 Portrait</option>
-            <option value="a4_l">A4 Landscape</option>
-          </select>
+                <select
+                  aria-label="Rasio kanvas"
+                  value={data.aspectRatio || '16:9'}
+                  onChange={(e) => applyAspectPreset(e.target.value)}
+                  className="px-2 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#0B0D11] text-xs font-mono"
+                >
+                  <option value="16:9">16:9 (960×540)</option>
+                  <option value="4:3">4:3 (900×675)</option>
+                  <option value="1:1">1:1 (800×800)</option>
+                  <option value="a4_p">A4 Portrait</option>
+                  <option value="a4_l">A4 Landscape</option>
+                </select>
 
-          {importableDocs.length > 0 && (
-            <select
-              aria-label={lang === 'id' ? 'Impor lintas aplikasi ke Flowcharts' : 'Cross-app import into Flowcharts'}
-              defaultValue=""
-              onChange={(e) => {
-                if (e.target.value) {
-                  handleImportFromApp(e.target.value);
-                  e.target.value = '';
-                }
-              }}
-              className="px-2 py-1.5 rounded-lg border border-indigo-200 dark:border-indigo-500/30 bg-indigo-50/70 dark:bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 text-xs font-medium cursor-pointer max-w-[190px]"
-            >
-              <option value="">
-                {lang === 'id' ? '↳ Impor Sheets/Draw/Docs...' : '↳ Import Sheets/Draw/Docs...'}
-              </option>
-              {importableDocs.map((d) => (
-                <option key={d.id} value={d.id}>
-                  [{d.type.toUpperCase()}] {d.title}
-                </option>
-              ))}
-            </select>
-          )}
-
-          <button
-            type="button"
-            onClick={() => setTemplatesModalOpen(true)}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-blue-200 dark:border-blue-500/30 bg-blue-50/70 dark:bg-blue-500/10 text-blue-700 dark:text-blue-300 text-xs font-medium hover:bg-blue-100 dark:hover:bg-blue-500/20 cursor-pointer whitespace-nowrap"
-          >
-            <LayoutTemplate className="w-3.5 h-3.5" />
-            <span>{lang === 'id' ? 'Galeri Template' : 'Templates Gallery'}</span>
-          </button>
-        </div>
-
-        <div className="flex items-center gap-1.5 shrink-0">
-          <button
-            type="button"
-            onClick={handleExportOdg}
-            title="LibreOffice Draw (.odg)"
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50/70 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-xs font-medium hover:bg-emerald-100 cursor-pointer whitespace-nowrap"
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span>.odg (Draw)</span>
-          </button>
-          <button
-            type="button"
-            onClick={handleExportSvg}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer whitespace-nowrap"
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span>{t.exportSvg}</span>
-          </button>
-          <button
-            type="button"
-            onClick={handleExportPng}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer whitespace-nowrap"
-          >
-            <ImageIcon className="w-3.5 h-3.5" />
-            <span>{t.exportPng}</span>
-          </button>
-          <PrintExportButtons
-            doc={doc}
-            lang={lang}
-            onOpenPrintPreview={onOpenPrintPreview}
-          />
-        </div>
-      </div>
+                {importableDocs.length > 0 && (
+                  <select
+                    aria-label={lang === 'id' ? 'Impor lintas aplikasi ke Flowcharts' : 'Cross-app import into Flowcharts'}
+                    defaultValue=""
+                    onChange={(e) => {
+                      if (e.target.value) {
+                        handleImportFromApp(e.target.value);
+                        e.target.value = '';
+                      }
+                    }}
+                    className="px-2 py-1.5 rounded-lg border border-indigo-200 dark:border-indigo-500/30 bg-indigo-50/70 dark:bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 text-xs font-medium cursor-pointer max-w-[190px]"
+                  >
+                    <option value="">
+                      {lang === 'id' ? '↳ Impor Sheets/Draw/Docs...' : '↳ Import Sheets/Draw/Docs...'}
+                    </option>
+                    {importableDocs.map((d) => (
+                      <option key={d.id} value={d.id}>
+                        [{d.type.toUpperCase()}] {d.title}
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </>
+            ),
+          },
+          {
+            id: 'export',
+            labelId: 'Ekspor & Cetak',
+            labelEn: 'Export & Print',
+            content: (
+              <>
+                <button
+                  type="button"
+                  onClick={handleExportOdg}
+                  title="LibreOffice Draw (.odg)"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50/70 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-xs font-medium hover:bg-emerald-100 cursor-pointer whitespace-nowrap"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>.odg (Draw)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleExportSvg}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer whitespace-nowrap"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>{t.exportSvg}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleExportPng}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer whitespace-nowrap"
+                >
+                  <ImageIcon className="w-3.5 h-3.5" />
+                  <span>{t.exportPng}</span>
+                </button>
+                <PrintExportButtons
+                  doc={doc}
+                  lang={lang}
+                  onOpenPrintPreview={onOpenPrintPreview}
+                />
+              </>
+            ),
+          },
+        ]}
+      />
 
       {/* Canvas + Inspector */}
       <div className="flex-1 min-h-0 flex flex-col lg:flex-row">

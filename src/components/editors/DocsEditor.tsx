@@ -1836,47 +1836,69 @@ export function DocsEditor({
   return (
     <div className="flex flex-col h-[calc(100dvh-3rem)] sm:h-[calc(100dvh-3.5rem)] max-w-full overflow-x-hidden">
       {/* Categorized Office / Google Docs Ribbon Tabs */}
-      <div className="px-2.5 sm:px-6 pt-1 sm:pt-1.5 bg-white dark:bg-[#13161C] border-b border-slate-200 dark:border-[#232732] flex flex-nowrap md:flex-wrap items-center justify-between gap-2 overflow-x-auto no-scrollbar shrink-0 no-print">
-        <div className="flex flex-nowrap md:flex-wrap items-center gap-1 shrink-0">
-          {(
-            [
-              { id: 'home', idLabel: 'Beranda', enLabel: 'Home', hideInFixedMd: false },
-              { id: 'insert', idLabel: 'Sisipkan', enLabel: 'Insert', hideInFixedMd: false },
-              { id: 'layout', idLabel: 'Tata Letak', enLabel: 'Page Layout', hideInFixedMd: true },
-              { id: 'references', idLabel: 'Referensi', enLabel: 'References', hideInFixedMd: false },
-              { id: 'mailings', idLabel: 'Surat Massal', enLabel: 'Mailings', hideInFixedMd: true },
-              { id: 'export', idLabel: 'Ekspor & Cetak', enLabel: 'Export & Print', hideInFixedMd: false },
-              { id: 'preferences', idLabel: 'Preferensi', enLabel: 'Preferences', hideInFixedMd: false },
-              { id: 'help', idLabel: 'Bantuan', enLabel: 'Help & Guide', hideInFixedMd: false },
-            ] as const
-          )
-            .filter((tabItem) => !(isFixedMd && tabItem.hideInFixedMd))
-            .map((tabItem) => (
-              <button
-                key={tabItem.id}
-                type="button"
-                data-testid={`docs-ribbon-tab-${tabItem.id}`}
-                onClick={() => {
-                  setActiveRibbonTab(tabItem.id);
-                  if (ribbonCollapsed) {
-                    setRibbonCollapsed(false);
-                    updatePageLayout({ ribbonCollapsed: false });
-                  }
-                }}
-                className={`px-2.5 sm:px-3 py-1 sm:py-1.5 text-xs font-semibold rounded-t-lg border-b-2 transition-colors whitespace-nowrap cursor-pointer ${
-                  activeRibbonTab === tabItem.id && !ribbonCollapsed
-                    ? 'border-blue-600 text-blue-600 dark:text-blue-400 bg-blue-50/40 dark:bg-blue-500/10'
-                    : 'border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                }`}
-              >
-                {lang === 'id' ? tabItem.idLabel : tabItem.enLabel}
-              </button>
-            ))}
+      <div
+        data-testid="docs-ribbon-header"
+        data-ribbon-collapsed={ribbonCollapsed ? 'true' : 'false'}
+        className="px-2 sm:px-6 pt-1 sm:pt-1.5 bg-white dark:bg-[#13161C] border-b border-slate-200 dark:border-[#232732] flex flex-col md:flex-row md:flex-wrap md:items-center md:justify-between gap-1.5 md:gap-2 shrink-0 no-print"
+      >
+        <div className="flex items-center justify-between gap-1.5 min-w-0 w-full md:w-auto">
+          <div
+            role="tablist"
+            aria-label={lang === 'id' ? 'Tab pita alat VZ Docs' : 'VZ Docs ribbon tabs'}
+            className="flex flex-nowrap md:flex-wrap items-center gap-1 overflow-x-auto no-scrollbar min-w-0 flex-1"
+          >
+            {(
+              [
+                { id: 'home', idLabel: 'Beranda', enLabel: 'Home', hideInFixedMd: false },
+                { id: 'insert', idLabel: 'Sisipkan', enLabel: 'Insert', hideInFixedMd: false },
+                { id: 'layout', idLabel: 'Tata Letak', enLabel: 'Page Layout', hideInFixedMd: true },
+                { id: 'references', idLabel: 'Referensi', enLabel: 'References', hideInFixedMd: false },
+                { id: 'mailings', idLabel: 'Surat Massal', enLabel: 'Mailings', hideInFixedMd: true },
+                { id: 'export', idLabel: 'Ekspor & Cetak', enLabel: 'Export & Print', hideInFixedMd: false },
+                { id: 'preferences', idLabel: 'Preferensi', enLabel: 'Preferences', hideInFixedMd: false },
+                { id: 'help', idLabel: 'Bantuan', enLabel: 'Help & Guide', hideInFixedMd: false },
+              ] as const
+            )
+              .filter((tabItem) => !(isFixedMd && tabItem.hideInFixedMd))
+              .map((tabItem) => {
+                const isActive = activeRibbonTab === tabItem.id && !ribbonCollapsed;
+                return (
+                  <button
+                    key={tabItem.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={isActive}
+                    aria-expanded={isActive}
+                    data-testid={`docs-ribbon-tab-${tabItem.id}`}
+                    onClick={() => {
+                      if (!ribbonCollapsed && activeRibbonTab === tabItem.id) {
+                        setRibbonCollapsed(true);
+                        updatePageLayout({ ribbonCollapsed: true });
+                        return;
+                      }
+                      setActiveRibbonTab(tabItem.id);
+                      if (ribbonCollapsed) {
+                        setRibbonCollapsed(false);
+                        updatePageLayout({ ribbonCollapsed: false });
+                      }
+                    }}
+                    className={`px-2.5 sm:px-3 py-1 sm:py-1.5 text-xs font-semibold rounded-t-lg border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      isActive
+                        ? 'border-blue-600 text-blue-600 dark:text-blue-400 bg-blue-50/40 dark:bg-blue-500/10'
+                        : 'border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                    }`}
+                  >
+                    {lang === 'id' ? tabItem.idLabel : tabItem.enLabel}
+                  </button>
+                );
+              })}
+          </div>
 
-          {/* Collapsible Ribbon Toggle (MS Word / Google Docs style) */}
+          {/* Always-visible pinned Collapse/Expand Ribbon Toggle (never scrolled off-screen on mobile) */}
           <button
             type="button"
             data-testid="docs-collapse-ribbon-btn"
+            aria-expanded={!ribbonCollapsed}
             onClick={() => {
               const next = !ribbonCollapsed;
               setRibbonCollapsed(next);
@@ -1888,20 +1910,26 @@ export function DocsEditor({
                   ? 'Tampilkan Pita Alat (Expand Ribbon)'
                   : 'Expand Ribbon'
                 : lang === 'id'
-                ? 'Sembunyikan Pita Alat agar Kertas Lebih Luas (Collapse Ribbon)'
-                : 'Collapse Ribbon'
+                ? 'Sembunyikan Pita Alat (atau klik ulang tab aktif)'
+                : 'Collapse Ribbon (or click active tab again)'
             }
-            className="ml-1 p-1.5 rounded-lg text-slate-500 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer shrink-0"
+            className="mb-1 inline-flex items-center gap-1 px-2 py-1 rounded-md border border-slate-200 dark:border-[#262B38] bg-slate-50 dark:bg-[#181C26] text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer whitespace-nowrap shrink-0"
           >
             {ribbonCollapsed ? (
-              <ChevronDown className="w-3.5 h-3.5" />
+              <>
+                <ChevronDown className="w-3.5 h-3.5" />
+                <span>{lang === 'id' ? 'Buka' : 'Show'}</span>
+              </>
             ) : (
-              <ChevronUp className="w-3.5 h-3.5" />
+              <>
+                <ChevronUp className="w-3.5 h-3.5" />
+                <span>{lang === 'id' ? 'Tutup' : 'Hide'}</span>
+              </>
             )}
           </button>
         </div>
 
-        <div className={`${ribbonCollapsed ? 'hidden md:flex' : 'flex'} flex-nowrap md:flex-wrap items-center gap-2 pb-1 sm:pb-1.5 shrink-0`}>
+        <div className={`${ribbonCollapsed ? 'hidden md:flex' : 'flex'} flex-nowrap md:flex-wrap items-center gap-2 pb-1 sm:pb-1.5 overflow-x-auto no-scrollbar shrink-0`}>
           {/* Document Profile Selector (a. Flexi 3-Mode, b. Fixed .md, c. Fixed Complex) */}
           <select
             aria-label={lang === 'id' ? 'Profil Dokumen VZ Docs' : 'VZ Docs Document Profile'}

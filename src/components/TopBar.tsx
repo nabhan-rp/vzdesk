@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   BrainCircuit,
@@ -49,6 +49,12 @@ import {
   UGC_CANONICAL_HOST,
 } from '../utils/hybridRouter';
 import { computeSyncQueueStatus } from '../utils/ownershipAndTags';
+import {
+  deduplicateCollaborators,
+  formatCollaboratorLocation,
+  formatCollaboratorRoleLabel,
+  resolvePresenceIdentityKey,
+} from '../utils/presenceDedupe';
 import { PWAInstallButton } from './PWAInstallControl';
 import { VzNativeExportMenu } from './VzNativeExportMenu';
 
@@ -147,6 +153,48 @@ export function TopBar({
 }: TopBarProps) {
   const t = DESK_COPY[lang];
   const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
+  const [presencePopoverOpen, setPresencePopoverOpen] = useState(false);
+  const presenceContainerRef = useRef<HTMLDivElement | null>(null);
+
+  const uniqueCollaborators = useMemo(
+    () => deduplicateCollaborators(collaborators, user, activeDoc),
+    [collaborators, user, activeDoc]
+  );
+
+  const selfIdentityKey = useMemo(
+    () =>
+      user
+        ? resolvePresenceIdentityKey({
+            sub: user.sub || user.id,
+            email: user.email,
+            name: user.name || user.email || '',
+            clientId: 'self',
+          })
+        : null,
+    [user]
+  );
+
+  useEffect(() => {
+    if (!presencePopoverOpen) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (
+        presenceContainerRef.current &&
+        !presenceContainerRef.current.contains(e.target as Node)
+      ) {
+        setPresencePopoverOpen(false);
+      }
+    };
+    const handleEscape = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setPresencePopoverOpen(false);
+    };
+    window.addEventListener('mousedown', handleOutside);
+    window.addEventListener('keydown', handleEscape);
+    return () => {
+      window.removeEventListener('mousedown', handleOutside);
+      window.removeEventListener('keydown', handleEscape);
+    };
+  }, [presencePopoverOpen]);
+
   const isDark =
     theme === 'dark' ||
     (theme === 'system' &&
@@ -543,33 +591,122 @@ export function TopBar({
               </span>
             </button>
 
-            <div
-              data-testid="topbar-online-collaborators-badge"
-              title={
-                collaborators.length > 0
-                  ? `${syncLabel} · ${
-                      lang === 'id' ? 'Sedang menyunting bersama:' : 'Currently editing with:'
-                    } ${[
-                      user?.name || (lang === 'id' ? 'Anda' : 'You'),
-                      ...collaborators.map((c) => c.name),
-                    ].join(', ')}`
-                  : `${syncLabel} · ${
-                      lang === 'id'
-                        ? '1 online (Anda sedang aktif di dokumen ini)'
-                        : '1 online (You are active in this document)'
-                    }`
-              }
-              className="hidden md:inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50/80 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-xs font-mono font-semibold whitespace-nowrap"
-            >
-              <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse shrink-0" />
-              <Users className="w-3.5 h-3.5 shrink-0" />
-              <span className="tabular-nums">
-                {collaborators.length + 1}
-                <span className={sidebarCollapsed ? 'inline' : 'hidden 2xl:inline'}>
-                  {' '}
-                  {lang === 'id' ? 'online' : 'online'}
+            <div ref={presenceContainerRef} className="relative hidden md:inline-flex items-center">
+              <button
+                type="button"
+                data-testid="topbar-online-collaborators-badge"
+                aria-expanded={presencePopoverOpen}
+                aria-haspopup="dialog"
+                aria-label={
+                  lang === 'id'
+                    ? `${uniqueCollaborators.length} orang sedang aktif di dokumen ini`
+                    : `${uniqueCollaborators.length} active collaborator(s) in this document`
+                }
+                onClick={() => setPresencePopoverOpen((v) => !v)}
+                title={`${syncLabel} · ${uniqueCollaborators.map((c) => c.name).join(', ')}`}
+                className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50/80 dark:bg-emerald-500/10 hover:bg-emerald-100/80 dark:hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 text-xs font-mono font-semibold whitespace-nowrap transition-colors cursor-pointer"
+              >
+                <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse shrink-0" />
+                <Users className="w-3.5 h-3.5 shrink-0" />
+                <span className="tabular-nums">
+                  {uniqueCollaborators.length}
+                  <span className={sidebarCollapsed ? 'inline' : 'hidden 2xl:inline'}>
+                    {' '}
+                    online
+                  </span>
                 </span>
-              </span>
+              </button>
+
+              {presencePopoverOpen && (
+                <div
+                  role="dialog"
+                  data-testid="topbar-online-popover"
+                  aria-label={
+                    lang === 'id' ? 'Daftar Kolaborator Online' : 'Active Online Collaborators'
+                  }
+                  className="absolute right-0 top-10 z-50 w-80 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#242936] shadow-2xl overflow-hidden"
+                >
+                  <div className="px-3.5 py-2.5 border-b border-slate-200 dark:border-[#232732] bg-[#FAFAFA] dark:bg-[#0E1117] flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <span className="w-2 h-2 rounded-full bg-emerald-500" />
+                      <span className="text-xs font-semibold text-slate-900 dark:text-white">
+                        {lang === 'id'
+                          ? `Kolaborator Aktif (${uniqueCollaborators.length})`
+                          : `Active Collaborators (${uniqueCollaborators.length})`}
+                      </span>
+                    </div>
+                    <span className="text-[10px] font-mono text-slate-500 dark:text-slate-400">
+                      {syncLabel}
+                    </span>
+                  </div>
+
+                  <ul className="divide-y divide-slate-100 dark:divide-[#1E232D] max-h-72 overflow-y-auto">
+                    {uniqueCollaborators.map((collab) => {
+                      const isSelf =
+                        selfIdentityKey !== null &&
+                        resolvePresenceIdentityKey(collab) === selfIdentityKey;
+                      const initials = (collab.name || 'U')
+                        .split(/\s+/)
+                        .slice(0, 2)
+                        .map((part) => part[0]?.toUpperCase() || '')
+                        .join('');
+                      const roleLabel = formatCollaboratorRoleLabel(collab.role, lang);
+                      const locLabel = formatCollaboratorLocation(collab, lang);
+
+                      return (
+                        <li
+                          key={resolvePresenceIdentityKey(collab)}
+                          className="px-3.5 py-2.5 flex items-start gap-2.5"
+                        >
+                          <span
+                            className="w-7 h-7 rounded-full flex items-center justify-center text-[11px] font-bold text-white shrink-0 mt-0.5"
+                            style={{ backgroundColor: collab.color || '#2563EB' }}
+                          >
+                            {initials || 'U'}
+                          </span>
+                          <div className="min-w-0 flex-1 space-y-0.5">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-xs font-semibold text-slate-900 dark:text-white truncate">
+                                {collab.name}
+                                {isSelf && (
+                                  <span className="ml-1 font-normal text-slate-500 dark:text-slate-400">
+                                    ({lang === 'id' ? 'Anda' : 'You'})
+                                  </span>
+                                )}
+                              </span>
+                              <span className="text-[10px] font-mono text-slate-500 dark:text-slate-400 shrink-0">
+                                {roleLabel}
+                              </span>
+                            </div>
+                            {collab.email && (
+                              <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate">
+                                {collab.email}
+                              </p>
+                            )}
+                            <div className="flex items-center flex-wrap gap-x-2 gap-y-0.5 text-[10px] font-mono text-emerald-700 dark:text-emerald-300">
+                              <span>{lang === 'id' ? 'Aktif sekarang' : 'Active now'}</span>
+                              {(collab.sessionCount ?? 1) > 1 && (
+                                <>
+                                  <span>·</span>
+                                  <span>
+                                    {collab.sessionCount} {lang === 'id' ? 'tab aktif' : 'active tabs'}
+                                  </span>
+                                </>
+                              )}
+                              {locLabel && (
+                                <>
+                                  <span>·</span>
+                                  <span className="text-blue-600 dark:text-blue-400">{locLabel}</span>
+                                </>
+                              )}
+                            </div>
+                          </div>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+              )}
             </div>
 
             <button

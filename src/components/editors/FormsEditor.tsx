@@ -54,6 +54,7 @@ import {
 import { getWorkspaceAssetUrl } from '../../utils/workspaceAssets';
 import { ColorPickerPopover } from '../ColorPickerPopover';
 import { CustomFontManagerModal } from '../CustomFontManagerModal';
+import { EditorRibbon } from '../EditorRibbon';
 import { EditorTextStatusBar } from '../EditorTextStatusBar';
 import { PrintExportButtons } from '../PrintExportButtons';
 import { TemplatesModal } from '../TemplatesModal';
@@ -347,9 +348,12 @@ export function FormsEditor({
 
   return (
     <div className="flex flex-col h-[calc(100dvh-3.5rem)] max-w-full overflow-x-hidden bg-[#FAFAFA] dark:bg-[#0B0D11]">
-      {/* Mode Tabs & Actions (wraps cleanly so no buttons clip on mobile/desktop) */}
-      <div className="px-3 sm:px-6 py-1.5 bg-white dark:bg-[#13161C] border-b border-slate-200 dark:border-[#232732] flex flex-wrap items-center justify-between gap-2 no-print">
-        <div className="flex flex-wrap items-center gap-2">
+      {/* Unified Grouped Tabbed Ribbon (VZ Forms) */}
+      <EditorRibbon
+        lang={lang}
+        testIdPrefix="forms-ribbon"
+        defaultTabId="home"
+        rightSlot={
           <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-[#1C202B]">
             {(
               [
@@ -362,7 +366,7 @@ export function FormsEditor({
                 key={item.id}
                 type="button"
                 onClick={() => setTab(item.id)}
-                className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
                   tab === item.id
                     ? 'bg-white dark:bg-[#262C3B] text-slate-900 dark:text-white shadow-xs'
                     : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
@@ -372,197 +376,239 @@ export function FormsEditor({
               </button>
             ))}
           </div>
+        }
+        tabs={[
+          {
+            id: 'home',
+            labelId: 'Beranda',
+            labelEn: 'Home',
+            content: (
+              <>
+                <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-[#1C202B] sm:hidden">
+                  {(
+                    [
+                      { id: 'builder', label: t.builderTab },
+                      { id: 'preview', label: t.previewTab },
+                      { id: 'responses', label: `${t.responsesTab} (${form.responses.length})` },
+                    ] as const
+                  ).map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => setTab(item.id)}
+                      className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                        tab === item.id
+                          ? 'bg-white dark:bg-[#262C3B] text-slate-900 dark:text-white shadow-xs'
+                          : 'text-slate-600 dark:text-slate-400'
+                      }`}
+                    >
+                      {item.label}
+                    </button>
+                  ))}
+                </div>
 
-          <button
-            type="button"
-            disabled={activatingLink}
-            onClick={() => void copyFormSubdomainUrl()}
-            title={
-              isPublicFormActive
-                ? formSubdomainShareUrl
-                : lang === 'id'
-                ? 'Formulir masih privat — klik untuk mengaktifkan tautan responden forms.vz.gay/s/...'
-                : 'Form is private — click to enable respondent link forms.vz.gay/s/...'
-            }
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-mono font-medium cursor-pointer whitespace-nowrap disabled:opacity-60 ${
-              isPublicFormActive
-                ? 'border-blue-200 dark:border-blue-500/30 bg-blue-50/70 dark:bg-blue-500/10 text-blue-700 dark:text-blue-300 hover:bg-blue-100/70 dark:hover:bg-blue-500/20'
-                : 'border-amber-300 dark:border-amber-500/40 bg-amber-50/80 dark:bg-amber-500/10 text-amber-800 dark:text-amber-300 hover:bg-amber-100/80 dark:hover:bg-amber-500/20'
-            }`}
-          >
-            {copiedFormLink ? (
-              <Check className="w-3.5 h-3.5 text-emerald-600" />
-            ) : (
-              <Link2 className="w-3.5 h-3.5" />
-            )}
-            <span>
-              {activatingLink
-                ? lang === 'id'
-                  ? 'Mengaktifkan tautan...'
-                  : 'Activating link...'
-                : copiedFormLink
-                ? lang === 'id'
-                  ? 'Tautan forms.vz.gay Disalin!'
-                  : 'forms.vz.gay Link Copied!'
-                : isPublicFormActive
-                ? 'forms.vz.gay/s/...'
-                : lang === 'id'
-                ? 'Aktifkan & Salin forms.vz.gay'
-                : 'Enable & Copy forms.vz.gay'}
-            </span>
-          </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTab('builder');
+                    addField();
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium cursor-pointer whitespace-nowrap"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>{t.addField.replace(/^\+\s*/, '')}</span>
+                </button>
 
-          {/* 18 Fonts quick selector */}
-          <select
-            aria-label="Form font family"
-            value={formTheme.fontFamily || 'sans'}
-            onChange={(e) => updateTheme({ fontFamily: e.target.value })}
-            className="px-2 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-[#FAFAFA] dark:bg-[#0B0D11] text-xs max-w-[140px]"
-          >
-            {BUILTIN_DESK_FONTS.map((f) => (
-              <option key={f.id} value={f.id}>{f.label}</option>
-            ))}
-            {customFonts.map((f) => (
-              <option key={f.id} value={f.familyName}>{f.familyName}</option>
-            ))}
-          </select>
+                <select
+                  aria-label="Form font family"
+                  value={formTheme.fontFamily || 'sans'}
+                  onChange={(e) => updateTheme({ fontFamily: e.target.value })}
+                  className="px-2 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#0B0D11] text-xs max-w-[140px]"
+                >
+                  {BUILTIN_DESK_FONTS.map((f) => (
+                    <option key={f.id} value={f.id}>{f.label}</option>
+                  ))}
+                  {customFonts.map((f) => (
+                    <option key={f.id} value={f.familyName}>{f.familyName}</option>
+                  ))}
+                </select>
 
-          {/* Aa Capitalization selector */}
-          <select
-            aria-label="Form text capitalization"
-            defaultValue=""
-            onChange={(e) => {
-              const mode = e.target.value as TextCaseMode;
-              if (mode) handleFormCaseTransform(mode);
-              e.target.value = '';
-            }}
-            className="px-2 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-[#FAFAFA] dark:bg-[#0B0D11] text-xs font-semibold"
-          >
-            <option value="" disabled>
-              Aa
-            </option>
-            <option value="uppercase">UPPERCASE</option>
-            <option value="lowercase">lowercase</option>
-            <option value="titlecase">Title Case</option>
-            <option value="sentencecase">Sentence case</option>
-          </select>
+                <select
+                  aria-label="Form text capitalization"
+                  defaultValue=""
+                  onChange={(e) => {
+                    const mode = e.target.value as TextCaseMode;
+                    if (mode) handleFormCaseTransform(mode);
+                    e.target.value = '';
+                  }}
+                  className="px-2 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#0B0D11] text-xs font-semibold"
+                >
+                  <option value="" disabled>Aa</option>
+                  <option value="uppercase">UPPERCASE</option>
+                  <option value="lowercase">lowercase</option>
+                  <option value="titlecase">Title Case</option>
+                  <option value="sentencecase">Sentence case</option>
+                </select>
 
-          <button
-            type="button"
-            onClick={() => setSpellModalOpen(true)}
-            className="px-2.5 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50/70 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-xs font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
-          >
-            <SpellCheck className="w-3.5 h-3.5" />
-            <span>Hunspell ({formSpellIssues.length})</span>
-          </button>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-1.5">
-          {!ribbonCollapsed && tab === 'builder' && (
-            <>
-              <button
-                type="button"
-                onClick={() => setThemeDrawerOpen((v) => !v)}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium cursor-pointer whitespace-nowrap ${
-                  themeDrawerOpen
-                    ? 'border-blue-500 bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300'
-                    : 'border-slate-200 dark:border-[#232732] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B]'
-                }`}
-              >
-                <Palette className="w-3.5 h-3.5" />
-                <span>{lang === 'id' ? 'Tema Formulir' : 'Form Theme'}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setTemplatesModalOpen(true)}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-blue-200 dark:border-blue-500/30 bg-blue-50/70 dark:bg-blue-500/10 text-blue-700 dark:text-blue-300 text-xs font-medium hover:bg-blue-100 dark:hover:bg-blue-500/20 cursor-pointer whitespace-nowrap"
-              >
-                <LayoutTemplate className="w-3.5 h-3.5" />
-                <span>{lang === 'id' ? 'Galeri Template' : 'Templates Gallery'}</span>
-              </button>
-              <button
-                type="button"
-                data-testid="forms-ribbon-add-media-gallery"
-                onClick={() => setAssetPickerTarget({ kind: 'new_image_block' })}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-indigo-200 dark:border-indigo-500/30 bg-indigo-50/80 dark:bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 text-xs font-semibold hover:bg-indigo-100 dark:hover:bg-indigo-500/20 cursor-pointer whitespace-nowrap"
-              >
-                <FolderOpen className="w-3.5 h-3.5" />
-                <span>{lang === 'id' ? '+ Media dari Galeri Aset' : '+ Media from Asset Gallery'}</span>
-              </button>
-              <button
-                type="button"
-                onClick={addField}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium cursor-pointer whitespace-nowrap"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>{t.addField.replace(/^\+\s*/, '')}</span>
-              </button>
-            </>
-          )}
-          {!ribbonCollapsed && tab === 'responses' && (
-            <>
-              <button
-                type="button"
-                data-testid="forms-export-csv-btn"
-                onClick={exportResponsesCsv}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer whitespace-nowrap"
-              >
-                <Download className="w-3.5 h-3.5" />
-                <span>.csv</span>
-              </button>
-              <button
-                type="button"
-                data-testid="forms-export-json-btn"
-                onClick={exportResponsesJson}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer whitespace-nowrap"
-              >
-                <Download className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
-                <span>Log .json</span>
-              </button>
-              <button
-                type="button"
-                onClick={exportResponsesOds}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer whitespace-nowrap"
-              >
-                <FileSpreadsheet className="w-3.5 h-3.5" />
-                <span>.ods (LibreOffice)</span>
-              </button>
-              <button
-                type="button"
-                onClick={onOpenResponsesInSheets}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 dark:bg-blue-600 text-white text-xs font-medium hover:bg-slate-800 dark:hover:bg-blue-500 cursor-pointer whitespace-nowrap"
-              >
-                <Table2 className="w-3.5 h-3.5" />
-                <span>{t.openInSheets}</span>
-              </button>
-            </>
-          )}
-          {!ribbonCollapsed && (
-            <PrintExportButtons
-              doc={doc}
-              lang={lang}
-              onOpenPrintPreview={onOpenPrintPreview}
-            />
-          )}
-          <button
-            type="button"
-            data-testid="forms-collapse-ribbon-btn"
-            onClick={() => setRibbonCollapsed((v) => !v)}
-            title={
-              ribbonCollapsed
-                ? lang === 'id'
-                  ? 'Tampilkan Pita Alat'
-                  : 'Expand Ribbon'
-                : lang === 'id'
-                ? 'Sembunyikan Pita Alat'
-                : 'Collapse Ribbon'
-            }
-            className="p-1.5 rounded-md text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer"
-          >
-            {ribbonCollapsed ? <ChevronDown className="w-4 h-4" /> : <ChevronUp className="w-4 h-4" />}
-          </button>
-        </div>
-      </div>
+                <button
+                  type="button"
+                  onClick={() => setSpellModalOpen(true)}
+                  className="px-2.5 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50/70 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-xs font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                >
+                  <SpellCheck className="w-3.5 h-3.5" />
+                  <span>Hunspell ({formSpellIssues.length})</span>
+                </button>
+              </>
+            ),
+          },
+          {
+            id: 'questions',
+            labelId: 'Pertanyaan & Tema',
+            labelEn: 'Questions & Theme',
+            content: (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTab('builder');
+                    setThemeDrawerOpen((v) => !v);
+                  }}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium cursor-pointer whitespace-nowrap ${
+                    themeDrawerOpen
+                      ? 'border-blue-500 bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300'
+                      : 'border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B]'
+                  }`}
+                >
+                  <Palette className="w-3.5 h-3.5" />
+                  <span>{lang === 'id' ? 'Tema Formulir' : 'Form Theme'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTemplatesModalOpen(true)}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-blue-200 dark:border-blue-500/30 bg-blue-50/70 dark:bg-blue-500/10 text-blue-700 dark:text-blue-300 text-xs font-medium hover:bg-blue-100 dark:hover:bg-blue-500/20 cursor-pointer whitespace-nowrap"
+                >
+                  <LayoutTemplate className="w-3.5 h-3.5" />
+                  <span>{lang === 'id' ? 'Galeri Template' : 'Templates Gallery'}</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="forms-ribbon-add-media-gallery"
+                  onClick={() => {
+                    setTab('builder');
+                    setAssetPickerTarget({ kind: 'new_image_block' });
+                  }}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-indigo-200 dark:border-indigo-500/30 bg-indigo-50/80 dark:bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 text-xs font-semibold hover:bg-indigo-100 dark:hover:bg-indigo-500/20 cursor-pointer whitespace-nowrap"
+                >
+                  <FolderOpen className="w-3.5 h-3.5" />
+                  <span>{lang === 'id' ? '+ Media dari Galeri Aset' : '+ Media from Asset Gallery'}</span>
+                </button>
+              </>
+            ),
+          },
+          {
+            id: 'responses',
+            labelId: 'Respons & Analitik',
+            labelEn: 'Responses & Analytics',
+            content: (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setTab('responses')}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer whitespace-nowrap"
+                >
+                  <span>{t.responsesTab} ({form.responses.length})</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="forms-export-csv-btn"
+                  onClick={exportResponsesCsv}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer whitespace-nowrap"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>.csv</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="forms-export-json-btn"
+                  onClick={exportResponsesJson}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer whitespace-nowrap"
+                >
+                  <Download className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                  <span>Log .json</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={exportResponsesOds}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer whitespace-nowrap"
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5" />
+                  <span>.ods (LibreOffice)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={onOpenResponsesInSheets}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 dark:bg-blue-600 text-white text-xs font-medium hover:bg-slate-800 dark:hover:bg-blue-500 cursor-pointer whitespace-nowrap"
+                >
+                  <Table2 className="w-3.5 h-3.5" />
+                  <span>{t.openInSheets}</span>
+                </button>
+              </>
+            ),
+          },
+          {
+            id: 'publish',
+            labelId: 'Publikasi & Cetak',
+            labelEn: 'Publish & Print',
+            content: (
+              <>
+                <button
+                  type="button"
+                  disabled={activatingLink}
+                  onClick={() => void copyFormSubdomainUrl()}
+                  title={
+                    isPublicFormActive
+                      ? formSubdomainShareUrl
+                      : lang === 'id'
+                      ? 'Formulir masih privat — klik untuk mengaktifkan tautan responden forms.vz.gay/s/...'
+                      : 'Form is private — click to enable respondent link forms.vz.gay/s/...'
+                  }
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-mono font-medium cursor-pointer whitespace-nowrap disabled:opacity-60 ${
+                    isPublicFormActive
+                      ? 'border-blue-200 dark:border-blue-500/30 bg-blue-50/70 dark:bg-blue-500/10 text-blue-700 dark:text-blue-300 hover:bg-blue-100/70 dark:hover:bg-blue-500/20'
+                      : 'border-amber-300 dark:border-amber-500/40 bg-amber-50/80 dark:bg-amber-500/10 text-amber-800 dark:text-amber-300 hover:bg-amber-100/80 dark:hover:bg-amber-500/20'
+                  }`}
+                >
+                  {copiedFormLink ? (
+                    <Check className="w-3.5 h-3.5 text-emerald-600" />
+                  ) : (
+                    <Link2 className="w-3.5 h-3.5" />
+                  )}
+                  <span>
+                    {activatingLink
+                      ? lang === 'id'
+                        ? 'Mengaktifkan tautan...'
+                        : 'Activating link...'
+                      : copiedFormLink
+                      ? lang === 'id'
+                        ? 'Tautan forms.vz.gay Disalin!'
+                        : 'forms.vz.gay Link Copied!'
+                      : isPublicFormActive
+                      ? 'forms.vz.gay/s/...'
+                      : lang === 'id'
+                      ? 'Aktifkan & Salin forms.vz.gay'
+                      : 'Enable & Copy forms.vz.gay'}
+                  </span>
+                </button>
+                <PrintExportButtons
+                  doc={doc}
+                  lang={lang}
+                  onOpenPrintPreview={onOpenPrintPreview}
+                />
+              </>
+            ),
+          },
+        ]}
+      />
 
       {/* Red Wavy Auto-Spell Inline Error Bar */}
       <InlineSpellErrorBar

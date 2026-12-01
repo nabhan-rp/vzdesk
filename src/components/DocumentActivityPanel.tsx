@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
+  Archive,
   BookmarkCheck,
+  Eye,
   FileCode2,
   FileEdit,
   FilePlus2,
@@ -39,6 +41,7 @@ interface DocumentActivityPanelProps {
   getAuthHeaders?: () => Promise<Record<string, string>>;
   onSaveSnapshot: (note?: string) => Promise<void>;
   onRestoreCowRevision?: (docId: string, revId: string) => Promise<void>;
+  onOpenVersionPreview?: (doc: DeskDocument, initialRevId?: string, initialVersion?: number) => void;
   onClose: () => void;
 }
 
@@ -82,6 +85,7 @@ export function DocumentActivityPanel({
   getAuthHeaders,
   onSaveSnapshot,
   onRestoreCowRevision,
+  onOpenVersionPreview,
   onClose,
 }: DocumentActivityPanelProps) {
   const t = DESK_COPY[lang].activityLog;
@@ -447,11 +451,22 @@ export function DocumentActivityPanel({
           ) : (
             <div className="space-y-3">
               {cowStats && cowStats.cowLogicalBytes > 0 && (
-                <div className="px-3 py-2 rounded-lg bg-emerald-50/70 dark:bg-emerald-950/25 border border-emerald-200/70 dark:border-emerald-900/50 text-[11px] font-mono tabular-nums text-emerald-800 dark:text-emerald-300">
-                  {isId ? 'Btrfs CoW:' : 'Btrfs CoW:'}{' '}
-                  {formatBytesCompact(cowStats.cowStoredBytes)} /{' '}
-                  {formatBytesCompact(cowStats.cowLogicalBytes)} ({isId ? 'hemat' : 'saved'}{' '}
-                  {cowStats.savedPercent}%)
+                <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-emerald-50/70 dark:bg-emerald-950/25 border border-emerald-200/70 dark:border-emerald-900/50 text-[11px] font-mono tabular-nums text-emerald-800 dark:text-emerald-300">
+                  <span>
+                    Btrfs CoW: {formatBytesCompact(cowStats.cowStoredBytes)} /{' '}
+                    {formatBytesCompact(cowStats.cowLogicalBytes)} ({isId ? 'hemat' : 'saved'}{' '}
+                    {cowStats.savedPercent}%)
+                  </span>
+                  {onOpenVersionPreview && activeDoc && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenVersionPreview(activeDoc)}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-600 text-white text-[10px] font-sans font-semibold hover:bg-emerald-700 cursor-pointer shrink-0"
+                    >
+                      <Eye className="w-3 h-3" />
+                      <span>{isId ? 'Pratinjau Penuh' : 'Full Preview'}</span>
+                    </button>
+                  )}
                 </div>
               )}
 
@@ -459,16 +474,30 @@ export function DocumentActivityPanel({
                 {visibleRevisions.map((rev) => (
                   <li key={rev.revId} className="py-3 first:pt-1 last:pb-1 space-y-1.5">
                     <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0">
-                        <p className="text-xs font-medium text-slate-900 dark:text-white leading-snug break-words">
-                          {rev.summaryLabel}
-                        </p>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          activeDoc && onOpenVersionPreview?.(activeDoc, rev.revId, rev.version)
+                        }
+                        className="min-w-0 flex-1 text-left group cursor-pointer"
+                      >
+                        <div className="flex items-center gap-1.5">
+                          {rev.isNamedSnapshot && (
+                            <BookmarkCheck className="w-3.5 h-3.5 text-violet-600 dark:text-violet-400 shrink-0" />
+                          )}
+                          {rev.storageTier === 'r2_gzip' && (
+                            <Archive className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+                          )}
+                          <p className="text-xs font-medium text-slate-900 dark:text-white group-hover:text-blue-600 dark:group-hover:text-blue-400 leading-snug break-words">
+                            {rev.snapshotNote ? `Snapshot: ${rev.snapshotNote}` : rev.summaryLabel}
+                          </p>
+                        </div>
                         <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
                           <span>v{rev.version}</span>
                           <span>·</span>
                           <span className="text-blue-600 dark:text-blue-400">
                             {rev.strategy === 'cow_delta'
-                              ? `+${formatBytesCompact(rev.deltaBytes)} delta`
+                              ? `+${formatBytesCompact(rev.compressedBytes ?? rev.deltaBytes)} delta`
                               : rev.strategy === 'cow_symlink'
                               ? 'symlink (0 B)'
                               : 'keyframe'}
@@ -480,23 +509,36 @@ export function DocumentActivityPanel({
                             {formatActivityTimestamp(rev.createdAt, lang)}
                           </time>
                         </div>
-                      </div>
+                      </button>
 
-                      {onRestoreCowRevision && (
-                        <button
-                          type="button"
-                          disabled={restoringRevId === rev.revId}
-                          onClick={() => void handleRestoreRev(rev.revId)}
-                          className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium border border-slate-200 dark:border-[#232732] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1E232E] disabled:opacity-50 cursor-pointer whitespace-nowrap shrink-0"
-                        >
-                          {restoringRevId === rev.revId ? (
-                            <Loader2 className="w-3 h-3 animate-spin" />
-                          ) : (
-                            <RotateCcw className="w-3 h-3" />
-                          )}
-                          <span>{isId ? 'Pulihkan' : 'Restore'}</span>
-                        </button>
-                      )}
+                      <div className="flex items-center gap-1 shrink-0">
+                        {onOpenVersionPreview && activeDoc && (
+                          <button
+                            type="button"
+                            onClick={() => onOpenVersionPreview(activeDoc, rev.revId, rev.version)}
+                            title={isId ? 'Pratinjau Baca-Saja' : 'Read-Only Preview'}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium border border-blue-200 dark:border-blue-500/30 bg-blue-50/70 dark:bg-blue-500/10 text-blue-700 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-500/20 cursor-pointer whitespace-nowrap"
+                          >
+                            <Eye className="w-3 h-3" />
+                            <span>{isId ? 'Pratinjau' : 'Preview'}</span>
+                          </button>
+                        )}
+                        {onRestoreCowRevision && (
+                          <button
+                            type="button"
+                            disabled={restoringRevId === rev.revId}
+                            onClick={() => void handleRestoreRev(rev.revId)}
+                            title={isId ? 'Pulihkan langsung' : 'Restore directly'}
+                            className="inline-flex items-center gap-1 p-1.5 rounded-md text-[11px] font-medium border border-slate-200 dark:border-[#232732] text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1E232E] disabled:opacity-50 cursor-pointer"
+                          >
+                            {restoringRevId === rev.revId ? (
+                              <Loader2 className="w-3 h-3 animate-spin" />
+                            ) : (
+                              <RotateCcw className="w-3 h-3" />
+                            )}
+                          </button>
+                        )}
+                      </div>
                     </div>
                   </li>
                 ))}
@@ -514,50 +556,82 @@ export function DocumentActivityPanel({
           </div>
         ) : (
           <ol className="divide-y divide-slate-100 dark:divide-[#1E232D]">
-            {visibleEntries.map((entry) => (
-              <li key={entry.id} className="py-3 first:pt-1 last:pb-1">
-                <div className="flex items-start gap-2.5">
-                  <div className="mt-0.5 w-6 h-6 rounded-md bg-slate-100 dark:bg-[#1A1F29] border border-slate-200/80 dark:border-[#232732] flex items-center justify-center shrink-0">
-                    <ActionIcon action={entry.action} />
-                  </div>
+            {visibleEntries.map((entry) => {
+              const canPreviewEntry =
+                Boolean(onOpenVersionPreview && activeDoc && storageMode !== 'append_only') &&
+                (entry.action === 'snapshot' ||
+                  entry.action === 'edited' ||
+                  entry.action === 'created' ||
+                  Boolean(entry.cowRevId));
 
-                  <div className="min-w-0 flex-1 space-y-1">
-                    <p className="text-xs font-medium text-slate-900 dark:text-white leading-snug break-words">
-                      {entry.summary}
-                    </p>
+              return (
+                <li key={entry.id} className="py-3 first:pt-1 last:pb-1">
+                  <div className="flex items-start gap-2.5">
+                    <div className="mt-0.5 w-6 h-6 rounded-md bg-slate-100 dark:bg-[#1A1F29] border border-slate-200/80 dark:border-[#232732] flex items-center justify-center shrink-0">
+                      <ActionIcon action={entry.action} />
+                    </div>
 
-                    {entry.detail && (
-                      <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed break-words">
-                        {entry.detail}
-                      </p>
-                    )}
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex items-start justify-between gap-2">
+                        <p className="text-xs font-medium text-slate-900 dark:text-white leading-snug break-words">
+                          {entry.summary}
+                        </p>
+                        {canPreviewEntry && activeDoc && onOpenVersionPreview && (
+                          <button
+                            type="button"
+                            data-testid={`activity-preview-version-${entry.id}`}
+                            onClick={() =>
+                              onOpenVersionPreview(activeDoc, entry.cowRevId, entry.version)
+                            }
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-blue-200 dark:border-blue-500/30 bg-blue-50/70 dark:bg-blue-500/10 text-blue-700 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-500/20 text-[10px] font-semibold cursor-pointer whitespace-nowrap shrink-0"
+                          >
+                            <Eye className="w-3 h-3" />
+                            <span>
+                              {entry.action === 'snapshot'
+                                ? isId
+                                  ? 'Buka Snapshot'
+                                  : 'Open Snapshot'
+                                : isId
+                                ? 'Pratinjau'
+                                : 'Preview'}
+                            </span>
+                          </button>
+                        )}
+                      </div>
 
-                    {/* Zero-pill metadata line with dot separators and tabular numerals */}
-                    <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-slate-500 dark:text-slate-400">
-                      <span className="inline-flex items-center gap-1 font-medium text-slate-700 dark:text-slate-300">
-                        <span
-                          className="w-1.5 h-1.5 rounded-full shrink-0"
-                          style={{ backgroundColor: entry.actorColor || '#2563EB' }}
-                          aria-hidden="true"
-                        />
-                        <span className="truncate max-w-[140px]">{entry.actorName}</span>
-                      </span>
-                      <span aria-hidden="true">·</span>
-                      <span>{t.actionLabels[entry.action]}</span>
-                      <span aria-hidden="true">·</span>
-                      <span className="font-mono tabular-nums">v{entry.version}</span>
-                      <span aria-hidden="true">·</span>
-                      <time
-                        dateTime={entry.timestamp}
-                        className="font-mono tabular-nums whitespace-nowrap"
-                      >
-                        {formatActivityTimestamp(entry.timestamp, lang)}
-                      </time>
+                      {entry.detail && (
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed break-words">
+                          {entry.detail}
+                        </p>
+                      )}
+
+                      {/* Zero-pill metadata line with dot separators and tabular numerals */}
+                      <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                        <span className="inline-flex items-center gap-1 font-medium text-slate-700 dark:text-slate-300">
+                          <span
+                            className="w-1.5 h-1.5 rounded-full shrink-0"
+                            style={{ backgroundColor: entry.actorColor || '#2563EB' }}
+                            aria-hidden="true"
+                          />
+                          <span className="truncate max-w-[140px]">{entry.actorName}</span>
+                        </span>
+                        <span aria-hidden="true">·</span>
+                        <span>{t.actionLabels[entry.action]}</span>
+                        <span aria-hidden="true">·</span>
+                        <span className="font-mono tabular-nums">v{entry.version}</span>
+                        <span aria-hidden="true">·</span>
+                        <time
+                          dateTime={entry.timestamp}
+                          className="font-mono tabular-nums whitespace-nowrap"
+                        >
+                          {formatActivityTimestamp(entry.timestamp, lang)}
+                        </time>
+                      </div>
                     </div>
                   </div>
-                </div>
-              </li>
-            ))}
+                </li>
+              );
+            })}
           </ol>
         )}
       </div>

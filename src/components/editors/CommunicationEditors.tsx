@@ -58,6 +58,7 @@ import {
   parseBulkGroupEmails,
 } from '../../utils/commChannelAccess';
 import { isEmailBlocked } from '../../utils/safetyPolicy';
+import { EditorRibbon } from '../EditorRibbon';
 import { PrintExportButtons } from '../PrintExportButtons';
 import { TemplatesModal } from '../TemplatesModal';
 import type { PrintExportOptions } from '../../utils/pdfPrintEngine';
@@ -418,7 +419,101 @@ export function ChatEditor({
       <section className="flex flex-col bg-white dark:bg-[#0B0D11] min-h-0">
         {activeChannel && (
           <>
-            <div className="px-4 sm:px-5 py-3 border-b border-slate-200 dark:border-[#232732] flex flex-wrap items-center justify-between gap-3">
+            <EditorRibbon
+              lang={lang}
+              testIdPrefix="chat-ribbon"
+              defaultTabId="home"
+              rightSlot={
+                <span className="font-mono text-[11px] text-emerald-700 dark:text-emerald-400">
+                  AES-256-GCM · {activeChannel.name}
+                </span>
+              }
+              tabs={[
+                {
+                  id: 'home',
+                  labelId: 'Beranda & Kanal',
+                  labelEn: 'Home & Channel',
+                  content: (
+                    <>
+                      {!isChannelRestricted && (
+                        <button
+                          type="button"
+                          onClick={() => setTemplatesModalOpen(true)}
+                          className="px-2.5 py-1.5 rounded-lg border border-blue-200 dark:border-blue-500/30 bg-blue-50/70 dark:bg-blue-500/10 text-blue-700 dark:text-blue-300 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                        >
+                          <LayoutTemplate className="w-3.5 h-3.5" />
+                          <span>{isId ? 'Galeri Template' : 'Templates'}</span>
+                        </button>
+                      )}
+                      {onOpenChatShare && canShareChannels && (
+                        <button
+                          type="button"
+                          data-testid="chat-header-share-channel-btn"
+                          onClick={() => onOpenChatShare('channel', activeChannel.id)}
+                          className="px-2.5 py-1.5 rounded-lg border border-blue-200 dark:border-blue-500/35 bg-blue-50/70 dark:bg-blue-500/10 text-blue-700 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-500/20 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                        >
+                          <Share2 className="w-3.5 h-3.5" />
+                          <span>{isId ? 'Bagikan Kanal Ini' : 'Share This Channel'}</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        data-testid="chat-export-log-csv-btn"
+                        onClick={handleExportChatLogCsv}
+                        className="px-2 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] text-xs font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                        title={isId ? 'Ekspor Log Pesan (.csv)' : 'Export Message Log (.csv)'}
+                      >
+                        <Download className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                        <span>Log .csv</span>
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="chat-export-log-json-btn"
+                        onClick={handleExportChatLogJson}
+                        className="px-2 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] text-xs font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                        title={isId ? 'Ekspor Log Pesan (.json)' : 'Export Message Log (.json)'}
+                      >
+                        <Download className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                        <span>.json</span>
+                      </button>
+                    </>
+                  ),
+                },
+                {
+                  id: 'export',
+                  labelId: 'Transkrip & Cetak',
+                  labelEn: 'Transcript & Print',
+                  content: (
+                    <>
+                      <button
+                        type="button"
+                        onClick={handleExportTranscriptTxt}
+                        className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-slate-700 dark:text-slate-200 text-xs font-mono inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        <span>{isId ? 'Transkrip .txt' : 'Transcript .txt'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleExportTranscriptOdt}
+                        className="px-2.5 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50/70 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-xs font-mono inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        <span>{isId ? 'Transkrip .odt' : 'Transcript .odt'}</span>
+                      </button>
+                      <PrintExportButtons
+                        doc={doc}
+                        lang={lang}
+                        onOpenPrintPreview={onOpenPrintPreview}
+                        compact
+                      />
+                    </>
+                  ),
+                },
+              ]}
+            />
+
+            <div className="px-4 sm:px-5 py-2.5 border-b border-slate-200 dark:border-[#232732] flex flex-wrap items-center justify-between gap-2">
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-2">
                   <div className="font-display font-semibold text-sm text-slate-900 dark:text-white">
@@ -454,46 +549,6 @@ export function ChatEditor({
                 <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 truncate">
                   {activeChannel.topic}
                 </div>
-              </div>
-
-              <div className="flex items-center gap-2 shrink-0 flex-wrap no-print">
-                <button
-                  type="button"
-                  data-testid="chat-export-log-csv-btn"
-                  onClick={handleExportChatLogCsv}
-                  className="px-2 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] text-xs font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
-                  title={isId ? 'Ekspor Log Pesan (.csv)' : 'Export Message Log (.csv)'}
-                >
-                  <Download className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                  <span>Log .csv</span>
-                </button>
-                <button
-                  type="button"
-                  data-testid="chat-export-log-json-btn"
-                  onClick={handleExportChatLogJson}
-                  className="px-2 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] text-xs font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
-                  title={isId ? 'Ekspor Log Pesan (.json)' : 'Export Message Log (.json)'}
-                >
-                  <Download className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
-                  <span>.json</span>
-                </button>
-                {onOpenChatShare && canShareChannels && (
-                  <button
-                    type="button"
-                    data-testid="chat-header-share-channel-btn"
-                    onClick={() => onOpenChatShare('channel', activeChannel.id)}
-                    className="px-2.5 py-1.5 rounded-lg border border-blue-200 dark:border-blue-500/35 bg-blue-50/70 dark:bg-blue-500/10 text-blue-700 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-500/20 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-                  >
-                    <Share2 className="w-3.5 h-3.5" />
-                    <span>{isId ? 'Bagikan Kanal Ini' : 'Share This Channel'}</span>
-                  </button>
-                )}
-                <PrintExportButtons
-                  doc={doc}
-                  lang={lang}
-                  onOpenPrintPreview={onOpenPrintPreview}
-                  compact
-                />
               </div>
             </div>
 
@@ -1032,40 +1087,70 @@ export function GroupsEditor({
           </h2>
         </div>
 
-        <div className="flex items-center gap-2 flex-wrap no-print">
-          <button
-            type="button"
-            onClick={() => setTemplatesModalOpen(true)}
-            className="px-3 py-1.5 rounded-lg border border-blue-200 dark:border-blue-500/30 bg-blue-50/70 dark:bg-blue-500/10 text-blue-700 dark:text-blue-300 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-          >
-            <LayoutTemplate className="w-3.5 h-3.5" />
-            <span>{isId ? 'Galeri Template' : 'Templates'}</span>
-          </button>
-          <button
-            type="button"
-            data-testid="groups-export-all-zip-btn"
-            disabled={data.groups.length === 0 || busyExportKey === 'all-zip'}
-            onClick={() => void handleExportAllGroupsZip()}
-            className="px-3 py-1.5 rounded-lg border border-indigo-200 dark:border-indigo-500/35 bg-indigo-50/70 dark:bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-500/20 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap disabled:opacity-50"
-          >
-            <FolderArchive className="w-3.5 h-3.5" />
-            <span>
-              {busyExportKey === 'all-zip'
-                ? isId
-                  ? 'Mengemas ZIP...'
-                  : 'Packing ZIP...'
-                : isId
-                ? `Unduh Semua Grup (.zip · ${data.groups.length} file)`
-                : `Download All Groups (.zip · ${data.groups.length} files)`}
+      </div>
+
+      {/* Grouped Tabbed Ribbon (VZ Groups) */}
+      <div className="-mx-4 sm:-mx-6">
+        <EditorRibbon
+          lang={lang}
+          testIdPrefix="groups-ribbon"
+          defaultTabId="home"
+          rightSlot={
+            <span className="font-mono text-[11px] text-blue-600 dark:text-blue-400">
+              groups.vz.gay · {data.groups.length} {isId ? 'grup' : 'groups'}
             </span>
-          </button>
-          <PrintExportButtons
-            doc={doc}
-            lang={lang}
-            onOpenPrintPreview={onOpenPrintPreview}
-            compact
-          />
-        </div>
+          }
+          tabs={[
+            {
+              id: 'home',
+              labelId: 'Beranda & Tim',
+              labelEn: 'Home & Teams',
+              content: (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setTemplatesModalOpen(true)}
+                    className="px-3 py-1.5 rounded-lg border border-blue-200 dark:border-blue-500/30 bg-blue-50/70 dark:bg-blue-500/10 text-blue-700 dark:text-blue-300 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                  >
+                    <LayoutTemplate className="w-3.5 h-3.5" />
+                    <span>{isId ? 'Galeri Template' : 'Templates'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="groups-export-all-zip-btn"
+                    disabled={data.groups.length === 0 || busyExportKey === 'all-zip'}
+                    onClick={() => void handleExportAllGroupsZip()}
+                    className="px-3 py-1.5 rounded-lg border border-indigo-200 dark:border-indigo-500/35 bg-indigo-50/70 dark:bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-500/20 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap disabled:opacity-50"
+                  >
+                    <FolderArchive className="w-3.5 h-3.5" />
+                    <span>
+                      {busyExportKey === 'all-zip'
+                        ? isId
+                          ? 'Mengemas ZIP...'
+                          : 'Packing ZIP...'
+                        : isId
+                        ? `Unduh Semua Grup (.zip · ${data.groups.length} file)`
+                        : `Download All Groups (.zip · ${data.groups.length} files)`}
+                    </span>
+                  </button>
+                </>
+              ),
+            },
+            {
+              id: 'export',
+              labelId: 'Cetak & Arsip',
+              labelEn: 'Print & Archive',
+              content: (
+                <PrintExportButtons
+                  doc={doc}
+                  lang={lang}
+                  onOpenPrintPreview={onOpenPrintPreview}
+                  compact
+                />
+              ),
+            },
+          ]}
+        />
       </div>
 
       {/* Create Group Form (Spacious Grid) */}
@@ -1973,59 +2058,90 @@ export function ContactsEditor({
         </div>
       </div>
 
-      {/* Action & Search Row */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 no-print">
-        <div className="flex items-center gap-2 flex-wrap">
-          <button
-            type="button"
-            onClick={() => setTemplatesModalOpen(true)}
-            className="px-2.5 py-1.5 rounded-lg border border-blue-200 dark:border-blue-500/30 bg-blue-50/70 dark:bg-blue-500/10 text-blue-700 dark:text-blue-300 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-          >
-            <LayoutTemplate className="w-3.5 h-3.5" />
-            <span>{isId ? 'Template' : 'Templates'}</span>
-          </button>
-          <label className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer hover:bg-slate-100 dark:hover:bg-[#1C202B] whitespace-nowrap">
-            <Upload className="w-3.5 h-3.5" />
-            <span>{isId ? 'Impor .vcf' : 'Import .vcf'}</span>
-            <input type="file" accept=".vcf,text/vcard" onChange={handleImportVcf} className="hidden" />
-          </label>
-          <button
-            type="button"
-            onClick={() =>
-              downloadTextFile(
-                slugifyFilename(doc.title, 'vcf'),
-                exportContactsToVcf(data.contacts),
-                'text/vcard;charset=utf-8'
-              )
-            }
-            className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer hover:bg-slate-100 dark:hover:bg-[#1C202B] whitespace-nowrap"
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span>{isId ? 'Ekspor .vcf' : 'Export .vcf'}</span>
-          </button>
-          <button
-            type="button"
-            onClick={handleExportContactsCsv}
-            className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-mono cursor-pointer hover:bg-slate-100 dark:hover:bg-[#1C202B]"
-          >
-            .csv
-          </button>
-          <button
-            type="button"
-            onClick={handleExportContactsOds}
-            className="px-2.5 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-500/30 text-emerald-700 dark:text-emerald-300 text-xs font-mono cursor-pointer hover:bg-emerald-50 dark:hover:bg-emerald-500/15"
-          >
-            .ods
-          </button>
-          <PrintExportButtons
-            doc={doc}
-            lang={lang}
-            onOpenPrintPreview={onOpenPrintPreview}
-            compact
-          />
-        </div>
+      {/* Grouped Tabbed Ribbon (VZ Contacts) */}
+      <div className="-mx-4 sm:-mx-6">
+        <EditorRibbon
+          lang={lang}
+          testIdPrefix="contacts-ribbon"
+          defaultTabId="home"
+          rightSlot={
+            <span className="font-mono text-[11px] text-blue-600 dark:text-blue-400">
+              contacts.vz.gay · {data.contacts.length} {isId ? 'kontak' : 'contacts'}
+            </span>
+          }
+          tabs={[
+            {
+              id: 'home',
+              labelId: 'Beranda & Mode',
+              labelEn: 'Home & Modes',
+              content: (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setTemplatesModalOpen(true)}
+                    className="px-2.5 py-1.5 rounded-lg border border-blue-200 dark:border-blue-500/30 bg-blue-50/70 dark:bg-blue-500/10 text-blue-700 dark:text-blue-300 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                  >
+                    <LayoutTemplate className="w-3.5 h-3.5" />
+                    <span>{isId ? 'Template' : 'Templates'}</span>
+                  </button>
+                  <label className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer hover:bg-slate-100 dark:hover:bg-[#1C202B] whitespace-nowrap">
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>{isId ? 'Impor .vcf' : 'Import .vcf'}</span>
+                    <input type="file" accept=".vcf,text/vcard" onChange={handleImportVcf} className="hidden" />
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      downloadTextFile(
+                        slugifyFilename(doc.title, 'vcf'),
+                        exportContactsToVcf(data.contacts),
+                        'text/vcard;charset=utf-8'
+                      )
+                    }
+                    className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer hover:bg-slate-100 dark:hover:bg-[#1C202B] whitespace-nowrap"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>{isId ? 'Ekspor .vcf' : 'Export .vcf'}</span>
+                  </button>
+                </>
+              ),
+            },
+            {
+              id: 'export',
+              labelId: 'Ekspor & Cetak',
+              labelEn: 'Export & Print',
+              content: (
+                <>
+                  <button
+                    type="button"
+                    onClick={handleExportContactsCsv}
+                    className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-xs font-mono cursor-pointer hover:bg-slate-100 dark:hover:bg-[#1C202B]"
+                  >
+                    .csv
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleExportContactsOds}
+                    className="px-2.5 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50/70 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-xs font-mono cursor-pointer"
+                  >
+                    .ods
+                  </button>
+                  <PrintExportButtons
+                    doc={doc}
+                    lang={lang}
+                    onOpenPrintPreview={onOpenPrintPreview}
+                    compact
+                  />
+                </>
+              ),
+            },
+          ]}
+        />
+      </div>
 
-        <div className="relative w-full sm:w-64">
+      {/* Persistent Search Bar */}
+      <div className="flex justify-end no-print">
+        <div className="relative w-full sm:w-72">
           <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-400" />
           <input
             type="text"

@@ -64,6 +64,7 @@ import { isSafeDesignImageHref } from '../../utils/quantEngine';
 import { formatStorageBytes } from '../../utils/storageMeter';
 import type { PrintExportOptions } from '../../utils/pdfPrintEngine';
 import { ColorPickerPopover } from '../ColorPickerPopover';
+import { EditorRibbon } from '../EditorRibbon';
 import { PrintExportButtons } from '../PrintExportButtons';
 import { TemplatesModal } from '../TemplatesModal';
 
@@ -733,151 +734,181 @@ export function DrawEditor({
 
   return (
     <div className="flex flex-col min-h-[calc(100dvh-3.5rem)] lg:h-[calc(100dvh-3.5rem)] max-w-full overflow-x-hidden">
-      {/* Top Vector & Brush Studio Toolbar */}
-      <div className="no-print px-3 sm:px-6 py-2 bg-white dark:bg-[#13161C] border-b border-slate-200 dark:border-[#232732] mobile-toolbar-scroll flex md:flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5 shrink-0">
-          {/* Mode Switch: Select vs Freehand Brush */}
-          <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-[#1C202B] mr-1 shrink-0">
-            <button
-              type="button"
-              onClick={() => setTool('select')}
-              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium cursor-pointer whitespace-nowrap ${
-                tool === 'select'
-                  ? 'bg-white dark:bg-[#262C3B] text-slate-900 dark:text-white shadow-xs'
-                  : 'text-slate-600 dark:text-slate-400'
-              }`}
-            >
-              <MousePointer className="w-3.5 h-3.5" />
-              <span>{lang === 'id' ? 'Geser / Pilih' : 'Select'}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setTool('brush')}
-              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium cursor-pointer whitespace-nowrap ${
-                tool === 'brush'
-                  ? 'bg-blue-600 text-white shadow-xs'
-                  : 'text-slate-600 dark:text-slate-400'
-              }`}
-            >
-              <PenTool className="w-3.5 h-3.5" />
-              <span>{lang === 'id' ? 'Kuas Bebas' : 'Freehand Brush'}</span>
-            </button>
-          </div>
+      {/* Unified Grouped Tabbed Ribbon (VZ Draw) */}
+      <EditorRibbon
+        lang={lang}
+        testIdPrefix="draw-ribbon"
+        defaultTabId="home"
+        rightSlot={
+          <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+            {data.shapes.length} objek · {data.width}×{data.height}
+          </span>
+        }
+        tabs={[
+          {
+            id: 'home',
+            labelId: 'Beranda & Alat',
+            labelEn: 'Home & Tools',
+            content: (
+              <>
+                <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-[#1C202B] shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setTool('select')}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium cursor-pointer whitespace-nowrap ${
+                      tool === 'select'
+                        ? 'bg-white dark:bg-[#262C3B] text-slate-900 dark:text-white shadow-xs'
+                        : 'text-slate-600 dark:text-slate-400'
+                    }`}
+                  >
+                    <MousePointer className="w-3.5 h-3.5" />
+                    <span>{lang === 'id' ? 'Geser / Pilih' : 'Select'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTool('brush')}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium cursor-pointer whitespace-nowrap ${
+                      tool === 'brush'
+                        ? 'bg-blue-600 text-white shadow-xs'
+                        : 'text-slate-600 dark:text-slate-400'
+                    }`}
+                  >
+                    <PenTool className="w-3.5 h-3.5" />
+                    <span>{lang === 'id' ? 'Kuas Bebas' : 'Freehand Brush'}</span>
+                  </button>
+                </div>
 
-          {/* Vector Shapes Palette */}
-          {(
-            [
-              { kind: 'rect', label: 'Kotak' },
-              { kind: 'ellipse', label: 'Elips' },
-              { kind: 'diamond', label: 'Belah Ketupat' },
-              { kind: 'triangle', label: 'Segitiga' },
-              { kind: 'star', label: 'Bintang' },
-              { kind: 'callout', label: 'Callout' },
-              { kind: 'cylinder', label: 'Silinder' },
-              { kind: 'arrow', label: 'Panah' },
-              { kind: 'line', label: 'Garis' },
-              { kind: 'text', label: 'Teks' },
-            ] as const
-          ).map((item) => (
-            <button
-              key={item.kind}
-              type="button"
-              onClick={() => addShape(item.kind)}
-              className="px-2 py-1 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer whitespace-nowrap"
-            >
-              + {item.label}
-            </button>
-          ))}
+                <button
+                  type="button"
+                  onClick={() => onChangeDraw({ ...data, showGrid: !(data.showGrid ?? true) })}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-xs cursor-pointer ${
+                    data.showGrid ?? true
+                      ? 'border-blue-500 text-blue-600 dark:text-blue-400 bg-blue-50/50 dark:bg-blue-500/10'
+                      : 'border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-slate-500'
+                  }`}
+                  title="Toggle Grid"
+                >
+                  <Grid className="w-3.5 h-3.5" />
+                  <span>Grid</span>
+                </button>
 
-          <button
-            type="button"
-            onClick={() => onChangeDraw({ ...data, showGrid: !(data.showGrid ?? true) })}
-            className={`p-1.5 rounded-lg border text-xs cursor-pointer ${
-              data.showGrid ?? true
-                ? 'border-blue-500 text-blue-600 dark:text-blue-400 bg-blue-50/50 dark:bg-blue-500/10'
-                : 'border-slate-200 dark:border-[#232732] text-slate-500'
-            }`}
-            title="Toggle Grid"
-          >
-            <Grid className="w-3.5 h-3.5" />
-          </button>
+                <button
+                  type="button"
+                  onClick={() => setTemplatesModalOpen(true)}
+                  className="px-2.5 py-1 rounded-lg border border-blue-200 dark:border-blue-500/30 bg-blue-50/70 dark:bg-blue-500/10 text-blue-700 dark:text-blue-300 text-xs font-medium inline-flex items-center gap-1 hover:bg-blue-100 dark:hover:bg-blue-500/20 cursor-pointer whitespace-nowrap"
+                >
+                  <LayoutTemplate className="w-3.5 h-3.5" />
+                  <span>{lang === 'id' ? 'Galeri Template' : 'Templates Gallery'}</span>
+                </button>
+              </>
+            ),
+          },
+          {
+            id: 'shapes',
+            labelId: 'Bentuk & Impor',
+            labelEn: 'Shapes & Import',
+            content: (
+              <>
+                {(
+                  [
+                    { kind: 'rect', label: 'Kotak' },
+                    { kind: 'ellipse', label: 'Elips' },
+                    { kind: 'diamond', label: 'Belah Ketupat' },
+                    { kind: 'triangle', label: 'Segitiga' },
+                    { kind: 'star', label: 'Bintang' },
+                    { kind: 'callout', label: 'Callout' },
+                    { kind: 'cylinder', label: 'Silinder' },
+                    { kind: 'arrow', label: 'Panah' },
+                    { kind: 'line', label: 'Garis' },
+                    { kind: 'text', label: 'Teks' },
+                  ] as const
+                ).map((item) => (
+                  <button
+                    key={item.kind}
+                    type="button"
+                    onClick={() => addShape(item.kind)}
+                    className="px-2 py-1 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-xs font-medium hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer whitespace-nowrap"
+                  >
+                    + {item.label}
+                  </button>
+                ))}
 
-          {importableDrawDocs.length > 0 && (
-            <select
-              aria-label={lang === 'id' ? 'Impor lintas aplikasi ke Draw' : 'Cross-app import into Draw'}
-              defaultValue=""
-              onChange={(e) => {
-                if (e.target.value) {
-                  handleImportDrawObjects(e.target.value);
-                  e.target.value = '';
-                }
-              }}
-              className="px-2 py-1 rounded-lg border border-indigo-200 dark:border-indigo-500/30 bg-indigo-50/70 dark:bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 text-xs font-medium cursor-pointer max-w-[180px]"
-            >
-              <option value="">
-                {lang === 'id' ? '↳ Impor Flow/Design/Sheets...' : '↳ Import Flow/Design/Sheets...'}
-              </option>
-              {importableDrawDocs.map((d) => (
-                <option key={d.id} value={d.id}>
-                  [{d.type.toUpperCase()}] {d.title}
-                </option>
-              ))}
-            </select>
-          )}
-
-          <button
-            type="button"
-            onClick={() => setTemplatesModalOpen(true)}
-            className="px-2.5 py-1 rounded-lg border border-blue-200 dark:border-blue-500/30 bg-blue-50/70 dark:bg-blue-500/10 text-blue-700 dark:text-blue-300 text-xs font-medium inline-flex items-center gap-1 hover:bg-blue-100 dark:hover:bg-blue-500/20 cursor-pointer whitespace-nowrap"
-          >
-            <LayoutTemplate className="w-3.5 h-3.5" />
-            <span>{lang === 'id' ? 'Galeri Template' : 'Templates Gallery'}</span>
-          </button>
-        </div>
-
-        <div className="flex items-center gap-1.5 shrink-0">
-          <button
-            type="button"
-            onClick={exportSvg}
-            className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium inline-flex items-center gap-1 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer"
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span>.svg</span>
-          </button>
-          <button
-            type="button"
-            onClick={() =>
-              exportSvgElementAsRaster(
-                svgRef.current,
-                doc.title,
-                'png',
-                data.width * 2,
-                data.height * 2,
-                data.background
-              )
-            }
-            className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium inline-flex items-center gap-1 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer"
-          >
-            <ImageIcon className="w-3.5 h-3.5" />
-            <span>.png</span>
-          </button>
-          <button
-            type="button"
-            onClick={() =>
-              downloadOdgFromSvg(doc.title, svgRef.current, data.width, data.height)
-            }
-            className="px-2.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium inline-flex items-center gap-1 cursor-pointer"
-          >
-            <FileDown className="w-3.5 h-3.5" />
-            <span>.odg (LibreOffice)</span>
-          </button>
-          <PrintExportButtons
-            doc={doc}
-            lang={lang}
-            onOpenPrintPreview={onOpenPrintPreview}
-          />
-        </div>
-      </div>
+                {importableDrawDocs.length > 0 && (
+                  <select
+                    aria-label={lang === 'id' ? 'Impor lintas aplikasi ke Draw' : 'Cross-app import into Draw'}
+                    defaultValue=""
+                    onChange={(e) => {
+                      if (e.target.value) {
+                        handleImportDrawObjects(e.target.value);
+                        e.target.value = '';
+                      }
+                    }}
+                    className="px-2 py-1 rounded-lg border border-indigo-200 dark:border-indigo-500/30 bg-indigo-50/70 dark:bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 text-xs font-medium cursor-pointer max-w-[180px]"
+                  >
+                    <option value="">
+                      {lang === 'id' ? '↳ Impor Flow/Design/Sheets...' : '↳ Import Flow/Design/Sheets...'}
+                    </option>
+                    {importableDrawDocs.map((d) => (
+                      <option key={d.id} value={d.id}>
+                        [{d.type.toUpperCase()}] {d.title}
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </>
+            ),
+          },
+          {
+            id: 'export',
+            labelId: 'Ekspor & Cetak',
+            labelEn: 'Export & Print',
+            content: (
+              <>
+                <button
+                  type="button"
+                  onClick={exportSvg}
+                  className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-xs font-medium inline-flex items-center gap-1 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>.svg</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    exportSvgElementAsRaster(
+                      svgRef.current,
+                      doc.title,
+                      'png',
+                      data.width * 2,
+                      data.height * 2,
+                      data.background
+                    )
+                  }
+                  className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-xs font-medium inline-flex items-center gap-1 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer"
+                >
+                  <ImageIcon className="w-3.5 h-3.5" />
+                  <span>.png</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    downloadOdgFromSvg(doc.title, svgRef.current, data.width, data.height)
+                  }
+                  className="px-2.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <FileDown className="w-3.5 h-3.5" />
+                  <span>.odg (LibreOffice)</span>
+                </button>
+                <PrintExportButtons
+                  doc={doc}
+                  lang={lang}
+                  onOpenPrintPreview={onOpenPrintPreview}
+                />
+              </>
+            ),
+          },
+        ]}
+      />
 
       {/* Quick Color Palette & Brush Strip */}
       <div className="no-print px-3 sm:px-6 py-1.5 bg-[#FAFAFA] dark:bg-[#0E1117] border-b border-slate-200 dark:border-[#232732] mobile-toolbar-scroll flex md:flex-wrap items-center justify-between gap-3 text-xs">
@@ -1591,162 +1622,193 @@ export function CraftEditor({
 
   return (
     <div className="flex flex-col min-h-[calc(100dvh-3.5rem)] lg:h-[calc(100dvh-3.5rem)] max-w-full overflow-x-hidden">
-      {/* 3D Primitives, Windows 3D Presets & Multi-Format Export Toolbar */}
-      <div className="no-print px-3 sm:px-6 py-2 bg-white dark:bg-[#13161C] border-b border-slate-200 dark:border-[#232732] mobile-toolbar-scroll flex md:flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5 shrink-0">
-          <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-[#1C202B] mr-1 shrink-0">
-            <button
-              type="button"
-              onClick={() => setNavMode('orbit')}
-              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium cursor-pointer whitespace-nowrap ${
-                navMode === 'orbit'
-                  ? 'bg-blue-600 text-white shadow-xs'
-                  : 'text-slate-600 dark:text-slate-400'
-              }`}
-            >
-              <Move3d className="w-3.5 h-3.5" />
-              <span>Orbit 3D</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setNavMode('pan')}
-              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium cursor-pointer whitespace-nowrap ${
-                navMode === 'pan'
-                  ? 'bg-blue-600 text-white shadow-xs'
-                  : 'text-slate-600 dark:text-slate-400'
-              }`}
-            >
-              <Hand className="w-3.5 h-3.5" />
-              <span>{lang === 'id' ? 'Geser (Pan)' : 'Pan'}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setNavMode('freeform')}
-              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium cursor-pointer whitespace-nowrap ${
-                navMode === 'freeform'
-                  ? 'bg-emerald-600 text-white shadow-xs'
-                  : 'text-slate-600 dark:text-slate-400'
-              }`}
-            >
-              <PenTool className="w-3.5 h-3.5" />
-              <span>{lang === 'id' ? 'Titik/Poligon Bebas' : 'Freeform Mesh'}</span>
-            </button>
-          </div>
+      {/* Unified Grouped Tabbed Ribbon (VZ Craft 3D) */}
+      <EditorRibbon
+        lang={lang}
+        testIdPrefix="craft-ribbon"
+        defaultTabId="home"
+        rightSlot={
+          <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+            {data.primitives.length} mesh 3D
+          </span>
+        }
+        tabs={[
+          {
+            id: 'home',
+            labelId: 'Beranda & Navigasi',
+            labelEn: 'Home & Navigation',
+            content: (
+              <>
+                <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-[#1C202B] shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setNavMode('orbit')}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium cursor-pointer whitespace-nowrap ${
+                      navMode === 'orbit'
+                        ? 'bg-blue-600 text-white shadow-xs'
+                        : 'text-slate-600 dark:text-slate-400'
+                    }`}
+                  >
+                    <Move3d className="w-3.5 h-3.5" />
+                    <span>Orbit 3D</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setNavMode('pan')}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium cursor-pointer whitespace-nowrap ${
+                      navMode === 'pan'
+                        ? 'bg-blue-600 text-white shadow-xs'
+                        : 'text-slate-600 dark:text-slate-400'
+                    }`}
+                  >
+                    <Hand className="w-3.5 h-3.5" />
+                    <span>{lang === 'id' ? 'Geser (Pan)' : 'Pan'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setNavMode('freeform')}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium cursor-pointer whitespace-nowrap ${
+                      navMode === 'freeform'
+                        ? 'bg-emerald-600 text-white shadow-xs'
+                        : 'text-slate-600 dark:text-slate-400'
+                    }`}
+                  >
+                    <PenTool className="w-3.5 h-3.5" />
+                    <span>{lang === 'id' ? 'Titik/Poligon Bebas' : 'Freeform Mesh'}</span>
+                  </button>
+                </div>
 
-          {(
-            ['box', 'sphere', 'cylinder', 'cone', 'pyramid', 'torus', 'capsule', 'plane'] as CraftPrimitiveKind[]
-          ).map((k) => (
-            <button
-              key={k}
-              type="button"
-              onClick={() => addPrimitive(k)}
-              className="px-2 py-1 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer capitalize whitespace-nowrap"
-            >
-              + {k}
-            </button>
-          ))}
+                {templates.map((tpl) => (
+                  <button
+                    key={tpl.id}
+                    type="button"
+                    onClick={() => {
+                      if (tpl.payload.craftData) {
+                        onChangeCraft(tpl.payload.craftData);
+                        setSelectedId(tpl.payload.craftData.primitives[0]?.id ?? '');
+                      }
+                    }}
+                    className="px-2 py-1 rounded-lg border border-blue-200 dark:border-blue-500/30 bg-blue-50/60 dark:bg-blue-500/10 text-xs font-medium text-blue-700 dark:text-blue-300 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                  >
+                    <Sparkles className="w-3 h-3" />
+                    <span>{tpl.name[lang].split(' ')[0]} 3D</span>
+                  </button>
+                ))}
 
-          {templates.map((tpl) => (
-            <button
-              key={tpl.id}
-              type="button"
-              onClick={() => {
-                if (tpl.payload.craftData) {
-                  onChangeCraft(tpl.payload.craftData);
-                  setSelectedId(tpl.payload.craftData.primitives[0]?.id ?? '');
-                }
-              }}
-              className="px-2 py-1 rounded-lg border border-blue-200 dark:border-blue-500/30 bg-blue-50/60 dark:bg-blue-500/10 text-xs font-medium text-blue-700 dark:text-blue-300 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
-            >
-              <Sparkles className="w-3 h-3" />
-              <span>{tpl.name[lang].split(' ')[0]} 3D</span>
-            </button>
-          ))}
+                <button
+                  type="button"
+                  onClick={() => setTemplatesModalOpen(true)}
+                  className="px-2.5 py-1 rounded-lg border border-blue-200 dark:border-blue-500/30 bg-blue-50/70 dark:bg-blue-500/10 text-blue-700 dark:text-blue-300 text-xs font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                >
+                  <LayoutTemplate className="w-3.5 h-3.5" />
+                  <span>{lang === 'id' ? 'Galeri Template' : 'Templates Gallery'}</span>
+                </button>
+              </>
+            ),
+          },
+          {
+            id: 'objects',
+            labelId: 'Objek 3D & Ekstrusi',
+            labelEn: '3D Objects & Extrude',
+            content: (
+              <>
+                {(
+                  ['box', 'sphere', 'cylinder', 'cone', 'pyramid', 'torus', 'capsule', 'plane'] as CraftPrimitiveKind[]
+                ).map((k) => (
+                  <button
+                    key={k}
+                    type="button"
+                    onClick={() => addPrimitive(k)}
+                    className="px-2 py-1 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-xs font-medium hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer capitalize whitespace-nowrap"
+                  >
+                    + {k}
+                  </button>
+                ))}
 
-          {importableCraftDocs.length > 0 && (
-            <select
-              aria-label={lang === 'id' ? 'Ekstrusi 2D lintas aplikasi ke 3D' : 'Extrude 2D cross-app into 3D'}
-              defaultValue=""
-              onChange={(e) => {
-                if (e.target.value) {
-                  handleImportCraftFromDoc(e.target.value);
-                  e.target.value = '';
-                }
-              }}
-              className="px-2 py-1 rounded-lg border border-indigo-200 dark:border-indigo-500/30 bg-indigo-50/70 dark:bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 text-xs font-medium cursor-pointer max-w-[185px]"
-            >
-              <option value="">
-                {lang === 'id' ? '↳ Ekstrusi Draw/Flow/Design...' : '↳ Extrude Draw/Flow/Design...'}
-              </option>
-              {importableCraftDocs.map((d) => (
-                <option key={d.id} value={d.id}>
-                  [{d.type.toUpperCase()}] {d.title}
-                </option>
-              ))}
-            </select>
-          )}
-
-          <button
-            type="button"
-            onClick={() => setTemplatesModalOpen(true)}
-            className="px-2.5 py-1 rounded-lg border border-blue-200 dark:border-blue-500/30 bg-blue-50/70 dark:bg-blue-500/10 text-blue-700 dark:text-blue-300 text-xs font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
-          >
-            <LayoutTemplate className="w-3.5 h-3.5" />
-            <span>{lang === 'id' ? 'Galeri Template' : 'Templates Gallery'}</span>
-          </button>
-        </div>
-
-        <div className="flex items-center gap-1.5 shrink-0">
-          <button
-            type="button"
-            onClick={() =>
-              downloadTextFile(
-                slugifyFilename(doc.title, 'obj'),
-                craftToWavefrontObj(doc.title, data),
-                'text/plain;charset=utf-8'
-              )
-            }
-            className="px-2.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span>.obj</span>
-          </button>
-          <button
-            type="button"
-            onClick={() =>
-              downloadTextFile(
-                slugifyFilename(doc.title, 'stl'),
-                craftToAsciiStl(doc.title, data),
-                'model/stl;charset=utf-8'
-              )
-            }
-            className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium inline-flex items-center gap-1 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer whitespace-nowrap"
-            title="3D Print ASCII STL"
-          >
-            <FileDown className="w-3.5 h-3.5" />
-            <span>.stl (3D Print)</span>
-          </button>
-          <button
-            type="button"
-            onClick={() =>
-              downloadTextFile(
-                slugifyFilename(doc.title, 'ply'),
-                craftToPly(doc.title, data),
-                'text/plain;charset=utf-8'
-              )
-            }
-            className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium inline-flex items-center gap-1 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer whitespace-nowrap"
-          >
-            <FileDown className="w-3.5 h-3.5" />
-            <span>.ply</span>
-          </button>
-          <PrintExportButtons
-            doc={doc}
-            lang={lang}
-            onOpenPrintPreview={onOpenPrintPreview}
-          />
-        </div>
-      </div>
+                {importableCraftDocs.length > 0 && (
+                  <select
+                    aria-label={lang === 'id' ? 'Ekstrusi 2D lintas aplikasi ke 3D' : 'Extrude 2D cross-app into 3D'}
+                    defaultValue=""
+                    onChange={(e) => {
+                      if (e.target.value) {
+                        handleImportCraftFromDoc(e.target.value);
+                        e.target.value = '';
+                      }
+                    }}
+                    className="px-2 py-1 rounded-lg border border-indigo-200 dark:border-indigo-500/30 bg-indigo-50/70 dark:bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 text-xs font-medium cursor-pointer max-w-[185px]"
+                  >
+                    <option value="">
+                      {lang === 'id' ? '↳ Ekstrusi Draw/Flow/Design...' : '↳ Extrude Draw/Flow/Design...'}
+                    </option>
+                    {importableCraftDocs.map((d) => (
+                      <option key={d.id} value={d.id}>
+                        [{d.type.toUpperCase()}] {d.title}
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </>
+            ),
+          },
+          {
+            id: 'export',
+            labelId: 'Ekspor 3D & Cetak',
+            labelEn: '3D Export & Print',
+            content: (
+              <>
+                <button
+                  type="button"
+                  onClick={() =>
+                    downloadTextFile(
+                      slugifyFilename(doc.title, 'obj'),
+                      craftToWavefrontObj(doc.title, data),
+                      'text/plain;charset=utf-8'
+                    )
+                  }
+                  className="px-2.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>.obj</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    downloadTextFile(
+                      slugifyFilename(doc.title, 'stl'),
+                      craftToAsciiStl(doc.title, data),
+                      'model/stl;charset=utf-8'
+                    )
+                  }
+                  className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-xs font-medium inline-flex items-center gap-1 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer whitespace-nowrap"
+                  title="3D Print ASCII STL"
+                >
+                  <FileDown className="w-3.5 h-3.5" />
+                  <span>.stl (3D Print)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    downloadTextFile(
+                      slugifyFilename(doc.title, 'ply'),
+                      craftToPly(doc.title, data),
+                      'text/plain;charset=utf-8'
+                    )
+                  }
+                  className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-xs font-medium inline-flex items-center gap-1 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer whitespace-nowrap"
+                >
+                  <FileDown className="w-3.5 h-3.5" />
+                  <span>.ply</span>
+                </button>
+                <PrintExportButtons
+                  doc={doc}
+                  lang={lang}
+                  onOpenPrintPreview={onOpenPrintPreview}
+                />
+              </>
+            ),
+          },
+        ]}
+      />
 
       {/* Camera Preset & Shading Control Strip */}
       <div className="no-print px-3 sm:px-6 py-1.5 bg-[#FAFAFA] dark:bg-[#0E1117] border-b border-slate-200 dark:border-[#232732] mobile-toolbar-scroll flex md:flex-wrap items-center justify-between gap-2 text-xs">
@@ -2563,246 +2625,278 @@ export function DesignEditor({
 
   return (
     <div className="flex flex-col min-h-[calc(100dvh-3.5rem)] lg:h-[calc(100dvh-3.5rem)] max-w-full overflow-x-hidden">
-      {/* Canva & Photo Studio Toolbar */}
-      <div className="no-print px-3 sm:px-6 py-2 bg-white dark:bg-[#13161C] border-b border-slate-200 dark:border-[#232732] mobile-toolbar-scroll flex md:flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5 shrink-0">
-          {(['16:9', '1:1', '4:5', '21:9', '3:2', 'story', 'a4', 'card', 'custom'] as const).map((p) => (
-            <button
-              key={p}
-              type="button"
-              onClick={() => applyPreset(p)}
-              className={`px-2 py-1 rounded-md text-xs font-mono uppercase cursor-pointer whitespace-nowrap ${
-                data.preset === p
-                  ? 'bg-blue-600 text-white'
-                  : 'border border-slate-200 dark:border-[#232732]'
-              }`}
-            >
-              {p}
-            </button>
-          ))}
+      {/* Hidden Photo Upload Input (mounted across tabs) */}
+      <input
+        ref={photoInputRef}
+        type="file"
+        accept="image/png,image/jpeg,image/webp,image/avif,image/jxl,image/gif"
+        className="hidden"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          if (file) void handleUploadPhoto(file);
+          e.target.value = '';
+        }}
+      />
 
-          {data.preset === 'custom' && (
-            <div className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-lg border border-blue-200 dark:border-blue-500/30 bg-blue-50/50 dark:bg-blue-500/10 text-[11px] font-mono">
-              <input
-                type="number"
-                aria-label="Custom width"
-                value={data.customWidth ?? data.width}
-                onChange={(e) => {
-                  const val = Math.max(10, Number(e.target.value));
-                  const u = data.unit ?? 'px';
-                  onChangeDesign({ ...data, customWidth: val, width: unitToPx(val, u) });
-                }}
-                className="w-14 px-1 py-0.5 rounded bg-white dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732]"
-              />
-              <span>×</span>
-              <input
-                type="number"
-                aria-label="Custom height"
-                value={data.customHeight ?? data.height}
-                onChange={(e) => {
-                  const val = Math.max(10, Number(e.target.value));
-                  const u = data.unit ?? 'px';
-                  onChangeDesign({ ...data, customHeight: val, height: unitToPx(val, u) });
-                }}
-                className="w-14 px-1 py-0.5 rounded bg-white dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732]"
-              />
-              <select
-                aria-label="Canvas unit"
-                value={data.unit ?? 'px'}
-                onChange={(e) => {
-                  const u = e.target.value as 'px' | 'cm' | 'mm';
-                  const cw = data.customWidth ?? data.width;
-                  const ch = data.customHeight ?? data.height;
-                  onChangeDesign({
-                    ...data,
-                    unit: u,
-                    width: unitToPx(cw, u),
-                    height: unitToPx(ch, u),
-                  });
-                }}
-                className="px-1 py-0.5 rounded bg-white dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732]"
-              >
-                <option value="px">px</option>
-                <option value="cm">cm</option>
-                <option value="mm">mm</option>
-              </select>
-            </div>
-          )}
+      {/* Unified Grouped Tabbed Ribbon (VZ Design) */}
+      <EditorRibbon
+        lang={lang}
+        testIdPrefix="design-ribbon"
+        defaultTabId="home"
+        rightSlot={
+          <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+            {data.preset.toUpperCase()} · {data.width}×{data.height}
+          </span>
+        }
+        tabs={[
+          {
+            id: 'home',
+            labelId: 'Beranda & Elemen',
+            labelEn: 'Home & Elements',
+            content: (
+              <>
+                <button
+                  type="button"
+                  onClick={() => addLayer('text')}
+                  className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-xs font-medium cursor-pointer whitespace-nowrap"
+                >
+                  + Text
+                </button>
+                <button
+                  type="button"
+                  onClick={() => addLayer('badge')}
+                  className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-xs font-medium cursor-pointer whitespace-nowrap"
+                >
+                  + Badge
+                </button>
+                <button
+                  type="button"
+                  onClick={() => addLayer('rect')}
+                  className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-xs font-medium cursor-pointer whitespace-nowrap"
+                >
+                  + Card
+                </button>
+                <button
+                  type="button"
+                  onClick={() => addLayer('circle')}
+                  className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-xs font-medium cursor-pointer whitespace-nowrap"
+                >
+                  + Circle
+                </button>
+                <button
+                  type="button"
+                  onClick={() => addLayer('image')}
+                  className="px-2.5 py-1 rounded-lg border border-purple-200 dark:border-purple-500/30 bg-purple-50/70 dark:bg-purple-500/10 text-purple-800 dark:text-purple-200 text-xs font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                >
+                  <Sliders className="w-3.5 h-3.5" />
+                  <span>+ {lang === 'id' ? 'Foto & Filter' : 'Photo Layer'}</span>
+                </button>
 
-          {importableDocs.length > 0 && (
-            <select
-              aria-label={lang === 'id' ? 'Impor objek dari berkas lain' : 'Import objects from other app'}
-              defaultValue=""
-              onChange={(e) => {
-                if (e.target.value) handleImportObjectsFromDoc(e.target.value);
-                e.target.value = '';
-              }}
-              className="px-2 py-1 rounded-lg border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50/70 dark:bg-emerald-500/10 text-emerald-800 dark:text-emerald-200 text-xs font-medium cursor-pointer"
-            >
-              <option value="">
-                {lang === 'id' ? '+ Impor Objek (Draw/Flow)' : '+ Import (Draw/Flow)'}
-              </option>
-              {importableDocs.map((d) => (
-                <option key={d.id} value={d.id}>
-                  [{d.type}] {d.title}
-                </option>
-              ))}
-            </select>
-          )}
+                <div className="inline-flex items-center rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] overflow-hidden">
+                  <select
+                    aria-label="Target kompresi gambar VZ Design"
+                    value={photoTargetFormat}
+                    onChange={(e) => setPhotoTargetFormat(e.target.value as NextGenImageTarget)}
+                    className="px-1.5 py-1 bg-[#FAFAFA] dark:bg-[#0B0D11] text-[11px] font-mono border-r border-slate-200 dark:border-[#232732]"
+                  >
+                    <option value="webp">WebP</option>
+                    <option value="avif">AVIF</option>
+                    <option value="jxl">JPEG XL</option>
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => photoInputRef.current?.click()}
+                    className="px-2.5 py-1 text-xs font-medium inline-flex items-center gap-1 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer whitespace-nowrap"
+                  >
+                    <Upload className="w-3.5 h-3.5 text-blue-600" />
+                    <span>{lang === 'id' ? 'Unggah Foto (Hemat R2)' : 'Upload Photo (R2 Save)'}</span>
+                  </button>
+                </div>
 
-          <button
-            type="button"
-            onClick={() => addLayer('text')}
-            className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium cursor-pointer whitespace-nowrap"
-          >
-            + Text
-          </button>
-          <button
-            type="button"
-            onClick={() => addLayer('badge')}
-            className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium cursor-pointer whitespace-nowrap"
-          >
-            + Badge
-          </button>
-          <button
-            type="button"
-            onClick={() => addLayer('rect')}
-            className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium cursor-pointer whitespace-nowrap"
-          >
-            + Card
-          </button>
-          <button
-            type="button"
-            onClick={() => addLayer('circle')}
-            className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium cursor-pointer whitespace-nowrap"
-          >
-            + Circle
-          </button>
-          <button
-            type="button"
-            onClick={() => addLayer('image')}
-            className="px-2.5 py-1 rounded-lg border border-purple-200 dark:border-purple-500/30 bg-purple-50/70 dark:bg-purple-500/10 text-purple-800 dark:text-purple-200 text-xs font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
-          >
-            <Sliders className="w-3.5 h-3.5" />
-            <span>+ {lang === 'id' ? 'Foto & Filter' : 'Photo Layer'}</span>
-          </button>
+                <button
+                  type="button"
+                  onClick={() => setTemplatesModalOpen(true)}
+                  className="px-2.5 py-1 rounded-lg border border-blue-200 dark:border-blue-500/30 bg-blue-50/70 dark:bg-blue-500/10 text-blue-700 dark:text-blue-300 text-xs font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                >
+                  <LayoutTemplate className="w-3.5 h-3.5" />
+                  <span>{lang === 'id' ? 'Galeri Template' : 'Templates Gallery'}</span>
+                </button>
+              </>
+            ),
+          },
+          {
+            id: 'artboard',
+            labelId: 'Artboard & Impor',
+            labelEn: 'Artboard & Import',
+            content: (
+              <>
+                {(['16:9', '1:1', '4:5', '21:9', '3:2', 'story', 'a4', 'card', 'custom'] as const).map((p) => (
+                  <button
+                    key={p}
+                    type="button"
+                    onClick={() => applyPreset(p)}
+                    className={`px-2 py-1 rounded-md text-xs font-mono uppercase cursor-pointer whitespace-nowrap ${
+                      data.preset === p
+                        ? 'bg-blue-600 text-white'
+                        : 'border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C]'
+                    }`}
+                  >
+                    {p}
+                  </button>
+                ))}
 
-          <input
-            ref={photoInputRef}
-            type="file"
-            accept="image/png,image/jpeg,image/webp,image/avif,image/jxl,image/gif"
-            className="hidden"
-            onChange={(e) => {
-              const file = e.target.files?.[0];
-              if (file) void handleUploadPhoto(file);
-              e.target.value = '';
-            }}
-          />
-          <div className="inline-flex items-center rounded-lg border border-slate-200 dark:border-[#232732] overflow-hidden">
-            <select
-              aria-label="Target kompresi gambar VZ Design"
-              value={photoTargetFormat}
-              onChange={(e) => setPhotoTargetFormat(e.target.value as NextGenImageTarget)}
-              className="px-1.5 py-1 bg-[#FAFAFA] dark:bg-[#0B0D11] text-[11px] font-mono border-r border-slate-200 dark:border-[#232732]"
-            >
-              <option value="webp">WebP</option>
-              <option value="avif">AVIF</option>
-              <option value="jxl">JPEG XL</option>
-            </select>
-            <button
-              type="button"
-              onClick={() => photoInputRef.current?.click()}
-              className="px-2.5 py-1 text-xs font-medium inline-flex items-center gap-1 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer whitespace-nowrap"
-            >
-              <Upload className="w-3.5 h-3.5 text-blue-600" />
-              <span>{lang === 'id' ? 'Unggah Foto (Hemat R2)' : 'Upload Photo (R2 Save)'}</span>
-            </button>
-          </div>
+                {data.preset === 'custom' && (
+                  <div className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-lg border border-blue-200 dark:border-blue-500/30 bg-blue-50/50 dark:bg-blue-500/10 text-[11px] font-mono">
+                    <input
+                      type="number"
+                      aria-label="Custom width"
+                      value={data.customWidth ?? data.width}
+                      onChange={(e) => {
+                        const val = Math.max(10, Number(e.target.value));
+                        const u = data.unit ?? 'px';
+                        onChangeDesign({ ...data, customWidth: val, width: unitToPx(val, u) });
+                      }}
+                      className="w-14 px-1 py-0.5 rounded bg-white dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732]"
+                    />
+                    <span>×</span>
+                    <input
+                      type="number"
+                      aria-label="Custom height"
+                      value={data.customHeight ?? data.height}
+                      onChange={(e) => {
+                        const val = Math.max(10, Number(e.target.value));
+                        const u = data.unit ?? 'px';
+                        onChangeDesign({ ...data, customHeight: val, height: unitToPx(val, u) });
+                      }}
+                      className="w-14 px-1 py-0.5 rounded bg-white dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732]"
+                    />
+                    <select
+                      aria-label="Canvas unit"
+                      value={data.unit ?? 'px'}
+                      onChange={(e) => {
+                        const u = e.target.value as 'px' | 'cm' | 'mm';
+                        const cw = data.customWidth ?? data.width;
+                        const ch = data.customHeight ?? data.height;
+                        onChangeDesign({
+                          ...data,
+                          unit: u,
+                          width: unitToPx(cw, u),
+                          height: unitToPx(ch, u),
+                        });
+                      }}
+                      className="px-1 py-0.5 rounded bg-white dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732]"
+                    >
+                      <option value="px">px</option>
+                      <option value="cm">cm</option>
+                      <option value="mm">mm</option>
+                    </select>
+                  </div>
+                )}
 
-          <button
-            type="button"
-            onClick={() => setTemplatesModalOpen(true)}
-            className="px-2.5 py-1 rounded-lg border border-blue-200 dark:border-blue-500/30 bg-blue-50/70 dark:bg-blue-500/10 text-blue-700 dark:text-blue-300 text-xs font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
-          >
-            <LayoutTemplate className="w-3.5 h-3.5" />
-            <span>{lang === 'id' ? 'Galeri Template' : 'Templates Gallery'}</span>
-          </button>
-        </div>
-
-        {/* Multi-Format Export Buttons: PNG, JPG, WebP, SVG, ODG, PDF */}
-        <div className="flex items-center gap-1.5 shrink-0">
-          <button
-            type="button"
-            onClick={() =>
-              exportSvgElementAsRaster(
-                svgDesignRef.current,
-                doc.title,
-                'png',
-                data.width * 2,
-                data.height * 2,
-                data.background
-              )
-            }
-            className="px-2.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
-          >
-            <ImageIcon className="w-3.5 h-3.5" />
-            <span>PNG</span>
-          </button>
-          <button
-            type="button"
-            onClick={() =>
-              exportSvgElementAsRaster(
-                svgDesignRef.current,
-                doc.title,
-                'jpg',
-                data.width * 2,
-                data.height * 2,
-                data.background
-              )
-            }
-            className="px-2 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium cursor-pointer"
-          >
-            JPG
-          </button>
-          <button
-            type="button"
-            onClick={() =>
-              exportSvgElementAsRaster(
-                svgDesignRef.current,
-                doc.title,
-                'webp',
-                data.width * 2,
-                data.height * 2,
-                data.background
-              )
-            }
-            className="px-2 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium cursor-pointer"
-          >
-            WebP
-          </button>
-          <button
-            type="button"
-            onClick={exportSvg}
-            className="px-2 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium cursor-pointer"
-          >
-            SVG
-          </button>
-          <button
-            type="button"
-            onClick={() =>
-              downloadOdgFromSvg(doc.title, svgDesignRef.current, data.width, data.height)
-            }
-            className="px-2 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium cursor-pointer"
-          >
-            .odg
-          </button>
-          <PrintExportButtons
-            doc={doc}
-            lang={lang}
-            onOpenPrintPreview={onOpenPrintPreview}
-          />
-        </div>
-      </div>
+                {importableDocs.length > 0 && (
+                  <select
+                    aria-label={lang === 'id' ? 'Impor objek dari berkas lain' : 'Import objects from other app'}
+                    defaultValue=""
+                    onChange={(e) => {
+                      if (e.target.value) handleImportObjectsFromDoc(e.target.value);
+                      e.target.value = '';
+                    }}
+                    className="px-2 py-1 rounded-lg border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50/70 dark:bg-emerald-500/10 text-emerald-800 dark:text-emerald-200 text-xs font-medium cursor-pointer"
+                  >
+                    <option value="">
+                      {lang === 'id' ? '+ Impor Objek (Draw/Flow)' : '+ Import (Draw/Flow)'}
+                    </option>
+                    {importableDocs.map((d) => (
+                      <option key={d.id} value={d.id}>
+                        [{d.type}] {d.title}
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </>
+            ),
+          },
+          {
+            id: 'export',
+            labelId: 'Ekspor & Cetak',
+            labelEn: 'Export & Print',
+            content: (
+              <>
+                <button
+                  type="button"
+                  onClick={() =>
+                    exportSvgElementAsRaster(
+                      svgDesignRef.current,
+                      doc.title,
+                      'png',
+                      data.width * 2,
+                      data.height * 2,
+                      data.background
+                    )
+                  }
+                  className="px-2.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                >
+                  <ImageIcon className="w-3.5 h-3.5" />
+                  <span>PNG</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    exportSvgElementAsRaster(
+                      svgDesignRef.current,
+                      doc.title,
+                      'jpg',
+                      data.width * 2,
+                      data.height * 2,
+                      data.background
+                    )
+                  }
+                  className="px-2 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-xs font-medium cursor-pointer"
+                >
+                  JPG
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    exportSvgElementAsRaster(
+                      svgDesignRef.current,
+                      doc.title,
+                      'webp',
+                      data.width * 2,
+                      data.height * 2,
+                      data.background
+                    )
+                  }
+                  className="px-2 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-xs font-medium cursor-pointer"
+                >
+                  WebP
+                </button>
+                <button
+                  type="button"
+                  onClick={exportSvg}
+                  className="px-2 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-xs font-medium cursor-pointer"
+                >
+                  SVG
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    downloadOdgFromSvg(doc.title, svgDesignRef.current, data.width, data.height)
+                  }
+                  className="px-2 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-xs font-medium cursor-pointer"
+                >
+                  .odg
+                </button>
+                <PrintExportButtons
+                  doc={doc}
+                  lang={lang}
+                  onOpenPrintPreview={onOpenPrintPreview}
+                />
+              </>
+            ),
+          },
+        ]}
+      />
 
       {uploadError && (
         <div
@@ -3465,115 +3559,150 @@ export function MotionEditor({
 
   return (
     <div className="flex flex-col min-h-[calc(100dvh-3.5rem)] lg:h-[calc(100dvh-3.5rem)] max-w-full overflow-x-hidden">
-      {/* Top Playback, Shapes & Multi-Format Export Toolbar */}
-      <div className="no-print px-3 sm:px-6 py-2 bg-white dark:bg-[#13161C] border-b border-slate-200 dark:border-[#232732] mobile-toolbar-scroll flex md:flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5 shrink-0">
+      {/* Unified Grouped Tabbed Ribbon (VZ Motion) */}
+      <EditorRibbon
+        lang={lang}
+        testIdPrefix="motion-ribbon"
+        defaultTabId="home"
+        rightSlot={
           <button
             type="button"
             onClick={() => setPlaying((p) => !p)}
-            className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+            className="px-2.5 py-1 rounded-md bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
           >
-            {playing ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+            {playing ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
             <span>{playing ? 'Pause' : 'Play'}</span>
           </button>
+        }
+        tabs={[
+          {
+            id: 'home',
+            labelId: 'Beranda & Pemutaran',
+            labelEn: 'Home & Playback',
+            content: (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setPlaying((p) => !p)}
+                  className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                >
+                  {playing ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+                  <span>{playing ? 'Pause' : 'Play'}</span>
+                </button>
 
-          {(['circle', 'rect', 'pill', 'star', 'text'] as const).map((sh) => (
-            <button
-              key={sh}
-              type="button"
-              onClick={() => addTrack(sh)}
-              className="px-2 py-1 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium inline-flex items-center gap-1 cursor-pointer capitalize whitespace-nowrap"
-            >
-              <Plus className="w-3 h-3" />
-              <span>{sh}</span>
-            </button>
-          ))}
+                <button
+                  type="button"
+                  onClick={() => onChangeMotion({ ...data, enable3D: !data.enable3D })}
+                  className={`px-2.5 py-1 rounded-lg border text-xs font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap ${
+                    data.enable3D
+                      ? 'bg-purple-600 text-white border-purple-600'
+                      : 'border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-slate-700 dark:text-slate-200'
+                  }`}
+                >
+                  <Move3d className="w-3.5 h-3.5" />
+                  <span>3D Motion</span>
+                </button>
 
-          <button
-            type="button"
-            onClick={() => onChangeMotion({ ...data, enable3D: !data.enable3D })}
-            className={`px-2.5 py-1 rounded-lg border text-xs font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap ${
-              data.enable3D
-                ? 'bg-purple-600 text-white border-purple-600'
-                : 'border-slate-200 dark:border-[#232732] text-slate-700 dark:text-slate-200'
-            }`}
-          >
-            <Move3d className="w-3.5 h-3.5" />
-            <span>3D Motion</span>
-          </button>
+                <button
+                  type="button"
+                  onClick={() => setTemplatesModalOpen(true)}
+                  className="px-2.5 py-1 rounded-lg border border-blue-200 dark:border-blue-500/30 bg-blue-50/70 dark:bg-blue-500/10 text-blue-700 dark:text-blue-300 text-xs font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                >
+                  <LayoutTemplate className="w-3.5 h-3.5" />
+                  <span>{lang === 'id' ? 'Galeri Template' : 'Templates Gallery'}</span>
+                </button>
+              </>
+            ),
+          },
+          {
+            id: 'tracks',
+            labelId: 'Timeline & Klip',
+            labelEn: 'Timeline & Clips',
+            content: (
+              <>
+                {(['circle', 'rect', 'pill', 'star', 'text'] as const).map((sh) => (
+                  <button
+                    key={sh}
+                    type="button"
+                    onClick={() => addTrack(sh)}
+                    className="px-2 py-1 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-xs font-medium inline-flex items-center gap-1 cursor-pointer capitalize whitespace-nowrap"
+                  >
+                    <Plus className="w-3 h-3" />
+                    <span>{sh}</span>
+                  </button>
+                ))}
 
-          {importableMotionDocs.length > 0 && (
-            <select
-              aria-label={lang === 'id' ? 'Impor objek animasi dari berkas lain' : 'Import animation objects'}
-              defaultValue=""
-              onChange={(e) => {
-                if (e.target.value) handleImportMotionTracks(e.target.value);
-                e.target.value = '';
-              }}
-              className="px-2 py-1 rounded-lg border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50/70 dark:bg-emerald-500/10 text-emerald-800 dark:text-emerald-200 text-xs font-medium cursor-pointer"
-            >
-              <option value="">
-                {lang === 'id' ? '+ Impor Objek (Draw/Design/Flow)' : '+ Import (Draw/Design/Flow)'}
-              </option>
-              {importableMotionDocs.map((d) => (
-                <option key={d.id} value={d.id}>
-                  [{d.type}] {d.title}
-                </option>
-              ))}
-            </select>
-          )}
+                {importableMotionDocs.length > 0 && (
+                  <select
+                    aria-label={lang === 'id' ? 'Impor objek animasi dari berkas lain' : 'Import animation objects'}
+                    defaultValue=""
+                    onChange={(e) => {
+                      if (e.target.value) handleImportMotionTracks(e.target.value);
+                      e.target.value = '';
+                    }}
+                    className="px-2 py-1 rounded-lg border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50/70 dark:bg-emerald-500/10 text-emerald-800 dark:text-emerald-200 text-xs font-medium cursor-pointer"
+                  >
+                    <option value="">
+                      {lang === 'id' ? '+ Impor Objek (Draw/Design/Flow)' : '+ Import (Draw/Design/Flow)'}
+                    </option>
+                    {importableMotionDocs.map((d) => (
+                      <option key={d.id} value={d.id}>
+                        [{d.type}] {d.title}
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </>
+            ),
+          },
+          {
+            id: 'export',
+            labelId: 'Ekspor Video & GIF',
+            labelEn: 'Export Video & GIF',
+            content: (
+              <>
+                <button
+                  type="button"
+                  onClick={() => exportMotionAsGif(doc.title, data)}
+                  className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-medium inline-flex items-center gap-1 cursor-pointer"
+                  title="Ekspor Animasi GIF89a (.gif)"
+                >
+                  <Film className="w-3.5 h-3.5" />
+                  <span>.gif</span>
+                </button>
 
-          <button
-            type="button"
-            onClick={() => setTemplatesModalOpen(true)}
-            className="px-2.5 py-1 rounded-lg border border-blue-200 dark:border-blue-500/30 bg-blue-50/70 dark:bg-blue-500/10 text-blue-700 dark:text-blue-300 text-xs font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
-          >
-            <LayoutTemplate className="w-3.5 h-3.5" />
-            <span>{lang === 'id' ? 'Galeri Template' : 'Templates Gallery'}</span>
-          </button>
-        </div>
+                {(['mp4', 'mpeg', '3gp', 'webm'] as const).map((fmt) => (
+                  <button
+                    key={fmt}
+                    type="button"
+                    disabled={exportingFormat !== null}
+                    onClick={() => handleVideoExport(fmt)}
+                    className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-xs font-mono font-medium hover:bg-slate-100 dark:hover:bg-[#1C202B] disabled:opacity-50 inline-flex items-center gap-1 cursor-pointer"
+                    title={`Ekspor Video .${fmt}`}
+                  >
+                    <Download className="w-3 h-3" />
+                    <span>{exportingFormat === fmt ? `Render .${fmt}...` : `.${fmt}`}</span>
+                  </button>
+                ))}
 
-        {/* Multi-Format Export Buttons: .GIF, .MP4, .MPEG, .3GP, .WebM, .SVG */}
-        <div className="flex items-center gap-1.5 shrink-0">
-          <button
-            type="button"
-            onClick={() => exportMotionAsGif(doc.title, data)}
-            className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-medium inline-flex items-center gap-1 cursor-pointer"
-            title="Ekspor Animasi GIF89a (.gif)"
-          >
-            <Film className="w-3.5 h-3.5" />
-            <span>.gif</span>
-          </button>
-
-          {(['mp4', 'mpeg', '3gp', 'webm'] as const).map((fmt) => (
-            <button
-              key={fmt}
-              type="button"
-              disabled={exportingFormat !== null}
-              onClick={() => handleVideoExport(fmt)}
-              className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-mono font-medium hover:bg-slate-100 dark:hover:bg-[#1C202B] disabled:opacity-50 inline-flex items-center gap-1 cursor-pointer"
-              title={`Ekspor Video .${fmt}`}
-            >
-              <Download className="w-3 h-3" />
-              <span>{exportingFormat === fmt ? `Render .${fmt}...` : `.${fmt}`}</span>
-            </button>
-          ))}
-
-          <button
-            type="button"
-            onClick={exportAnimatedSvg}
-            className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium inline-flex items-center gap-1 cursor-pointer"
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span>.svg</span>
-          </button>
-          <PrintExportButtons
-            doc={doc}
-            lang={lang}
-            onOpenPrintPreview={onOpenPrintPreview}
-          />
-        </div>
-      </div>
+                <button
+                  type="button"
+                  onClick={exportAnimatedSvg}
+                  className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-xs font-medium inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>.svg</span>
+                </button>
+                <PrintExportButtons
+                  doc={doc}
+                  lang={lang}
+                  onOpenPrintPreview={onOpenPrintPreview}
+                />
+              </>
+            ),
+          },
+        ]}
+      />
 
       {/* Stage + Timeline + Right Track Keyframe Inspector */}
       <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-[1fr_290px]">

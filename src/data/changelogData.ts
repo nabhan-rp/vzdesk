@@ -19,9 +19,43 @@ export interface RoadmapItem {
   detail: Record<Language, string>;
 }
 
-export const CURRENT_DEV_VERSION = 'v0.8.5-dev';
+export const CURRENT_DEV_VERSION = 'v0.9.0-dev';
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
+  {
+    version: 'v0.9.0-dev',
+    date: '2026-11-30',
+    stage: 'under_development',
+    category: 'apps',
+    title: {
+      id: 'Ribbon Bertab 17 Aplikasi & Mobile Toggle, Riwayat Versi CoW Tak Terbatas (Arsip Gzip R2) + Pratinjau Mandiri, Presence Unik, Dasbor Metrics, Editor LaTeX KaTeX, Transfer Kepemilikan & Tag',
+      en: '17-App Tabbed Ribbons & Mobile Toggle, Unlimited CoW Version History (Gzipped R2 Archive) + Standalone Preview, Unique Presence, Metrics Grid, KaTeX LaTeX Editor, Ownership Transfer & Tags',
+    },
+    summary: {
+      id: 'Rilis fitur besar yang menghadirkan antarmuka Ribbon bertab konsisten di seluruh 17 aplikasi (termasuk perbaikan buka-tutup auto-sembunyi di layar mobile), pencatatan log terpusat server-first berbasis delta Copy-on-Write ala Btrfs tanpa batas waktu maupun batas jumlah revisi hingga v1 lengkap dengan kompresi gzip & jendela pratinjau baca-saja mandiri, perbaikan penghitung kolaborator online yang kini dapat diklik, inspektor 1×/2× klik VZ Data beserta pintasan riwayat versi di daftar aktivitas, Dasbor Grid VZ Metrics, Editor LaTeX KaTeX VZ Math, pratinjau cetak PDF interaktif, Transfer Kepemilikan lintas 17 aplikasi, serta sistem Tag kustom.',
+      en: 'Major feature release delivering consistent grouped tabbed Ribbons across all 17 apps (with fixed mobile auto-hide open/close toggling), server-first unified logging powered by Btrfs-style Copy-on-Write delta versioning with unlimited retention back to v1, gzipped cold archival, and a standalone read-only Version Preview Modal, deduplicated clickable online presence, 1×/2× click VZ Data Inspector with Activity-to-Version shortcuts, VZ Metrics Grid Dashboard, VZ Math KaTeX LaTeX Editor, interactive PDF print preview templates, 17-app Document Ownership Transfer, and custom document Tags.',
+    },
+    changes: {
+      id: [
+        'Ribbon Bertab Terkelompok di Seluruh 17 Aplikasi & Perbaikan Auto-Sembunyi Mobile: Seluruh 16 aplikasi di luar VZ Docs (Sheets, Presentations, Forms, Diary, Press, Flowcharts, Draw, Craft 3D, Design, Motion, Math, Ekonometrics, Metrics, Chat, Groups, dan Contacts) kini dilengkapi Ribbon bertab yang konsisten. Di layar mobile (< 768px), Ribbon otomatis tersembunyi saat dibuka dan kini dapat ditutup kembali kapan saja baik dengan mengetuk ulang tab aktif maupun tombol Buka/Tutup yang selalu tersemat di tepi kanan.',
+        'Riwayat Versi Copy-on-Write (CoW) Server-First Tanpa Batas Waktu & Jumlah + Arsip Gzip R2: Seluruh aktivitas penyuntingan dan ekspor otomatis tercatat di sisi server dengan mekanisme delta inkremental ala Btrfs untuk 16 aplikasi dokumen (dan log append-only untuk VZ Chat & respons VZ Forms). Revisi dipertahankan selamanya hingga v1 tanpa kadaluarsa maupun pemangkasan batas 100 versi: autosave rutin berdekatan (< 90 detik oleh pengguna yang sama) digabung cerdas tanpa menyentuh v1, Snapshot Bernama, ganti nama, berbagi, atau pemulihan; 50 revisi terbaru tetap panas di database sementara revisi lama otomatis dikompresi gzip ke penyimpanan dingin dan direkonstruksi transparan saat dibuka.',
+        'Jendela Pratinjau Versi Mandiri & Snapshot Bernama Interaktif: Membuka riwayat versi atau mengeklik Snapshot Bernama kini menampilkan Jendela Pratinjau Versi baca-saja khas VZ Desk terlebih dahulu sebelum pengguna memilih untuk memulihkan versi tersebut—mendukung seluruh 16 aplikasi CoW dengan paginasi linimasa dan konfirmasi pemulihan aman.',
+        'Perbaikan Presence Online Duplikat & Popover Kolaborator Aktif: Penghitung pengguna online pada bilah atas kini mendeduplikasi sesi berdasarkan identitas akun unik sehingga membuka-tutup dokumen berulang kali tidak lagi memunculkan angka ganda (2/3/4 orang untuk pengguna yang sama). Mengetuk lencana online kini membuka Popover Kolaborator Aktif berisi daftar nama unik, email, peran akses, jumlah tab aktif, dan lokasi suntingan.',
+        'VZ Data 1×/2× Klik Inspektor Detail & Pintasan Riwayat Versi di Aktivitas: Di VZ Data (data.vz.gay), 1× klik pada baris atau kartu berkas mana pun langsung memperbarui panel Detail & Aktivitas di sisi kanan, sedangkan 2× klik ganda (atau tombol Buka) membuka berkas ke editornya. Setiap baris berkas, tombol aksi inspektor, dan setiap entri pada tab Aktivitas kini memiliki pintasan langsung menuju Jendela Pratinjau Riwayat Versi.',
+        'Dasbor Analitik Grid VZ Metrics, Editor LaTeX KaTeX VZ Math & Template Cetak PDF: VZ Metrics menghadirkan Dasbor Grid multi-bagan interaktif dengan tata letak fleksibel; VZ Math kini dilengkapi Editor Rumus LaTeX KaTeX real-time beserta pratinjau langsung dan ekspor; serta peningkatan pratinjau cetak & template PDF lintas dokumen.',
+        'Transfer Kepemilikan 17 Aplikasi, Berbagi VZ Cite, Tag Kustom & Indikator Sinkronisasi Offline: Pemilik dokumen kini dapat mentransfer kepemilikan berkas lintas seluruh 17 aplikasi dan koleksi VZ Cite dengan konfirmasi aman, mengorganisasi berkas memakai Tag kustom berwarna, serta memantau status antrean sinkronisasi offline secara lebih jelas.',
+      ],
+      en: [
+        'Consistent Grouped Tabbed Ribbons Across All 17 Apps & Mobile Auto-Hide Toggle Fix: All 16 apps beyond VZ Docs (Sheets, Presentations, Forms, Diary, Press, Flowcharts, Draw, Craft 3D, Design, Motion, Math, Ekonometrics, Metrics, Chat, Groups, and Contacts) now feature a cohesive tabbed Ribbon. On mobile (< 768px), the Ribbon auto-collapses on load and can now be closed reliably either by re-tapping the active tab or tapping the always-pinned Show/Hide button on the right edge.',
+        'Unlimited-Time & Unlimited-Count Server-First Copy-on-Write (CoW) Version History + Gzipped R2 Cold Archival: All document edits and exports are logged server-first with Btrfs-style incremental deltas across 16 document apps (and append-only logs for VZ Chat & VZ Forms submissions). Revisions are preserved indefinitely back to v1 with no expiration or 100-revision pruning: rapid routine autosaves (< 90s by the same author) are smartly coalesced without ever dropping v1, Named Snapshots, renames, sharing updates, or restores; the newest 50 revisions remain hot while older revisions are gzip-compressed to cold storage and inflated transparently on demand.',
+        'Standalone Read-Only Version Preview Modal & Interactive Named Snapshots: Opening version history or clicking any Named Snapshot now opens a distinctive VZ Desk read-only Version Preview window so you can inspect prior revisions across all 16 CoW apps before opting to restore, complete with paginated timelines and safe inline restore confirmation.',
+        'Deduplicated Online Presence & Clickable Active Collaborators Popover: The top-bar presence counter now deduplicates connections by canonical user identity so rapidly closing and reopening a document never inflates the count with phantom duplicates. Clicking the online badge opens an Active Collaborators Popover listing each unique participant, email, role, active tab count, and focus location.',
+        'VZ Data 1×/2× Click Inspector Selection & Activity Version Shortcuts: In VZ Data (data.vz.gay), single-clicking any file row or card immediately updates the right-hand Details & Activity panel, while double-clicking (or clicking Open) launches the editor. Every non-chat row, Inspector quick action, and Activity timeline entry now includes a direct shortcut into the Version History Preview Modal.',
+        'VZ Metrics Multi-Chart Grid Dashboard, VZ Math KaTeX LaTeX Editor & PDF Print Templates: VZ Metrics adds an interactive multi-chart Grid Dashboard; VZ Math introduces a dedicated real-time KaTeX LaTeX formula studio; and print/PDF templates deliver richer live preview fidelity.',
+        '17-App Document Ownership Transfer, VZ Cite Sharing, Custom Tags & Offline Sync Indicator: Document owners can securely transfer ownership across all 17 apps and VZ Cite collections, organize workspaces with custom color-coded tags, and monitor offline sync state cleanly.',
+      ],
+    },
+  },
   {
     version: 'v0.8.5-dev',
     date: '2026-11-29',
@@ -287,6 +321,18 @@ export const ACTIVE_ROADMAP: RoadmapItem[] = [
     detail: {
       id: 'Aktivasi domain penuh untuk desk.vz.gay, 17 subdomain aplikasi, view.vz.gay, dan pub.vz.gay setelah tahap uji staging selesai.',
       en: 'Full custom-domain activation for desk.vz.gay, all 17 app subdomains, view.vz.gay, and pub.vz.gay following staging verification.',
+    },
+  },
+  {
+    id: 'cow-visual-diff',
+    status: { id: 'Direncanakan', en: 'Planned' },
+    title: {
+      id: 'Perbandingan Visual (Side-by-Side Diff) Antar Versi CoW & Pemulihan Parsial',
+      en: 'Visual Side-by-Side Diff Across CoW Revisions & Partial Restore',
+    },
+    detail: {
+      id: 'Menambahkan sorotan perubahan antar dua revisi historis di Jendela Pratinjau Versi serta kemampuan menyalin blok tertentu tanpa memulihkan seluruh dokumen.',
+      en: 'Adding side-by-side change highlights between two historical revisions inside the Version Preview Modal plus selective block copying without full restore.',
     },
   },
   {

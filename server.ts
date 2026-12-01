@@ -122,6 +122,7 @@ import {
   validateUserBlockRequest,
 } from './src/utils/safetyPolicy';
 import { isAppendOnlyDocType } from './src/utils/cowDeltaEngine';
+import { deduplicateCollaborators, resolveSocketPeerRole } from './src/utils/presenceDedupe';
 import { sanitizeVaultAuditMeta } from './src/utils/logExportEngine';
 import { LocalUnifiedLogStore } from './src/utils/serverUnifiedLogStore';
 import type {
@@ -1045,7 +1046,19 @@ const collaborationRooms = new Map<string, Map<string, RoomClient>>();
 function getRoomCollaborators(docId: string): CollaboratorPresence[] {
   const room = collaborationRooms.get(docId);
   if (!room) return [];
-  return Array.from(room.values()).map((c) => c.presence);
+  const active: CollaboratorPresence[] = [];
+  for (const [cid, client] of room.entries()) {
+    if (client.ws.readyState !== WebSocket.OPEN) {
+      room.delete(cid);
+      continue;
+    }
+    active.push(client.presence);
+  }
+  if (room.size === 0) {
+    collaborationRooms.delete(docId);
+    return [];
+  }
+  return deduplicateCollaborators(active);
 }
 
 function broadcastToRoom(docId: string, payload: unknown, excludeClientId?: string): void {
@@ -1980,32 +1993,51 @@ async function startServer() {
     const normalizedActor = normalizeActivityActor(actor, baseDoc);
     const cleanNote = typeof body.note === 'string' ? body.note.trim().slice(0, 120) : '';
 
+    const draftForCow: DeskDocument = {
+      ...baseDoc,
+      version: nextVersion,
+      updatedAt: nowIso,
+    };
+    const snapshotSummary = cleanNote ? `Saved snapshot: ${cleanNote}` : 'Saved manual snapshot';
+    const cowCommit = unifiedLogStore.recordDocumentChange({
+      doc: draftForCow,
+      previousDoc: existing,
+      actionCode: 'snapshot',
+      summaryLabel: snapshotSummary,
+      actorSub: caller.sub,
+      actorName: normalizedActor.actorName,
+      actorEmail: normalizedActor.actorEmail,
+      isNamedSnapshot: true,
+      snapshotNote: cleanNote || undefined,
+      metaDelta: { note: cleanNote || undefined },
+    });
+    const linkedCowRevId = cowCommit.revision?.revId;
+
     const nextLog = appendActivityEntry(
       ensureInitialActivityLog(baseDoc),
       {
         id: createActivityId(),
         action: 'snapshot',
-        summary: cleanNote ? `Saved snapshot: ${cleanNote}` : 'Saved manual snapshot',
+        summary: snapshotSummary,
         detail: `Revision v${nextVersion}`,
         actorName: normalizedActor.actorName,
         actorEmail: normalizedActor.actorEmail,
         actorColor: normalizedActor.actorColor,
         version: nextVersion,
+        cowRevId: linkedCowRevId,
         timestamp: nowIso,
       },
       { coalesceEdits: false }
     );
 
     const updated: DeskDocument = {
-      ...baseDoc,
-      version: nextVersion,
-      updatedAt: nowIso,
+      ...draftForCow,
       activityLog: nextLog,
     };
 
     const saved = await saveDocumentTieredLocal(updated);
     const existingRevs = localDocRevisionsStore.get(id) || [];
-    const revId = `rev_${crypto.randomBytes(8).toString('hex')}`;
+    const revId = linkedCowRevId || `rev_${crypto.randomBytes(8).toString('hex')}`;
     const revPlan = await prepareRevisionForTieredStorage({
       revId,
       docId: id,
@@ -2025,19 +2057,12 @@ async function startServer() {
       createdAt: nowIso,
     });
     localDocRevisionsStore.set(id, existingRevs.slice(0, 50));
-    unifiedLogStore.recordDocumentChange({
-      doc: saved,
-      previousDoc: existing,
-      actionCode: 'snapshot',
-      summaryLabel: cleanNote ? `Saved snapshot: ${cleanNote}` : 'Saved manual snapshot',
-      actorSub: caller.sub,
-      actorName: normalizedActor.actorName,
-      actorEmail: normalizedActor.actorEmail,
-      metaDelta: { note: cleanNote || undefined, revisionId: revId },
-    });
     broadcastDocSyncToRoom(id, saved);
 
-    res.status(201).json({ document: sanitizeDocumentForCaller(saved, caller) });
+    res.status(201).json({
+      document: sanitizeDocumentForCaller(saved, caller),
+      cowRevId: linkedCowRevId,
+    });
   });
 
   // 4-Tier Sharing & UGC Publishing Policy endpoint
@@ -4892,11 +4917,19 @@ async function startServer() {
       res.status(403).json({ error: 'Forbidden — insufficient permission to view revisions.' });
       return;
     }
-    const data = unifiedLogStore.getDocumentRevisions(id);
+    const rawFilter = typeof req.query.filter === 'string' ? req.query.filter : 'all';
+    const filter: 'all' | 'snapshots' | 'archived' =
+      rawFilter === 'snapshots' || rawFilter === 'archived' ? rawFilter : 'all';
+    const limit = typeof req.query.limit === 'string' ? Number(req.query.limit) : 50;
+    const cursor = typeof req.query.cursor === 'string' ? req.query.cursor : undefined;
+    const data = unifiedLogStore.getDocumentRevisions(id, { limit, cursor, filter });
     res.json({
       storageMode: isAppendOnlyDocType(existing.type) ? 'append_only' : 'cow_btrfs',
       revisions: data.revisions,
       stats: data.stats,
+      totalCount: data.totalCount,
+      hasMore: data.hasMore,
+      nextCursor: data.nextCursor,
     });
   });
 
@@ -5110,18 +5143,41 @@ async function startServer() {
         provider: ticket.isGuest ? undefined : 'auth0',
       };
 
+      const initialDoc = documentsStore.get(joinedDocId);
+      const nowMs = Date.now();
       const presence: CollaboratorPresence = {
         clientId,
+        sub: ticket.user.sub,
         name: ticket.user.name,
         email: ticket.user.email,
         color: ticket.user.color,
-        lastSeen: Date.now(),
+        role: resolveSocketPeerRole({
+          isOwner:
+            Boolean(initialDoc?.ownerSub && initialDoc.ownerSub === ticket.user.sub) ||
+            Boolean(
+              initialDoc?.ownerEmail &&
+                ticket.user.email &&
+                initialDoc.ownerEmail.toLowerCase() === ticket.user.email.toLowerCase()
+            ),
+          canWrite,
+          isGuest: ticket.isGuest,
+        }),
+        connectedAt: nowMs,
+        lastSeen: nowMs,
       };
 
       let room = collaborationRooms.get(joinedDocId);
       if (!room) {
         room = new Map();
         collaborationRooms.set(joinedDocId, room);
+      }
+      const existingSameClient = room.get(clientId);
+      if (existingSameClient && existingSameClient.ws !== ws) {
+        try {
+          existingSameClient.ws.close(1000, 'Replaced by fresh tab connection');
+        } catch {
+          // Ignore closing error
+        }
       }
       room.set(clientId, {
         ws,
@@ -5132,8 +5188,6 @@ async function startServer() {
         isUnlistedSession: ticket.isUnlistedSession,
         channelShareToken: ticket.channelShareToken,
       });
-
-      const initialDoc = documentsStore.get(joinedDocId);
       ws.send(
         JSON.stringify({
           type: 'doc:init',
@@ -5273,10 +5327,13 @@ async function startServer() {
         }
       });
 
-      ws.on('close', () => {
+      const handleLeaveRoom = () => {
         const activeRoom = collaborationRooms.get(joinedDocId);
         if (!activeRoom) return;
-        activeRoom.delete(clientId);
+        const current = activeRoom.get(clientId);
+        if (current && current.ws === ws) {
+          activeRoom.delete(clientId);
+        }
         if (activeRoom.size === 0) {
           collaborationRooms.delete(joinedDocId);
         } else {
@@ -5285,7 +5342,10 @@ async function startServer() {
             collaborators: getRoomCollaborators(joinedDocId),
           });
         }
-      });
+      };
+
+      ws.on('close', handleLeaveRoom);
+      ws.on('error', handleLeaveRoom);
     }
   );
 

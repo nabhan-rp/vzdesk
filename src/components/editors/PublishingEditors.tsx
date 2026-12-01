@@ -57,6 +57,7 @@ import { detectEmbeddedMediaInDoc, formatStorageBytes } from '../../utils/storag
 import { CitationManagerModal } from '../CitationManagerModal';
 import { ColorPickerPopover } from '../ColorPickerPopover';
 import { DynamicTocSidebar } from '../DynamicTocSidebar';
+import { EditorRibbon } from '../EditorRibbon';
 import { EditorTextStatusBar } from '../EditorTextStatusBar';
 import { PrintExportButtons } from '../PrintExportButtons';
 import { TemplatesModal } from '../TemplatesModal';
@@ -316,310 +317,317 @@ export function DiaryEditor({ doc, lang, onChangeDiary, onOpenAnfExport, onOpenP
 
   return (
     <div className="flex flex-col min-h-[calc(100dvh-3rem)] sm:min-h-[calc(100dvh-3.5rem)] lg:h-[calc(100dvh-3.5rem)] max-w-full overflow-x-hidden">
-      <div className="px-2.5 sm:px-6 py-1 sm:py-1.5 bg-white dark:bg-[#13161C] border-b border-slate-200 dark:border-[#232732] flex flex-nowrap md:flex-wrap items-center justify-between gap-2 overflow-x-auto no-scrollbar shrink-0 no-print">
-        <div className="flex flex-nowrap md:flex-wrap items-center gap-1.5 shrink-0">
-          <button
-            type="button"
-            onClick={addEntry}
-            className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span>{lang === 'id' ? 'Entri Jurnal' : 'New Entry'}</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setPreviewMode((v) => !v)}
-            className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer whitespace-nowrap"
-          >
-            {previewMode
-              ? lang === 'id'
-                ? 'Mode Tulis'
-                : 'Write Mode'
-              : lang === 'id'
-              ? 'Pratinjau'
-              : 'Preview'}
-          </button>
+      {/* Hidden Diary File Inputs (always mounted across tabs) */}
+      <input
+        ref={mediaInputRef}
+        type="file"
+        accept="image/png,image/jpeg,image/webp,image/avif,image/jxl,image/gif"
+        className="hidden"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          if (file) void handleUploadCompressedImage(file);
+          e.target.value = '';
+        }}
+      />
+      <input
+        ref={diaryImportRef}
+        type="file"
+        accept=".diary,.json,.md,.txt"
+        className="hidden"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          if (file) void handleImportDotDiary(file);
+          e.target.value = '';
+        }}
+      />
 
-          {/* 18 Built-in Fonts + Custom Fonts selector */}
-          <select
-            aria-label="Diary font family"
-            value={diaryFontId}
-            onChange={(e) => setDiaryFontId(e.target.value)}
-            className="px-2 py-1.5 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] text-xs font-medium max-w-[140px]"
-          >
-            {BUILTIN_DESK_FONTS.map((f) => (
-              <option key={f.id} value={f.id}>
-                {f.label}
-              </option>
-            ))}
-            {customFonts.map((f) => (
-              <option key={f.id} value={f.familyName}>
-                {f.familyName} (Custom)
-              </option>
-            ))}
-          </select>
-
-          {/* Aa Capitalization selector */}
-          <select
-            aria-label="Diary text capitalization"
-            defaultValue=""
-            onChange={(e) => {
-              const mode = e.target.value as TextCaseMode;
-              if (mode) handleDiaryCaseTransform(mode);
-              e.target.value = '';
-            }}
-            className="px-2 py-1.5 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] text-xs font-semibold"
-          >
-            <option value="" disabled>
-              Aa
-            </option>
-            <option value="uppercase">UPPERCASE</option>
-            <option value="lowercase">lowercase</option>
-            <option value="titlecase">Title Case</option>
-            <option value="sentencecase">Sentence case</option>
-          </select>
-
-          {/* 20x20 Interactive Table Grid Picker */}
-          <div className="relative">
-            <button
-              type="button"
-              onClick={() => setTableGridOpen((v) => !v)}
-              className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
-            >
-              <Table2 className="w-3.5 h-3.5 text-blue-600" />
-              <span>{lang === 'id' ? 'Tabel 20×20' : 'Table 20×20'}</span>
-            </button>
-            <TableGridPickerPopover
-              open={tableGridOpen}
-              lang={lang}
-              onClose={() => setTableGridOpen(false)}
-              onSelectGrid={(r, c) => handleInsertDiaryTable(r, c)}
-            />
-          </div>
-
-          {/* Interactive Rulers Toggle */}
-          <button
-            type="button"
-            onClick={() => setShowRuler((v) => !v)}
-            className={`px-2.5 py-1.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap ${
-              showRuler
-                ? 'border-blue-500 bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300'
-                : 'border-slate-200 dark:border-[#232732] text-slate-600 dark:text-slate-300'
-            }`}
-          >
-            <Ruler className="w-3.5 h-3.5" />
-            <span>{lang === 'id' ? 'Mistar' : 'Ruler'}</span>
-          </button>
-
-          {/* Hunspell Modal Button */}
-          <button
-            type="button"
-            onClick={() => setSpellModalOpen(true)}
-            className="px-2.5 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50/70 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-xs font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
-          >
-            <SpellCheck className="w-3.5 h-3.5" />
-            <span>Hunspell ({diarySpellIssues.length})</span>
-          </button>
-        </div>
-
-        <div className="flex items-center gap-1.5">
-          <span className="font-mono text-xs text-slate-500 dark:text-slate-400 tabular-nums mr-1 whitespace-nowrap">
+      {/* Unified Grouped Tabbed Ribbon (VZ Diary) */}
+      <EditorRibbon
+        lang={lang}
+        testIdPrefix="diary-ribbon"
+        defaultTabId="home"
+        rightSlot={
+          <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400 tabular-nums whitespace-nowrap">
             {data.entries.length} {lang === 'id' ? 'entri' : 'entries'}
           </span>
-          <button
-            type="button"
-            data-testid="diary-collapse-ribbon-btn"
-            onClick={() => setRibbonCollapsed((v) => !v)}
-            title={
-              ribbonCollapsed
-                ? lang === 'id'
-                  ? 'Tampilkan Pita Alat'
-                  : 'Expand Ribbon'
-                : lang === 'id'
-                ? 'Sembunyikan Pita Alat'
-                : 'Collapse Ribbon'
-            }
-            className="p-1.5 rounded-md text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer"
-          >
-            {ribbonCollapsed ? <ChevronDown className="w-4 h-4" /> : <ChevronUp className="w-4 h-4" />}
-          </button>
-        </div>
-      </div>
+        }
+        tabs={[
+          {
+            id: 'home',
+            labelId: 'Beranda',
+            labelEn: 'Home',
+            content: (
+              <>
+                <button
+                  type="button"
+                  onClick={addEntry}
+                  className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>{lang === 'id' ? 'Entri Jurnal' : 'New Entry'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPreviewMode((v) => !v)}
+                  className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer whitespace-nowrap"
+                >
+                  {previewMode
+                    ? lang === 'id'
+                      ? 'Mode Tulis'
+                      : 'Write Mode'
+                    : lang === 'id'
+                    ? 'Pratinjau'
+                    : 'Preview'}
+                </button>
 
-      {!ribbonCollapsed && (
-        <div className="px-3 sm:px-6 py-1.5 bg-[#FAFAFA] dark:bg-[#101319] border-b border-slate-200 dark:border-[#232732] flex flex-wrap items-center justify-between gap-2 max-h-[36vh] overflow-y-auto md:max-h-none md:overflow-visible shrink-0 no-print">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => setTemplatesModalOpen(true)}
-              className="px-2.5 py-1.5 rounded-lg border border-blue-200 dark:border-blue-500/30 bg-blue-50/70 dark:bg-blue-500/10 text-blue-700 dark:text-blue-300 text-xs font-medium hover:bg-blue-100 dark:hover:bg-blue-500/20 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-            >
-              <LayoutTemplate className="w-3.5 h-3.5" />
-              <span>{lang === 'id' ? 'Galeri Template' : 'Templates Gallery'}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setCitationModalOpen(true)}
-              className="px-2.5 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50/70 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-            >
-              <BookMarked className="w-3.5 h-3.5" />
-              <span>{lang === 'id' ? 'Referensi (cite.vz.gay)' : 'Citations (cite.vz.gay)'}</span>
-            </button>
+                <select
+                  aria-label="Diary font family"
+                  value={diaryFontId}
+                  onChange={(e) => setDiaryFontId(e.target.value)}
+                  className="px-2 py-1.5 rounded-lg bg-white dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] text-xs font-medium max-w-[140px]"
+                >
+                  {BUILTIN_DESK_FONTS.map((f) => (
+                    <option key={f.id} value={f.id}>
+                      {f.label}
+                    </option>
+                  ))}
+                  {customFonts.map((f) => (
+                    <option key={f.id} value={f.familyName}>
+                      {f.familyName} (Custom)
+                    </option>
+                  ))}
+                </select>
 
-            <input
-              ref={mediaInputRef}
-              type="file"
-              accept="image/png,image/jpeg,image/webp,image/avif,image/jxl,image/gif"
-              className="hidden"
-              onChange={(e) => {
-                const file = e.target.files?.[0];
-                if (file) void handleUploadCompressedImage(file);
-                e.target.value = '';
-              }}
-            />
-            <div className="inline-flex items-center rounded-lg border border-slate-200 dark:border-[#232732] overflow-hidden">
-              <select
-                aria-label="Target kompresi gambar jurnal"
-                value={mediaTarget}
-                onChange={(e) => setMediaTarget(e.target.value as NextGenImageTarget)}
-                className="px-2 py-1.5 bg-[#FAFAFA] dark:bg-[#0B0D11] text-[11px] font-mono text-slate-700 dark:text-slate-200 border-r border-slate-200 dark:border-[#232732]"
-              >
-                <option value="webp">WebP</option>
-                <option value="avif">AVIF</option>
-                <option value="jxl">JPEG XL</option>
-              </select>
-              <button
-                type="button"
-                onClick={() => mediaInputRef.current?.click()}
-                title={`Maks ${formatStorageBytes(MAX_MEDIA_RAW_UPLOAD_BYTES)} → kompresi ≤${formatStorageBytes(
-                  MAX_MEDIA_COMPRESSED_BYTES
-                )}`}
-                className="px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
-              >
-                <ImageIcon className="w-3.5 h-3.5 text-blue-600" />
-                <span>{lang === 'id' ? 'Media Hemat R2' : 'R2 Media'}</span>
-              </button>
-            </div>
-          </div>
+                <select
+                  aria-label="Diary text capitalization"
+                  defaultValue=""
+                  onChange={(e) => {
+                    const mode = e.target.value as TextCaseMode;
+                    if (mode) handleDiaryCaseTransform(mode);
+                    e.target.value = '';
+                  }}
+                  className="px-2 py-1.5 rounded-lg bg-white dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] text-xs font-semibold"
+                >
+                  <option value="" disabled>Aa</option>
+                  <option value="uppercase">UPPERCASE</option>
+                  <option value="lowercase">lowercase</option>
+                  <option value="titlecase">Title Case</option>
+                  <option value="sentencecase">Sentence case</option>
+                </select>
 
-          <div className="flex flex-wrap items-center gap-1.5">
-            {onOpenAnfExport && (
-              <button
-                type="button"
-                onClick={onOpenAnfExport}
-                data-testid="diary-anf-btn"
-                title={
-                  lang === 'id'
-                    ? 'Enkripsi jurnal ini langsung ke format .anf (Unduh lokal atau Cadangan Cloud Zero-Knowledge)'
-                    : 'Encrypt this journal directly to .anf (Local download or Zero-Knowledge Cloud Backup)'
-                }
-                className="px-2.5 py-1.5 rounded-lg bg-slate-900 dark:bg-indigo-600 hover:bg-slate-800 dark:hover:bg-indigo-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-              >
-                <Shield className="w-3.5 h-3.5" />
-                <span>.anf</span>
-              </button>
-            )}
+                <button
+                  type="button"
+                  onClick={() => setTemplatesModalOpen(true)}
+                  className="px-2.5 py-1.5 rounded-lg border border-blue-200 dark:border-blue-500/30 bg-blue-50/70 dark:bg-blue-500/10 text-blue-700 dark:text-blue-300 text-xs font-medium hover:bg-blue-100 dark:hover:bg-blue-500/20 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                >
+                  <LayoutTemplate className="w-3.5 h-3.5" />
+                  <span>{lang === 'id' ? 'Galeri Template' : 'Templates Gallery'}</span>
+                </button>
+              </>
+            ),
+          },
+          {
+            id: 'insert',
+            labelId: 'Sisipkan & Media',
+            labelEn: 'Insert & Media',
+            content: (
+              <>
+                <div className="relative">
+                  <button
+                    type="button"
+                    onClick={() => setTableGridOpen((v) => !v)}
+                    className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                  >
+                    <Table2 className="w-3.5 h-3.5 text-blue-600" />
+                    <span>{lang === 'id' ? 'Tabel 20×20' : 'Table 20×20'}</span>
+                  </button>
+                  <TableGridPickerPopover
+                    open={tableGridOpen}
+                    lang={lang}
+                    onClose={() => setTableGridOpen(false)}
+                    onSelectGrid={(r, c) => handleInsertDiaryTable(r, c)}
+                  />
+                </div>
 
-            <button
-              type="button"
-              onClick={handleExportDotDiary}
-              data-testid="diary-export-dotdiary-btn"
-              title={
-                lang === 'id'
-                  ? 'Ekspor ke format jurnal global terbuka (.diary)'
-                  : 'Export to portable global journal format (.diary)'
-              }
-              className="px-2.5 py-1.5 rounded-lg border border-indigo-200 dark:border-indigo-500/30 bg-indigo-50/70 dark:bg-indigo-500/10 text-xs font-semibold text-indigo-800 dark:text-indigo-200 hover:bg-indigo-100 dark:hover:bg-indigo-500/20 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
-            >
-              <Download className="w-3.5 h-3.5" />
-              <span>.diary</span>
-            </button>
+                <button
+                  type="button"
+                  onClick={() => setCitationModalOpen(true)}
+                  className="px-2.5 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50/70 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                >
+                  <BookMarked className="w-3.5 h-3.5" />
+                  <span>{lang === 'id' ? 'Referensi (cite.vz.gay)' : 'Citations (cite.vz.gay)'}</span>
+                </button>
 
-            <input
-              ref={diaryImportRef}
-              type="file"
-              accept=".diary,.json,.md,.txt"
-              className="hidden"
-              onChange={(e) => {
-                const file = e.target.files?.[0];
-                if (file) void handleImportDotDiary(file);
-                e.target.value = '';
-              }}
-            />
-            <button
-              type="button"
-              onClick={() => diaryImportRef.current?.click()}
-              title={lang === 'id' ? 'Impor berkas jurnal .diary' : 'Import .diary file'}
-              className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
-            >
-              <Upload className="w-3.5 h-3.5" />
-              <span>{lang === 'id' ? 'Impor .diary' : 'Import .diary'}</span>
-            </button>
+                <div className="inline-flex items-center rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] overflow-hidden">
+                  <select
+                    aria-label="Target kompresi gambar jurnal"
+                    value={mediaTarget}
+                    onChange={(e) => setMediaTarget(e.target.value as NextGenImageTarget)}
+                    className="px-2 py-1.5 bg-[#FAFAFA] dark:bg-[#0B0D11] text-[11px] font-mono text-slate-700 dark:text-slate-200 border-r border-slate-200 dark:border-[#232732]"
+                  >
+                    <option value="webp">WebP</option>
+                    <option value="avif">AVIF</option>
+                    <option value="jxl">JPEG XL</option>
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => mediaInputRef.current?.click()}
+                    title={`Maks ${formatStorageBytes(MAX_MEDIA_RAW_UPLOAD_BYTES)} → kompresi ≤${formatStorageBytes(
+                      MAX_MEDIA_COMPRESSED_BYTES
+                    )}`}
+                    className="px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                  >
+                    <ImageIcon className="w-3.5 h-3.5 text-blue-600" />
+                    <span>{lang === 'id' ? 'Media Hemat R2' : 'R2 Media'}</span>
+                  </button>
+                </div>
+              </>
+            ),
+          },
+          {
+            id: 'layout',
+            labelId: 'Tata Letak & Ejaan',
+            labelEn: 'Layout & Spelling',
+            content: (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setShowRuler((v) => !v)}
+                  className={`px-2.5 py-1.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap ${
+                    showRuler
+                      ? 'border-blue-500 bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300'
+                      : 'border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  <Ruler className="w-3.5 h-3.5" />
+                  <span>{lang === 'id' ? 'Mistar' : 'Ruler'}</span>
+                </button>
 
-            <button
-              type="button"
-              onClick={handleExportOneNoteHtml}
-              title="Ekspor paket buku catatan Microsoft OneNote (.one.html)"
-              className="px-2.5 py-1.5 rounded-lg border border-purple-200 dark:border-purple-500/30 bg-purple-50/70 dark:bg-purple-500/10 text-xs font-medium text-purple-800 dark:text-purple-200 hover:bg-purple-100 dark:hover:bg-purple-500/20 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-            >
-              <BookOpen className="w-3.5 h-3.5" />
-              <span>MS OneNote (.one.html)</span>
-            </button>
+                <button
+                  type="button"
+                  onClick={() => setSpellModalOpen(true)}
+                  className="px-2.5 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50/70 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-xs font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                >
+                  <SpellCheck className="w-3.5 h-3.5" />
+                  <span>Hunspell ({diarySpellIssues.length})</span>
+                </button>
+              </>
+            ),
+          },
+          {
+            id: 'export',
+            labelId: 'Ekspor & Impor',
+            labelEn: 'Export & Import',
+            content: (
+              <>
+                {onOpenAnfExport && (
+                  <button
+                    type="button"
+                    onClick={onOpenAnfExport}
+                    data-testid="diary-anf-btn"
+                    title={
+                      lang === 'id'
+                        ? 'Enkripsi jurnal ini langsung ke format .anf (Unduh lokal atau Cadangan Cloud Zero-Knowledge)'
+                        : 'Encrypt this journal directly to .anf (Local download or Zero-Knowledge Cloud Backup)'
+                    }
+                    className="px-2.5 py-1.5 rounded-lg bg-slate-900 dark:bg-indigo-600 hover:bg-slate-800 dark:hover:bg-indigo-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                  >
+                    <Shield className="w-3.5 h-3.5" />
+                    <span>.anf</span>
+                  </button>
+                )}
 
-            <button
-              type="button"
-              onClick={handleExportOneNoteMht}
-              title="Ekspor arsip Microsoft OneNote (.mht)"
-              className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
-            >
-              <FileDown className="w-3.5 h-3.5" />
-              <span>OneNote .mht</span>
-            </button>
+                <button
+                  type="button"
+                  onClick={handleExportDotDiary}
+                  data-testid="diary-export-dotdiary-btn"
+                  title={
+                    lang === 'id'
+                      ? 'Ekspor ke format jurnal global terbuka (.diary)'
+                      : 'Export to portable global journal format (.diary)'
+                  }
+                  className="px-2.5 py-1.5 rounded-lg border border-indigo-200 dark:border-indigo-500/30 bg-indigo-50/70 dark:bg-indigo-500/10 text-xs font-semibold text-indigo-800 dark:text-indigo-200 hover:bg-indigo-100 dark:hover:bg-indigo-500/20 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>.diary</span>
+                </button>
 
-            <button
-              type="button"
-              onClick={handleExportOdt}
-              title="Ekspor OpenDocument Text (.odt) untuk LibreOffice Writer"
-              className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
-            >
-              <FileDown className="w-3.5 h-3.5" />
-              <span>.odt</span>
-            </button>
+                <button
+                  type="button"
+                  onClick={() => diaryImportRef.current?.click()}
+                  title={lang === 'id' ? 'Impor berkas jurnal .diary' : 'Import .diary file'}
+                  className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>{lang === 'id' ? 'Impor .diary' : 'Import .diary'}</span>
+                </button>
 
-            {hasEmbeddedMedia ? (
-              <button
-                type="button"
-                disabled
-                title={
-                  lang === 'id'
-                    ? 'Unduhan .md dikunci karena catatan memuat media terkompresi. Gunakan MS OneNote (.one.html / .mht), .odt, atau PDF.'
-                    : '.md download locked due to embedded compressed media. Use OneNote, .odt, or PDF.'
-                }
-                className="px-2.5 py-1.5 rounded-lg border border-amber-300 dark:border-amber-500/40 bg-amber-50/80 dark:bg-amber-500/10 text-amber-800 dark:text-amber-300 text-xs font-mono inline-flex items-center gap-1 cursor-not-allowed opacity-85 whitespace-nowrap"
-              >
-                <Lock className="w-3.5 h-3.5" />
-                <span>.md</span>
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={handleExportMd}
-                className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
-              >
-                <Download className="w-3.5 h-3.5" />
-                <span>.md</span>
-              </button>
-            )}
+                <button
+                  type="button"
+                  onClick={handleExportOneNoteHtml}
+                  title="Ekspor paket buku catatan Microsoft OneNote (.one.html)"
+                  className="px-2.5 py-1.5 rounded-lg border border-purple-200 dark:border-purple-500/30 bg-purple-50/70 dark:bg-purple-500/10 text-xs font-medium text-purple-800 dark:text-purple-200 hover:bg-purple-100 dark:hover:bg-purple-500/20 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                >
+                  <BookOpen className="w-3.5 h-3.5" />
+                  <span>MS OneNote (.one.html)</span>
+                </button>
 
-            <PrintExportButtons
-              doc={doc}
-              lang={lang}
-              onOpenPrintPreview={onOpenPrintPreview}
-              defaultOverrides={{ activeDiaryEntryId: selectedId || undefined }}
-            />
-          </div>
-        </div>
-      )}
+                <button
+                  type="button"
+                  onClick={handleExportOneNoteMht}
+                  title="Ekspor arsip Microsoft OneNote (.mht)"
+                  className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                >
+                  <FileDown className="w-3.5 h-3.5" />
+                  <span>OneNote .mht</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleExportOdt}
+                  title="Ekspor OpenDocument Text (.odt) untuk LibreOffice Writer"
+                  className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                >
+                  <FileDown className="w-3.5 h-3.5" />
+                  <span>.odt</span>
+                </button>
+
+                {hasEmbeddedMedia ? (
+                  <button
+                    type="button"
+                    disabled
+                    title={
+                      lang === 'id'
+                        ? 'Unduhan .md dikunci karena catatan memuat media terkompresi. Gunakan MS OneNote (.one.html / .mht), .odt, atau PDF.'
+                        : '.md download locked due to embedded compressed media. Use OneNote, .odt, or PDF.'
+                    }
+                    className="px-2.5 py-1.5 rounded-lg border border-amber-300 dark:border-amber-500/40 bg-amber-50/80 dark:bg-amber-500/10 text-amber-800 dark:text-amber-300 text-xs font-mono inline-flex items-center gap-1 cursor-not-allowed opacity-85 whitespace-nowrap"
+                  >
+                    <Lock className="w-3.5 h-3.5" />
+                    <span>.md</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={handleExportMd}
+                    className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>.md</span>
+                  </button>
+                )}
+
+                <PrintExportButtons
+                  doc={doc}
+                  lang={lang}
+                  onOpenPrintPreview={onOpenPrintPreview}
+                  defaultOverrides={{ activeDiaryEntryId: selectedId || undefined }}
+                />
+              </>
+            ),
+          },
+        ]}
+      />
 
       {/* Red Wavy Auto-Spell Inline Error Bar */}
       <InlineSpellErrorBar
@@ -1144,272 +1152,284 @@ export function PressEditor({ doc, lang, onChangePress, onOpenPrintPreview }: Pr
 
   return (
     <div className="flex flex-col min-h-[calc(100dvh-3rem)] sm:min-h-[calc(100dvh-3.5rem)] xl:h-[calc(100dvh-3.5rem)] max-w-full overflow-x-hidden">
-      <div className="px-2.5 sm:px-6 py-1 sm:py-1.5 bg-white dark:bg-[#13161C] border-b border-slate-200 dark:border-[#232732] flex flex-nowrap md:flex-wrap items-center justify-between gap-2 overflow-x-auto no-scrollbar shrink-0 no-print">
-        <div className="flex flex-nowrap md:flex-wrap items-center gap-1.5 shrink-0">
-          <select
-            aria-label="Print layout format"
-            value={data.format}
-            onChange={(e) =>
-              onChangePress({ ...data, format: e.target.value as PressData['format'] })
-            }
-            className="px-2.5 py-1.5 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] text-xs font-medium"
-          >
-            <option value="newsletter">Newsletter</option>
-            <option value="a4">A4 Editorial / OJS</option>
-            <option value="brochure">Brochure</option>
-            <option value="webpage">{lang === 'id' ? 'Semi Web Page' : 'Semi Web Page'}</option>
-          </select>
+      {/* Unified Grouped Tabbed Ribbon (VZ Press) */}
+      <EditorRibbon
+        lang={lang}
+        testIdPrefix="press-ribbon"
+        defaultTabId="home"
+        rightSlot={
+          <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400 tabular-nums whitespace-nowrap">
+            {data.sections.length} {lang === 'id' ? 'rubrik' : 'sections'} · {data.columns} col
+          </span>
+        }
+        tabs={[
+          {
+            id: 'home',
+            labelId: 'Beranda',
+            labelEn: 'Home',
+            content: (
+              <>
+                <button
+                  type="button"
+                  onClick={addSection}
+                  className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>{lang === 'id' ? 'Tambah Rubrik' : 'Add Section'}</span>
+                </button>
 
-          <select
-            aria-label="Press font family"
-            value={activeFont}
-            onChange={(e) => onChangePress({ ...data, fontFamily: e.target.value })}
-            className="px-2 py-1.5 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] text-xs font-medium max-w-[140px]"
-          >
-            <option value="Plus Jakarta Sans">Sans (Editorial)</option>
-            <option value="Georgia">Serif (Print)</option>
-            <option value="JetBrains Mono">Monospace</option>
-            {BUILTIN_DESK_FONTS.map((f) => (
-              <option key={f.id} value={f.id}>
-                {f.label}
-              </option>
-            ))}
-            {customFonts.map((f) => (
-              <option key={f.id} value={f.familyName}>
-                {f.familyName} (Custom)
-              </option>
-            ))}
-          </select>
+                <select
+                  aria-label="Press font family"
+                  value={activeFont}
+                  onChange={(e) => onChangePress({ ...data, fontFamily: e.target.value })}
+                  className="px-2 py-1.5 rounded-lg bg-white dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] text-xs font-medium max-w-[140px]"
+                >
+                  <option value="Plus Jakarta Sans">Sans (Editorial)</option>
+                  <option value="Georgia">Serif (Print)</option>
+                  <option value="JetBrains Mono">Monospace</option>
+                  {BUILTIN_DESK_FONTS.map((f) => (
+                    <option key={f.id} value={f.id}>
+                      {f.label}
+                    </option>
+                  ))}
+                  {customFonts.map((f) => (
+                    <option key={f.id} value={f.familyName}>
+                      {f.familyName} (Custom)
+                    </option>
+                  ))}
+                </select>
 
-          {/* Aa Capitalization selector */}
-          <select
-            aria-label="Press text capitalization"
-            defaultValue=""
-            onChange={(e) => {
-              const mode = e.target.value as TextCaseMode;
-              if (mode) handlePressCaseTransform(mode);
-              e.target.value = '';
-            }}
-            className="px-2 py-1.5 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] text-xs font-semibold"
-          >
-            <option value="" disabled>
-              Aa
-            </option>
-            <option value="uppercase">UPPERCASE</option>
-            <option value="lowercase">lowercase</option>
-            <option value="titlecase">Title Case</option>
-            <option value="sentencecase">Sentence case</option>
-          </select>
+                <select
+                  aria-label="Press text capitalization"
+                  defaultValue=""
+                  onChange={(e) => {
+                    const mode = e.target.value as TextCaseMode;
+                    if (mode) handlePressCaseTransform(mode);
+                    e.target.value = '';
+                  }}
+                  className="px-2 py-1.5 rounded-lg bg-white dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] text-xs font-semibold"
+                >
+                  <option value="" disabled>Aa</option>
+                  <option value="uppercase">UPPERCASE</option>
+                  <option value="lowercase">lowercase</option>
+                  <option value="titlecase">Title Case</option>
+                  <option value="sentencecase">Sentence case</option>
+                </select>
 
-          <ColorPickerPopover
-            label={lang === 'id' ? 'Aksen' : 'Accent'}
-            value={accentColor}
-            onChange={(hex) => onChangePress({ ...data, accentColor: hex })}
-          />
+                <ColorPickerPopover
+                  label={lang === 'id' ? 'Aksen' : 'Accent'}
+                  value={accentColor}
+                  onChange={(hex) => onChangePress({ ...data, accentColor: hex })}
+                />
 
-          <div className="flex items-center gap-1 p-0.5 rounded-lg bg-slate-100 dark:bg-[#1C202B] shrink-0">
-            {([1, 2, 3] as const).map((col) => (
-              <button
-                key={col}
-                type="button"
-                onClick={() => onChangePress({ ...data, columns: col })}
-                className={`px-2.5 py-1 rounded-md text-xs font-mono cursor-pointer whitespace-nowrap ${
-                  data.columns === col
-                    ? 'bg-white dark:bg-[#262C3B] text-slate-900 dark:text-white shadow-xs'
-                    : 'text-slate-600 dark:text-slate-400'
-                }`}
-              >
-                {col} col
-              </button>
-            ))}
-          </div>
+                <button
+                  type="button"
+                  onClick={() => setTemplatesModalOpen(true)}
+                  className="px-2.5 py-1.5 rounded-lg border border-blue-200 dark:border-blue-500/30 bg-blue-50/70 dark:bg-blue-500/10 text-blue-700 dark:text-blue-300 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                >
+                  <LayoutTemplate className="w-3.5 h-3.5" />
+                  <span>{lang === 'id' ? 'Galeri Template' : 'Templates Gallery'}</span>
+                </button>
+              </>
+            ),
+          },
+          {
+            id: 'layout',
+            labelId: 'Halaman & Tata Letak',
+            labelEn: 'Page & Layout',
+            content: (
+              <>
+                <select
+                  aria-label="Print layout format"
+                  value={data.format}
+                  onChange={(e) =>
+                    onChangePress({ ...data, format: e.target.value as PressData['format'] })
+                  }
+                  className="px-2.5 py-1.5 rounded-lg bg-white dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] text-xs font-medium"
+                >
+                  <option value="newsletter">Newsletter</option>
+                  <option value="a4">A4 Editorial / OJS</option>
+                  <option value="brochure">Brochure</option>
+                  <option value="webpage">Semi Web Page</option>
+                </select>
 
-          <button
-            type="button"
-            onClick={addSection}
-            className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span>{lang === 'id' ? 'Tambah Rubrik' : 'Add Section'}</span>
-          </button>
+                <div className="flex items-center gap-1 p-0.5 rounded-lg bg-slate-100 dark:bg-[#1C202B] shrink-0">
+                  {([1, 2, 3] as const).map((col) => (
+                    <button
+                      key={col}
+                      type="button"
+                      onClick={() => onChangePress({ ...data, columns: col })}
+                      className={`px-2.5 py-1 rounded-md text-xs font-mono cursor-pointer whitespace-nowrap ${
+                        data.columns === col
+                          ? 'bg-white dark:bg-[#262C3B] text-slate-900 dark:text-white shadow-xs'
+                          : 'text-slate-600 dark:text-slate-400'
+                      }`}
+                    >
+                      {col} col
+                    </button>
+                  ))}
+                </div>
 
-          {/* 20x20 Table Grid Picker */}
-          <div className="relative">
-            <button
-              type="button"
-              onClick={() => setTableGridOpen((v) => !v)}
-              className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
-            >
-              <Table2 className="w-3.5 h-3.5 text-blue-600" />
-              <span>{lang === 'id' ? 'Tabel 20×20' : 'Table 20×20'}</span>
-            </button>
-            <TableGridPickerPopover
-              open={tableGridOpen}
-              lang={lang}
-              onClose={() => setTableGridOpen(false)}
-              onSelectGrid={(r, c) => handleInsertPressTable(r, c)}
-            />
-          </div>
+                <button
+                  type="button"
+                  onClick={() => setShowRuler((v) => !v)}
+                  className={`px-2.5 py-1.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap ${
+                    showRuler
+                      ? 'border-blue-500 bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300'
+                      : 'border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  <Ruler className="w-3.5 h-3.5" />
+                  <span>{lang === 'id' ? 'Mistar' : 'Ruler'}</span>
+                </button>
 
-          <button
-            type="button"
-            onClick={() => setShowRuler((v) => !v)}
-            className={`px-2.5 py-1.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap ${
-              showRuler
-                ? 'border-blue-500 bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300'
-                : 'border-slate-200 dark:border-[#232732] text-slate-600 dark:text-slate-300'
-            }`}
-          >
-            <Ruler className="w-3.5 h-3.5" />
-            <span>{lang === 'id' ? 'Mistar' : 'Ruler'}</span>
-          </button>
+                <button
+                  type="button"
+                  onClick={() => setShowPageNumbers((v) => !v)}
+                  className={`px-2.5 py-1.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap ${
+                    showPageNumbers
+                      ? 'border-blue-500 bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300'
+                      : 'border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  <Hash className="w-3.5 h-3.5" />
+                  <span>{showPageNumbers ? 'Hal. Aktif' : 'Tanpa Halaman'}</span>
+                </button>
 
-          <button
-            type="button"
-            onClick={() => setSpellModalOpen(true)}
-            className="px-2.5 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50/70 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-xs font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
-          >
-            <SpellCheck className="w-3.5 h-3.5" />
-            <span>Hunspell ({pressSpellIssues.length})</span>
-          </button>
-        </div>
+                <button
+                  type="button"
+                  data-testid="press-toggle-toc-btn"
+                  onClick={() => setShowToc((v) => !v)}
+                  aria-pressed={showToc}
+                  className={`px-2.5 py-1.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap ${
+                    showToc
+                      ? 'border-blue-500 bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300'
+                      : 'border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1C202B]'
+                  }`}
+                >
+                  <ListTree className="w-3.5 h-3.5" />
+                  <span>{lang === 'id' ? 'Daftar Isi (TOC)' : 'TOC'}</span>
+                  <span className="font-mono text-[10px] tabular-nums opacity-75">
+                    ({pressTocHeadings.length})
+                  </span>
+                </button>
+              </>
+            ),
+          },
+          {
+            id: 'insert',
+            labelId: 'Sisipkan & Sitasi',
+            labelEn: 'Insert & Citations',
+            content: (
+              <>
+                <div className="relative">
+                  <button
+                    type="button"
+                    onClick={() => setTableGridOpen((v) => !v)}
+                    className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                  >
+                    <Table2 className="w-3.5 h-3.5 text-blue-600" />
+                    <span>{lang === 'id' ? 'Tabel 20×20' : 'Table 20×20'}</span>
+                  </button>
+                  <TableGridPickerPopover
+                    open={tableGridOpen}
+                    lang={lang}
+                    onClose={() => setTableGridOpen(false)}
+                    onSelectGrid={(r, c) => handleInsertPressTable(r, c)}
+                  />
+                </div>
 
-        <button
-          type="button"
-          data-testid="press-collapse-ribbon-btn"
-          onClick={() => setRibbonCollapsed((v) => !v)}
-          title={
-            ribbonCollapsed
-              ? lang === 'id'
-                ? 'Tampilkan Pita Alat'
-                : 'Expand Ribbon'
-              : lang === 'id'
-              ? 'Sembunyikan Pita Alat'
-              : 'Collapse Ribbon'
-          }
-          className="p-1.5 rounded-md text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer"
-        >
-          {ribbonCollapsed ? <ChevronDown className="w-4 h-4" /> : <ChevronUp className="w-4 h-4" />}
-        </button>
-      </div>
+                <button
+                  type="button"
+                  onClick={() => setCitationModalOpen(true)}
+                  className="px-2.5 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50/70 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                >
+                  <BookMarked className="w-3.5 h-3.5" />
+                  <span>{lang === 'id' ? 'Sitasi & OJS (cite.vz.gay)' : 'Citations (cite.vz.gay)'}</span>
+                </button>
 
-      {!ribbonCollapsed && (
-        <div className="px-3 sm:px-6 py-1.5 bg-[#FAFAFA] dark:bg-[#101319] border-b border-slate-200 dark:border-[#232732] flex flex-wrap items-center justify-between gap-2 max-h-[36vh] overflow-y-auto md:max-h-none md:overflow-visible shrink-0 no-print">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => setShowPageNumbers((v) => !v)}
-              className={`px-2.5 py-1.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap ${
-                showPageNumbers
-                  ? 'border-blue-500 bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300'
-                  : 'border-slate-200 dark:border-[#232732] text-slate-600 dark:text-slate-300'
-              }`}
-            >
-              <Hash className="w-3.5 h-3.5" />
-              <span>{showPageNumbers ? 'Hal. Aktif' : 'Tanpa Halaman'}</span>
-            </button>
-
-            <button
-              type="button"
-              data-testid="press-toggle-toc-btn"
-              onClick={() => setShowToc((v) => !v)}
-              aria-pressed={showToc}
-              className={`px-2.5 py-1.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap ${
-                showToc
-                  ? 'border-blue-500 bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300'
-                  : 'border-slate-200 dark:border-[#232732] text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1C202B]'
-              }`}
-            >
-              <ListTree className="w-3.5 h-3.5" />
-              <span>{lang === 'id' ? 'Daftar Isi (TOC)' : 'TOC'}</span>
-              <span className="font-mono text-[10px] tabular-nums opacity-75">
-                ({pressTocHeadings.length})
-              </span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setTemplatesModalOpen(true)}
-              className="px-2.5 py-1.5 rounded-lg border border-blue-200 dark:border-blue-500/30 bg-blue-50/70 dark:bg-blue-500/10 text-blue-700 dark:text-blue-300 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-            >
-              <LayoutTemplate className="w-3.5 h-3.5" />
-              <span>{lang === 'id' ? 'Galeri Template' : 'Templates Gallery'}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setCitationModalOpen(true)}
-              className="px-2.5 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50/70 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-            >
-              <BookMarked className="w-3.5 h-3.5" />
-              <span>{lang === 'id' ? 'Sitasi & OJS (cite.vz.gay)' : 'Citations (cite.vz.gay)'}</span>
-            </button>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-1.5">
-            <button
-              type="button"
-              onClick={exportSemiWebPageHtml}
-              className="px-2.5 py-1.5 rounded-lg border border-indigo-200 dark:border-indigo-500/30 bg-indigo-50/70 dark:bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 text-xs font-medium hover:bg-indigo-100 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
-            >
-              <Globe className="w-3.5 h-3.5" />
-              <span>{lang === 'id' ? 'Ekspor Web (.html)' : 'Web Page (.html)'}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => downloadOdt(doc.title, pressToMarkdown())}
-              className="px-2.5 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50/70 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-xs font-medium hover:bg-emerald-100 inline-flex items-center gap-1 cursor-pointer"
-            >
-              <FileDown className="w-3.5 h-3.5" />
-              <span>.odt</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => downloadRtf(doc.title, pressToMarkdown())}
-              className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] inline-flex items-center gap-1 cursor-pointer"
-            >
-              <FileDown className="w-3.5 h-3.5" />
-              <span>.rtf</span>
-            </button>
-            {isComplexPressLayout ? (
-              <button
-                type="button"
-                disabled
-                title={
-                  lang === 'id'
-                    ? 'Unduhan .md dikunci karena tata letak Publisher/multi-kolom/nomor halaman aktif. Gunakan .html, .odt, .rtf, atau PDF.'
-                    : '.md download locked for Publisher/multi-column layout. Use .html, .odt, .rtf, or PDF.'
-                }
-                className="px-2.5 py-1.5 rounded-lg border border-amber-300 dark:border-amber-500/40 bg-amber-50/80 dark:bg-amber-500/10 text-amber-800 dark:text-amber-300 text-xs font-mono inline-flex items-center gap-1 cursor-not-allowed opacity-85"
-              >
-                <Lock className="w-3.5 h-3.5" />
-                <span>.md</span>
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() =>
-                  downloadTextFile(
-                    slugifyFilename(doc.title, 'md'),
-                    pressToMarkdown(),
-                    'text/markdown;charset=utf-8'
-                  )
-                }
-                className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] inline-flex items-center gap-1 cursor-pointer"
-              >
-                <Download className="w-3.5 h-3.5" />
-                <span>.md</span>
-              </button>
-            )}
-            <PrintExportButtons
-              doc={doc}
-              lang={lang}
-              onOpenPrintPreview={onOpenPrintPreview}
-              defaultOverrides={{ showPageNumbers }}
-            />
-          </div>
-        </div>
-      )}
+                <button
+                  type="button"
+                  onClick={() => setSpellModalOpen(true)}
+                  className="px-2.5 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50/70 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-xs font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                >
+                  <SpellCheck className="w-3.5 h-3.5" />
+                  <span>Hunspell ({pressSpellIssues.length})</span>
+                </button>
+              </>
+            ),
+          },
+          {
+            id: 'export',
+            labelId: 'Ekspor & Cetak',
+            labelEn: 'Export & Print',
+            content: (
+              <>
+                <button
+                  type="button"
+                  onClick={exportSemiWebPageHtml}
+                  className="px-2.5 py-1.5 rounded-lg border border-indigo-200 dark:border-indigo-500/30 bg-indigo-50/70 dark:bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 text-xs font-medium hover:bg-indigo-100 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                >
+                  <Globe className="w-3.5 h-3.5" />
+                  <span>{lang === 'id' ? 'Ekspor Web (.html)' : 'Web Page (.html)'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => downloadOdt(doc.title, pressToMarkdown())}
+                  className="px-2.5 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50/70 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-xs font-medium hover:bg-emerald-100 inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <FileDown className="w-3.5 h-3.5" />
+                  <span>.odt</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => downloadRtf(doc.title, pressToMarkdown())}
+                  className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <FileDown className="w-3.5 h-3.5" />
+                  <span>.rtf</span>
+                </button>
+                {isComplexPressLayout ? (
+                  <button
+                    type="button"
+                    disabled
+                    title={
+                      lang === 'id'
+                        ? 'Unduhan .md dikunci karena tata letak Publisher/multi-kolom/nomor halaman aktif. Gunakan .html, .odt, .rtf, atau PDF.'
+                        : '.md download locked for Publisher/multi-column layout. Use .html, .odt, .rtf, or PDF.'
+                    }
+                    className="px-2.5 py-1.5 rounded-lg border border-amber-300 dark:border-amber-500/40 bg-amber-50/80 dark:bg-amber-500/10 text-amber-800 dark:text-amber-300 text-xs font-mono inline-flex items-center gap-1 cursor-not-allowed opacity-85"
+                  >
+                    <Lock className="w-3.5 h-3.5" />
+                    <span>.md</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      downloadTextFile(
+                        slugifyFilename(doc.title, 'md'),
+                        pressToMarkdown(),
+                        'text/markdown;charset=utf-8'
+                      )
+                    }
+                    className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>.md</span>
+                  </button>
+                )}
+                <PrintExportButtons
+                  doc={doc}
+                  lang={lang}
+                  onOpenPrintPreview={onOpenPrintPreview}
+                  defaultOverrides={{ showPageNumbers }}
+                />
+              </>
+            ),
+          },
+        ]}
+      />
 
       {/* Red Wavy Auto-Spell Inline Error Bar */}
       <InlineSpellErrorBar

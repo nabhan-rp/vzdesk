@@ -146,9 +146,11 @@ import {
 } from '../src/utils/safetyPolicy';
 import {
   computeCowStorageStats,
+  COW_HOT_REVISION_WINDOW,
   isAppendOnlyDocType,
   planCowRevisionCommit,
   reconstructCowPayload,
+  shouldCoalesceCowRevision,
   utf8ByteLength,
 } from '../src/utils/cowDeltaEngine';
 import { classifyExportFile, sanitizeVaultAuditMeta } from '../src/utils/logExportEngine';
@@ -480,6 +482,9 @@ async function ensureUnifiedLogTables(env: DeskWorkerEnv): Promise<boolean> {
         payload_text TEXT NOT NULL,
         byte_size INTEGER NOT NULL,
         ref_count INTEGER NOT NULL DEFAULT 1,
+        storage_tier TEXT NOT NULL DEFAULT 'd1_hot',
+        archive_key TEXT,
+        compressed_bytes INTEGER,
         created_at TEXT NOT NULL
       )`
     ).run();
@@ -497,12 +502,35 @@ async function ensureUnifiedLogTables(env: DeskWorkerEnv): Promise<boolean> {
         changed_keys_json TEXT NOT NULL DEFAULT '[]',
         delta_bytes INTEGER NOT NULL DEFAULT 0,
         logical_full_bytes INTEGER NOT NULL DEFAULT 0,
+        is_named_snapshot INTEGER NOT NULL DEFAULT 0,
+        snapshot_note TEXT,
+        storage_tier TEXT NOT NULL DEFAULT 'd1_hot',
+        archive_key TEXT,
+        compressed_bytes INTEGER,
         actor_sub TEXT NOT NULL,
         actor_name TEXT NOT NULL,
         summary_label TEXT NOT NULL,
         created_at TEXT NOT NULL
       )`
     ).run();
+    // Idempotent schema migration guards for pre-existing production D1 databases
+    const alterStatements = [
+      `ALTER TABLE cow_master_blobs ADD COLUMN storage_tier TEXT NOT NULL DEFAULT 'd1_hot'`,
+      `ALTER TABLE cow_master_blobs ADD COLUMN archive_key TEXT`,
+      `ALTER TABLE cow_master_blobs ADD COLUMN compressed_bytes INTEGER`,
+      `ALTER TABLE cow_revision_deltas ADD COLUMN is_named_snapshot INTEGER NOT NULL DEFAULT 0`,
+      `ALTER TABLE cow_revision_deltas ADD COLUMN snapshot_note TEXT`,
+      `ALTER TABLE cow_revision_deltas ADD COLUMN storage_tier TEXT NOT NULL DEFAULT 'd1_hot'`,
+      `ALTER TABLE cow_revision_deltas ADD COLUMN archive_key TEXT`,
+      `ALTER TABLE cow_revision_deltas ADD COLUMN compressed_bytes INTEGER`,
+    ];
+    for (const stmt of alterStatements) {
+      try {
+        await env.DESK_DB.prepare(stmt).run();
+      } catch {
+        // Column already exists
+      }
+    }
     await env.DESK_DB.prepare(
       `CREATE INDEX IF NOT EXISTS idx_cow_revs_doc_created ON cow_revision_deltas (doc_id, created_at DESC)`
     ).run();
@@ -748,6 +776,126 @@ async function d1RecordUnifiedEvent(
   return event;
 }
 
+function mapD1CowRevisionRow(r: Record<string, unknown>): CowRevisionDeltaRecord {
+  return {
+    revId: String(r.rev_id),
+    masterId: String(r.master_id),
+    docId: String(r.doc_id),
+    version: Number(r.version || 1),
+    baseBlobHash: String(r.base_blob_hash),
+    parentRevId: r.parent_rev_id ? String(r.parent_rev_id) : null,
+    chainDepth: Number(r.chain_depth || 0),
+    strategy: String(r.strategy) as CowStorageStrategy,
+    deltaJson: String(r.delta_json || '[]'),
+    changedKeys: JSON.parse(String(r.changed_keys_json || '[]')) as string[],
+    deltaBytes: Number(r.delta_bytes || 0),
+    logicalFullBytes: Number(r.logical_full_bytes || 0),
+    isNamedSnapshot: Boolean(Number(r.is_named_snapshot || 0)),
+    snapshotNote: r.snapshot_note ? String(r.snapshot_note) : undefined,
+    storageTier: r.storage_tier === 'r2_gzip' ? 'r2_gzip' : 'd1_hot',
+    archiveKey: r.archive_key ? String(r.archive_key) : undefined,
+    compressedBytes:
+      typeof r.compressed_bytes === 'number' ? Number(r.compressed_bytes) : undefined,
+    actorSub: String(r.actor_sub || ''),
+    actorName: String(r.actor_name || ''),
+    summaryLabel: String(r.summary_label || ''),
+    createdAt: String(r.created_at),
+  };
+}
+
+async function d1ArchiveColdCowRevisionsToR2(env: DeskWorkerEnv, docId: string): Promise<void> {
+  if (!env.DESK_DB || !env.DESK_R2) return;
+  try {
+    // Keep newest COW_HOT_REVISION_WINDOW revisions hot in D1; gzip-archive older deltas to R2 indefinitely (zero deletion!)
+    const coldRows = await env.DESK_DB.prepare(
+      `SELECT rev_id, delta_json FROM cow_revision_deltas
+       WHERE doc_id = ? AND (storage_tier IS NULL OR storage_tier = 'd1_hot')
+       ORDER BY created_at DESC
+       LIMIT 25 OFFSET ?`
+    )
+      .bind(docId, COW_HOT_REVISION_WINDOW)
+      .all<{ rev_id: string; delta_json: string }>();
+    for (const row of coldRows.results || []) {
+      const archiveKey = `cow-archive/${docId}/${row.rev_id}.json.gz`;
+      const gzBytes = await gzipCompressUtf8(row.delta_json || '[]');
+      await env.DESK_R2.put(archiveKey, gzBytes, {
+        httpMetadata: { contentType: 'application/gzip' },
+        customMetadata: { documentId: docId, revId: row.rev_id },
+      });
+      await env.DESK_DB.prepare(
+        `UPDATE cow_revision_deltas
+         SET storage_tier = 'r2_gzip', archive_key = ?, compressed_bytes = ?, delta_json = '[]'
+         WHERE rev_id = ?`
+      )
+        .bind(archiveKey, gzBytes.byteLength, row.rev_id)
+        .run();
+    }
+  } catch {
+    // Keep inline in D1 if R2 archival fails transiently
+  }
+}
+
+async function d1ReconstructRevisionPayload(
+  env: DeskWorkerEnv,
+  docId: string,
+  revId: string
+): Promise<{ revision: CowRevisionDeltaRecord; payload: Record<string, unknown> } | null> {
+  if (!env.DESK_DB) return null;
+  const targetRow = await env.DESK_DB.prepare(
+    `SELECT * FROM cow_revision_deltas WHERE doc_id = ? AND rev_id = ?`
+  )
+    .bind(docId, revId)
+    .first<Record<string, unknown>>();
+  if (!targetRow) return null;
+  const target = mapD1CowRevisionRow(targetRow);
+
+  const chain: CowRevisionDeltaRecord[] = [];
+  let cur: CowRevisionDeltaRecord | undefined = target;
+  let guard = 0;
+  while (cur && guard < 60) {
+    chain.unshift(cur);
+    if (cur.chainDepth === 0 || !cur.parentRevId) break;
+    const parentRow: Record<string, unknown> | null = await env.DESK_DB.prepare(
+      `SELECT * FROM cow_revision_deltas WHERE doc_id = ? AND rev_id = ?`
+    )
+      .bind(docId, cur.parentRevId)
+      .first<Record<string, unknown>>();
+    cur = parentRow ? mapD1CowRevisionRow(parentRow) : undefined;
+    guard += 1;
+  }
+
+  const blobRow = await env.DESK_DB.prepare(
+    `SELECT payload_text, storage_tier, archive_key FROM cow_master_blobs WHERE blob_hash = ?`
+  )
+    .bind(chain[0].baseBlobHash)
+    .first<{ payload_text: string; storage_tier?: string; archive_key?: string }>();
+  if (!blobRow) return null;
+
+  let basePayloadText = blobRow.payload_text;
+  if (blobRow.storage_tier === 'r2_gzip' && blobRow.archive_key && env.DESK_R2) {
+    const r2Obj = await env.DESK_R2.get(blobRow.archive_key);
+    if (r2Obj) {
+      basePayloadText = await gzipDecompressToUtf8(new Uint8Array(await r2Obj.arrayBuffer()));
+    }
+  }
+
+  const inflatedChain: CowRevisionDeltaRecord[] = [];
+  for (const rev of chain.slice(1)) {
+    if (rev.storageTier === 'r2_gzip' && rev.archiveKey && env.DESK_R2) {
+      const r2Obj = await env.DESK_R2.get(rev.archiveKey);
+      if (r2Obj) {
+        const deltaJson = await gzipDecompressToUtf8(new Uint8Array(await r2Obj.arrayBuffer()));
+        inflatedChain.push({ ...rev, deltaJson });
+        continue;
+      }
+    }
+    inflatedChain.push(rev);
+  }
+
+  const payload = reconstructCowPayload(basePayloadText, inflatedChain);
+  return { revision: target, payload };
+}
+
 async function d1RecordDocumentCowChange(
   env: DeskWorkerEnv,
   params: {
@@ -758,9 +906,11 @@ async function d1RecordDocumentCowChange(
     actorSub: string;
     actorName: string;
     actorEmail?: string;
+    isNamedSnapshot?: boolean;
+    snapshotNote?: string;
   }
-): Promise<void> {
-  if (!env.DESK_DB || !(await ensureUnifiedLogTables(env))) return;
+): Promise<string | undefined> {
+  if (!env.DESK_DB || !(await ensureUnifiedLogTables(env))) return undefined;
   const nowIso = new Date().toISOString();
   const ownerSub = params.doc.ownerSub || params.actorSub;
 
@@ -816,7 +966,7 @@ async function d1RecordDocumentCowChange(
       actorEmail: params.actorEmail,
       createdAt: nowIso,
     });
-    return;
+    return undefined;
   }
 
   const masterId = await d1UpsertLogMaster(env, {
@@ -829,32 +979,13 @@ async function d1RecordDocumentCowChange(
   });
 
   const latestRow = await env.DESK_DB.prepare(
-    `SELECT rev_id, master_id, doc_id, version, base_blob_hash, parent_rev_id, chain_depth, strategy,
-            delta_json, changed_keys_json, delta_bytes, logical_full_bytes, actor_sub, actor_name, summary_label, created_at
-     FROM cow_revision_deltas WHERE doc_id = ? ORDER BY created_at DESC LIMIT 1`
+    `SELECT * FROM cow_revision_deltas WHERE doc_id = ? ORDER BY created_at DESC LIMIT 1`
   )
     .bind(params.doc.id)
     .first<Record<string, unknown>>();
 
   const latestRevision: CowRevisionDeltaRecord | null = latestRow
-    ? {
-        revId: String(latestRow.rev_id),
-        masterId: String(latestRow.master_id),
-        docId: String(latestRow.doc_id),
-        version: Number(latestRow.version || 1),
-        baseBlobHash: String(latestRow.base_blob_hash),
-        parentRevId: latestRow.parent_rev_id ? String(latestRow.parent_rev_id) : null,
-        chainDepth: Number(latestRow.chain_depth || 0),
-        strategy: String(latestRow.strategy) as CowStorageStrategy,
-        deltaJson: String(latestRow.delta_json || '[]'),
-        changedKeys: JSON.parse(String(latestRow.changed_keys_json || '[]')) as string[],
-        deltaBytes: Number(latestRow.delta_bytes || 0),
-        logicalFullBytes: Number(latestRow.logical_full_bytes || 0),
-        actorSub: String(latestRow.actor_sub || ''),
-        actorName: String(latestRow.actor_name || ''),
-        summaryLabel: String(latestRow.summary_label || ''),
-        createdAt: String(latestRow.created_at || nowIso),
-      }
+    ? mapD1CowRevisionRow(latestRow)
     : null;
 
   // Prefetch existing blob if latest exists to detect duplicates without extra queries
@@ -877,81 +1008,165 @@ async function d1RecordDocumentCowChange(
     });
   }
 
-  const revId = `rev_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`;
-  const plan = planCowRevisionCommit({
-    revId,
-    masterId,
-    doc: params.doc,
-    previousDoc: params.previousDoc,
+  const isNamedSnapshot = Boolean(params.isNamedSnapshot || params.actionCode === 'snapshot');
+  const canCoalesce = shouldCoalesceCowRevision({
     latestRevision,
-    existingBlobLookup: (hash) => blobCache.get(hash),
-    actorSub: params.actorSub,
-    actorName: params.actorName,
-    summaryLabel: params.summaryLabel,
+    incomingActorSub: params.actorSub,
+    incomingActionCode: params.actionCode,
+    incomingIsNamedSnapshot: isNamedSnapshot,
     nowIso,
   });
 
-  if (plan.newBlob) {
-    await env.DESK_DB.prepare(
-      `INSERT OR IGNORE INTO cow_master_blobs (blob_hash, owner_sub, encoding, payload_text, byte_size, ref_count, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`
-    )
-      .bind(
-        plan.newBlob.blobHash,
-        plan.newBlob.ownerSub,
-        plan.newBlob.encoding,
-        plan.newBlob.payloadText,
-        plan.newBlob.byteSize,
-        1,
-        plan.newBlob.createdAt
-      )
-      .run();
-  } else if (plan.incrementBlobHash) {
-    await env.DESK_DB.prepare(
-      `UPDATE cow_master_blobs SET ref_count = ref_count + 1 WHERE blob_hash = ?`
-    )
-      .bind(plan.incrementBlobHash)
-      .run();
+  let committedRevision: CowRevisionDeltaRecord | undefined;
+
+  if (canCoalesce && latestRevision && latestRevision.parentRevId) {
+    const parentRec = await d1ReconstructRevisionPayload(
+      env,
+      params.doc.id,
+      latestRevision.parentRevId
+    );
+    if (parentRec) {
+      const coalescedPlan = planCowRevisionCommit({
+        revId: latestRevision.revId,
+        masterId,
+        doc: params.doc,
+        previousDoc: parentRec.payload as unknown as DeskDocument,
+        latestRevision: parentRec.revision,
+        existingBlobLookup: (hash) => blobCache.get(hash),
+        actorSub: params.actorSub,
+        actorName: params.actorName,
+        summaryLabel: params.summaryLabel,
+        isNamedSnapshot: false,
+        nowIso,
+      });
+      if (coalescedPlan.newBlob) {
+        await env.DESK_DB.prepare(
+          `INSERT OR IGNORE INTO cow_master_blobs (blob_hash, owner_sub, encoding, payload_text, byte_size, ref_count, storage_tier, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, 'd1_hot', ?)`
+        )
+          .bind(
+            coalescedPlan.newBlob.blobHash,
+            coalescedPlan.newBlob.ownerSub,
+            coalescedPlan.newBlob.encoding,
+            coalescedPlan.newBlob.payloadText,
+            coalescedPlan.newBlob.byteSize,
+            1,
+            coalescedPlan.newBlob.createdAt
+          )
+          .run();
+      }
+      if (coalescedPlan.revision) {
+        const r = coalescedPlan.revision;
+        await env.DESK_DB.prepare(
+          `UPDATE cow_revision_deltas
+           SET version = ?, base_blob_hash = ?, chain_depth = ?, strategy = ?,
+               delta_json = ?, changed_keys_json = ?, delta_bytes = ?, logical_full_bytes = ?,
+               summary_label = ?, created_at = ?
+           WHERE rev_id = ?`
+        )
+          .bind(
+            r.version,
+            r.baseBlobHash,
+            r.chainDepth,
+            r.strategy,
+            r.deltaJson,
+            JSON.stringify(r.changedKeys),
+            r.deltaBytes,
+            r.logicalFullBytes,
+            r.summaryLabel,
+            r.createdAt,
+            r.revId
+          )
+          .run();
+        committedRevision = r;
+      }
+    }
   }
 
-  if (plan.revision) {
-    const r = plan.revision;
-    await env.DESK_DB.prepare(
-      `INSERT INTO cow_revision_deltas (
-         rev_id, master_id, doc_id, version, base_blob_hash, parent_rev_id, chain_depth,
-         strategy, delta_json, changed_keys_json, delta_bytes, logical_full_bytes,
-         actor_sub, actor_name, summary_label, created_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    )
-      .bind(
-        r.revId,
-        r.masterId,
-        r.docId,
-        r.version,
-        r.baseBlobHash,
-        r.parentRevId || null,
-        r.chainDepth,
-        r.strategy,
-        r.deltaJson,
-        JSON.stringify(r.changedKeys),
-        r.deltaBytes,
-        r.logicalFullBytes,
-        r.actorSub,
-        r.actorName,
-        r.summaryLabel,
-        r.createdAt
-      )
-      .run();
-
-    await d1UpsertLogMaster(env, {
-      entityType: params.doc.tags?.includes('vz-cite') ? 'citation' : 'document',
-      entityId: params.doc.id,
-      ownerSub,
-      title: params.doc.title,
-      docType: params.doc.type,
-      latestRevId: r.revId,
+  if (!committedRevision) {
+    const revId = `rev_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`;
+    const plan = planCowRevisionCommit({
+      revId,
+      masterId,
+      doc: params.doc,
+      previousDoc: params.previousDoc,
+      latestRevision,
+      existingBlobLookup: (hash) => blobCache.get(hash),
+      actorSub: params.actorSub,
+      actorName: params.actorName,
+      summaryLabel: params.summaryLabel,
+      isNamedSnapshot,
+      snapshotNote: params.snapshotNote,
       nowIso,
     });
+
+    if (plan.newBlob) {
+      await env.DESK_DB.prepare(
+        `INSERT OR IGNORE INTO cow_master_blobs (blob_hash, owner_sub, encoding, payload_text, byte_size, ref_count, storage_tier, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, 'd1_hot', ?)`
+      )
+        .bind(
+          plan.newBlob.blobHash,
+          plan.newBlob.ownerSub,
+          plan.newBlob.encoding,
+          plan.newBlob.payloadText,
+          plan.newBlob.byteSize,
+          1,
+          plan.newBlob.createdAt
+        )
+        .run();
+    } else if (plan.incrementBlobHash) {
+      await env.DESK_DB.prepare(
+        `UPDATE cow_master_blobs SET ref_count = ref_count + 1 WHERE blob_hash = ?`
+      )
+        .bind(plan.incrementBlobHash)
+        .run();
+    }
+
+    if (plan.revision) {
+      const r = plan.revision;
+      await env.DESK_DB.prepare(
+        `INSERT INTO cow_revision_deltas (
+           rev_id, master_id, doc_id, version, base_blob_hash, parent_rev_id, chain_depth,
+           strategy, delta_json, changed_keys_json, delta_bytes, logical_full_bytes,
+           is_named_snapshot, snapshot_note, storage_tier,
+           actor_sub, actor_name, summary_label, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'd1_hot', ?, ?, ?, ?)`
+      )
+        .bind(
+          r.revId,
+          r.masterId,
+          r.docId,
+          r.version,
+          r.baseBlobHash,
+          r.parentRevId || null,
+          r.chainDepth,
+          r.strategy,
+          r.deltaJson,
+          JSON.stringify(r.changedKeys),
+          r.deltaBytes,
+          r.logicalFullBytes,
+          r.isNamedSnapshot ? 1 : 0,
+          r.snapshotNote || null,
+          r.actorSub,
+          r.actorName,
+          r.summaryLabel,
+          r.createdAt
+        )
+        .run();
+
+      await d1UpsertLogMaster(env, {
+        entityType: params.doc.tags?.includes('vz-cite') ? 'citation' : 'document',
+        entityId: params.doc.id,
+        ownerSub,
+        title: params.doc.title,
+        docType: params.doc.type,
+        latestRevId: r.revId,
+        nowIso,
+      });
+      committedRevision = r;
+      await d1ArchiveColdCowRevisionsToR2(env, params.doc.id);
+    }
   }
 
   await d1RecordUnifiedEvent(env, {
@@ -962,22 +1177,26 @@ async function d1RecordDocumentCowChange(
     title: params.doc.title,
     domain: params.doc.tags?.includes('vz-cite') ? 'citation' : 'document_activity',
     actionCode: params.actionCode,
-    storageStrategy: plan.revision?.strategy || 'metadata_only',
-    cowRevId: plan.revision?.revId,
-    deltaBytes: plan.revision?.deltaBytes,
-    logicalFullBytes: plan.revision?.logicalFullBytes,
+    storageStrategy: committedRevision?.strategy || 'metadata_only',
+    cowRevId: committedRevision?.revId,
+    deltaBytes: committedRevision?.deltaBytes,
+    logicalFullBytes: committedRevision?.logicalFullBytes,
     summaryNote: params.summaryLabel,
     metaDelta: {
       version: params.doc.version,
-      changedKeys: plan.revision?.changedKeys || [],
-      chainDepth: plan.revision?.chainDepth ?? 0,
+      changedKeys: committedRevision?.changedKeys || [],
+      chainDepth: committedRevision?.chainDepth ?? 0,
+      isNamedSnapshot: isNamedSnapshot || undefined,
     },
     actorSub: params.actorSub,
     actorName: params.actorName,
     actorEmail: params.actorEmail,
     createdAt: nowIso,
   });
+
+  return committedRevision?.revId;
 }
+    // (Unified audit event already recorded inside d1RecordDocumentCowChange above)
 
 async function loadAllUserBlocks(env: DeskWorkerEnv): Promise<UserBlockRecord[]> {
   if (env.DESK_DB && (await ensureSafetyTables(env))) {
@@ -3510,26 +3729,43 @@ export default {
         const normalizedActor = normalizeActivityActor(actor, baseDoc);
         const cleanNote = typeof body.note === 'string' ? body.note.trim().slice(0, 120) : '';
 
+        const snapshotSummary = cleanNote ? `Saved snapshot: ${cleanNote}` : 'Saved manual snapshot';
+        const draftForCow: DeskDocument = {
+          ...baseDoc,
+          version: nextVersion,
+          updatedAt: nowIso,
+        };
+        const linkedCowRevId = await d1RecordDocumentCowChange(env, {
+          doc: draftForCow,
+          previousDoc: existing,
+          actionCode: 'snapshot',
+          summaryLabel: snapshotSummary,
+          actorSub: user.sub,
+          actorName: normalizedActor.actorName,
+          actorEmail: normalizedActor.actorEmail,
+          isNamedSnapshot: true,
+          snapshotNote: cleanNote || undefined,
+        });
+
         const nextLog = appendActivityEntry(
           ensureInitialActivityLog(baseDoc),
           {
             id: createActivityId(),
             action: 'snapshot',
-            summary: cleanNote ? `Saved snapshot: ${cleanNote}` : 'Saved manual snapshot',
+            summary: snapshotSummary,
             detail: `Revision v${nextVersion}`,
             actorName: normalizedActor.actorName,
             actorEmail: normalizedActor.actorEmail,
             actorColor: normalizedActor.actorColor,
             version: nextVersion,
+            cowRevId: linkedCowRevId,
             timestamp: nowIso,
           },
           { coalesceEdits: false }
         );
 
         const updated: DeskDocument = {
-          ...baseDoc,
-          version: nextVersion,
-          updatedAt: nowIso,
+          ...draftForCow,
           activityLog: nextLog,
         };
 
@@ -3543,7 +3779,7 @@ export default {
             )
               .bind(docId)
               .first<{ cnt: number }>();
-            const revId = `rev_${randomHex(8)}`;
+            const revId = linkedCowRevId || `rev_${randomHex(8)}`;
             const revPlan = await prepareRevisionForTieredStorage({
               revId,
               docId,
@@ -3559,7 +3795,7 @@ export default {
               });
             }
             await env.DESK_DB.prepare(
-              `INSERT INTO document_revisions (
+              `INSERT OR REPLACE INTO document_revisions (
                 id, document_id, version, author_name, snapshot_json, r2_object_key, encoding, created_at
               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
             )
@@ -3579,7 +3815,13 @@ export default {
           }
         }
         await syncDocumentToRoom(env, saved);
-        return jsonRes({ document: sanitizeDocumentForCaller(saved, user, allDocs, env, buckets) }, 201);
+        return jsonRes(
+          {
+            document: sanitizeDocumentForCaller(saved, user, allDocs, env, buckets),
+            cowRevId: linkedCowRevId,
+          },
+          201
+        );
       }
 
       // PUT /api/documents/:id/sharing (owner or delegated VZ Chat channel sharer)
@@ -7002,36 +7244,59 @@ export default {
       }
       const revisions: CowRevisionDeltaRecord[] = [];
       const blobs: CowMasterBlobRecord[] = [];
+      let totalCount = 0;
+      let hasMore = false;
+      let nextCursor: string | null = null;
+      const limitParam = Math.min(200, Math.max(10, Number(url.searchParams.get('limit')) || 50));
+      const cursorParam = url.searchParams.get('cursor') || '';
+      const filterParam = url.searchParams.get('filter') || 'all';
+
       if (env.DESK_DB && (await ensureUnifiedLogTables(env))) {
-        const rows = await env.DESK_DB.prepare(
-          `SELECT * FROM cow_revision_deltas WHERE doc_id = ? ORDER BY created_at DESC LIMIT 100`
+        const countRow = await env.DESK_DB.prepare(
+          `SELECT COUNT(*) AS cnt FROM cow_revision_deltas WHERE doc_id = ?`
         )
           .bind(doc.id)
-          .all<Record<string, unknown>>();
-        for (const r of rows.results || []) {
-          revisions.push({
-            revId: String(r.rev_id),
-            masterId: String(r.master_id),
-            docId: String(r.doc_id),
-            version: Number(r.version || 1),
-            baseBlobHash: String(r.base_blob_hash),
-            parentRevId: r.parent_rev_id ? String(r.parent_rev_id) : null,
-            chainDepth: Number(r.chain_depth || 0),
-            strategy: String(r.strategy) as CowStorageStrategy,
-            deltaJson: String(r.delta_json || '[]'),
-            changedKeys: JSON.parse(String(r.changed_keys_json || '[]')) as string[],
-            deltaBytes: Number(r.delta_bytes || 0),
-            logicalFullBytes: Number(r.logical_full_bytes || 0),
-            actorSub: String(r.actor_sub || ''),
-            actorName: String(r.actor_name || ''),
-            summaryLabel: String(r.summary_label || ''),
-            createdAt: String(r.created_at),
-          });
+          .first<{ cnt: number }>();
+        totalCount = Number(countRow?.cnt || 0);
+
+        let cursorCreatedAt: string | null = null;
+        if (cursorParam) {
+          const curRow = await env.DESK_DB.prepare(
+            `SELECT created_at FROM cow_revision_deltas WHERE doc_id = ? AND rev_id = ?`
+          )
+            .bind(doc.id, cursorParam)
+            .first<{ created_at: string }>();
+          cursorCreatedAt = curRow?.created_at || null;
         }
+
+        const whereParts = [`doc_id = ?`];
+        const bindArgs: unknown[] = [doc.id];
+        if (filterParam === 'snapshots') {
+          whereParts.push(`(is_named_snapshot = 1 OR LOWER(summary_label) LIKE '%snapshot%')`);
+        } else if (filterParam === 'archived') {
+          whereParts.push(`storage_tier = 'r2_gzip'`);
+        }
+        if (cursorCreatedAt) {
+          whereParts.push(`(created_at < ? OR (created_at = ? AND rev_id != ?))`);
+          bindArgs.push(cursorCreatedAt, cursorCreatedAt, cursorParam);
+        }
+        bindArgs.push(limitParam + 1);
+
+        const rows = await env.DESK_DB.prepare(
+          `SELECT * FROM cow_revision_deltas WHERE ${whereParts.join(' AND ')} ORDER BY created_at DESC LIMIT ?`
+        )
+          .bind(...bindArgs)
+          .all<Record<string, unknown>>();
+        const mapped = (rows.results || []).map(mapD1CowRevisionRow);
+        hasMore = mapped.length > limitParam;
+        const page = hasMore ? mapped.slice(0, limitParam) : mapped;
+        nextCursor = hasMore && page.length > 0 ? page[page.length - 1].revId : null;
+        revisions.push(...page);
+
         const hashes = Array.from(new Set(revisions.map((r) => r.baseBlobHash)));
         for (const h of hashes) {
           const b = await env.DESK_DB.prepare(
-            `SELECT blob_hash, owner_sub, byte_size, ref_count, created_at FROM cow_master_blobs WHERE blob_hash = ?`
+            `SELECT blob_hash, owner_sub, byte_size, ref_count, storage_tier, archive_key, compressed_bytes, created_at FROM cow_master_blobs WHERE blob_hash = ?`
           )
             .bind(h)
             .first<Record<string, unknown>>();
@@ -7043,6 +7308,10 @@ export default {
               payloadText: '',
               byteSize: Number(b.byte_size || 0),
               refCount: Number(b.ref_count || 1),
+              storageTier: b.storage_tier === 'r2_gzip' ? 'r2_gzip' : 'd1_hot',
+              archiveKey: b.archive_key ? String(b.archive_key) : undefined,
+              compressedBytes:
+                typeof b.compressed_bytes === 'number' ? Number(b.compressed_bytes) : undefined,
               createdAt: String(b.created_at),
             });
           }
@@ -7051,8 +7320,11 @@ export default {
       return jsonRes({
         storageMode: isAppendOnlyDocType(doc.type) ? 'append_only' : 'cow_btrfs',
         revisions,
+        totalCount,
+        hasMore,
+        nextCursor,
         stats: computeCowStorageStats({
-          totalEvents: revisions.length,
+          totalEvents: totalCount || revisions.length,
           totalAppendOnlyEvents: 0,
           revisions,
           blobs,
@@ -7079,54 +7351,14 @@ export default {
       if (!env.DESK_DB || !(await ensureUnifiedLogTables(env))) {
         return jsonRes({ error: 'CoW D1 store unavailable.' }, 503);
       }
-      const rows = await env.DESK_DB.prepare(
-        `SELECT * FROM cow_revision_deltas WHERE doc_id = ? ORDER BY created_at DESC LIMIT 200`
-      )
-        .bind(doc.id)
-        .all<Record<string, unknown>>();
-      const byId = new Map<string, CowRevisionDeltaRecord>();
-      for (const r of rows.results || []) {
-        byId.set(String(r.rev_id), {
-          revId: String(r.rev_id),
-          masterId: String(r.master_id),
-          docId: String(r.doc_id),
-          version: Number(r.version || 1),
-          baseBlobHash: String(r.base_blob_hash),
-          parentRevId: r.parent_rev_id ? String(r.parent_rev_id) : null,
-          chainDepth: Number(r.chain_depth || 0),
-          strategy: String(r.strategy) as CowStorageStrategy,
-          deltaJson: String(r.delta_json || '[]'),
-          changedKeys: JSON.parse(String(r.changed_keys_json || '[]')) as string[],
-          deltaBytes: Number(r.delta_bytes || 0),
-          logicalFullBytes: Number(r.logical_full_bytes || 0),
-          actorSub: String(r.actor_sub || ''),
-          actorName: String(r.actor_name || ''),
-          summaryLabel: String(r.summary_label || ''),
-          createdAt: String(r.created_at),
-        });
+      const reconstructed = await d1ReconstructRevisionPayload(env, doc.id, docRevReconMatch[2]);
+      if (!reconstructed) {
+        return jsonRes({ error: 'Revision not found or base CoW blob missing.' }, 404);
       }
-      const target = byId.get(docRevReconMatch[2]);
-      if (!target) return jsonRes({ error: 'Revision not found.' }, 404);
-      const chain: CowRevisionDeltaRecord[] = [];
-      let cur: CowRevisionDeltaRecord | undefined = target;
-      let guard = 0;
-      while (cur && guard < 40) {
-        chain.unshift(cur);
-        if (cur.chainDepth === 0) break;
-        cur = cur.parentRevId ? byId.get(cur.parentRevId) : undefined;
-        guard += 1;
-      }
-      const blobRow = await env.DESK_DB.prepare(
-        `SELECT payload_text FROM cow_master_blobs WHERE blob_hash = ?`
-      )
-        .bind(chain[0].baseBlobHash)
-        .first<{ payload_text: string }>();
-      if (!blobRow) return jsonRes({ error: 'Base CoW blob missing.' }, 404);
-      const payload = reconstructCowPayload(blobRow.payload_text, chain.slice(1));
       return jsonRes({
-        revision: target,
+        revision: reconstructed.revision,
         document: sanitizeDocumentForCaller(
-          payload as unknown as DeskDocument,
+          reconstructed.payload as unknown as DeskDocument,
           user,
           allDocs,
           env,

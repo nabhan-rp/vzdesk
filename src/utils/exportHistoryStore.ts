@@ -272,23 +272,37 @@ export async function clearExportLogsOnServer(
   return res.ok;
 }
 
-export async function fetchDocumentCowRevisions(
-  docId: string,
-  authHeaders: Record<string, string>
-): Promise<{
+export interface DocumentCowRevisionsResponse {
   revisions: CowRevisionDeltaRecord[];
   storageMode: 'cow_btrfs' | 'append_only';
   stats: UnifiedLogStorageStats;
-} | null> {
-  const res = await fetch(`/api/documents/${encodeURIComponent(docId)}/revisions`, {
-    headers: authHeaders,
-  });
+  totalCount?: number;
+  hasMore?: boolean;
+  nextCursor?: string | null;
+}
+
+export async function fetchDocumentCowRevisions(
+  docId: string,
+  authHeaders: Record<string, string>,
+  options?: {
+    limit?: number;
+    cursor?: string;
+    filter?: 'all' | 'snapshots' | 'archived';
+  }
+): Promise<DocumentCowRevisionsResponse | null> {
+  const qs = new URLSearchParams();
+  if (options?.limit) qs.set('limit', String(options.limit));
+  if (options?.cursor) qs.set('cursor', options.cursor);
+  if (options?.filter && options.filter !== 'all') qs.set('filter', options.filter);
+
+  const res = await fetch(
+    `/api/documents/${encodeURIComponent(docId)}/revisions${qs.toString() ? `?${qs.toString()}` : ''}`,
+    {
+      headers: authHeaders,
+    }
+  );
   if (!res.ok) return null;
-  return (await res.json()) as {
-    revisions: CowRevisionDeltaRecord[];
-    storageMode: 'cow_btrfs' | 'append_only';
-    stats: UnifiedLogStorageStats;
-  };
+  return (await res.json()) as DocumentCowRevisionsResponse;
 }
 
 export async function reconstructDocumentCowRevision(

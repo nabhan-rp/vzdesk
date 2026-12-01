@@ -68,6 +68,7 @@ import { mathExprToLatex, renderLatexToHtml } from '../../utils/latexEngine';
 import { createDefaultDashboardWidgets } from '../../utils/metricsDashboardLayout';
 import { MathLatexEditor } from '../MathLatexEditor';
 import { MetricsDashboardGrid } from '../MetricsDashboardGrid';
+import { EditorRibbon } from '../EditorRibbon';
 import { PrintExportButtons } from '../PrintExportButtons';
 import { TemplatesModal } from '../TemplatesModal';
 
@@ -285,77 +286,140 @@ export function MathEditor({
 
   return (
     <div className="max-w-6xl mx-auto px-4 sm:px-6 py-6 space-y-6">
-      {/* Header Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <p className="font-mono text-xs text-blue-600 dark:text-blue-400">
-            math.vz.gay · {lang === 'id' ? 'Matematika, Fisika, Kimia, Matriks & Kalkulus' : 'Mathematics, Physics, Chemistry, Matrix & Calculus'}
-          </p>
-          <h2 className="font-display text-lg font-bold text-slate-900 dark:text-white">
-            {lang === 'id' ? 'Lembar Kerja Persamaan Ilmiah & Solver Numerik' : 'Scientific Equations & Numerical Solver Workbook'}
-          </h2>
-        </div>
-        <div className="flex items-center gap-2 flex-wrap no-print">
-          {onOpenAppHelp && (
-            <button
-              type="button"
-              onClick={onOpenAppHelp}
-              className="px-2.5 py-1.5 rounded-lg border border-indigo-200 dark:border-indigo-500/30 bg-indigo-50/80 dark:bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-            >
-              <HelpCircle className="w-3.5 h-3.5" />
-              <span>{lang === 'id' ? 'Panduan & Contoh Rumus' : 'Formula Guide'}</span>
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={() => setTemplatesModalOpen(true)}
-            className="px-2.5 py-1.5 rounded-lg border border-blue-200 dark:border-blue-500/30 bg-blue-50/70 dark:bg-blue-500/10 text-blue-700 dark:text-blue-300 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
-          >
-            <LayoutTemplate className="w-3.5 h-3.5" />
-            <span>{lang === 'id' ? 'Galeri Template' : 'Templates Gallery'}</span>
-          </button>
-          <div className="inline-flex rounded-lg border border-slate-200 dark:border-[#232732] overflow-hidden text-xs font-mono">
-            <button
-              type="button"
-              onClick={() => onChangeMath({ ...data, angleUnit: 'rad' })}
-              className={`px-2.5 py-1.5 cursor-pointer ${
-                angleUnit === 'rad'
-                  ? 'bg-blue-600 text-white font-semibold'
-                  : 'bg-white dark:bg-[#13161C] text-slate-600 dark:text-slate-300'
-              }`}
-            >
-              RAD
-            </button>
-            <button
-              type="button"
-              onClick={() => onChangeMath({ ...data, angleUnit: 'deg' })}
-              className={`px-2.5 py-1.5 cursor-pointer ${
-                angleUnit === 'deg'
-                  ? 'bg-blue-600 text-white font-semibold'
-                  : 'bg-white dark:bg-[#13161C] text-slate-600 dark:text-slate-300'
-              }`}
-            >
-              DEG
-            </button>
-          </div>
-          <button
-            type="button"
-            onClick={handleExportOdfFormula}
-            className="px-2.5 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50/70 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span>.odf</span>
-          </button>
-          <PrintExportButtons doc={doc} lang={lang} onOpenPrintPreview={onOpenPrintPreview} />
-          <button
-            type="button"
-            onClick={() => addBlock()}
-            className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span>{lang === 'id' ? 'Tambah Blok' : 'Add Block'}</span>
-          </button>
-        </div>
+      {/* Grouped Tabbed Ribbon (VZ Math) */}
+      <div className="-mx-4 sm:-mx-6 -mt-6">
+        <EditorRibbon
+          lang={lang}
+          testIdPrefix="math-ribbon"
+          defaultTabId="home"
+          rightSlot={
+            <span className="font-mono text-[11px] text-blue-600 dark:text-blue-400">
+              math.vz.gay · {angleUnit.toUpperCase()}
+            </span>
+          }
+          tabs={[
+            {
+              id: 'home',
+              labelId: 'Beranda & Blok',
+              labelEn: 'Home & Blocks',
+              content: (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => addBlock()}
+                    className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>{lang === 'id' ? 'Tambah Blok' : 'Add Block'}</span>
+                  </button>
+                  <div className="inline-flex rounded-lg border border-slate-200 dark:border-[#232732] overflow-hidden text-xs font-mono">
+                    <button
+                      type="button"
+                      onClick={() => onChangeMath({ ...data, angleUnit: 'rad' })}
+                      className={`px-2.5 py-1.5 cursor-pointer ${
+                        angleUnit === 'rad'
+                          ? 'bg-blue-600 text-white font-semibold'
+                          : 'bg-white dark:bg-[#13161C] text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      RAD
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onChangeMath({ ...data, angleUnit: 'deg' })}
+                      className={`px-2.5 py-1.5 cursor-pointer ${
+                        angleUnit === 'deg'
+                          ? 'bg-blue-600 text-white font-semibold'
+                          : 'bg-white dark:bg-[#13161C] text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      DEG
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setTemplatesModalOpen(true)}
+                    className="px-2.5 py-1.5 rounded-lg border border-blue-200 dark:border-blue-500/30 bg-blue-50/70 dark:bg-blue-500/10 text-blue-700 dark:text-blue-300 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <LayoutTemplate className="w-3.5 h-3.5" />
+                    <span>{lang === 'id' ? 'Galeri Template' : 'Templates Gallery'}</span>
+                  </button>
+                </>
+              ),
+            },
+            {
+              id: 'mode',
+              labelId: 'Mode & Bantuan',
+              labelEn: 'Modes & Help',
+              content: (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setMathViewTab('workbook')}
+                    className={`px-2.5 py-1.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer ${
+                      mathViewTab === 'workbook'
+                        ? 'border-blue-600 bg-blue-600 text-white'
+                        : 'border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-slate-700 dark:text-slate-200'
+                    }`}
+                  >
+                    <Calculator className="w-3.5 h-3.5" />
+                    <span>{lang === 'id' ? 'Workbook & Kalkulus' : 'Workbook & Calculus'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setMathViewTab('latex')}
+                    className={`px-2.5 py-1.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer ${
+                      mathViewTab === 'latex'
+                        ? 'border-blue-600 bg-blue-600 text-white'
+                        : 'border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-slate-700 dark:text-slate-200'
+                    }`}
+                  >
+                    <Sigma className="w-3.5 h-3.5" />
+                    <span>{lang === 'id' ? 'Editor LaTeX KaTeX' : 'KaTeX LaTeX Editor'}</span>
+                  </button>
+                  {onOpenAppHelp && (
+                    <button
+                      type="button"
+                      onClick={onOpenAppHelp}
+                      className="px-2.5 py-1.5 rounded-lg border border-indigo-200 dark:border-indigo-500/30 bg-indigo-50/80 dark:bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <HelpCircle className="w-3.5 h-3.5" />
+                      <span>{lang === 'id' ? 'Panduan & Contoh Rumus' : 'Formula Guide'}</span>
+                    </button>
+                  )}
+                </>
+              ),
+            },
+            {
+              id: 'export',
+              labelId: 'Ekspor & Cetak',
+              labelEn: 'Export & Print',
+              content: (
+                <>
+                  <button
+                    type="button"
+                    onClick={handleExportOdfFormula}
+                    className="px-2.5 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50/70 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>{lang === 'id' ? 'Ekspor Rumus .odf' : 'Export Formula .odf'}</span>
+                  </button>
+                  <PrintExportButtons doc={doc} lang={lang} onOpenPrintPreview={onOpenPrintPreview} />
+                </>
+              ),
+            },
+          ]}
+        />
+      </div>
+
+      {/* Header Subtitle */}
+      <div>
+        <p className="font-mono text-xs text-blue-600 dark:text-blue-400">
+          math.vz.gay · {lang === 'id' ? 'Matematika, Fisika, Kimia, Matriks & Kalkulus' : 'Mathematics, Physics, Chemistry, Matrix & Calculus'}
+        </p>
+        <h2 className="font-display text-lg font-bold text-slate-900 dark:text-white">
+          {lang === 'id' ? 'Lembar Kerja Persamaan Ilmiah & Solver Numerik' : 'Scientific Equations & Numerical Solver Workbook'}
+        </h2>
       </div>
 
       {/* VZ Math Mode Tabs: Workbook vs Dedicated KaTeX LaTeX Formula Editor */}
@@ -1433,70 +1497,109 @@ export function EkonometricsEditor({
 
   return (
     <div className="max-w-6xl mx-auto px-4 sm:px-6 py-6 space-y-6">
+      {/* Grouped Tabbed Ribbon (VZ Ekonometrics) */}
+      <div className="-mx-4 sm:-mx-6 -mt-6">
+        <EditorRibbon
+          lang={lang}
+          testIdPrefix="ekon-ribbon"
+          defaultTabId="home"
+          rightSlot={
+            <span className="font-mono text-[11px] text-blue-600 dark:text-blue-400">
+              ekon.vz.gay · {data.rows.length} obs
+            </span>
+          }
+          tabs={[
+            {
+              id: 'home',
+              labelId: 'Beranda & Data',
+              labelEn: 'Home & Data',
+              content: (
+                <>
+                  <button
+                    type="button"
+                    onClick={addRow}
+                    className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>{lang === 'id' ? 'Tambah Observasi' : 'Add Observation'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTemplatesModalOpen(true)}
+                    className="px-2.5 py-1.5 rounded-lg border border-blue-200 dark:border-blue-500/30 bg-blue-50/70 dark:bg-blue-500/10 text-blue-700 dark:text-blue-300 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <LayoutTemplate className="w-3.5 h-3.5" />
+                    <span>{lang === 'id' ? 'Galeri Template' : 'Templates Gallery'}</span>
+                  </button>
+                </>
+              ),
+            },
+            {
+              id: 'model',
+              labelId: 'Model & Diagnostik',
+              labelEn: 'Model & Diagnostics',
+              content: (
+                <>
+                  <select
+                    aria-label="Econometric model type"
+                    value={modelType}
+                    onChange={(e) =>
+                      onChangeEkonometrics({
+                        ...data,
+                        modelType: e.target.value as EkonometricsModelType,
+                      })
+                    }
+                    className="px-2.5 py-1.5 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] text-xs font-semibold"
+                  >
+                    <option value="ols">OLS Linear Sederhana (Y = β₀ + β₁X₁)</option>
+                    <option value="multiple_ols">Regresi Berganda Multi-X (Y = β₀ + β₁X₁ + β₂X₂ + β₃X₃)</option>
+                    <option value="log_linear">Log-Linear Elastisitas (ln Y = β₀ + β₁ ln X₁)</option>
+                    <option value="arima_ma">Deret Waktu ARIMA(1,1,0) & Moving Average (SMA/EMA)</option>
+                    <option value="timeseries_acf">Autokorelasi Deret Waktu (ACF & Durbin-Watson)</option>
+                  </select>
+                  {onOpenAppHelp && (
+                    <button
+                      type="button"
+                      onClick={onOpenAppHelp}
+                      className="px-2.5 py-1.5 rounded-lg border border-indigo-200 dark:border-indigo-500/30 bg-indigo-50/80 dark:bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <HelpCircle className="w-3.5 h-3.5" />
+                      <span>{lang === 'id' ? 'Panduan Ekonometrika' : 'Econometrics Guide'}</span>
+                    </button>
+                  )}
+                </>
+              ),
+            },
+            {
+              id: 'export',
+              labelId: 'Ekspor & Cetak',
+              labelEn: 'Export & Print',
+              content: (
+                <>
+                  <button
+                    type="button"
+                    onClick={handleExportEkonOds}
+                    className="px-2.5 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50/70 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>{lang === 'id' ? 'Ekspor Dataset .ods' : 'Export Dataset .ods'}</span>
+                  </button>
+                  <PrintExportButtons doc={doc} lang={lang} onOpenPrintPreview={onOpenPrintPreview} />
+                </>
+              ),
+            },
+          ]}
+        />
+      </div>
+
       {/* Header */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <p className="font-mono text-xs text-blue-600 dark:text-blue-400">
-            ekon.vz.gay · {lang === 'id' ? 'Regresi Berganda Multi-X, ARIMA/MA & Uji Asumsi Klasik' : 'Multi-X OLS, ARIMA/MA & Classical Assumption Tests'}
-          </p>
-          <h2 className="font-display text-lg font-bold text-slate-900 dark:text-white">
-            {lang === 'id' ? 'Laboratorium Ekonometrika & Diagnostik Statistik' : 'Econometric Modeling & Statistical Diagnostics Lab'}
-          </h2>
-        </div>
-        <div className="flex items-center gap-2 flex-wrap no-print">
-          {onOpenAppHelp && (
-            <button
-              type="button"
-              onClick={onOpenAppHelp}
-              className="px-2.5 py-1.5 rounded-lg border border-indigo-200 dark:border-indigo-500/30 bg-indigo-50/80 dark:bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-            >
-              <HelpCircle className="w-3.5 h-3.5" />
-              <span>{lang === 'id' ? 'Panduan Ekonometrika' : 'Econometrics Guide'}</span>
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={() => setTemplatesModalOpen(true)}
-            className="px-2.5 py-1.5 rounded-lg border border-blue-200 dark:border-blue-500/30 bg-blue-50/70 dark:bg-blue-500/10 text-blue-700 dark:text-blue-300 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
-          >
-            <LayoutTemplate className="w-3.5 h-3.5" />
-            <span>{lang === 'id' ? 'Galeri Template' : 'Templates Gallery'}</span>
-          </button>
-          <select
-            aria-label="Econometric model type"
-            value={modelType}
-            onChange={(e) =>
-              onChangeEkonometrics({
-                ...data,
-                modelType: e.target.value as EkonometricsModelType,
-              })
-            }
-            className="px-2.5 py-1.5 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] text-xs font-semibold"
-          >
-            <option value="ols">OLS Linear Sederhana (Y = β₀ + β₁X₁)</option>
-            <option value="multiple_ols">Regresi Berganda Multi-X (Y = β₀ + β₁X₁ + β₂X₂ + β₃X₃)</option>
-            <option value="log_linear">Log-Linear Elastisitas (ln Y = β₀ + β₁ ln X₁)</option>
-            <option value="arima_ma">Deret Waktu ARIMA(1,1,0) & Moving Average (SMA/EMA)</option>
-            <option value="timeseries_acf">Autokorelasi Deret Waktu (ACF & Durbin-Watson)</option>
-          </select>
-          <button
-            type="button"
-            onClick={handleExportEkonOds}
-            className="px-2.5 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50/70 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span>.ods</span>
-          </button>
-          <PrintExportButtons doc={doc} lang={lang} onOpenPrintPreview={onOpenPrintPreview} />
-          <button
-            type="button"
-            onClick={addRow}
-            className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span>{lang === 'id' ? 'Tambah Observasi' : 'Add Observation'}</span>
-          </button>
-        </div>
+      <div>
+        <p className="font-mono text-xs text-blue-600 dark:text-blue-400">
+          ekon.vz.gay · {lang === 'id' ? 'Regresi Berganda Multi-X, ARIMA/MA & Uji Asumsi Klasik' : 'Multi-X OLS, ARIMA/MA & Classical Assumption Tests'}
+        </p>
+        <h2 className="font-display text-lg font-bold text-slate-900 dark:text-white">
+          {lang === 'id' ? 'Laboratorium Ekonometrika & Diagnostik Statistik' : 'Econometric Modeling & Statistical Diagnostics Lab'}
+        </h2>
       </div>
 
       {/* Presets & Multi-X Variable Toggles */}
@@ -2357,62 +2460,115 @@ export function MetricsEditor({
 
   return (
     <div className="max-w-6xl mx-auto px-4 sm:px-6 py-6 space-y-6">
-      {/* Header */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <p className="font-mono text-xs text-blue-600 dark:text-blue-400">
-            metrics.vz.gay · {lang === 'id' ? 'Studio Pembuat 8 Jenis Bagan, Analitik & Sisipkan ke Docs/Slides' : '8-Type Interactive Chart Studio, Analytics & Docs/Slides Embed'}
-          </p>
-          <h2 className="font-display text-lg font-bold text-slate-900 dark:text-white">
-            {lang === 'id' ? 'Studio Bagan & Diagram Interaktif + Analitik Ekosistem' : 'Interactive Chart & Diagram Studio + Ecosystem Analytics'}
-          </h2>
-        </div>
+      {/* Grouped Tabbed Ribbon (VZ Metrics) */}
+      <div className="-mx-4 sm:-mx-6 -mt-6">
+        <EditorRibbon
+          lang={lang}
+          testIdPrefix="metrics-ribbon"
+          defaultTabId="home"
+          rightSlot={
+            <span className="font-mono text-[11px] text-blue-600 dark:text-blue-400">
+              metrics.vz.gay · {data.series.length} {lang === 'id' ? 'titik' : 'pts'}
+            </span>
+          }
+          tabs={[
+            {
+              id: 'home',
+              labelId: 'Beranda & Tampilan',
+              labelEn: 'Home & Views',
+              content: (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setMetricsViewTab('studio')}
+                    className={`px-2.5 py-1.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer ${
+                      metricsViewTab === 'studio'
+                        ? 'border-blue-600 bg-blue-600 text-white'
+                        : 'border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-slate-700 dark:text-slate-200'
+                    }`}
+                  >
+                    <BarChart3 className="w-3.5 h-3.5" />
+                    <span>{lang === 'id' ? 'Studio Bagan' : 'Chart Studio'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setMetricsViewTab('dashboard')}
+                    className={`px-2.5 py-1.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer ${
+                      metricsViewTab === 'dashboard'
+                        ? 'border-blue-600 bg-blue-600 text-white'
+                        : 'border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-slate-700 dark:text-slate-200'
+                    }`}
+                  >
+                    <LayoutGrid className="w-3.5 h-3.5" />
+                    <span>{lang === 'id' ? 'Dasbor Grid' : 'Grid Dashboard'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTemplatesModalOpen(true)}
+                    className="px-2.5 py-1.5 rounded-lg border border-blue-200 dark:border-blue-500/30 bg-blue-50/70 dark:bg-blue-500/10 text-blue-700 dark:text-blue-300 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <LayoutTemplate className="w-3.5 h-3.5" />
+                    <span>{lang === 'id' ? 'Galeri Template' : 'Templates Gallery'}</span>
+                  </button>
+                  {onOpenAppHelp && (
+                    <button
+                      type="button"
+                      onClick={onOpenAppHelp}
+                      className="px-2.5 py-1.5 rounded-lg border border-indigo-200 dark:border-indigo-500/30 bg-indigo-50/80 dark:bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <HelpCircle className="w-3.5 h-3.5" />
+                      <span>{lang === 'id' ? 'Panduan Pembuat Bagan' : 'Chart Builder Guide'}</span>
+                    </button>
+                  )}
+                </>
+              ),
+            },
+            {
+              id: 'export',
+              labelId: 'Ekspor & Cetak',
+              labelEn: 'Export & Print',
+              content: (
+                <>
+                  <button
+                    type="button"
+                    onClick={handleDownloadChartSvg}
+                    className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-slate-700 dark:text-slate-200 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>SVG</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleDownloadChartPng()}
+                    className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-slate-700 dark:text-slate-200 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>PNG</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleExportMetricsOds}
+                    className="px-2.5 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50/70 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>.ods</span>
+                  </button>
+                  <PrintExportButtons doc={doc} lang={lang} onOpenPrintPreview={onOpenPrintPreview} />
+                </>
+              ),
+            },
+          ]}
+        />
+      </div>
 
-        <div className="flex items-center gap-2 flex-wrap no-print">
-          {onOpenAppHelp && (
-            <button
-              type="button"
-              onClick={onOpenAppHelp}
-              className="px-2.5 py-1.5 rounded-lg border border-indigo-200 dark:border-indigo-500/30 bg-indigo-50/80 dark:bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-            >
-              <HelpCircle className="w-3.5 h-3.5" />
-              <span>{lang === 'id' ? 'Panduan Pembuat Bagan' : 'Chart Builder Guide'}</span>
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={() => setTemplatesModalOpen(true)}
-            className="px-2.5 py-1.5 rounded-lg border border-blue-200 dark:border-blue-500/30 bg-blue-50/70 dark:bg-blue-500/10 text-blue-700 dark:text-blue-300 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
-          >
-            <LayoutTemplate className="w-3.5 h-3.5" />
-            <span>{lang === 'id' ? 'Galeri Template' : 'Templates Gallery'}</span>
-          </button>
-          <button
-            type="button"
-            onClick={handleDownloadChartSvg}
-            className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-slate-700 dark:text-slate-200 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span>SVG</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => void handleDownloadChartPng()}
-            className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-slate-700 dark:text-slate-200 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span>PNG</span>
-          </button>
-          <button
-            type="button"
-            onClick={handleExportMetricsOds}
-            className="px-2.5 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50/70 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span>.ods</span>
-          </button>
-          <PrintExportButtons doc={doc} lang={lang} onOpenPrintPreview={onOpenPrintPreview} />
-        </div>
+      {/* Header */}
+      <div>
+        <p className="font-mono text-xs text-blue-600 dark:text-blue-400">
+          metrics.vz.gay · {lang === 'id' ? 'Studio Pembuat 8 Jenis Bagan, Analitik & Sisipkan ke Docs/Slides' : '8-Type Interactive Chart Studio, Analytics & Docs/Slides Embed'}
+        </p>
+        <h2 className="font-display text-lg font-bold text-slate-900 dark:text-white">
+          {lang === 'id' ? 'Studio Bagan & Diagram Interaktif + Analitik Ekosistem' : 'Interactive Chart & Diagram Studio + Ecosystem Analytics'}
+        </h2>
       </div>
 
       {/* Mode Tabs: Chart Studio vs Interactive Multi-Chart Dashboard Grid */}

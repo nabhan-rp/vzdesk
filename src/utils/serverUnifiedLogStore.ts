@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import type {
   ChatMessageEventRecord,
   CowMasterBlobRecord,
@@ -16,12 +17,16 @@ import type {
 } from '../types/desk';
 import {
   computeCowStorageStats,
+  COW_HOT_REVISION_WINDOW,
   isAppendOnlyDocType,
   planCowRevisionCommit,
   reconstructCowPayload,
+  shouldCoalesceCowRevision,
   utf8ByteLength,
 } from './cowDeltaEngine';
 import { classifyExportFile, sanitizeVaultAuditMeta } from './logExportEngine';
+
+const SAFE_ARCHIVE_ID = /^[A-Za-z0-9_-]{1,80}$/;
 
 export interface UnifiedLogDiskSnapshot {
   version: 2;
@@ -32,12 +37,12 @@ export interface UnifiedLogDiskSnapshot {
   chatMessages: ChatMessageEventRecord[];
 }
 
-const MAX_STORED_EVENTS = 4000;
-const MAX_STORED_REVISIONS = 2500;
-const MAX_STORED_CHAT_EVENTS = 10000;
+const MAX_STORED_EVENTS = 6000;
+const MAX_STORED_CHAT_EVENTS = 15000;
 
 export class LocalUnifiedLogStore {
   private readonly filePath: string;
+  private readonly archiveDir: string;
   private masters = new Map<string, LogMasterRecord>();
   private blobs = new Map<string, CowMasterBlobRecord>();
   private revisions: CowRevisionDeltaRecord[] = [];
@@ -47,7 +52,53 @@ export class LocalUnifiedLogStore {
 
   constructor(dataDir: string) {
     this.filePath = path.join(dataDir, 'unified-logs.store');
+    this.archiveDir = path.resolve(dataDir, 'cow-archive');
     this.loadFromDisk();
+  }
+
+  private resolveSafeArchiveFilePath(docId: string, revId: string): string | null {
+    if (!SAFE_ARCHIVE_ID.test(docId) || !SAFE_ARCHIVE_ID.test(revId)) return null;
+    const target = path.resolve(this.archiveDir, docId, `${revId}.json.gz`);
+    if (!target.startsWith(this.archiveDir + path.sep)) return null;
+    return target;
+  }
+
+  private archiveColdRevisionsForDoc(docId: string): void {
+    const docRevs = this.revisions.filter((r) => r.docId === docId);
+    if (docRevs.length <= COW_HOT_REVISION_WINDOW) return;
+    // Keep the newest COW_HOT_REVISION_WINDOW revisions hot; gzip-archive older ones without deleting any version!
+    const coldRevs = docRevs.slice(COW_HOT_REVISION_WINDOW);
+    for (const rev of coldRevs) {
+      if (rev.storageTier === 'r2_gzip' && rev.archiveKey) continue;
+      const targetPath = this.resolveSafeArchiveFilePath(docId, rev.revId);
+      if (!targetPath) continue;
+      try {
+        fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+        const gz = zlib.gzipSync(Buffer.from(rev.deltaJson || '[]', 'utf8'));
+        fs.writeFileSync(targetPath, gz);
+        rev.storageTier = 'r2_gzip';
+        rev.archiveKey = `cow-archive/${docId}/${rev.revId}.json.gz`;
+        rev.compressedBytes = gz.byteLength;
+        rev.deltaJson = '[]';
+      } catch {
+        // Keep inline if archive write fails
+      }
+    }
+  }
+
+  private readRevisionDeltaJson(rev: CowRevisionDeltaRecord): string {
+    if (rev.storageTier === 'r2_gzip' && rev.archiveKey) {
+      const targetPath = this.resolveSafeArchiveFilePath(rev.docId, rev.revId);
+      if (targetPath && fs.existsSync(targetPath)) {
+        try {
+          const gz = fs.readFileSync(targetPath);
+          return zlib.gunzipSync(gz).toString('utf8');
+        } catch {
+          return rev.deltaJson || '[]';
+        }
+      }
+    }
+    return rev.deltaJson || '[]';
   }
 
   private loadFromDisk(): void {
@@ -88,7 +139,8 @@ export class LocalUnifiedLogStore {
         version: 2,
         masters: Object.fromEntries(this.masters.entries()),
         blobs: Object.fromEntries(this.blobs.entries()),
-        revisions: this.revisions.slice(0, MAX_STORED_REVISIONS),
+        // Unlimited CoW revision retention: never truncate or delete older versions back to v1!
+        revisions: this.revisions,
         events: this.events.slice(0, MAX_STORED_EVENTS),
         chatMessages: this.chatMessages.slice(0, MAX_STORED_CHAT_EVENTS),
       };
@@ -144,6 +196,8 @@ export class LocalUnifiedLogStore {
     actorName: string;
     actorEmail?: string;
     domain?: UnifiedLogDomain;
+    isNamedSnapshot?: boolean;
+    snapshotNote?: string;
     metaDelta?: Record<string, unknown>;
   }): { revision?: CowRevisionDeltaRecord; event: UnifiedAuditLogEvent; appendedChatCount: number } {
     const nowIso = new Date().toISOString();
@@ -186,36 +240,82 @@ export class LocalUnifiedLogStore {
     }
 
     const latestRev = this.getLatestRevisionForDoc(params.doc.id) || null;
-    const revId = `rev_${crypto.randomBytes(6).toString('hex')}`;
-    const plan = planCowRevisionCommit({
-      revId,
-      masterId: master.masterId,
-      doc: params.doc,
-      previousDoc: params.previousDoc,
+    const isNamedSnapshot = Boolean(params.isNamedSnapshot || params.actionCode === 'snapshot');
+    const canCoalesce = shouldCoalesceCowRevision({
       latestRevision: latestRev,
-      existingBlobLookup: (hash) => this.blobs.get(hash),
-      actorSub: params.actorSub,
-      actorName: params.actorName,
-      summaryLabel: params.summaryLabel,
+      incomingActorSub: params.actorSub,
+      incomingActionCode: params.actionCode,
+      incomingIsNamedSnapshot: isNamedSnapshot,
       nowIso,
     });
 
-    if (plan.newBlob) {
-      this.blobs.set(plan.newBlob.blobHash, plan.newBlob);
-    } else if (plan.incrementBlobHash) {
-      const existingBlob = this.blobs.get(plan.incrementBlobHash);
-      if (existingBlob) {
-        existingBlob.refCount += 1;
+    let committedRevision: CowRevisionDeltaRecord | undefined;
+
+    if (canCoalesce && latestRev && latestRev.parentRevId) {
+      // Coalesce rapid routine autosaves into the latest revision cleanly without losing its parent state
+      const parentRec = this.reconstructDocumentRevision(params.doc.id, latestRev.parentRevId);
+      const parentRevObj = this.revisions.find((r) => r.revId === latestRev.parentRevId) || null;
+      if (parentRec && parentRevObj) {
+        const coalescedPlan = planCowRevisionCommit({
+          revId: latestRev.revId,
+          masterId: master.masterId,
+          doc: params.doc,
+          previousDoc: parentRec.payload as unknown as DeskDocument,
+          latestRevision: parentRevObj,
+          existingBlobLookup: (hash) => this.blobs.get(hash),
+          actorSub: params.actorSub,
+          actorName: params.actorName,
+          summaryLabel: params.summaryLabel,
+          isNamedSnapshot: false,
+          nowIso,
+        });
+        if (coalescedPlan.newBlob) {
+          this.blobs.set(coalescedPlan.newBlob.blobHash, coalescedPlan.newBlob);
+        }
+        if (coalescedPlan.revision) {
+          const idx = this.revisions.findIndex((r) => r.revId === latestRev.revId);
+          if (idx >= 0) {
+            this.revisions[idx] = coalescedPlan.revision;
+          }
+          committedRevision = coalescedPlan.revision;
+        }
       }
     }
 
-    if (plan.revision) {
-      this.revisions.unshift(plan.revision);
-      if (this.revisions.length > MAX_STORED_REVISIONS) {
-        this.revisions.length = MAX_STORED_REVISIONS;
+    if (!committedRevision) {
+      const revId = `rev_${crypto.randomBytes(6).toString('hex')}`;
+      const plan = planCowRevisionCommit({
+        revId,
+        masterId: master.masterId,
+        doc: params.doc,
+        previousDoc: params.previousDoc,
+        latestRevision: latestRev,
+        existingBlobLookup: (hash) => this.blobs.get(hash),
+        actorSub: params.actorSub,
+        actorName: params.actorName,
+        summaryLabel: params.summaryLabel,
+        isNamedSnapshot,
+        snapshotNote: params.snapshotNote,
+        nowIso,
+      });
+
+      if (plan.newBlob) {
+        this.blobs.set(plan.newBlob.blobHash, plan.newBlob);
+      } else if (plan.incrementBlobHash) {
+        const existingBlob = this.blobs.get(plan.incrementBlobHash);
+        if (existingBlob) {
+          existingBlob.refCount += 1;
+        }
       }
-      master.latestRevId = plan.revision.revId;
-      this.masters.set(master.masterId, master);
+
+      if (plan.revision) {
+        this.revisions.unshift(plan.revision);
+        master.latestRevId = plan.revision.revId;
+        this.masters.set(master.masterId, master);
+        committedRevision = plan.revision;
+        // Archive older revisions beyond the 50-revision hot window as gzip (never deleting v1!)
+        this.archiveColdRevisionsForDoc(params.doc.id);
+      }
     }
 
     const eventDomain: UnifiedLogDomain =
@@ -235,15 +335,16 @@ export class LocalUnifiedLogStore {
       title: params.doc.title,
       domain: eventDomain,
       actionCode: params.actionCode,
-      storageStrategy: plan.revision?.strategy || 'metadata_only',
-      cowRevId: plan.revision?.revId,
-      deltaBytes: plan.revision?.deltaBytes,
-      logicalFullBytes: plan.revision?.logicalFullBytes,
+      storageStrategy: committedRevision?.strategy || 'metadata_only',
+      cowRevId: committedRevision?.revId,
+      deltaBytes: committedRevision?.deltaBytes,
+      logicalFullBytes: committedRevision?.logicalFullBytes,
       summaryNote: params.summaryLabel,
       metaDelta: {
         version: params.doc.version,
-        changedKeys: plan.revision?.changedKeys || [],
-        chainDepth: plan.revision?.chainDepth ?? 0,
+        changedKeys: committedRevision?.changedKeys || [],
+        chainDepth: committedRevision?.chainDepth ?? 0,
+        isNamedSnapshot: isNamedSnapshot || undefined,
         ...(params.metaDelta || {}),
       },
       actorSub: params.actorSub,
@@ -253,7 +354,7 @@ export class LocalUnifiedLogStore {
     });
 
     this.schedulePersist();
-    return { revision: plan.revision, event, appendedChatCount: 0 };
+    return { revision: committedRevision, event, appendedChatCount: 0 };
   }
 
   public appendChatMessageEvent(input: {
@@ -537,20 +638,58 @@ export class LocalUnifiedLogStore {
     return { events: page, stats, hasMore, nextCursor };
   }
 
-  public getDocumentRevisions(docId: string): {
+  public getDocumentRevisions(
+    docId: string,
+    options?: {
+      limit?: number;
+      cursor?: string;
+      filter?: 'all' | 'snapshots' | 'archived';
+    }
+  ): {
     revisions: CowRevisionDeltaRecord[];
     stats: UnifiedLogStorageStats;
+    totalCount: number;
+    hasMore: boolean;
+    nextCursor: string | null;
   } {
-    const docRevs = this.revisions.filter((r) => r.docId === docId);
-    const hashes = new Set(docRevs.map((r) => r.baseBlobHash));
+    const allDocRevs = this.revisions.filter((r) => r.docId === docId);
+    const hashes = new Set(allDocRevs.map((r) => r.baseBlobHash));
     const docBlobs = Array.from(this.blobs.values()).filter((b) => hashes.has(b.blobHash));
     const stats = computeCowStorageStats({
-      totalEvents: docRevs.length,
+      totalEvents: allDocRevs.length,
       totalAppendOnlyEvents: 0,
-      revisions: docRevs,
+      revisions: allDocRevs,
       blobs: docBlobs,
     });
-    return { revisions: docRevs, stats };
+
+    const filtered = allDocRevs.filter((r) => {
+      if (options?.filter === 'snapshots') {
+        return Boolean(r.isNamedSnapshot || r.summaryLabel.toLowerCase().includes('snapshot'));
+      }
+      if (options?.filter === 'archived') {
+        return r.storageTier === 'r2_gzip';
+      }
+      return true;
+    });
+
+    const limit = Math.min(200, Math.max(10, Number(options?.limit) || 50));
+    let startIdx = 0;
+    if (options?.cursor) {
+      const idx = filtered.findIndex((r) => r.revId === options.cursor);
+      if (idx >= 0) startIdx = idx + 1;
+    }
+
+    const page = filtered.slice(startIdx, startIdx + limit);
+    const hasMore = startIdx + limit < filtered.length;
+    const nextCursor = hasMore && page.length > 0 ? page[page.length - 1].revId : null;
+
+    return {
+      revisions: page,
+      stats,
+      totalCount: allDocRevs.length,
+      hasMore,
+      nextCursor,
+    };
   }
 
   public reconstructDocumentRevision(
@@ -566,7 +705,7 @@ export class LocalUnifiedLogStore {
     const chain: CowRevisionDeltaRecord[] = [];
     let cursor: CowRevisionDeltaRecord | undefined = target;
     let guard = 0;
-    while (cursor && guard < 40) {
+    while (cursor && guard < 60) {
       chain.unshift(cursor);
       if (cursor.chainDepth === 0) break;
       cursor = cursor.parentRevId ? byId.get(cursor.parentRevId) : undefined;
@@ -576,7 +715,12 @@ export class LocalUnifiedLogStore {
     const baseBlob = this.blobs.get(chain[0].baseBlobHash);
     if (!baseBlob) return null;
 
-    const payload = reconstructCowPayload(baseBlob.payloadText, chain.slice(1));
+    const inflatedChain = chain.slice(1).map((rev) => ({
+      ...rev,
+      deltaJson: this.readRevisionDeltaJson(rev),
+    }));
+
+    const payload = reconstructCowPayload(baseBlob.payloadText, inflatedChain);
     return { revision: target, payload };
   }
 

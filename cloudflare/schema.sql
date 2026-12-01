@@ -202,10 +202,14 @@ CREATE TABLE IF NOT EXISTS cow_master_blobs (
   payload_text TEXT NOT NULL,
   byte_size INTEGER NOT NULL,
   ref_count INTEGER NOT NULL DEFAULT 1,
+  storage_tier TEXT NOT NULL DEFAULT 'd1_hot',
+  archive_key TEXT,
+  compressed_bytes INTEGER,
   created_at TEXT NOT NULL
 );
 
 -- 3. Incremental Copy-on-Write Revision Delta Chains (Btrfs-style symlink + tiny JSON patch)
+-- Unlimited time & count retention back to v1; hot window (50 newest) in D1, older revisions gzipped to R2.
 -- Periodic keyframe checkpoint every 15 deltas keeps reconstruction bounded at O(15).
 -- Excluded for real-time append-only streams like VZ Chat.
 CREATE TABLE IF NOT EXISTS cow_revision_deltas (
@@ -223,6 +227,11 @@ CREATE TABLE IF NOT EXISTS cow_revision_deltas (
   changed_keys_json TEXT NOT NULL DEFAULT '[]',
   delta_bytes INTEGER NOT NULL DEFAULT 0,
   logical_full_bytes INTEGER NOT NULL DEFAULT 0,
+  is_named_snapshot INTEGER NOT NULL DEFAULT 0,
+  snapshot_note TEXT,
+  storage_tier TEXT NOT NULL DEFAULT 'd1_hot',
+  archive_key TEXT,
+  compressed_bytes INTEGER,
   actor_sub TEXT NOT NULL,
   actor_name TEXT NOT NULL,
   summary_label TEXT NOT NULL,

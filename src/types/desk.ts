@@ -909,6 +909,7 @@ export interface DocumentActivityEntry {
   actorColor: string;
   version: number;
   timestamp: string;
+  cowRevId?: string;
 }
 
 export type ShortcutCategory = 'document' | 'navigation' | 'tools';
@@ -1169,9 +1170,13 @@ export interface DeskDocument {
 
 export interface CollaboratorPresence {
   clientId: string;
+  sub?: string;
   name: string;
   email: string;
   color: string;
+  role?: 'owner' | 'editor' | 'viewer' | 'guest';
+  sessionCount?: number;
+  connectedAt?: number;
   activeCell?: string;
   activeSlide?: number;
   activeNodeId?: string;
@@ -1347,6 +1352,9 @@ export interface CowMasterBlobRecord {
   payloadText: string;
   byteSize: number;
   refCount: number;
+  storageTier?: 'd1_hot' | 'r2_gzip';
+  archiveKey?: string;
+  compressedBytes?: number;
   createdAt: string;
 }
 
@@ -1366,6 +1374,11 @@ export interface CowRevisionDeltaRecord {
   actorSub: string;
   actorName: string;
   summaryLabel: string;
+  isNamedSnapshot?: boolean;
+  snapshotNote?: string;
+  storageTier?: 'd1_hot' | 'r2_gzip';
+  archiveKey?: string;
+  compressedBytes?: number;
   createdAt: string;
 }
 

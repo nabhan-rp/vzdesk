@@ -51,6 +51,7 @@ import {
   sheetToExcelXml,
 } from '../../utils/sheetEngine';
 import { ColorPickerPopover } from '../ColorPickerPopover';
+import { EditorRibbon } from '../EditorRibbon';
 import { PrintExportButtons } from '../PrintExportButtons';
 import { TemplatesModal } from '../TemplatesModal';
 
@@ -418,278 +419,298 @@ export function SheetsEditor({
 
   return (
     <div className="flex flex-col h-[calc(100dvh-3rem)] sm:h-[calc(100dvh-3.5rem)] max-w-full overflow-x-hidden bg-white dark:bg-[#13161C]">
-      {/* Toolbar */}
-      <div className="px-2.5 sm:px-6 py-1 sm:py-1.5 border-b border-slate-200 dark:border-[#232732] flex flex-nowrap md:flex-wrap items-center justify-between gap-2 overflow-x-auto no-scrollbar shrink-0 no-print">
-        <div className="flex flex-nowrap md:flex-wrap items-center gap-1.5 shrink-0">
-          <button
-            type="button"
-            onClick={addRow}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer whitespace-nowrap"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span>{t.addRow.replace(/^\+\s*/, '')}</span>
-          </button>
-          <button
-            type="button"
-            onClick={addColumn}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer whitespace-nowrap"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span>{t.addCol.replace(/^\+\s*/, '')}</span>
-          </button>
+      {/* Hidden Spreadsheet File Import Input (always mounted across ribbon tabs) */}
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept=".xlsx,.xls,.ods,.fods,.csv,.tsv,text/csv"
+        className="hidden"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          if (file) void handleOpenAndConvertSpreadsheetFile(file);
+          e.target.value = '';
+        }}
+      />
 
-          <select
-            aria-label="Font sel aktif"
-            value={activeCellStyle.fontFamily || 'sans'}
-            onChange={(e) => updateActiveCellStyle({ fontFamily: e.target.value })}
-            className="px-2 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#0B0D11] text-xs max-w-[130px]"
-          >
-            {BUILTIN_DESK_FONTS.map((f) => (
-              <option key={f.id} value={f.id}>{f.label}</option>
-            ))}
-            {customFonts.map((f) => (
-              <option key={f.id} value={f.familyName}>{f.familyName}</option>
-            ))}
-          </select>
+      {/* Unified Grouped Tabbed Ribbon (VZ Sheets) */}
+      <EditorRibbon
+        lang={lang}
+        testIdPrefix="sheets-ribbon"
+        defaultTabId="home"
+        rightSlot={
+          <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+            {sheet.rows}×{sheet.columns} · {selectedRef}
+          </span>
+        }
+        tabs={[
+          {
+            id: 'home',
+            labelId: 'Beranda',
+            labelEn: 'Home',
+            content: (
+              <>
+                <button
+                  type="button"
+                  onClick={addRow}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer whitespace-nowrap"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>{t.addRow.replace(/^\+\s*/, '')}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={addColumn}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer whitespace-nowrap"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>{t.addCol.replace(/^\+\s*/, '')}</span>
+                </button>
 
-          <select
-            aria-label="Sheet cell capitalization"
-            defaultValue=""
-            onChange={(e) => {
-              const mode = e.target.value as TextCaseMode;
-              if (mode) handleSheetCellCaseTransform(mode);
-              e.target.value = '';
-            }}
-            className="px-2 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#0B0D11] text-xs font-semibold"
-          >
-            <option value="" disabled>
-              Aa
-            </option>
-            <option value="uppercase">UPPERCASE</option>
-            <option value="lowercase">lowercase</option>
-            <option value="titlecase">Title Case</option>
-            <option value="sentencecase">Sentence case</option>
-          </select>
+                <span className="h-4 w-px bg-slate-200 dark:bg-[#232732] hidden sm:inline-block" />
 
-          <ColorPickerPopover
-            label={lang === 'id' ? 'Teks' : 'Text'}
-            value={activeCellStyle.textColor || '#0f172a'}
-            onChange={(textColor) => updateActiveCellStyle({ textColor })}
-            compact
-          />
-          <ColorPickerPopover
-            label={lang === 'id' ? 'Isi' : 'Fill'}
-            value={activeCellStyle.bgColor || '#ffffff'}
-            onChange={(bgColor) => updateActiveCellStyle({ bgColor })}
-            compact
-          />
+                <select
+                  aria-label="Font sel aktif"
+                  value={activeCellStyle.fontFamily || 'sans'}
+                  onChange={(e) => updateActiveCellStyle({ fontFamily: e.target.value })}
+                  className="px-2 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#0B0D11] text-xs max-w-[130px]"
+                >
+                  {BUILTIN_DESK_FONTS.map((f) => (
+                    <option key={f.id} value={f.id}>{f.label}</option>
+                  ))}
+                  {customFonts.map((f) => (
+                    <option key={f.id} value={f.familyName}>{f.familyName}</option>
+                  ))}
+                </select>
 
-          <button
-            type="button"
-            onClick={() => sortActiveColumn('asc')}
-            title={lang === 'id' ? `Urutkan Kolom ${colIndexToLetter(activeColIndex)} A → Z` : `Sort Column ${colIndexToLetter(activeColIndex)} A → Z`}
-            className="p-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer"
-          >
-            <ArrowUpAZ className="w-3.5 h-3.5" />
-          </button>
-          <button
-            type="button"
-            onClick={() => sortActiveColumn('desc')}
-            title={lang === 'id' ? `Urutkan Kolom ${colIndexToLetter(activeColIndex)} Z → A` : `Sort Column ${colIndexToLetter(activeColIndex)} Z → A`}
-            className="p-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer"
-          >
-            <ArrowDownZA className="w-3.5 h-3.5" />
-          </button>
-        </div>
+                <select
+                  aria-label="Sheet cell capitalization"
+                  defaultValue=""
+                  onChange={(e) => {
+                    const mode = e.target.value as TextCaseMode;
+                    if (mode) handleSheetCellCaseTransform(mode);
+                    e.target.value = '';
+                  }}
+                  className="px-2 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#0B0D11] text-xs font-semibold"
+                >
+                  <option value="" disabled>Aa</option>
+                  <option value="uppercase">UPPERCASE</option>
+                  <option value="lowercase">lowercase</option>
+                  <option value="titlecase">Title Case</option>
+                  <option value="sentencecase">Sentence case</option>
+                </select>
 
-        <div className="flex items-center gap-1.5">
-          <div className="inline-flex items-center rounded-lg border border-slate-200 dark:border-[#232732] overflow-hidden">
-            <button
-              type="button"
-              data-testid="sheets-formula-guide-btn"
-              onClick={() => setFormulaGuideOpen((v) => !v)}
-              className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium cursor-pointer whitespace-nowrap ${
-                formulaGuideOpen
-                  ? 'bg-blue-600 text-white'
-                  : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B]'
-              }`}
-            >
-              <BookOpen className="w-3.5 h-3.5" />
-              <span>
-                {lang === 'id'
-                  ? `Panduan ${SHEET_FORMULA_CATALOG.length} Rumus`
-                  : `${SHEET_FORMULA_CATALOG.length} Formulas`}
-              </span>
-            </button>
-            <button
-              type="button"
-              data-testid="sheets-formula-popup-mode-btn"
-              onClick={() => {
-                setFormulaGuideDisplayMode('popup');
-                setFormulaGuideOpen(true);
-              }}
-              title={
-                lang === 'id'
-                  ? 'Buka Panduan Rumus dalam Mode Pop-up Mengambang (Editor Tidak Sempit)'
-                  : 'Open Formula Guide in Floating Pop-up Modal'
-              }
-              className="px-2 py-1.5 border-l border-slate-200 dark:border-[#232732] text-[11px] font-semibold text-indigo-700 dark:text-indigo-300 bg-indigo-50/70 dark:bg-indigo-950/40 hover:bg-indigo-100 cursor-pointer whitespace-nowrap"
-            >
-              Pop-up
-            </button>
-            <a
-              href={formulaNewWindowUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              data-testid="sheets-formula-newwindow-link"
-              title={
-                lang === 'id'
-                  ? 'Buka Panduan 86 Rumus di Jendela / Tab Baru'
-                  : 'Open 86 Formulas Guide in New Window / Tab'
-              }
-              className="inline-flex items-center gap-1 px-2 py-1.5 border-l border-slate-200 dark:border-[#232732] text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] whitespace-nowrap"
-            >
-              <ExternalLink className="w-3 h-3" />
-              <span className="hidden sm:inline">{lang === 'id' ? 'Jendela Baru' : 'New Window'}</span>
-            </a>
-          </div>
+                <ColorPickerPopover
+                  label={lang === 'id' ? 'Teks' : 'Text'}
+                  value={activeCellStyle.textColor || '#0f172a'}
+                  onChange={(textColor) => updateActiveCellStyle({ textColor })}
+                  compact
+                />
+                <ColorPickerPopover
+                  label={lang === 'id' ? 'Isi' : 'Fill'}
+                  value={activeCellStyle.bgColor || '#ffffff'}
+                  onChange={(bgColor) => updateActiveCellStyle({ bgColor })}
+                  compact
+                />
 
-          <button
-            type="button"
-            data-testid="sheets-collapse-ribbon-btn"
-            onClick={() => setRibbonCollapsed((v) => !v)}
-            title={
-              ribbonCollapsed
-                ? lang === 'id'
-                  ? 'Tampilkan Pita Alat'
-                  : 'Expand Ribbon'
-                : lang === 'id'
-                ? 'Sembunyikan Pita Alat'
-                : 'Collapse Ribbon'
-            }
-            className="p-1.5 rounded-md text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer"
-          >
-            {ribbonCollapsed ? <ChevronDown className="w-4 h-4" /> : <ChevronUp className="w-4 h-4" />}
-          </button>
-        </div>
-      </div>
+                <span className="h-4 w-px bg-slate-200 dark:bg-[#232732] hidden sm:inline-block" />
 
-      {!ribbonCollapsed && (
-        <div className="px-3 sm:px-6 py-1.5 bg-[#FAFAFA] dark:bg-[#101319] border-b border-slate-200 dark:border-[#232732] flex flex-wrap items-center justify-between gap-2 max-h-[36vh] overflow-y-auto md:max-h-none md:overflow-visible shrink-0 no-print">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => setTemplatesModalOpen(true)}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-blue-200 dark:border-blue-500/30 bg-blue-50/70 dark:bg-blue-500/10 text-blue-700 dark:text-blue-300 text-xs font-medium hover:bg-blue-100 dark:hover:bg-blue-500/20 cursor-pointer whitespace-nowrap"
-            >
-              <LayoutTemplate className="w-3.5 h-3.5" />
-              <span>{lang === 'id' ? 'Galeri Template' : 'Templates Gallery'}</span>
-            </button>
+                <button
+                  type="button"
+                  onClick={() => sortActiveColumn('asc')}
+                  title={lang === 'id' ? `Urutkan Kolom ${colIndexToLetter(activeColIndex)} A → Z` : `Sort Column ${colIndexToLetter(activeColIndex)} A → Z`}
+                  className="p-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer"
+                >
+                  <ArrowUpAZ className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => sortActiveColumn('desc')}
+                  title={lang === 'id' ? `Urutkan Kolom ${colIndexToLetter(activeColIndex)} Z → A` : `Sort Column ${colIndexToLetter(activeColIndex)} Z → A`}
+                  className="p-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer"
+                >
+                  <ArrowDownZA className="w-3.5 h-3.5" />
+                </button>
 
-            <button
-              type="button"
-              onClick={() => onChangeSheet({ ...sheet, freezeHeader: !sheet.freezeHeader })}
-              title={lang === 'id' ? 'Bekukan Baris Header (Baris 1)' : 'Freeze Header Row (Row 1)'}
-              className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs font-medium cursor-pointer whitespace-nowrap ${
-                sheet.freezeHeader
-                  ? 'border-blue-500 bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300'
-                  : 'border-slate-200 dark:border-[#232732] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B]'
-              }`}
-            >
-              <Lock className="w-3 h-3" />
-              <span>{lang === 'id' ? 'Bekukan Baris 1' : 'Freeze Row 1'}</span>
-            </button>
+                <button
+                  type="button"
+                  onClick={() => setTemplatesModalOpen(true)}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-blue-200 dark:border-blue-500/30 bg-blue-50/70 dark:bg-blue-500/10 text-blue-700 dark:text-blue-300 text-xs font-medium hover:bg-blue-100 dark:hover:bg-blue-500/20 cursor-pointer whitespace-nowrap"
+                >
+                  <LayoutTemplate className="w-3.5 h-3.5" />
+                  <span>{lang === 'id' ? 'Galeri Template' : 'Templates Gallery'}</span>
+                </button>
+              </>
+            ),
+          },
+          {
+            id: 'data',
+            labelId: 'Data & Rumus',
+            labelEn: 'Data & Formulas',
+            content: (
+              <>
+                <select
+                  aria-label="Format angka sel"
+                  value={sheet.numberFormat || 'auto'}
+                  onChange={(e) =>
+                    onChangeSheet({
+                      ...sheet,
+                      numberFormat: e.target.value as 'auto' | 'idr' | 'usd' | 'percent',
+                    })
+                  }
+                  className="px-2 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#0B0D11] text-xs font-mono text-slate-700 dark:text-slate-200"
+                >
+                  <option value="auto">Format: Auto</option>
+                  <option value="idr">Rp (IDR)</option>
+                  <option value="usd">$ (USD)</option>
+                  <option value="percent">% (Persen)</option>
+                </select>
 
-            <select
-              aria-label="Format angka sel"
-              value={sheet.numberFormat || 'auto'}
-              onChange={(e) =>
-                onChangeSheet({
-                  ...sheet,
-                  numberFormat: e.target.value as 'auto' | 'idr' | 'usd' | 'percent',
-                })
-              }
-              className="px-2 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#0B0D11] text-xs font-mono text-slate-700 dark:text-slate-200"
-            >
-              <option value="auto">Format: Auto</option>
-              <option value="idr">Rp (IDR)</option>
-              <option value="usd">$ (USD)</option>
-              <option value="percent">% (Persen)</option>
-            </select>
+                <select
+                  aria-label="Standar rumus spreadsheet"
+                  value={sheet.formulaDialect || 'excel'}
+                  onChange={(e) =>
+                    onChangeSheet({
+                      ...sheet,
+                      formulaDialect: e.target.value as SheetFormulaDialect,
+                    })
+                  }
+                  title="Standar sintaks rumus (Excel, Google Sheets, LibreOffice Calc — dukung koma & titik koma)"
+                  className="px-2 py-1.5 rounded-lg border border-indigo-200 dark:border-indigo-500/30 bg-indigo-50/60 dark:bg-indigo-500/10 text-xs font-medium text-indigo-700 dark:text-indigo-300"
+                >
+                  <option value="excel">Standar: MS Excel</option>
+                  <option value="google">Standar: Google Sheets</option>
+                  <option value="libreoffice">Standar: LibreOffice Calc</option>
+                </select>
 
-            <select
-              aria-label="Standar rumus spreadsheet"
-              value={sheet.formulaDialect || 'excel'}
-              onChange={(e) =>
-                onChangeSheet({
-                  ...sheet,
-                  formulaDialect: e.target.value as SheetFormulaDialect,
-                })
-              }
-              title="Standar sintaks rumus (Excel, Google Sheets, LibreOffice Calc — dukung koma & titik koma)"
-              className="px-2 py-1.5 rounded-lg border border-indigo-200 dark:border-indigo-500/30 bg-indigo-50/60 dark:bg-indigo-500/10 text-xs font-medium text-indigo-700 dark:text-indigo-300"
-            >
-              <option value="excel">Standar: MS Excel</option>
-              <option value="google">Standar: Google Sheets</option>
-              <option value="libreoffice">Standar: LibreOffice Calc</option>
-            </select>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-1.5">
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept=".xlsx,.xls,.ods,.fods,.csv,.tsv,text/csv"
-              className="hidden"
-              onChange={(e) => {
-                const file = e.target.files?.[0];
-                if (file) void handleOpenAndConvertSpreadsheetFile(file);
-                e.target.value = '';
-              }}
-            />
-            <button
-              type="button"
-              onClick={() => fileInputRef.current?.click()}
-              title="Buka & konversi otomatis file MS Excel (.xlsx/.xls), LibreOffice Calc (.ods), atau CSV"
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer whitespace-nowrap"
-            >
-              <Upload className="w-3.5 h-3.5" />
-              <span>{lang === 'id' ? 'Buka Excel / Calc (.xlsx/.ods)' : 'Open Excel / Calc (.xlsx/.ods)'}</span>
-            </button>
-            <button
-              type="button"
-              onClick={handleExportCsv}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer whitespace-nowrap"
-            >
-              <Download className="w-3.5 h-3.5" />
-              <span>{t.exportCsv}</span>
-            </button>
-            <button
-              type="button"
-              onClick={handleExportOds}
-              title="LibreOffice Calc (.ods)"
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50/70 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-xs font-medium hover:bg-emerald-100 cursor-pointer whitespace-nowrap"
-            >
-              <FileSpreadsheet className="w-3.5 h-3.5" />
-              <span>.ods (Calc)</span>
-            </button>
-            <button
-              type="button"
-              onClick={handleExportXls}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-900 dark:bg-blue-600 text-white text-xs font-medium hover:bg-slate-800 dark:hover:bg-blue-500 cursor-pointer whitespace-nowrap"
-            >
-              <FileSpreadsheet className="w-3.5 h-3.5" />
-              <span>{t.exportXls}</span>
-            </button>
-            <PrintExportButtons
-              doc={doc}
-              lang={lang}
-              onOpenPrintPreview={onOpenPrintPreview}
-              defaultOverrides={{ orientation: printLandscape ? 'landscape' : 'portrait' }}
-            />
-          </div>
-        </div>
-      )}
+                <div className="inline-flex items-center rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] overflow-hidden">
+                  <button
+                    type="button"
+                    data-testid="sheets-formula-guide-btn"
+                    onClick={() => setFormulaGuideOpen((v) => !v)}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium cursor-pointer whitespace-nowrap ${
+                      formulaGuideOpen
+                        ? 'bg-blue-600 text-white'
+                        : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B]'
+                    }`}
+                  >
+                    <BookOpen className="w-3.5 h-3.5" />
+                    <span>
+                      {lang === 'id'
+                        ? `Panduan ${SHEET_FORMULA_CATALOG.length} Rumus`
+                        : `${SHEET_FORMULA_CATALOG.length} Formulas`}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="sheets-formula-popup-mode-btn"
+                    onClick={() => {
+                      setFormulaGuideDisplayMode('popup');
+                      setFormulaGuideOpen(true);
+                    }}
+                    title={
+                      lang === 'id'
+                        ? 'Buka Panduan Rumus dalam Mode Pop-up Mengambang (Editor Tidak Sempit)'
+                        : 'Open Formula Guide in Floating Pop-up Modal'
+                    }
+                    className="px-2 py-1.5 border-l border-slate-200 dark:border-[#232732] text-[11px] font-semibold text-indigo-700 dark:text-indigo-300 bg-indigo-50/70 dark:bg-indigo-950/40 hover:bg-indigo-100 cursor-pointer whitespace-nowrap"
+                  >
+                    Pop-up
+                  </button>
+                  <a
+                    href={formulaNewWindowUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    data-testid="sheets-formula-newwindow-link"
+                    title={
+                      lang === 'id'
+                        ? 'Buka Panduan Rumus di Jendela / Tab Baru'
+                        : 'Open Formulas Guide in New Window / Tab'
+                    }
+                    className="inline-flex items-center gap-1 px-2 py-1.5 border-l border-slate-200 dark:border-[#232732] text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] whitespace-nowrap"
+                  >
+                    <ExternalLink className="w-3 h-3" />
+                    <span className="hidden sm:inline">{lang === 'id' ? 'Jendela Baru' : 'New Window'}</span>
+                  </a>
+                </div>
+              </>
+            ),
+          },
+          {
+            id: 'view',
+            labelId: 'Tampilan',
+            labelEn: 'View',
+            content: (
+              <>
+                <button
+                  type="button"
+                  onClick={() => onChangeSheet({ ...sheet, freezeHeader: !sheet.freezeHeader })}
+                  title={lang === 'id' ? 'Bekukan Baris Header (Baris 1)' : 'Freeze Header Row (Row 1)'}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs font-medium cursor-pointer whitespace-nowrap ${
+                    sheet.freezeHeader
+                      ? 'border-blue-500 bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300'
+                      : 'border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B]'
+                  }`}
+                >
+                  <Lock className="w-3 h-3" />
+                  <span>{lang === 'id' ? 'Bekukan Baris 1' : 'Freeze Row 1'}</span>
+                </button>
+                <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400 px-2">
+                  COUNT: {numericStats.count} · SUM: {numericStats.sum.toLocaleString(lang === 'id' ? 'id-ID' : 'en-US')}
+                </span>
+              </>
+            ),
+          },
+          {
+            id: 'export',
+            labelId: 'Impor & Ekspor',
+            labelEn: 'Import & Export',
+            content: (
+              <>
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  title="Buka & konversi otomatis file MS Excel (.xlsx/.xls), LibreOffice Calc (.ods), atau CSV"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer whitespace-nowrap"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>{lang === 'id' ? 'Buka Excel / Calc (.xlsx/.ods)' : 'Open Excel / Calc (.xlsx/.ods)'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleExportCsv}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer whitespace-nowrap"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>{t.exportCsv}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleExportOds}
+                  title="LibreOffice Calc (.ods)"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50/70 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-xs font-medium hover:bg-emerald-100 cursor-pointer whitespace-nowrap"
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5" />
+                  <span>.ods (Calc)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleExportXls}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-900 dark:bg-blue-600 text-white text-xs font-medium hover:bg-slate-800 dark:hover:bg-blue-500 cursor-pointer whitespace-nowrap"
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5" />
+                  <span>{t.exportXls}</span>
+                </button>
+                <PrintExportButtons
+                  doc={doc}
+                  lang={lang}
+                  onOpenPrintPreview={onOpenPrintPreview}
+                  defaultOverrides={{ orientation: printLandscape ? 'landscape' : 'portrait' }}
+                />
+              </>
+            ),
+          },
+        ]}
+      />
 
       {convertNotice && (
         <div className="px-4 py-1.5 bg-emerald-50 dark:bg-emerald-950/30 border-b border-emerald-200 dark:border-emerald-500/30 text-xs font-mono text-emerald-800 dark:text-emerald-200 flex items-center justify-between no-print">
