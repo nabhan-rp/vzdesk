@@ -59,6 +59,7 @@ import {
   sanitizeDocumentTags,
   validateOwnershipTransfer,
 } from './src/utils/ownershipAndTags';
+import { buildPwaFileHandlersSpec } from './src/utils/vzFileEcosystem';
 import {
   buildSoftDeleteTimestamps,
   collectOwnerScopedGroupMemberEmails,
@@ -1268,6 +1269,7 @@ async function startServer() {
             purpose: 'maskable',
           },
         ],
+        file_handlers: buildPwaFileHandlersSpec(),
       })
     );
   });

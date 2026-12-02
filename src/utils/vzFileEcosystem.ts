@@ -309,6 +309,43 @@ export function isSupportedVzEcosystemFileName(fileName: string): boolean {
   return Boolean(getVzFileFormatByExtension(lower));
 }
 
+/**
+ * Strict OS file-manager / PWA `launchQueue` allowlist.
+ * Deliberately rejects EVERY `.json` file (including `.vzdoc.json`, `.vdoc.json`, `package.json`, etc.)
+ * so installing the PWA on desktop or mobile NEVER hijacks developer `.json` associations.
+ * Legacy `.vzdoc.json` archives remain importable strictly via the in-app Import dialog.
+ */
+export function isAllowedPwaOsLaunchFileName(fileName: string): boolean {
+  const lower = String(fileName || '').trim().toLowerCase();
+  if (!lower) return false;
+  if (lower.endsWith('.json')) return false;
+  if (lower.endsWith(VZ_SHORTCUT_EXTENSION)) return true;
+  return Boolean(getVzFileFormatByExtension(lower));
+}
+
+export function partitionPwaOsLaunchFiles<T extends { name: string }>(
+  files: T[]
+): { allowed: T[]; blockedJson: T[]; unsupported: T[] } {
+  const allowed: T[] = [];
+  const blockedJson: T[] = [];
+  const unsupported: T[] = [];
+
+  for (const file of files) {
+    const lower = String(file?.name || '').trim().toLowerCase();
+    if (!lower) {
+      unsupported.push(file);
+    } else if (lower.endsWith('.json')) {
+      blockedJson.push(file);
+    } else if (isAllowedPwaOsLaunchFileName(lower)) {
+      allowed.push(file);
+    } else {
+      unsupported.push(file);
+    }
+  }
+
+  return { allowed, blockedJson, unsupported };
+}
+
 export function getVzFileInputAcceptString(): string {
   const exts = VZ_FILE_FORMATS.map((f) => f.extension);
   return [...exts, VZ_SHORTCUT_EXTENSION, '.vzdoc.json'].join(',');

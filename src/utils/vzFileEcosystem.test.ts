@@ -10,8 +10,10 @@ import {
   buildVzNativePackage,
   computeVzDocumentDiffSummary,
   getVzFileFormat,
+  isAllowedPwaOsLaunchFileName,
   isSupportedVzEcosystemFileName,
   parseVzEcosystemFile,
+  partitionPwaOsLaunchFiles,
   VZ_FILE_FORMATS,
   VZ_PACKAGE_SCHEMA,
   VZ_PACKAGE_SCHEMA_VERSION,
@@ -255,7 +257,7 @@ describe('VZ Desk 17-Extension Native File Ecosystem (ZIP v2 + .vzdesk)', () => 
     assert.equal(decrypted.restoredDeskDoc?.patch.diaryData?.notebookName, 'Jurnal Rahasia');
   });
 
-  it('registers all 17 .vz* extensions and .vzdesk in PWA manifest file_handlers WITHOUT claiming application/json', () => {
+  it('registers all 17 .vz* extensions and .vzdesk in PWA manifest file_handlers WITHOUT claiming .json, .vzdoc.json, or .vdoc.json', () => {
     const viteCfg = readFileSync(new URL('../../vite.config.ts', import.meta.url), 'utf8');
     assert.equal(viteCfg.includes('file_handlers:'), true);
     for (const fmt of VZ_FILE_FORMATS) {
@@ -266,11 +268,67 @@ describe('VZ Desk 17-Extension Native File Ecosystem (ZIP v2 + .vzdesk)', () => 
       );
     }
     assert.equal(viteCfg.includes(`'${VZ_SHORTCUT_EXTENSION}'`), true);
-    // Crucial: must NOT register application/json in PWA file_handlers so OS never hijacks .json files
+    // Crucial: must NOT register application/json or any .json extension in PWA file_handlers
     assert.equal(viteCfg.includes("'application/json'"), false);
+    assert.equal(viteCfg.includes("'text/json'"), false);
+    assert.equal(viteCfg.includes("'.json'"), false);
+    assert.equal(viteCfg.includes("'.vzdoc.json'"), false);
+    assert.equal(viteCfg.includes("'.vdoc.json'"), false);
 
     const spec = buildPwaFileHandlersSpec();
     assert.equal('application/json' in spec[0].accept, false);
+    assert.equal('text/json' in spec[0].accept, false);
+    const allRegisteredExts = Object.values(spec[0].accept).flat();
+    for (const ext of allRegisteredExts) {
+      assert.equal(
+        ext.toLowerCase().endsWith('.json'),
+        false,
+        `PWA file_handler must never claim .json extension: ${ext}`
+      );
+    }
+  });
+
+  it('blocks .json, .vzdoc.json, and .vdoc.json from PWA OS launchQueue double-click while allowing .vz* and .vzdesk (and preserving in-app Import)', () => {
+    for (const fmt of VZ_FILE_FORMATS) {
+      assert.equal(
+        isAllowedPwaOsLaunchFileName(`contoh${fmt.extension}`),
+        true,
+        `Expected OS launch allowed for ${fmt.extension}`
+      );
+    }
+    assert.equal(isAllowedPwaOsLaunchFileName('pintasan.vzdesk'), true);
+
+    // Explicitly blocked from OS double-click (zero conflict with developer JSON workflows)
+    assert.equal(isAllowedPwaOsLaunchFileName('package.json'), false);
+    assert.equal(isAllowedPwaOsLaunchFileName('tsconfig.json'), false);
+    assert.equal(isAllowedPwaOsLaunchFileName('catatan.vzdoc.json'), false);
+    assert.equal(isAllowedPwaOsLaunchFileName('catatan.vdoc.json'), false);
+    assert.equal(isAllowedPwaOsLaunchFileName('ARCHIVE.VZDOC.JSON'), false);
+    assert.equal(isAllowedPwaOsLaunchFileName('DRAFT.VDOC.JSON'), false);
+
+    // Still supported for explicit in-app Import button
+    assert.equal(isSupportedVzEcosystemFileName('catatan.vzdoc.json'), true);
+
+    const partitioned = partitionPwaOsLaunchFiles([
+      { name: 'laporan.vzdoc' },
+      { name: 'pintasan.vzdesk' },
+      { name: 'arsip-lama.vzdoc.json' },
+      { name: 'draft.vdoc.json' },
+      { name: 'package.json' },
+      { name: 'notes.txt' },
+    ]);
+    assert.deepEqual(
+      partitioned.allowed.map((f) => f.name),
+      ['laporan.vzdoc', 'pintasan.vzdesk']
+    );
+    assert.deepEqual(
+      partitioned.blockedJson.map((f) => f.name),
+      ['arsip-lama.vzdoc.json', 'draft.vdoc.json', 'package.json']
+    );
+    assert.deepEqual(
+      partitioned.unsupported.map((f) => f.name),
+      ['notes.txt']
+    );
   });
 
   it('computes detailed side-by-side diff summary between cloud workspace doc and imported local .vz* package', async () => {

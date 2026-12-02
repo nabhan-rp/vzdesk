@@ -93,6 +93,7 @@ import {
   getVzFileInputAcceptString,
   hydrateRestoredAssetsForLocalReadOnlyPreview,
   isSupportedVzEcosystemFileName,
+  partitionPwaOsLaunchFiles,
   resolveVzPackageAgainstWorkspace,
   rewriteAssetReferencesInDocPatch,
   setVzEcosystemAuthTokenProvider,
@@ -2237,6 +2238,7 @@ export default function App() {
   }, [documents, loading, handleOpenDocument]);
 
   // PWA File Handling API consumer (window.launchQueue) for double-clicking .vz* / .vzdesk in OS
+  // Strictly blocks .json / .vzdoc.json / .vdoc.json so developer .json files are never hijacked by the PWA.
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const win = window as unknown as {
@@ -2258,15 +2260,25 @@ export default function App() {
           // Ignore unreadable handle
         }
       }
-      if (loadedFiles.length > 0) {
+      if (loadedFiles.length === 0) return;
+
+      const { allowed, blockedJson } = partitionPwaOsLaunchFiles(loadedFiles);
+      if (blockedJson.length > 0) {
+        showActionToast(
+          lang === 'id'
+            ? 'Klik ganda OS untuk berkas .json / .vzdoc.json / .vdoc.json diblokir agar tidak mengganggu file coding developer. Buka arsip warisan .vzdoc.json lewat tombol Impor di dalam aplikasi.'
+            : 'OS double-click is blocked for .json / .vzdoc.json / .vdoc.json files to avoid conflicting with developer JSON files. Use the in-app Import button for legacy .vzdoc.json archives.'
+        );
+      }
+      if (allowed.length > 0) {
         if (loading) {
-          pendingLaunchFilesRef.current.push(...loadedFiles);
+          pendingLaunchFilesRef.current.push(...allowed);
         } else {
-          await handleImportVzEcosystemFiles(loadedFiles);
+          await handleImportVzEcosystemFiles(allowed);
         }
       }
     });
-  }, [handleImportVzEcosystemFiles, loading]);
+  }, [handleImportVzEcosystemFiles, lang, loading, showActionToast]);
 
   // Drain any OS launchQueue files that arrived while workspace auth/documents were still initializing
   useEffect(() => {

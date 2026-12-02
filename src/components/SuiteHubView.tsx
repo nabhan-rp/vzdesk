@@ -377,15 +377,15 @@ export function SuiteHubView({
             </div>
             <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
               {lang === 'id'
-                ? 'Jika VZ Desk dipasang sebagai PWA desktop (Chrome, Edge, Brave, ChromeOS), klik ganda berkas .vz* atau .vzdesk di File Explorer/Finder langsung membuka editor terkait. Pengguna Safari/Firefox dapat memakai Drag-and-Drop atau tombol Impor.'
-                : 'When installed as a desktop PWA on Chromium browsers (Chrome, Edge, Brave, ChromeOS), double-clicking .vz* or .vzdesk files launches directly into VZ Desk. Safari & Firefox users can drag-and-drop or use Import.'}
+                ? 'Saat VZ Desk dipasang sebagai PWA (desktop maupun mobile), klik ganda di File Explorer, Finder, atau File Manager hanya aktif untuk 17 ekstensi .vz* dan .vzdesk. Berkas .json, .vzdoc.json, dan .vdoc.json sengaja tidak didaftarkan agar tidak pernah bentrok dengan berkas JSON milik developer.'
+                : 'When installed as a desktop or mobile PWA, OS file-manager double-click strictly binds only the 17 .vz* extensions and .vzdesk. Generic .json, .vzdoc.json, and .vdoc.json files are intentionally excluded so developer JSON files are never hijacked.'}
             </p>
-            <div className="flex items-center gap-1.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300 pt-1">
-              <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+            <div className="flex items-start gap-1.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300 pt-1">
+              <ShieldCheck className="w-3.5 h-3.5 shrink-0 mt-0.5" />
               <span>
                 {lang === 'id'
-                  ? 'Kompatibel mundur dengan .vzdoc.json (v1) & Brankas .anf'
-                  : 'Fully backward-compatible with legacy .vzdoc.json (v1) & .anf Vault'}
+                  ? 'Arsip lama .vzdoc.json (v1) & Brankas .anf tetap bisa dibuka khusus lewat tombol Impor in-app (non-klik ganda OS)'
+                  : 'Legacy .vzdoc.json (v1) & .anf Vault remain supported via in-app Import only (never OS double-click)'}
               </span>
             </div>
           </div>
