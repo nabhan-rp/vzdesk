@@ -343,11 +343,10 @@ export interface ParsedSlide {
 }
 
 export function splitSlides(deckMarkdown: string): ParsedSlide[] {
-  const rawSlides = deckMarkdown
-    .replace(/\r\n/g, '\n')
-    .split(/\n---\n/g)
-    .map((s) => s.trim())
-    .filter(Boolean);
+  const normalized = (deckMarkdown || '').replace(/\r\n/g, '\n');
+  const rawSlides = normalized
+    .split(/\n\n---\n\n|\n---\n/g)
+    .filter((s, idx, arr) => s.trim().length > 0 || (arr.length === 1 && s.length > 0));
 
   if (rawSlides.length === 0) {
     return [
@@ -701,6 +700,17 @@ export function cleanDomElementToMarkdown(
     }
     return cleaned;
   };
+  const cssColorToHex = (raw: string): string | null => {
+    const trimmed = (raw || '').trim();
+    if (SAFE_HEX_COLOR_RE.test(trimmed)) return trimmed;
+    const rgbMatch = /^rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})(?:\s*,\s*[\d.]+)?\s*\)$/i.exec(trimmed);
+    if (rgbMatch) {
+      const toHex = (n: number) => Math.max(0, Math.min(255, n)).toString(16).padStart(2, '0');
+      return `#${toHex(Number(rgbMatch[1]))}${toHex(Number(rgbMatch[2]))}${toHex(Number(rgbMatch[3]))}`;
+    }
+    return null;
+  };
+
   const serializeInline = (node: Node): string => {
     if (node.nodeType === 3) {
       const raw = (node.textContent || '').replace(/\u00A0/g, ' ');
@@ -736,9 +746,8 @@ export function cleanDomElementToMarkdown(
       return inner ? `<span data-vz-font="${escapeHtml(font)}" style="font-family:${escapeHtml(font)}">${inner}</span>` : '';
     }
     if (tag === 'mark') {
-      const color = sanitizeInlineHexColor(
-        el.getAttribute('data-vz-highlight') || el.style?.backgroundColor || '#fef08a'
-      );
+      const rawBg = el.getAttribute('data-vz-highlight') || el.style?.backgroundColor || '#fef08a';
+      const color = sanitizeInlineHexColor(cssColorToHex(rawBg) || rawBg, '#fef08a');
       const inner = Array.from(el.childNodes).map(serializeInline).join('');
       return inner ? `<mark style="background:${color};padding:0 3px;border-radius:3px">${inner}</mark>` : '';
     }
@@ -750,32 +759,52 @@ export function cleanDomElementToMarkdown(
     if (tag === 'strong' || tag === 'b') return `**${inner}**`;
     if (tag === 'em' || tag === 'i') return `*${inner}*`;
     if (tag === 'u') return `<u>${inner}</u>`;
+    if (tag === 'sup') return `<sup>${inner}</sup>`;
+    if (tag === 'sub') return `<sub>${inner}</sub>`;
     if (tag === 'del' || tag === 's' || tag === 'strike') return `~~${inner}~~`;
     if (tag === 'code') return `\`${inner}\``;
+    if (tag === 'font') {
+      const fontColor = cssColorToHex(el.getAttribute('color') || '');
+      if (fontColor) return `<span style="color:${fontColor}">${inner}</span>`;
+      const face = (el.getAttribute('face') || '').trim();
+      if (face) {
+        const cleanFont = sanitizeFontFamilyToken(face);
+        return `<span data-vz-font="${escapeHtml(cleanFont)}" style="font-family:${escapeHtml(cleanFont)}">${inner}</span>`;
+      }
+      return inner;
+    }
     if (tag === 'a') {
       const href = sanitizeHref(el.getAttribute('href') || '');
       return href ? `[${inner}](${href})` : inner;
     }
     if (tag === 'span') {
-      const deco = (el.style?.textDecoration || '').toLowerCase();
-      if (deco.includes('double') && deco.includes('line-through')) {
-        return `<span style="text-decoration:line-through double">${inner}</span>`;
+      let wrapped = inner;
+      const deco = (el.style?.textDecoration || el.style?.textDecorationLine || '').toLowerCase();
+      const decoStyle = (el.style?.textDecorationStyle || '').toLowerCase();
+      if ((deco.includes('double') || decoStyle.includes('double')) && deco.includes('line-through')) {
+        wrapped = `<span style="text-decoration:line-through double">${wrapped}</span>`;
+      } else {
+        if (deco.includes('underline')) wrapped = `<u>${wrapped}</u>`;
+        if (deco.includes('line-through')) wrapped = `~~${wrapped}~~`;
       }
-      if (deco.includes('underline')) return `<u>${inner}</u>`;
-      if (deco.includes('line-through')) return `~~${inner}~~`;
       const fontFam = (el.style?.fontFamily || '').trim();
       if (fontFam) {
         const cleanFont = sanitizeFontFamilyToken(fontFam);
-        return `<span data-vz-font="${escapeHtml(cleanFont)}" style="font-family:${escapeHtml(cleanFont)}">${inner}</span>`;
+        wrapped = `<span data-vz-font="${escapeHtml(cleanFont)}" style="font-family:${escapeHtml(cleanFont)}">${wrapped}</span>`;
       }
       const fsMatch = /^(\d{1,2})pt$/i.exec((el.style?.fontSize || '').trim());
       if (fsMatch) {
-        return `<span style="font-size:${fsMatch[1]}pt">${inner}</span>`;
+        wrapped = `<span style="font-size:${fsMatch[1]}pt">${wrapped}</span>`;
       }
-      const rawColor = (el.style?.color || '').trim();
-      if (SAFE_HEX_COLOR_RE.test(rawColor)) {
-        return `<span style="color:${rawColor}">${inner}</span>`;
+      const hexColor = cssColorToHex(el.style?.color || '');
+      if (hexColor) {
+        wrapped = `<span style="color:${hexColor}">${wrapped}</span>`;
       }
+      const hexBg = cssColorToHex(el.style?.backgroundColor || '');
+      if (hexBg) {
+        wrapped = `<mark style="background:${hexBg};padding:0 3px;border-radius:3px">${wrapped}</mark>`;
+      }
+      return wrapped;
     }
     return inner;
   };

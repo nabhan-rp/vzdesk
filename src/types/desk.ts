@@ -318,6 +318,13 @@ export interface SharePolicy {
 
 export type SheetFormulaDialect = 'excel' | 'google' | 'libreoffice';
 
+export interface SheetCellBorders {
+  top?: string;
+  right?: string;
+  bottom?: string;
+  left?: string;
+}
+
 export interface SheetCellStyle {
   fontFamily?: string;
   fontSize?: number;
@@ -331,6 +338,7 @@ export interface SheetCellStyle {
   strikethrough?: boolean;
   doubleStrikethrough?: boolean;
   align?: 'left' | 'center' | 'right' | 'justify';
+  borders?: SheetCellBorders;
 }
 
 export interface SheetData {

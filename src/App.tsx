@@ -137,6 +137,7 @@ import {
   OFFICE_AUTO_CONVERT_ACCEPT,
 } from './utils/officeConverter';
 import { createDefaultDashboardWidgets } from './utils/metricsDashboardLayout';
+import { WORKSPACE_LIVE_SOURCE_ID } from './utils/workspaceAnalytics';
 import { downloadDocumentAsPdf, type PrintExportOptions } from './utils/pdfPrintEngine';
 import {
   applyOwnershipTransfer,
@@ -363,6 +364,70 @@ export default function App() {
 
   useEffect(() => {
     activeDocIdRef.current = activeDocId;
+    if (typeof document !== 'undefined') {
+      document.documentElement.classList.toggle('vz-editor-active', Boolean(activeDocId));
+    }
+    return () => {
+      if (typeof document !== 'undefined') {
+        document.documentElement.classList.remove('vz-editor-active');
+      }
+    };
+  }, [activeDocId]);
+
+  // Outside editors (Beranda / VZ Data / Analitik), allow pull-down refresh in mobile PWA
+  // to check for Service Worker updates and reload so newly deployed fixes appear immediately.
+  useEffect(() => {
+    if (activeDocId || typeof window === 'undefined') return;
+    let startY: number | null = null;
+    let pulled = false;
+
+    const onTouchStart = (e: TouchEvent) => {
+      if (e.touches.length !== 1) return;
+      if (window.scrollY <= 2) {
+        startY = e.touches[0].clientY;
+        pulled = false;
+      } else {
+        startY = null;
+      }
+    };
+
+    const onTouchMove = (e: TouchEvent) => {
+      if (startY === null || e.touches.length !== 1) return;
+      const deltaY = e.touches[0].clientY - startY;
+      if (deltaY > 95 && window.scrollY <= 2) {
+        pulled = true;
+      }
+    };
+
+    const onTouchEnd = () => {
+      if (pulled && !activeDocIdRef.current) {
+        pulled = false;
+        startY = null;
+        if ('serviceWorker' in navigator) {
+          navigator.serviceWorker
+            .getRegistration()
+            .then((reg) => reg?.update())
+            .catch(() => {})
+            .finally(() => {
+              window.location.reload();
+            });
+        } else {
+          window.location.reload();
+        }
+        return;
+      }
+      startY = null;
+      pulled = false;
+    };
+
+    window.addEventListener('touchstart', onTouchStart, { passive: true });
+    window.addEventListener('touchmove', onTouchMove, { passive: true });
+    window.addEventListener('touchend', onTouchEnd, { passive: true });
+    return () => {
+      window.removeEventListener('touchstart', onTouchStart);
+      window.removeEventListener('touchmove', onTouchMove);
+      window.removeEventListener('touchend', onTouchEnd);
+    };
   }, [activeDocId]);
 
   useEffect(() => {
@@ -1341,8 +1406,12 @@ export default function App() {
         for (const docId of Array.from(pendingPatchesRef.current.keys())) {
           void flushDocumentSave(docId, { keepalive: true });
         }
-        e.preventDefault();
-        e.returnValue = '';
+        // Only block accidental refresh while actively inside an editor.
+        // Outside editors (Beranda / VZ Data / Analitik), allow pull-to-refresh & PWA updates freely.
+        if (activeDocIdRef.current) {
+          e.preventDefault();
+          e.returnValue = '';
+        }
       }
     };
 
@@ -4026,13 +4095,17 @@ export default function App() {
                 lang={lang}
                 mode="workspace"
                 metricsDocuments={documents.filter((d) => d.type === 'metrics' && !d.deletedAt)}
+                allDocuments={documents}
+                unifiedLogs={unifiedLogs}
+                exportHistory={exportHistory}
                 widgets={
                   workspaceDashboardWidgets.length > 0
                     ? workspaceDashboardWidgets
                     : createDefaultDashboardWidgets(
-                        documents.find((d) => d.type === 'metrics' && !d.deletedAt)?.title ||
-                          'VZ Metrics',
-                        documents.find((d) => d.type === 'metrics' && !d.deletedAt)?.id
+                        lang === 'id'
+                          ? 'Telemetri Ruang Kerja Nyata (7 Hari)'
+                          : 'Real Workspace Telemetry (7 Days)',
+                        WORKSPACE_LIVE_SOURCE_ID
                       )
                 }
                 onChangeWidgets={handleUpdateWorkspaceDashboardWidgets}

@@ -8,6 +8,7 @@ import {
   Download,
   FileSpreadsheet,
   FolderOpen,
+  GripVertical,
   Image as ImageIcon,
   LayoutTemplate,
   Link2,
@@ -45,6 +46,10 @@ import {
   type TextCaseMode,
 } from '../../utils/hunspellEngine';
 import type { PrintExportOptions } from '../../utils/pdfPrintEngine';
+import {
+  moveFormFieldByOffset,
+  reorderFormFieldsById,
+} from '../../utils/formFieldOrder';
 import { isSafeDesignImageHref } from '../../utils/quantEngine';
 import {
   resolveFormFieldRegex,
@@ -121,10 +126,11 @@ export function FormsEditor({
   const [themeDrawerOpen, setThemeDrawerOpen] = useState(false);
   const [assetPickerTarget, setAssetPickerTarget] = useState<FormAssetPickerTarget>(null);
   const [customFonts, setCustomFonts] = useState<UserCustomFont[]>(() => loadUserCustomFonts());
-  const [ribbonCollapsed, setRibbonCollapsed] = useState(false);
   const [spellCheckEnabled, setSpellCheckEnabled] = useState(true);
   const [spellCheckLang, setSpellCheckLang] = useState<SpellCheckLangCode>(lang === 'id' ? 'id' : 'en');
   const [spellModalOpen, setSpellModalOpen] = useState(false);
+  const [draggingFieldId, setDraggingFieldId] = useState<string | null>(null);
+  const [dragOverFieldId, setDragOverFieldId] = useState<string | null>(null);
 
   useEffect(() => {
     const sync = () => setCustomFonts(loadUserCustomFonts());
@@ -260,6 +266,22 @@ export function FormsEditor({
       ...form,
       fields: form.fields.filter((f) => f.id !== id),
     });
+  };
+
+  const handleMoveField = (index: number, delta: -1 | 1) => {
+    const nextFields = moveFormFieldByOffset(form.fields, index, delta);
+    if (nextFields !== form.fields) {
+      onChangeForm({ ...form, fields: nextFields });
+    }
+  };
+
+  const handleReorderFieldDrop = (sourceId: string, targetId: string) => {
+    const nextFields = reorderFormFieldsById(form.fields, sourceId, targetId);
+    if (nextFields !== form.fields) {
+      onChangeForm({ ...form, fields: nextFields });
+    }
+    setDraggingFieldId(null);
+    setDragOverFieldId(null);
   };
 
   const handlePreviewSubmit = async (e: React.FormEvent) => {
@@ -624,7 +646,7 @@ export function FormsEditor({
       />
 
       {/* Main Content */}
-      <div className="flex-1 overflow-y-auto p-4 sm:p-8">
+      <div className="flex-1 overflow-y-auto touch-pan-y p-4 sm:p-8 pb-24 sm:pb-8">
         {tab === 'builder' && (
           <div className="max-w-3xl mx-auto space-y-4">
             <div className="p-4 rounded-xl bg-blue-50/70 dark:bg-blue-500/10 border border-blue-200 dark:border-blue-500/30 flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -704,21 +726,89 @@ export function FormsEditor({
               />
             </div>
 
-            {form.fields.map((field, index) => (
+            {form.fields.map((field, index) => {
+              const isDragging = draggingFieldId === field.id;
+              const isDragTarget = dragOverFieldId === field.id && draggingFieldId !== field.id;
+              return (
               <div
                 key={field.id}
-                className="p-5 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] space-y-3"
+                data-testid={`form-field-card-${index}`}
+                data-field-id={field.id}
+                draggable
+                onDragStart={(e) => {
+                  setDraggingFieldId(field.id);
+                  e.dataTransfer.effectAllowed = 'move';
+                  e.dataTransfer.setData('text/plain', field.id);
+                }}
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  e.dataTransfer.dropEffect = 'move';
+                  if (dragOverFieldId !== field.id) setDragOverFieldId(field.id);
+                }}
+                onDragLeave={() => {
+                  if (dragOverFieldId === field.id) setDragOverFieldId(null);
+                }}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  const sourceId = e.dataTransfer.getData('text/plain') || draggingFieldId || '';
+                  if (sourceId && sourceId !== field.id) {
+                    handleReorderFieldDrop(sourceId, field.id);
+                  } else {
+                    setDraggingFieldId(null);
+                    setDragOverFieldId(null);
+                  }
+                }}
+                onDragEnd={() => {
+                  setDraggingFieldId(null);
+                  setDragOverFieldId(null);
+                }}
+                className={`p-5 rounded-xl bg-white dark:bg-[#13161C] border space-y-3 transition-all ${
+                  isDragTarget
+                    ? 'border-blue-500 ring-2 ring-blue-500/35 bg-blue-50/20 dark:bg-blue-500/10'
+                    : 'border-slate-200 dark:border-[#232732]'
+                } ${isDragging ? 'opacity-55 scale-[0.99]' : ''}`}
               >
-                <div className="flex flex-wrap items-center gap-3">
+                <div className="flex flex-wrap items-center gap-2 sm:gap-3">
+                  <span
+                    title={lang === 'id' ? 'Seret untuk mengubah urutan pertanyaan' : 'Drag to reorder question'}
+                    aria-label={lang === 'id' ? `Seret pertanyaan ${index + 1}` : `Drag question ${index + 1}`}
+                    className="p-1 -ml-1 rounded text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-grab active:cursor-grabbing shrink-0"
+                  >
+                    <GripVertical className="w-4 h-4" />
+                  </span>
+                  <div className="inline-flex items-center rounded-lg border border-slate-200 dark:border-[#232732] bg-[#FAFAFA] dark:bg-[#0B0D11] overflow-hidden shrink-0">
+                    <button
+                      type="button"
+                      data-testid={`form-field-move-up-${index}`}
+                      disabled={index === 0}
+                      onClick={() => handleMoveField(index, -1)}
+                      aria-label={lang === 'id' ? `Geser pertanyaan ${index + 1} ke atas` : `Move question ${index + 1} up`}
+                      title={lang === 'id' ? 'Geser ke atas (^)' : 'Move up (^)'}
+                      className="px-1.5 py-1 text-slate-600 dark:text-slate-300 hover:bg-blue-50 dark:hover:bg-blue-500/20 hover:text-blue-600 disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
+                    >
+                      <ChevronUp className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      data-testid={`form-field-move-down-${index}`}
+                      disabled={index === form.fields.length - 1}
+                      onClick={() => handleMoveField(index, 1)}
+                      aria-label={lang === 'id' ? `Geser pertanyaan ${index + 1} ke bawah` : `Move question ${index + 1} down`}
+                      title={lang === 'id' ? 'Geser ke bawah (v)' : 'Move down (v)'}
+                      className="px-1.5 py-1 border-l border-slate-200 dark:border-[#232732] text-slate-600 dark:text-slate-300 hover:bg-blue-50 dark:hover:bg-blue-500/20 hover:text-blue-600 disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
+                    >
+                      <ChevronDown className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
                   <span className="font-mono text-xs text-slate-400 tabular-nums">
-                    0{index + 1}
+                    {String(index + 1).padStart(2, '0')}
                   </span>
                   <input
                     type="text"
                     aria-label={`Field ${index + 1} label`}
                     value={field.label}
                     onChange={(e) => updateField(field.id, { label: e.target.value })}
-                    className="flex-1 min-w-[200px] px-3 py-1.5 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] text-sm font-medium text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600/40"
+                    className="flex-1 min-w-[180px] px-3 py-1.5 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] text-sm font-medium text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600/40"
                   />
                   <select
                     aria-label={`Field ${index + 1} type`}
@@ -919,7 +1009,8 @@ export function FormsEditor({
                   </button>
                 </div>
               </div>
-            ))}
+            );
+            })}
           </div>
         )}
 

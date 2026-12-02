@@ -2,8 +2,6 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookMarked,
   BookOpen,
-  ChevronDown,
-  ChevronUp,
   Download,
   FileDown,
   Globe,
@@ -118,9 +116,6 @@ export function DiaryEditor({ doc, lang, onChangeDiary, onOpenAnfExport, onOpenP
   );
   const [mediaTarget, setMediaTarget] = useState<NextGenImageTarget>('webp');
   const [mediaStatus, setMediaStatus] = useState<string | null>(null);
-  const [ribbonCollapsed, setRibbonCollapsed] = useState(
-    () => typeof window !== 'undefined' && window.innerWidth < 768
-  );
   const [showRuler, setShowRuler] = useState(true);
   const [marginsMm, setMarginsMm] = useState({ top: 18, right: 18, bottom: 18, left: 18 });
   const [firstLineIndentMm, setFirstLineIndentMm] = useState(0);
@@ -317,7 +312,7 @@ export function DiaryEditor({ doc, lang, onChangeDiary, onOpenAnfExport, onOpenP
   };
 
   return (
-    <div className="flex flex-col min-h-[calc(100dvh-3rem)] sm:min-h-[calc(100dvh-3.5rem)] lg:h-[calc(100dvh-3.5rem)] max-w-full overflow-x-hidden">
+    <div className="flex flex-col min-h-[calc(100dvh-3rem)] sm:min-h-[calc(100dvh-3.5rem)] md:h-[calc(100dvh-3.5rem)] max-w-full overflow-x-clip">
       {/* Hidden Diary File Inputs (always mounted across tabs) */}
       <input
         ref={mediaInputRef}
@@ -654,8 +649,8 @@ export function DiaryEditor({ doc, lang, onChangeDiary, onOpenAnfExport, onOpenP
         </div>
       )}
 
-      <div className="flex-1 min-h-0 grid grid-cols-1 md:grid-cols-[270px_1fr]">
-        <aside className="max-h-56 md:max-h-none border-b md:border-b-0 md:border-r border-slate-200 dark:border-[#232732] bg-[#FAFAFA] dark:bg-[#0E1117] overflow-y-auto p-3 space-y-2.5 no-print">
+      <div className="flex-1 md:min-h-0 grid grid-cols-1 md:grid-cols-[270px_1fr]">
+        <aside className="max-h-52 md:max-h-none border-b md:border-b-0 md:border-r border-slate-200 dark:border-[#232732] bg-[#FAFAFA] dark:bg-[#0E1117] overflow-y-auto touch-pan-y p-3 space-y-2.5 no-print">
           <div className="relative">
             <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
@@ -715,7 +710,7 @@ export function DiaryEditor({ doc, lang, onChangeDiary, onOpenAnfExport, onOpenP
           )}
         </aside>
 
-        <section className="overflow-y-auto bg-white dark:bg-[#0B0D11] p-5 sm:p-8">
+        <section className="md:overflow-y-auto touch-pan-y bg-white dark:bg-[#0B0D11] p-4 sm:p-8 pb-28 md:pb-8">
           {activeEntry ? (
             <div className="max-w-4xl mx-auto space-y-4">
               {showRuler && (
@@ -731,14 +726,16 @@ export function DiaryEditor({ doc, lang, onChangeDiary, onOpenAnfExport, onOpenP
               )}
               <div className="flex items-start gap-3">
                 {showRuler && (
-                  <InteractiveVerticalPaperRuler
-                    paperHeightMm={297}
-                    topMarginMm={marginsMm.top}
-                    bottomMarginMm={marginsMm.bottom}
-                    displayHeightPx={520}
-                    onChangeTopMargin={(top) => setMarginsMm((m) => ({ ...m, top }))}
-                    onChangeBottomMargin={(bottom) => setMarginsMm((m) => ({ ...m, bottom }))}
-                  />
+                  <div className="hidden sm:block shrink-0">
+                    <InteractiveVerticalPaperRuler
+                      paperHeightMm={297}
+                      topMarginMm={marginsMm.top}
+                      bottomMarginMm={marginsMm.bottom}
+                      displayHeightPx={520}
+                      onChangeTopMargin={(top) => setMarginsMm((m) => ({ ...m, top }))}
+                      onChangeBottomMargin={(bottom) => setMarginsMm((m) => ({ ...m, bottom }))}
+                    />
+                  </div>
                 )}
                 <div
                   style={{
@@ -805,6 +802,7 @@ export function DiaryEditor({ doc, lang, onChangeDiary, onOpenAnfExport, onOpenP
                     </div>
                   ) : (
                     <UniversalRichTextField
+                      key={`diary-entry-${doc.id}-${activeEntry.id}`}
                       lang={lang}
                       ariaLabel="Journal entry content"
                       value={activeEntry.body}
@@ -917,9 +915,6 @@ export function PressEditor({ doc, lang, onChangePress, onOpenPrintPreview }: Pr
   const [showPageNumbers, setShowPageNumbers] = useState(true);
   const [showToc, setShowToc] = useState(false);
   const [activeTocId, setActiveTocId] = useState<string | null>(null);
-  const [ribbonCollapsed, setRibbonCollapsed] = useState(
-    () => typeof window !== 'undefined' && window.innerWidth < 768
-  );
   const [showRuler, setShowRuler] = useState(true);
   const [marginsMm, setMarginsMm] = useState({ top: 18, right: 18, bottom: 18, left: 18 });
   const [firstLineIndentMm, setFirstLineIndentMm] = useState(0);
@@ -1149,7 +1144,7 @@ export function PressEditor({ doc, lang, onChangePress, onOpenPrintPreview }: Pr
       : 'grid-cols-1';
 
   return (
-    <div className="flex flex-col min-h-[calc(100dvh-3rem)] sm:min-h-[calc(100dvh-3.5rem)] xl:h-[calc(100dvh-3.5rem)] max-w-full overflow-x-hidden">
+    <div className="flex flex-col min-h-[calc(100dvh-3rem)] sm:min-h-[calc(100dvh-3.5rem)] xl:h-[calc(100dvh-3.5rem)] max-w-full overflow-x-clip">
       {/* Unified Grouped Tabbed Ribbon (VZ Press) */}
       <EditorRibbon
         lang={lang}
@@ -1440,7 +1435,7 @@ export function PressEditor({ doc, lang, onChangePress, onOpenPrintPreview }: Pr
         onOpenSpellModal={() => setSpellModalOpen(true)}
       />
 
-      <div ref={pressRootRef} className="flex-1 min-h-0 flex">
+      <div ref={pressRootRef} className="flex-1 xl:min-h-0 flex">
         {showToc && (
           <DynamicTocSidebar
             lang={lang}
@@ -1453,7 +1448,7 @@ export function PressEditor({ doc, lang, onChangePress, onOpenPrintPreview }: Pr
         )}
 
         <div className="flex-1 min-w-0 grid grid-cols-1 xl:grid-cols-[360px_1fr]">
-          <div className="border-r border-slate-200 dark:border-[#232732] bg-[#FAFAFA] dark:bg-[#0E1117] overflow-y-auto p-4 space-y-4 no-print">
+          <div className="border-b xl:border-b-0 xl:border-r border-slate-200 dark:border-[#232732] bg-[#FAFAFA] dark:bg-[#0E1117] xl:overflow-y-auto touch-pan-y p-4 space-y-4 no-print">
             <div data-press-editor-section="press-lead" className="space-y-2.5">
               <label className="block text-xs font-medium text-slate-600 dark:text-slate-400">
                 Masthead & Issue
@@ -1566,7 +1561,7 @@ export function PressEditor({ doc, lang, onChangePress, onOpenPrintPreview }: Pr
             </div>
           </div>
 
-          <div className="overflow-y-auto p-6 sm:p-10 bg-slate-100/70 dark:bg-[#0B0D11]">
+          <div className="xl:overflow-y-auto touch-pan-y p-4 sm:p-10 pb-28 xl:pb-10 bg-slate-100/70 dark:bg-[#0B0D11]">
             <div className="max-w-4xl mx-auto space-y-3">
               {showRuler && (
                 <InteractivePaperRuler
@@ -1581,14 +1576,16 @@ export function PressEditor({ doc, lang, onChangePress, onOpenPrintPreview }: Pr
               )}
               <div className="flex items-start gap-3">
                 {showRuler && (
-                  <InteractiveVerticalPaperRuler
-                    paperHeightMm={297}
-                    topMarginMm={marginsMm.top}
-                    bottomMarginMm={marginsMm.bottom}
-                    displayHeightPx={560}
-                    onChangeTopMargin={(top) => setMarginsMm((m) => ({ ...m, top }))}
-                    onChangeBottomMargin={(bottom) => setMarginsMm((m) => ({ ...m, bottom }))}
-                  />
+                  <div className="hidden sm:block shrink-0">
+                    <InteractiveVerticalPaperRuler
+                      paperHeightMm={297}
+                      topMarginMm={marginsMm.top}
+                      bottomMarginMm={marginsMm.bottom}
+                      displayHeightPx={560}
+                      onChangeTopMargin={(top) => setMarginsMm((m) => ({ ...m, top }))}
+                      onChangeBottomMargin={(bottom) => setMarginsMm((m) => ({ ...m, bottom }))}
+                    />
+                  </div>
                 )}
                 <article
                   style={{

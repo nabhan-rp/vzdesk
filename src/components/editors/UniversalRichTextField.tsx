@@ -8,6 +8,7 @@ import {
   ChevronDown,
   ChevronUp,
   Code,
+  Code2,
   Copy,
   Edit3,
   Eraser,
@@ -29,8 +30,18 @@ import {
   X,
 } from 'lucide-react';
 import type { Language, UserCustomFont } from '../../types/desk';
-import { BUILTIN_DESK_FONTS, loadUserCustomFonts } from '../../utils/customFonts';
-import type { TextCaseTransformMode } from '../../utils/hunspellEngine';
+import {
+  BUILTIN_DESK_FONTS,
+  loadUserCustomFonts,
+  resolveFontFamilyCss,
+} from '../../utils/customFonts';
+import { transformTextCase, type TextCaseTransformMode } from '../../utils/hunspellEngine';
+import {
+  cleanDomElementToMarkdown,
+  markdownToSafeHtml,
+  sanitizeFontFamilyToken,
+  sanitizeInlineHexColor,
+} from '../../utils/markdownEngine';
 import {
   applyRichTextAction,
   measureInputSelectionRect,
@@ -80,8 +91,52 @@ function useLiveCustomFonts(): UserCustomFont[] {
   return fonts;
 }
 
+function isTouchDevice(): boolean {
+  if (typeof window === 'undefined') return false;
+  return (
+    'ontouchstart' in window ||
+    navigator.maxTouchPoints > 0 ||
+    window.innerWidth < MOBILE_SELECTION_DOCK_BREAKPOINT
+  );
+}
+
+function findClosestBlockElement(node: Node | null, root: HTMLElement): HTMLElement | null {
+  let cur: Node | null = node;
+  while (cur && cur !== root) {
+    if (cur.nodeType === 1) {
+      const tag = (cur as HTMLElement).tagName.toLowerCase();
+      if (['p', 'div', 'h1', 'h2', 'h3', 'h4', 'blockquote', 'li'].includes(tag)) {
+        return cur as HTMLElement;
+      }
+    }
+    cur = cur.parentNode;
+  }
+  return null;
+}
+
+function wrapDomRangeWithElement(
+  range: Range,
+  el: HTMLElement,
+  fallbackText: string
+): Range {
+  if (range.collapsed) {
+    el.textContent = fallbackText;
+    range.insertNode(el);
+    const nextRange = document.createRange();
+    nextRange.selectNodeContents(el);
+    return nextRange;
+  }
+  const contents = range.extractContents();
+  el.appendChild(contents);
+  range.insertNode(el);
+  const nextRange = document.createRange();
+  nextRange.selectNodeContents(el);
+  return nextRange;
+}
+
 /* ============================================================================
- * 1. UNIVERSAL RICH TEXT FIELD (Full Format Bar + Desktop Floating + Mobile Dock)
+ * 1. UNIVERSAL RICH TEXT FIELD (True Visual WYSIWYG + Optional Code Source View
+ *    + Full Format Bar + Desktop Floating Popup + Mobile Keyboard-Pinned Dock)
  * ============================================================================ */
 export interface UniversalRichTextFieldProps {
   lang: Language;
@@ -128,13 +183,18 @@ export function UniversalRichTextField({
   ariaLabel,
 }: UniversalRichTextFieldProps) {
   const customFonts = useLiveCustomFonts();
+  const editableRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const selectionRef = useRef<{ start: number; end: number }>({ start: 0, end: 0 });
+  const savedRangeRef = useRef<Range | null>(null);
+  const lastSyncedValueRef = useRef<string | null>(null);
 
   const [barExpanded, setBarExpanded] = useState(
     showFormatBar === 'full' ? true : defaultExpanded
   );
+  /** 'visual' = pure WYSIWYG (no visible HTML/Markdown tags); 'code' = optional raw syntax view */
+  const [editorMode, setEditorMode] = useState<'visual' | 'code'>('visual');
   const [previewMode, setPreviewMode] = useState(false);
   const [activeFontId, setActiveFontId] = useState('sans');
   const [activeFontSizePt, setActiveFontSizePt] = useState(12);
@@ -148,6 +208,44 @@ export function UniversalRichTextField({
   const [linkUrlDraft, setLinkUrlDraft] = useState('https://');
   const [copiedHint, setCopiedHint] = useState(false);
 
+  const isVisualMode = editorMode === 'visual' && !previewMode;
+  const minHeightPx = Math.max(44, rows * 24);
+
+  // Sync external `value` changes into visual contentEditable DOM without resetting cursor on own edits
+  useEffect(() => {
+    if (!isVisualMode) return;
+    const el = editableRef.current;
+    if (!el) return;
+    if (lastSyncedValueRef.current === value) return;
+    const html = value && value.trim().length > 0 ? markdownToSafeHtml(value) : '';
+    if (el.innerHTML !== html) {
+      el.innerHTML = html;
+    }
+    lastSyncedValueRef.current = value;
+  }, [value, isVisualMode]);
+
+  // Reset sync cache when leaving visual mode so returning re-hydrates from latest value
+  useEffect(() => {
+    if (!isVisualMode) {
+      lastSyncedValueRef.current = null;
+    }
+  }, [isVisualMode]);
+
+  const emitVisualDomChange = useCallback(() => {
+    const el = editableRef.current;
+    if (!el) return;
+    const rawText = (el.textContent || '').replace(/\u200B/g, '');
+    const hasRichNodes = Boolean(el.querySelector('img, figure, table, hr'));
+    if (!rawText.trim() && !hasRichNodes) {
+      lastSyncedValueRef.current = '';
+      if (value !== '') onChange('');
+      return;
+    }
+    const md = cleanDomElementToMarkdown(el);
+    lastSyncedValueRef.current = md;
+    onChange(md);
+  }, [onChange, value]);
+
   const computeBottomOffset = useCallback(() => {
     if (typeof window === 'undefined') return 0;
     const vv = window.visualViewport;
@@ -158,12 +256,89 @@ export function UniversalRichTextField({
     });
   }, []);
 
+  const captureVisualRange = useCallback(() => {
+    const el = editableRef.current;
+    if (!el || typeof window === 'undefined') return null;
+    const sel = window.getSelection();
+    if (!sel || sel.rangeCount === 0) return null;
+    const range = sel.getRangeAt(0);
+    if (!el.contains(range.commonAncestorContainer)) return null;
+    savedRangeRef.current = range.cloneRange();
+    return range;
+  }, []);
+
   const syncSelectionAndFloatingToolbar = useCallback(
     (forceFocused?: boolean) => {
       if (readOnly || disabled || previewMode || typeof window === 'undefined') {
         setFloatingPos(null);
         return;
       }
+      const vw = window.innerWidth;
+
+      if (editorMode === 'visual') {
+        const el = editableRef.current;
+        if (!el) return;
+        const range = captureVisualRange();
+        const hasSelection = Boolean(range && !range.collapsed && range.toString().trim().length > 0);
+        const focusedNow = forceFocused ?? (document.activeElement === el || el.contains(document.activeElement));
+
+        if (vw < MOBILE_SELECTION_DOCK_BREAKPOINT) {
+          const showDock = shouldShowMobileSelectionDock({
+            viewportWidth: vw,
+            hasTextSelection: hasSelection,
+            isEditorFocused: focusedNow,
+            isDismissed: mobileDockDismissed,
+          });
+          if (showDock) {
+            setFloatingPos({
+              mode: 'mobile-dock',
+              placement: 'docked',
+              top: 0,
+              left: 0,
+              bottomOffsetPx: computeBottomOffset(),
+            });
+          } else {
+            setFloatingPos(null);
+          }
+          return;
+        }
+
+        if (!hasSelection || !range) {
+          setFloatingPos(null);
+          return;
+        }
+
+        const rect = range.getBoundingClientRect();
+        if (rect.width === 0 && rect.height === 0) {
+          setFloatingPos(null);
+          return;
+        }
+        const viewportContainer = {
+          top: 0,
+          bottom: window.innerHeight,
+          left: 0,
+          width: window.innerWidth,
+          height: window.innerHeight,
+        };
+        const pos = computeSelectionToolbarPosition({
+          selectionRect: {
+            top: rect.top,
+            bottom: rect.bottom,
+            left: rect.left,
+            width: Math.max(24, rect.width),
+            height: Math.max(18, rect.height),
+          },
+          containerRect: viewportContainer,
+          viewportWidth: vw,
+          toolbarHeight: 84,
+          toolbarWidth: 520,
+          gap: 10,
+        });
+        setFloatingPos(pos);
+        return;
+      }
+
+      // Raw code textarea mode
       const el = textareaRef.current;
       if (!el) return;
 
@@ -173,7 +348,6 @@ export function UniversalRichTextField({
 
       const hasSelection = end > start;
       const focusedNow = forceFocused ?? document.activeElement === el;
-      const vw = window.innerWidth;
 
       if (vw < MOBILE_SELECTION_DOCK_BREAKPOINT) {
         const showDock = shouldShowMobileSelectionDock({
@@ -196,7 +370,6 @@ export function UniversalRichTextField({
         return;
       }
 
-      // Desktop floating selection popup (viewport fixed coordinates so never clipped)
       if (!hasSelection) {
         setFloatingPos(null);
         return;
@@ -220,7 +393,7 @@ export function UniversalRichTextField({
       });
       setFloatingPos(pos);
     },
-    [computeBottomOffset, disabled, mobileDockDismissed, previewMode, readOnly]
+    [captureVisualRange, computeBottomOffset, disabled, editorMode, mobileDockDismissed, previewMode, readOnly]
   );
 
   // Keep mobile keyboard dock offset synced with visualViewport resize/scroll
@@ -241,6 +414,21 @@ export function UniversalRichTextField({
     };
   }, [isFocused, syncSelectionAndFloatingToolbar]);
 
+  // Track selection changes inside visual contentEditable
+  useEffect(() => {
+    if (!isVisualMode || typeof document === 'undefined') return;
+    const onSelChange = () => {
+      const el = editableRef.current;
+      if (!el) return;
+      const sel = window.getSelection();
+      if (sel && sel.rangeCount > 0 && el.contains(sel.anchorNode)) {
+        syncSelectionAndFloatingToolbar(true);
+      }
+    };
+    document.addEventListener('selectionchange', onSelChange);
+    return () => document.removeEventListener('selectionchange', onSelChange);
+  }, [isVisualMode, syncSelectionAndFloatingToolbar]);
+
   // Dismiss desktop floating popup when clicking outside this editor
   useEffect(() => {
     if (!floatingPos) return;
@@ -260,6 +448,249 @@ export function UniversalRichTextField({
     return () => document.removeEventListener('mousedown', onDocMouseDown);
   }, [floatingPos]);
 
+  const executeVisualFormatAction = useCallback(
+    (kind: RichTextActionKind, arg?: string, customLinkUrl?: string) => {
+      const el = editableRef.current;
+      if (!el || typeof window === 'undefined') return;
+
+      el.focus();
+      const sel = window.getSelection();
+      let range: Range | null = null;
+      if (sel && sel.rangeCount > 0 && el.contains(sel.getRangeAt(0).commonAncestorContainer)) {
+        range = sel.getRangeAt(0);
+      } else if (savedRangeRef.current && el.contains(savedRangeRef.current.commonAncestorContainer)) {
+        range = savedRangeRef.current.cloneRange();
+        sel?.removeAllRanges();
+        sel?.addRange(range);
+      } else {
+        range = document.createRange();
+        range.selectNodeContents(el);
+        range.collapse(false);
+        sel?.removeAllRanges();
+        sel?.addRange(range);
+      }
+
+      if (kind === 'copy') {
+        const textToCopy = (range && !range.collapsed ? range.toString() : el.innerText) || '';
+        if (textToCopy && typeof navigator !== 'undefined' && navigator.clipboard) {
+          void navigator.clipboard.writeText(textToCopy).catch(() => undefined);
+          setCopiedHint(true);
+          window.setTimeout(() => setCopiedHint(false), 1200);
+        }
+        return;
+      }
+
+      const applyWrapper = (node: HTMLElement, fallback: string) => {
+        if (!range || !sel) return;
+        const nextRange = wrapDomRangeWithElement(range, node, fallback);
+        sel.removeAllRanges();
+        sel.addRange(nextRange);
+        savedRangeRef.current = nextRange.cloneRange();
+      };
+
+      switch (kind) {
+        case 'bold':
+          document.execCommand('bold');
+          break;
+        case 'italic':
+          document.execCommand('italic');
+          break;
+        case 'underline':
+          document.execCommand('underline');
+          break;
+        case 'strike':
+          document.execCommand('strikeThrough');
+          break;
+        case 'doubleStrike': {
+          const span = document.createElement('span');
+          span.setAttribute('data-vz-double-strike', 'true');
+          span.style.textDecoration = 'line-through double';
+          applyWrapper(span, lang === 'id' ? 'coret ganda' : 'double strike');
+          break;
+        }
+        case 'sup': {
+          const sup = document.createElement('sup');
+          applyWrapper(sup, '2');
+          break;
+        }
+        case 'sub': {
+          const sub = document.createElement('sub');
+          applyWrapper(sub, '2');
+          break;
+        }
+        case 'code': {
+          const code = document.createElement('code');
+          applyWrapper(code, lang === 'id' ? 'kode' : 'code');
+          break;
+        }
+        case 'color': {
+          const hex = sanitizeInlineHexColor(arg || '#2563eb', '#2563eb');
+          const span = document.createElement('span');
+          span.setAttribute('data-vz-color', hex);
+          span.style.color = hex;
+          applyWrapper(span, lang === 'id' ? 'teks berwarna' : 'colored text');
+          break;
+        }
+        case 'highlight': {
+          const hex = sanitizeInlineHexColor(arg || '#fef08a', '#fef08a');
+          const mark = document.createElement('mark');
+          mark.setAttribute('data-vz-highlight', hex);
+          mark.style.backgroundColor = hex;
+          mark.style.color = '#0f172a';
+          mark.style.padding = '0 3px';
+          mark.style.borderRadius = '3px';
+          applyWrapper(mark, lang === 'id' ? 'sorotan' : 'highlighted');
+          break;
+        }
+        case 'fontSize': {
+          const pt = Math.max(8, Math.min(48, Math.round(Number(arg) || 14)));
+          const span = document.createElement('span');
+          span.setAttribute('data-vz-fontsize', String(pt));
+          span.style.fontSize = `${pt}pt`;
+          applyWrapper(span, lang === 'id' ? 'ukuran teks' : 'sized text');
+          break;
+        }
+        case 'fontFamily': {
+          const cssFont = sanitizeFontFamilyToken(resolveFontFamilyCss(arg || 'sans'));
+          const span = document.createElement('span');
+          span.setAttribute('data-vz-font', cssFont);
+          span.style.fontFamily = cssFont;
+          applyWrapper(span, lang === 'id' ? 'gaya huruf' : 'styled font');
+          break;
+        }
+        case 'case': {
+          const mode = (arg || 'upper') as TextCaseTransformMode;
+          if (range && !range.collapsed) {
+            const transformed = transformTextCase(range.toString(), mode);
+            document.execCommand('insertText', false, transformed);
+          } else {
+            const block = findClosestBlockElement(range?.startContainer || null, el);
+            if (block) {
+              block.textContent = transformTextCase(block.textContent || '', mode);
+            }
+          }
+          break;
+        }
+        case 'h1':
+          document.execCommand('formatBlock', false, '<h1>');
+          break;
+        case 'h2':
+          document.execCommand('formatBlock', false, '<h2>');
+          break;
+        case 'h3':
+          document.execCommand('formatBlock', false, '<h3>');
+          break;
+        case 'blockquote':
+          document.execCommand('formatBlock', false, '<blockquote>');
+          break;
+        case 'ul':
+        case 'bulletStyle': {
+          document.execCommand('insertUnorderedList');
+          const ul = sel?.anchorNode
+            ? (sel.anchorNode.nodeType === 1
+                ? (sel.anchorNode as HTMLElement)
+                : sel.anchorNode.parentElement
+              )?.closest('ul')
+            : null;
+          if (ul && arg && arg !== 'disc') {
+            ul.setAttribute('data-vz-bullet', arg);
+          }
+          break;
+        }
+        case 'ol':
+        case 'numberStyle': {
+          document.execCommand('insertOrderedList');
+          const ol = sel?.anchorNode
+            ? (sel.anchorNode.nodeType === 1
+                ? (sel.anchorNode as HTMLElement)
+                : sel.anchorNode.parentElement
+              )?.closest('ol')
+            : null;
+          if (ol && arg && arg !== 'decimal') {
+            ol.setAttribute('data-vz-num', arg);
+            ol.style.listStyleType = arg;
+          }
+          break;
+        }
+        case 'align': {
+          const align = (['left', 'center', 'right', 'justify'].includes(arg || '')
+            ? arg
+            : 'left') as 'left' | 'center' | 'right' | 'justify';
+          let block = findClosestBlockElement(range?.startContainer || null, el);
+          if (!block) {
+            document.execCommand('formatBlock', false, '<p>');
+            block = findClosestBlockElement(window.getSelection()?.anchorNode || null, el);
+          }
+          if (block) {
+            if (align === 'left') {
+              block.removeAttribute('data-vz-align');
+              block.style.textAlign = '';
+            } else {
+              block.setAttribute('data-vz-align', align);
+              block.style.textAlign = align;
+            }
+          }
+          break;
+        }
+        case 'indent': {
+          const delta = Number(arg) < 0 ? -1 : 1;
+          let block = findClosestBlockElement(range?.startContainer || null, el);
+          if (!block) {
+            document.execCommand('formatBlock', false, '<p>');
+            block = findClosestBlockElement(window.getSelection()?.anchorNode || null, el);
+          }
+          if (block) {
+            const curr = Number(block.getAttribute('data-vz-indent') || 0);
+            const next = Math.max(0, Math.min(6, curr + delta));
+            if (next === 0) {
+              block.removeAttribute('data-vz-indent');
+              block.style.paddingLeft = '';
+            } else {
+              block.setAttribute('data-vz-indent', String(next));
+              block.style.paddingLeft = `${next * 24}px`;
+            }
+          }
+          break;
+        }
+        case 'link': {
+          const href = (customLinkUrl || arg || 'https://').trim();
+          const a = document.createElement('a');
+          a.href = href;
+          a.target = '_blank';
+          a.rel = 'noopener noreferrer';
+          a.style.color = '#2563eb';
+          a.style.textDecoration = 'underline';
+          applyWrapper(a, lang === 'id' ? 'Teks tautan' : 'Link text');
+          break;
+        }
+        case 'clearFormat': {
+          document.execCommand('removeFormat');
+          if (range && !range.collapsed) {
+            const plain = range.toString();
+            document.execCommand('insertText', false, plain);
+          } else {
+            const block = findClosestBlockElement(range?.startContainer || null, el);
+            if (block) {
+              block.removeAttribute('data-vz-align');
+              block.removeAttribute('data-vz-indent');
+              block.style.textAlign = '';
+              block.style.paddingLeft = '';
+              block.textContent = block.textContent || '';
+            }
+          }
+          break;
+        }
+        default:
+          break;
+      }
+
+      emitVisualDomChange();
+      captureVisualRange();
+      window.requestAnimationFrame(() => syncSelectionAndFloatingToolbar(true));
+    },
+    [captureVisualRange, emitVisualDomChange, lang, syncSelectionAndFloatingToolbar]
+  );
+
   const executeFormatAction = useCallback(
     (kind: RichTextActionKind, arg?: string, customLinkUrl?: string) => {
       if (readOnly || disabled) return;
@@ -270,14 +701,25 @@ export function UniversalRichTextField({
         return;
       }
 
-      const el = textareaRef.current;
-      const start = el && document.activeElement === el ? (el.selectionStart ?? selectionRef.current.start) : selectionRef.current.start;
-      const end = el && document.activeElement === el ? (el.selectionEnd ?? selectionRef.current.end) : selectionRef.current.end;
-
       if (kind === 'fontFamily' && arg) setActiveFontId(arg);
       if (kind === 'fontSize' && arg) setActiveFontSizePt(Number(arg) || 12);
       if (kind === 'color' && arg) setActiveTextColor(arg);
       if (kind === 'highlight' && arg) setActiveHighlightColor(arg);
+
+      if (editorMode === 'visual') {
+        executeVisualFormatAction(kind, arg, customLinkUrl);
+        return;
+      }
+
+      const el = textareaRef.current;
+      const start =
+        el && document.activeElement === el
+          ? (el.selectionStart ?? selectionRef.current.start)
+          : selectionRef.current.start;
+      const end =
+        el && document.activeElement === el
+          ? (el.selectionEnd ?? selectionRef.current.end)
+          : selectionRef.current.end;
 
       const res = applyRichTextAction({
         value,
@@ -312,7 +754,7 @@ export function UniversalRichTextField({
         });
       }
     },
-    [disabled, onChange, readOnly, syncSelectionAndFloatingToolbar, value]
+    [disabled, editorMode, executeVisualFormatAction, onChange, readOnly, syncSelectionAndFloatingToolbar, value]
   );
 
   const handleConfirmLink = (e: React.FormEvent) => {
@@ -322,7 +764,42 @@ export function UniversalRichTextField({
     executeFormatAction('link', cleaned, cleaned);
   };
 
-  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+  const handleVisualKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+      const k = e.key.toLowerCase();
+      if (k === 'b') {
+        e.preventDefault();
+        executeFormatAction('bold');
+        return;
+      }
+      if (k === 'i') {
+        e.preventDefault();
+        executeFormatAction('italic');
+        return;
+      }
+      if (k === 'u') {
+        e.preventDefault();
+        executeFormatAction('underline');
+        return;
+      }
+      if (k === 'k') {
+        e.preventDefault();
+        executeFormatAction('link');
+        return;
+      }
+    }
+    if (e.key === 'Escape' && floatingPos) {
+      setFloatingPos(null);
+      return;
+    }
+    if (submitOnEnter && e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      setFloatingPos(null);
+      onSubmit?.();
+    }
+  };
+
+  const handleTextareaKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if ((e.ctrlKey || e.metaKey) && !e.altKey) {
       const k = e.key.toLowerCase();
       if (k === 'b') {
@@ -362,10 +839,18 @@ export function UniversalRichTextField({
   const btnCls =
     'p-1 rounded-md hover:bg-[var(--vz-surface-2)] text-[var(--vz-text)] transition-colors cursor-pointer disabled:opacity-40';
 
+  const handleDesktopOnlyPreventMouseDown = (e: React.MouseEvent) => {
+    if (isTouchDevice()) return;
+    const tag = (e.target as HTMLElement).tagName;
+    if (tag !== 'SELECT' && tag !== 'INPUT') {
+      e.preventDefault();
+    }
+  };
+
   return (
-    <div ref={rootRef} data-testid={testId} className={`flex flex-col gap-1.5 ${className}`}>
-      {/* Header / Collapsible Toggle / Preview Switch */}
-      {(label || showFormatBar === 'collapsible' || enablePreviewToggle) && (
+    <div ref={rootRef} data-testid={testId} className={`flex flex-col gap-1.5 touch-pan-y ${className}`}>
+      {/* Header / Collapsible Toggle / Visual-Code Switch / Preview Switch */}
+      {(label || showFormatBar === 'collapsible' || enablePreviewToggle || !readOnly) && (
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             {label && (
@@ -376,7 +861,7 @@ export function UniversalRichTextField({
             {showFormatBar === 'collapsible' && !readOnly && (
               <button
                 type="button"
-                onMouseDown={(e) => e.preventDefault()}
+                onMouseDown={handleDesktopOnlyPreventMouseDown}
                 onClick={() => setBarExpanded((prev) => !prev)}
                 className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium border transition-colors cursor-pointer ${
                   barExpanded
@@ -397,37 +882,80 @@ export function UniversalRichTextField({
             )}
           </div>
 
-          {enablePreviewToggle && (
-            <div className="inline-flex rounded-lg border border-[var(--vz-border)] bg-[var(--vz-surface-2)] p-0.5 text-[11px]">
-              <button
-                type="button"
-                onClick={() => setPreviewMode(false)}
-                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md cursor-pointer ${
-                  !previewMode
-                    ? 'bg-[var(--vz-surface)] text-[var(--vz-text)] font-semibold shadow-xs'
-                    : 'text-[var(--vz-text-muted)]'
-                }`}
+          <div className="flex items-center gap-1.5">
+            {/* Optional Visual WYSIWYG vs Raw Code Mode Switch */}
+            {!readOnly && !previewMode && (
+              <div
+                data-testid="universal-wysiwyg-mode-switch"
+                className="inline-flex rounded-lg border border-[var(--vz-border)] bg-[var(--vz-surface-2)] p-0.5 text-[10px]"
               >
-                <Edit3 className="w-3 h-3" />
-                {lang === 'id' ? 'Sunting' : 'Edit'}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setPreviewMode(true);
-                  setFloatingPos(null);
-                }}
-                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md cursor-pointer ${
-                  previewMode
-                    ? 'bg-[var(--vz-surface)] text-[var(--vz-text)] font-semibold shadow-xs'
-                    : 'text-[var(--vz-text-muted)]'
-                }`}
-              >
-                <Eye className="w-3 h-3" />
-                {lang === 'id' ? 'Pratinjau' : 'Preview'}
-              </button>
-            </div>
-          )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditorMode('visual');
+                    setFloatingPos(null);
+                  }}
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md cursor-pointer transition-colors ${
+                    editorMode === 'visual'
+                      ? 'bg-[var(--vz-surface)] text-[var(--vz-text)] font-semibold shadow-xs'
+                      : 'text-[var(--vz-text-muted)] hover:text-[var(--vz-text)]'
+                  }`}
+                  title={lang === 'id' ? 'Mode Visual WYSIWYG (tanpa tag HTML)' : 'Pure Visual WYSIWYG Mode'}
+                >
+                  <Edit3 className="w-2.5 h-2.5" />
+                  <span>{lang === 'id' ? 'Visual' : 'Visual'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditorMode('code');
+                    setFloatingPos(null);
+                  }}
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md cursor-pointer transition-colors ${
+                    editorMode === 'code'
+                      ? 'bg-[var(--vz-surface)] text-[var(--vz-text)] font-semibold shadow-xs'
+                      : 'text-[var(--vz-text-muted)] hover:text-[var(--vz-text)]'
+                  }`}
+                  title={lang === 'id' ? 'Lihat atau sunting kode Markdown / HTML' : 'Inspect or edit raw Markdown / HTML code'}
+                >
+                  <Code2 className="w-2.5 h-2.5" />
+                  <span>{lang === 'id' ? 'Kode' : 'Code'}</span>
+                </button>
+              </div>
+            )}
+
+            {enablePreviewToggle && (
+              <div className="inline-flex rounded-lg border border-[var(--vz-border)] bg-[var(--vz-surface-2)] p-0.5 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => setPreviewMode(false)}
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md cursor-pointer ${
+                    !previewMode
+                      ? 'bg-[var(--vz-surface)] text-[var(--vz-text)] font-semibold shadow-xs'
+                      : 'text-[var(--vz-text-muted)]'
+                  }`}
+                >
+                  <Edit3 className="w-3 h-3" />
+                  {lang === 'id' ? 'Sunting' : 'Edit'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPreviewMode(true);
+                    setFloatingPos(null);
+                  }}
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md cursor-pointer ${
+                    previewMode
+                      ? 'bg-[var(--vz-surface)] text-[var(--vz-text)] font-semibold shadow-xs'
+                      : 'text-[var(--vz-text-muted)]'
+                  }`}
+                >
+                  <Eye className="w-3 h-3" />
+                  {lang === 'id' ? 'Pratinjau' : 'Preview'}
+                </button>
+              </div>
+            )}
+          </div>
         </div>
       )}
 
@@ -435,13 +963,8 @@ export function UniversalRichTextField({
       {isBarVisible && !previewMode && !readOnly && (
         <div
           data-testid="universal-rich-format-bar"
-          onMouseDown={(e) => {
-            const tag = (e.target as HTMLElement).tagName;
-            if (tag !== 'SELECT' && tag !== 'INPUT') {
-              e.preventDefault();
-            }
-          }}
-          className="flex flex-wrap items-center gap-1 px-2 py-1.5 rounded-lg border border-[var(--vz-border)] bg-[var(--vz-surface)] text-[11px] no-print"
+          onMouseDown={handleDesktopOnlyPreventMouseDown}
+          className="flex flex-wrap items-center gap-1 px-2 py-1.5 rounded-lg border border-[var(--vz-border)] bg-[var(--vz-surface)] text-[11px] touch-pan-y no-print"
         >
           {/* Font Family (Built-in + User /fonts) */}
           <select
@@ -710,7 +1233,7 @@ export function UniversalRichTextField({
         </form>
       )}
 
-      {/* Main Editor Area or Rich Live Preview */}
+      {/* Main Editor Area: Preview OR Pure Visual WYSIWYG (Default) OR Optional Raw Code */}
       {previewMode ? (
         <div className="p-3 rounded-xl border border-[var(--vz-border)] bg-[var(--vz-bg)] min-h-[100px] overflow-auto">
           {value.trim() ? (
@@ -721,6 +1244,54 @@ export function UniversalRichTextField({
             </p>
           )}
         </div>
+      ) : editorMode === 'visual' ? (
+        <div
+          ref={editableRef}
+          role="textbox"
+          aria-multiline="true"
+          aria-label={ariaLabel || label || placeholder || 'Rich text editor'}
+          aria-readonly={readOnly}
+          data-testid={testId ? `${testId}-visual` : 'universal-wysiwyg-surface'}
+          data-placeholder={placeholder || ''}
+          contentEditable={!readOnly && !disabled}
+          suppressContentEditableWarning
+          onInput={emitVisualDomChange}
+          onPaste={(e) => {
+            e.preventDefault();
+            const plain = e.clipboardData.getData('text/plain');
+            if (plain) {
+              document.execCommand('insertText', false, plain);
+              emitVisualDomChange();
+            }
+          }}
+          onFocus={() => {
+            setIsFocused(true);
+            setMobileDockDismissed(false);
+            window.requestAnimationFrame(() => syncSelectionAndFloatingToolbar(true));
+          }}
+          onBlur={() => {
+            setIsFocused(false);
+            emitVisualDomChange();
+            window.setTimeout(() => {
+              const active = document.activeElement;
+              if (
+                active &&
+                (active.closest('[data-testid="docs-floating-selection-toolbar"]') ||
+                  active.closest('[data-testid="docs-mobile-selection-dock"]'))
+              ) {
+                return;
+              }
+              setFloatingPos(null);
+            }, 140);
+          }}
+          onMouseUp={() => syncSelectionAndFloatingToolbar(true)}
+          onKeyUp={() => syncSelectionAndFloatingToolbar(true)}
+          onKeyDown={handleVisualKeyDown}
+          style={{ minHeight: `${minHeightPx}px` }}
+          className={`vz-wysiwyg-field w-full rounded-xl border border-[var(--vz-border)] bg-[var(--vz-bg)] px-3 py-2.5 text-sm leading-relaxed text-[var(--vz-text)] focus:outline-none focus:border-blue-500 overflow-x-hidden break-words touch-pan-y ${
+            disabled ? 'opacity-50 pointer-events-none' : ''
+          } ${textareaClassName}`}
+        />
       ) : (
         <textarea
           ref={textareaRef}
@@ -759,8 +1330,8 @@ export function UniversalRichTextField({
           onSelect={() => syncSelectionAndFloatingToolbar(true)}
           onMouseUp={() => syncSelectionAndFloatingToolbar(true)}
           onKeyUp={() => syncSelectionAndFloatingToolbar(true)}
-          onKeyDown={handleKeyDown}
-          className={`w-full rounded-xl border border-[var(--vz-border)] bg-[var(--vz-bg)] px-3 py-2.5 text-sm leading-relaxed text-[var(--vz-text)] focus:outline-none focus:border-blue-500 resize-y ${textareaClassName}`}
+          onKeyDown={handleTextareaKeyDown}
+          className={`w-full rounded-xl border border-[var(--vz-border)] bg-[var(--vz-bg)] px-3 py-2.5 text-xs font-mono leading-relaxed text-[var(--vz-text)] focus:outline-none focus:border-blue-500 resize-y touch-pan-y ${textareaClassName}`}
         />
       )}
 
@@ -814,9 +1385,11 @@ export interface VisualTextStyleBarProps {
   onClearFormat?: () => void;
   label?: string;
   showInlineBar?: boolean;
-  /** When true, renders floating bar above/below anchor on desktop or keyboard-pinned dock on mobile (< 640px) */
+  /** When true, renders floating bar on desktop or keyboard-pinned dock on mobile (< 640px) */
   showContextualPopup?: boolean;
-  /** Optional viewport-relative anchor position on desktop */
+  /** When true, suppresses the dark floating bar on desktop (>= 640px) because desktop already has a top ribbon (e.g. VZ Sheets) */
+  mobileOnlyContextualDock?: boolean;
+  /** Optional viewport-relative anchor label */
   anchorLabel?: string;
   className?: string;
 }
@@ -830,6 +1403,7 @@ export function VisualTextStyleBar({
   label,
   showInlineBar = true,
   showContextualPopup = false,
+  mobileOnlyContextualDock = true,
   anchorLabel,
   className = '',
 }: VisualTextStyleBarProps) {
@@ -908,6 +1482,8 @@ export function VisualTextStyleBar({
   );
 
   const isMobile = viewportWidth < MOBILE_SELECTION_DOCK_BREAKPOINT;
+  const shouldRenderContextualBar =
+    showContextualPopup && !mobileDockDismissed && (!mobileOnlyContextualDock || isMobile);
 
   return (
     <>
@@ -1097,8 +1673,8 @@ export function VisualTextStyleBar({
         </div>
       )}
 
-      {/* Contextual Floating Bar (Desktop) / Keyboard-Pinned Dock (Mobile < 640px) when object is active */}
-      {showContextualPopup && !mobileDockDismissed && (
+      {/* Contextual Floating Bar (Desktop, unless mobileOnlyContextualDock) / Keyboard-Pinned Dock (Mobile < 640px) */}
+      {shouldRenderContextualBar && (
         <div
           data-testid={isMobile ? 'visual-mobile-selection-dock' : 'visual-desktop-floating-bar'}
           style={

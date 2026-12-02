@@ -114,9 +114,9 @@ function parseSlideHeadingAndBody(rawMd: string): {
   let bodyStartIdx = 0;
 
   for (let i = 0; i < lines.length; i++) {
-    const trimmed = lines[i].trim();
-    if (!trimmed) continue;
-    const match = trimmed.match(/^(#{1,3})\s+(.*)$/);
+    const rawLine = lines[i];
+    if (!rawLine.trim()) continue;
+    const match = rawLine.trimStart().match(/^(#{1,3})\s+(.*)$/);
     if (match) {
       headingPrefix = `${match[1]} `;
       headingText = match[2];
@@ -210,14 +210,33 @@ export function PresentationsEditor({
   }, [safeIndex, onSlideChange]);
 
   useEffect(() => {
+    const onGlobalKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'F5' && !presenting) {
+        e.preventDefault();
+        setPresenting(true);
+        if (typeof document !== 'undefined' && document.documentElement.requestFullscreen) {
+          void document.documentElement.requestFullscreen().catch(() => undefined);
+        }
+      }
+    };
+    window.addEventListener('keydown', onGlobalKeyDown);
+    return () => window.removeEventListener('keydown', onGlobalKeyDown);
+  }, [presenting]);
+
+  useEffect(() => {
     if (!presenting) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setPresenting(false);
-      if (e.key === 'ArrowRight' || e.key === ' ') {
+      if (e.key === 'Escape') {
+        setPresenting(false);
+        if (typeof document !== 'undefined' && document.fullscreenElement && document.exitFullscreen) {
+          void document.exitFullscreen().catch(() => undefined);
+        }
+      }
+      if (e.key === 'ArrowRight' || e.key === ' ' || e.key === 'PageDown') {
         e.preventDefault();
         setActiveIndex((prev) => Math.min(slides.length - 1, prev + 1));
       }
-      if (e.key === 'ArrowLeft') {
+      if (e.key === 'ArrowLeft' || e.key === 'PageUp') {
         e.preventDefault();
         setActiveIndex((prev) => Math.max(0, prev - 1));
       }
@@ -784,7 +803,7 @@ export function PresentationsEditor({
 
         {/* Interactive 16:9 Slide Stage + Active Slide Source */}
         <div className="flex-1 min-h-0 flex flex-col overflow-y-auto bg-[#F4F6F9] dark:bg-[#0B0D11] p-4 sm:p-6 gap-5">
-          <div className="w-full max-w-4xl mx-auto space-y-2">
+          <div className="w-full max-w-4xl mx-auto space-y-2 shrink-0">
             {/* Stage Mode Bar */}
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs no-print">
               <div className="inline-flex items-center gap-1 p-0.5 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732]">
@@ -891,6 +910,7 @@ export function PresentationsEditor({
                     }`}
                   />
                   <UniversalRichTextField
+                    key={`slide-body-${doc.id}-${safeIndex}`}
                     lang={lang}
                     testId="slide-canvas-body-input"
                     ariaLabel={lang === 'id' ? 'Isi Slide' : 'Slide Content'}
@@ -981,7 +1001,7 @@ export function PresentationsEditor({
             </div>
           </div>
 
-          <div className="w-full max-w-4xl mx-auto rounded-xl border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] overflow-hidden no-print">
+          <div className="w-full max-w-4xl mx-auto rounded-xl border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] overflow-hidden shrink-0 no-print">
             <div className="px-4 py-2 border-b border-slate-200 dark:border-[#232732] flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
               <div className="flex items-center gap-2">
                 <span className="font-mono font-semibold">Slide {safeIndex + 1} Markdown</span>

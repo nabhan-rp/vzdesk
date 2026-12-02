@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Cloud,
   Copy,
   Eye,
@@ -12,8 +14,11 @@ import {
   Link2,
   Lock,
   LogIn,
+  Maximize2,
   MessageSquare,
+  Minimize2,
   Pencil,
+  Play,
   Send,
   ShieldAlert,
   ShieldCheck,
@@ -120,6 +125,97 @@ export function PublicViewerPage({
   const [formSubmitting, setFormSubmitting] = useState(false);
   const [formSubmitted, setFormSubmitted] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+
+  // Fullscreen & F5 Presentation Mode for unlisted / public VZ Presentations links
+  const [presentingPublicSlides, setPresentingPublicSlides] = useState(false);
+  const [publicSlideIndex, setPublicSlideIndex] = useState(0);
+  const [isNativeFullscreen, setIsNativeFullscreen] = useState(false);
+  const presentationOverlayRef = useRef<HTMLDivElement | null>(null);
+  const touchSwipeStartXRef = useRef<number | null>(null);
+
+  const publicPresentationSlides = useMemo(() => {
+    if (doc?.type !== 'presentations' || !doc.presentationData) return [];
+    return splitSlides(doc.presentationData.markdown);
+  }, [doc]);
+
+  const enterPublicPresentation = useCallback(
+    (startIdx = 0, requestNativeFs = true) => {
+      setPublicSlideIndex(Math.max(0, startIdx));
+      setPresentingPublicSlides(true);
+      if (requestNativeFs && typeof document !== 'undefined' && document.documentElement.requestFullscreen) {
+        void document.documentElement.requestFullscreen().catch(() => undefined);
+      }
+    },
+    []
+  );
+
+  const exitPublicPresentation = useCallback(() => {
+    setPresentingPublicSlides(false);
+    if (typeof document !== 'undefined' && document.fullscreenElement && document.exitFullscreen) {
+      void document.exitFullscreen().catch(() => undefined);
+    }
+  }, []);
+
+  const toggleNativeFullscreen = useCallback(() => {
+    if (typeof document === 'undefined') return;
+    if (document.fullscreenElement) {
+      void document.exitFullscreen?.().catch(() => undefined);
+    } else {
+      const target = presentationOverlayRef.current || document.documentElement;
+      void target.requestFullscreen?.().catch(() => undefined);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const onFsChange = () => setIsNativeFullscreen(Boolean(document.fullscreenElement));
+    document.addEventListener('fullscreenchange', onFsChange);
+    return () => document.removeEventListener('fullscreenchange', onFsChange);
+  }, []);
+
+  useEffect(() => {
+    if (doc?.type !== 'presentations' || publicPresentationSlides.length === 0) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || (e.target as HTMLElement | null)?.isContentEditable) {
+        return;
+      }
+      if (e.key === 'F5' && !presentingPublicSlides) {
+        e.preventDefault();
+        enterPublicPresentation(0, true);
+        return;
+      }
+      if (!presentingPublicSlides) return;
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        exitPublicPresentation();
+      } else if (e.key === 'ArrowRight' || e.key === ' ' || e.key === 'PageDown' || e.key === 'Enter') {
+        e.preventDefault();
+        setPublicSlideIndex((i) => Math.min(publicPresentationSlides.length - 1, i + 1));
+      } else if (e.key === 'ArrowLeft' || e.key === 'PageUp' || e.key === 'Backspace') {
+        e.preventDefault();
+        setPublicSlideIndex((i) => Math.max(0, i - 1));
+      } else if (e.key === 'Home') {
+        e.preventDefault();
+        setPublicSlideIndex(0);
+      } else if (e.key === 'End') {
+        e.preventDefault();
+        setPublicSlideIndex(publicPresentationSlides.length - 1);
+      } else if (e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        toggleNativeFullscreen();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    doc?.type,
+    enterPublicPresentation,
+    exitPublicPresentation,
+    presentingPublicSlides,
+    publicPresentationSlides.length,
+    toggleNativeFullscreen,
+  ]);
 
   useEffect(() => {
     let active = true;
@@ -702,9 +798,23 @@ export function PublicViewerPage({
                     {Array.from({ length: sheet.columns }, (_, c) => {
                       const ref = formatCellRef(c, r);
                       const val = evaluated[ref]?.display ?? sheet.cells[ref] ?? '';
+                      const cellStyle = sheet.cellStyles?.[ref];
                       return (
                         <td
                           key={ref}
+                          style={{
+                            ...(cellStyle?.bgColor ? { backgroundColor: cellStyle.bgColor } : {}),
+                            ...(cellStyle?.textColor ? { color: cellStyle.textColor } : {}),
+                            ...(cellStyle?.fontFamily ? { fontFamily: resolveFontFamilyCss(cellStyle.fontFamily) } : {}),
+                            ...(cellStyle?.fontSize ? { fontSize: `${cellStyle.fontSize}pt` } : {}),
+                            ...(cellStyle?.bold ? { fontWeight: 700 } : {}),
+                            ...(cellStyle?.italic ? { fontStyle: 'italic' } : {}),
+                            ...(cellStyle?.align ? { textAlign: cellStyle.align } : {}),
+                            ...(cellStyle?.borders?.top ? { borderTop: cellStyle.borders.top } : {}),
+                            ...(cellStyle?.borders?.right ? { borderRight: cellStyle.borders.right } : {}),
+                            ...(cellStyle?.borders?.bottom ? { borderBottom: cellStyle.borders.bottom } : {}),
+                            ...(cellStyle?.borders?.left ? { borderLeft: cellStyle.borders.left } : {}),
+                          }}
                           className={`px-3 py-2 ${r === 0 ? 'font-semibold bg-slate-50 dark:bg-[#161A23]' : ''}`}
                         >
                           {val}
@@ -720,20 +830,205 @@ export function PublicViewerPage({
       );
     }
     if (item.type === 'presentations' && item.presentationData) {
-      const slides = splitSlides(item.presentationData.markdown);
+      const pres = item.presentationData;
+      const slides = splitSlides(pres.markdown);
+      const slideTheme = pres.theme || 'editorial';
+      const stagePalette =
+        slideTheme === 'slate'
+          ? { stage: 'bg-[#0F131B] text-white border-[#232732]', inverted: true, footer: 'text-slate-400' }
+          : slideTheme === 'blueprint'
+          ? { stage: 'bg-[#102A63] text-white border-[#1E3F8A]', inverted: true, footer: 'text-blue-200/80' }
+          : { stage: 'bg-white text-slate-900 border-slate-200', inverted: false, footer: 'text-slate-400' };
+      const customStageStyle: React.CSSProperties = {
+        ...(pres.bgColor ? { backgroundColor: pres.bgColor } : {}),
+        ...(pres.textColor ? { color: pres.textColor } : {}),
+        ...(pres.accentColor ? { borderColor: pres.accentColor } : {}),
+        ...(pres.fontFamily ? { fontFamily: resolveFontFamilyCss(pres.fontFamily) } : {}),
+      };
+      const safePresentIdx = Math.min(publicSlideIndex, Math.max(0, slides.length - 1));
+      const activePresentSlide = slides[safePresentIdx] || slides[0];
+
       return (
-        <div className="space-y-6">
-          {slides.map((s, idx) => (
-            <section
-              key={idx}
-              className="p-6 sm:p-8 rounded-2xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732]"
+        <div className="space-y-5">
+          {/* Canva-style Share Bar: Launch F5 Presentation Mode & Fullscreen without Edit Access */}
+          <div className="flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732]">
+            <div className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
+              <span className="font-mono font-semibold text-slate-900 dark:text-white tabular-nums">
+                {slides.length} {isId ? 'Slide' : 'Slides'}
+              </span>
+              <span aria-hidden="true">·</span>
+              <span>{isId ? 'Tekan F5 untuk presentasi layar penuh' : 'Press F5 for fullscreen presentation'}</span>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                data-testid="public-presentation-f5-btn"
+                onClick={() => enterPublicPresentation(0, true)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold shadow-xs transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <Play className="w-3.5 h-3.5 fill-current" />
+                <span>{isId ? 'Mode Presentasi (F5)' : 'Present Mode (F5)'}</span>
+              </button>
+              <button
+                type="button"
+                data-testid="public-presentation-fullscreen-btn"
+                onClick={() => enterPublicPresentation(0, true)}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 dark:border-[#232732] bg-slate-50 dark:bg-[#191E28] hover:bg-slate-100 dark:hover:bg-[#222836] text-slate-700 dark:text-slate-200 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <Maximize2 className="w-3.5 h-3.5" />
+                <span>{isId ? 'Layar Penuh' : 'Fullscreen'}</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Slide Deck Overview Cards (click "Mulai dari sini" to present from any slide) */}
+          <div className="space-y-5">
+            {slides.map((s, idx) => (
+              <section
+                key={idx}
+                style={customStageStyle}
+                className={`p-6 sm:p-10 rounded-2xl border shadow-xs ${stagePalette.stage}`}
+              >
+                <div className="flex items-center justify-between gap-2 mb-4">
+                  <span className={`font-mono text-xs tabular-nums ${stagePalette.footer}`}>
+                    Slide {idx + 1} / {slides.length}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => enterPublicPresentation(idx, true)}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer ${
+                      stagePalette.inverted
+                        ? 'bg-white/10 hover:bg-white/20 text-white'
+                        : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
+                    }`}
+                  >
+                    <Play className="w-3 h-3" />
+                    <span>{isId ? 'Presentasikan dari sini' : 'Present from here'}</span>
+                  </button>
+                </div>
+                <MarkdownRenderer markdown={s.markdown} inverted={stagePalette.inverted} />
+              </section>
+            ))}
+          </div>
+
+          {/* Interactive Fullscreen / F5 Presentation Player Overlay */}
+          {presentingPublicSlides && activePresentSlide && (
+            <div
+              ref={presentationOverlayRef}
+              data-testid="public-presentation-fullscreen-overlay"
+              onTouchStart={(e) => {
+                touchSwipeStartXRef.current = e.touches[0]?.clientX ?? null;
+              }}
+              onTouchEnd={(e) => {
+                const startX = touchSwipeStartXRef.current;
+                const endX = e.changedTouches[0]?.clientX ?? null;
+                touchSwipeStartXRef.current = null;
+                if (startX === null || endX === null) return;
+                const dx = endX - startX;
+                if (Math.abs(dx) > 48) {
+                  if (dx < 0) {
+                    setPublicSlideIndex((i) => Math.min(slides.length - 1, i + 1));
+                  } else {
+                    setPublicSlideIndex((i) => Math.max(0, i - 1));
+                  }
+                }
+              }}
+              className="fixed inset-0 z-[100] bg-[#090B10] text-white flex flex-col justify-between p-4 sm:p-8 select-none"
             >
-              <div className="font-mono text-xs text-slate-400 mb-3">
-                Slide {idx + 1} / {slides.length}
+              {/* Top Presentation Controls */}
+              <div className="flex items-center justify-between gap-3 text-xs text-slate-300">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="font-semibold text-white truncate">{item.title}</span>
+                  <span className="hidden sm:inline font-mono text-slate-400">· presentations.vz.gay</span>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={toggleNativeFullscreen}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs font-medium cursor-pointer"
+                  >
+                    {isNativeFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
+                    <span className="hidden sm:inline">
+                      {isNativeFullscreen
+                        ? isId ? 'Keluar Layar Penuh' : 'Exit Fullscreen'
+                        : isId ? 'Layar Penuh (F)' : 'Fullscreen (F)'}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="public-presentation-exit-btn"
+                    onClick={exitPublicPresentation}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-600/90 hover:bg-rose-600 text-white text-xs font-semibold cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                    <span>{isId ? 'Tutup (Esc)' : 'Exit (Esc)'}</span>
+                  </button>
+                </div>
               </div>
-              <MarkdownRenderer markdown={s.markdown} />
-            </section>
-          ))}
+
+              {/* 16:9 Slide Stage */}
+              <div className="flex-1 min-h-0 flex items-center justify-center py-4">
+                <div
+                  key={safePresentIdx}
+                  style={customStageStyle}
+                  className={`w-full max-w-6xl max-h-full aspect-video rounded-2xl border p-6 sm:p-14 flex flex-col justify-between shadow-2xl overflow-y-auto transition-all duration-200 ${stagePalette.stage}`}
+                >
+                  <div className="my-auto">
+                    <MarkdownRenderer markdown={activePresentSlide.markdown} inverted={stagePalette.inverted} />
+                  </div>
+                  <div className={`pt-4 flex items-center justify-between text-xs font-mono tabular-nums ${stagePalette.footer}`}>
+                    <span>{item.title}</span>
+                    <span>
+                      {safePresentIdx + 1} / {slides.length}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              {/* Bottom Slide Navigation + Jump Dots */}
+              <div className="flex flex-wrap items-center justify-center gap-3">
+                <button
+                  type="button"
+                  data-testid="public-presentation-prev-btn"
+                  disabled={safePresentIdx === 0}
+                  onClick={() => setPublicSlideIndex((i) => Math.max(0, i - 1))}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-white/10 hover:bg-white/20 disabled:opacity-35 text-white text-xs font-medium cursor-pointer"
+                >
+                  <ChevronLeft className="w-4 h-4" />
+                  <span>{isId ? 'Sebelumnya' : 'Previous'}</span>
+                </button>
+
+                <div className="flex items-center gap-1.5 px-2">
+                  {slides.map((_, dotIdx) => (
+                    <button
+                      key={dotIdx}
+                      type="button"
+                      aria-label={`Slide ${dotIdx + 1}`}
+                      onClick={() => setPublicSlideIndex(dotIdx)}
+                      className={`h-2 rounded-full transition-all cursor-pointer ${
+                        dotIdx === safePresentIdx ? 'w-6 bg-blue-500' : 'w-2 bg-white/30 hover:bg-white/60'
+                      }`}
+                    />
+                  ))}
+                </div>
+
+                <span className="font-mono text-xs text-slate-300 tabular-nums px-1">
+                  {safePresentIdx + 1} / {slides.length}
+                </span>
+
+                <button
+                  type="button"
+                  data-testid="public-presentation-next-btn"
+                  disabled={safePresentIdx >= slides.length - 1}
+                  onClick={() => setPublicSlideIndex((i) => Math.min(slides.length - 1, i + 1))}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-35 text-white text-xs font-semibold cursor-pointer"
+                >
+                  <span>{isId ? 'Berikutnya' : 'Next'}</span>
+                  <ChevronRight className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       );
     }

@@ -17,12 +17,14 @@ import {
 } from 'lucide-react';
 import type {
   DeskDocument,
+  ExportHistoryEntry,
   Language,
   MetricsChartConfig,
   MetricsChartType,
   MetricsColorPalette,
   MetricsDashboardWidget,
   MetricsPoint,
+  UnifiedAuditLogEvent,
 } from '../types/desk';
 import {
   addDashboardWidget,
@@ -36,6 +38,11 @@ import {
   updateDashboardWidget,
 } from '../utils/metricsDashboardLayout';
 import { buildMetricsChartSvg } from '../utils/quantEngine';
+import {
+  buildRealWorkspaceAnalytics,
+  WORKSPACE_LIVE_SOURCE_ID,
+  type WorkspaceAnalyticsDataset,
+} from '../utils/workspaceAnalytics';
 
 const CHART_TYPE_LIST: { id: MetricsChartType; labelId: string; labelEn: string }[] = [
   { id: 'bar', labelId: 'Batang (Bar)', labelEn: 'Bar Chart' },
@@ -69,13 +76,7 @@ const ROW_SPAN_CLASS: Record<1 | 2 | 3, string> = {
   3: 'md:row-span-3',
 };
 
-const DEFAULT_FALLBACK_SERIES: MetricsPoint[] = [
-  { date: 'Sen', views: 920, visitors: 610, ugcReads: 440 },
-  { date: 'Sel', views: 1140, visitors: 740, ugcReads: 530 },
-  { date: 'Rab', views: 1380, visitors: 890, ugcReads: 670 },
-  { date: 'Kam', views: 1290, visitors: 830, ugcReads: 615 },
-  { date: 'Jum', views: 1620, visitors: 1050, ugcReads: 810 },
-];
+const EMPTY_SERIES: MetricsPoint[] = [{ date: 'Hari Ini', views: 0, visitors: 0, ugcReads: 0 }];
 
 export interface MetricsDashboardGridProps {
   lang: Language;
@@ -83,8 +84,14 @@ export interface MetricsDashboardGridProps {
   mode: 'single_doc' | 'workspace';
   /** Current document (required in single_doc mode) */
   doc?: DeskDocument;
-  /** All workspace metrics documents (used in workspace mode to combine charts from multiple docs) */
+  /** All workspace metrics documents (kept for backward compatibility) */
   metricsDocuments?: DeskDocument[];
+  /** All workspace documents (used in workspace mode for real telemetry + VZ Sheets chart sources) */
+  allDocuments?: DeskDocument[];
+  /** Unified activity logs from workspace */
+  unifiedLogs?: UnifiedAuditLogEvent[];
+  /** Export history entries from workspace */
+  exportHistory?: ExportHistoryEntry[];
   /** Current widgets array */
   widgets: MetricsDashboardWidget[];
   /** Persist widgets array changes */
@@ -100,6 +107,9 @@ export function MetricsDashboardGrid({
   mode,
   doc,
   metricsDocuments = [],
+  allDocuments,
+  unifiedLogs = [],
+  exportHistory = [],
   widgets,
   onChangeWidgets,
   onUpdateSeries,
@@ -108,7 +118,9 @@ export function MetricsDashboardGrid({
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [liveStreaming, setLiveStreaming] = useState(false);
   const [liveTickCount, setLiveTickCount] = useState(0);
-  const [liveOverridesByDoc, setLiveOverridesByDoc] = useState<Record<string, MetricsPoint[]>>({});
+  const [lastRefreshedAt, setLastRefreshedAt] = useState<string>(() =>
+    new Date().toLocaleTimeString()
+  );
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const [dragOverId, setDragOverId] = useState<string | null>(null);
   const [resizingInfo, setResizingInfo] = useState<{
@@ -118,59 +130,76 @@ export function MetricsDashboardGrid({
   } | null>(null);
   const [newChartType, setNewChartType] = useState<MetricsChartType>('line');
   const [newChartSourceId, setNewChartSourceId] = useState<string>(
-    doc?.id || metricsDocuments[0]?.id || ''
+    mode === 'workspace' ? WORKSPACE_LIVE_SOURCE_ID : doc?.id || metricsDocuments[0]?.id || ''
   );
 
   const gridRef = useRef<HTMLDivElement | null>(null);
 
-  const availableDocs = useMemo(() => {
-    if (mode === 'single_doc' && doc) return [doc];
-    return metricsDocuments.filter((d) => d.type === 'metrics' && !d.deletedAt);
-  }, [mode, doc, metricsDocuments]);
+  const realBundle = useMemo(() => {
+    const docsInput = allDocuments && allDocuments.length > 0 ? allDocuments : metricsDocuments;
+    return buildRealWorkspaceAnalytics(docsInput, unifiedLogs, exportHistory, lang);
+  }, [allDocuments, metricsDocuments, unifiedLogs, exportHistory, lang, liveTickCount]);
+
+  const availableDatasets = useMemo<WorkspaceAnalyticsDataset[]>(() => {
+    if (mode === 'single_doc' && doc) {
+      return [
+        {
+          id: doc.id,
+          kind: 'metrics',
+          title: doc.title,
+          series:
+            doc.metricsData?.series && doc.metricsData.series.length > 0
+              ? doc.metricsData.series
+              : EMPTY_SERIES,
+          seriesLabels: doc.metricsData?.chartConfig?.seriesLabels || {
+            views: lang === 'id' ? 'Seri 1' : 'Series 1',
+            visitors: lang === 'id' ? 'Seri 2' : 'Series 2',
+            ugcReads: lang === 'id' ? 'Seri 3' : 'Series 3',
+          },
+          sourceDoc: doc,
+        },
+      ];
+    }
+    return realBundle.allDatasets;
+  }, [mode, doc, realBundle, lang]);
 
   const effectiveWidgets = useMemo(() => {
     if (widgets && widgets.length > 0) return widgets;
-    const defaultDoc = availableDocs[0];
-    return createDefaultDashboardWidgets(defaultDoc?.title || 'VZ Metrics', defaultDoc?.id);
-  }, [widgets, availableDocs]);
-
-  const getSeriesForWidget = (widget: MetricsDashboardWidget): { series: MetricsPoint[]; sourceDoc?: DeskDocument } => {
-    const sourceDoc =
-      availableDocs.find((d) => d.id === widget.sourceDocId) || availableDocs[0];
-    if (sourceDoc) {
-      const override = liveOverridesByDoc[sourceDoc.id];
-      const baseSeries =
-        override ||
-        (sourceDoc.metricsData?.series && sourceDoc.metricsData.series.length > 0
-          ? sourceDoc.metricsData.series
-          : DEFAULT_FALLBACK_SERIES);
-      return { series: baseSeries, sourceDoc };
+    if (mode === 'workspace') {
+      const liveTitle = realBundle.liveDataset.title;
+      const base = createDefaultDashboardWidgets(liveTitle, WORKSPACE_LIVE_SOURCE_ID);
+      if (realBundle.sheetDatasets[0]) {
+        base[1] = {
+          ...base[1],
+          title: realBundle.sheetDatasets[0].title,
+          sourceDocId: realBundle.sheetDatasets[0].id,
+        };
+      }
+      return base;
     }
-    return { series: DEFAULT_FALLBACK_SERIES };
+    const defaultDs = availableDatasets[0];
+    return createDefaultDashboardWidgets(defaultDs?.title || 'VZ Metrics', defaultDs?.id);
+  }, [widgets, mode, realBundle, availableDatasets]);
+
+  const getDatasetForWidget = (widget: MetricsDashboardWidget): WorkspaceAnalyticsDataset => {
+    if (mode === 'workspace') {
+      const found = availableDatasets.find((ds) => ds.id === widget.sourceDocId);
+      if (found) return found;
+      return realBundle.liveDataset;
+    }
+    return availableDatasets[0] || realBundle.liveDataset;
   };
 
   const triggerLiveTick = () => {
     const seed = Date.now() + liveTickCount * 977;
     setLiveTickCount((c) => c + 1);
+    setLastRefreshedAt(new Date().toLocaleTimeString());
     if (mode === 'single_doc' && doc && onUpdateSeries) {
       const curr =
         doc.metricsData?.series && doc.metricsData.series.length > 0
           ? doc.metricsData.series
-          : DEFAULT_FALLBACK_SERIES;
+          : EMPTY_SERIES;
       onUpdateSeries(applyLiveMetricsTick(curr, seed));
-    } else {
-      setLiveOverridesByDoc((prev) => {
-        const next: Record<string, MetricsPoint[]> = { ...prev };
-        for (const d of availableDocs) {
-          const curr =
-            prev[d.id] ||
-            (d.metricsData?.series && d.metricsData.series.length > 0
-              ? d.metricsData.series
-              : DEFAULT_FALLBACK_SERIES);
-          next[d.id] = applyLiveMetricsTick(curr, seed);
-        }
-        return next;
-      });
     }
   };
 
@@ -178,10 +207,10 @@ export function MetricsDashboardGrid({
     if (!liveStreaming) return;
     const timer = window.setInterval(() => {
       triggerLiveTick();
-    }, 2500);
+    }, 3000);
     return () => window.clearInterval(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [liveStreaming, mode, doc?.id, availableDocs.length, liveTickCount]);
+  }, [liveStreaming, mode, doc?.id, liveTickCount]);
 
   useEffect(() => {
     if (!isFullscreen) return;
@@ -192,39 +221,32 @@ export function MetricsDashboardGrid({
     return () => window.removeEventListener('keydown', onKey);
   }, [isFullscreen]);
 
-  // Aggregate KPI totals across active dashboard sources
-  const kpiSummary = useMemo(() => {
-    const seen = new Set<string>();
+  // Single-doc aggregated KPIs (workspace mode uses realBundle.kpis directly!)
+  const singleDocKpis = useMemo(() => {
+    const ds = availableDatasets[0];
     let views = 0;
     let visitors = 0;
     let ugcReads = 0;
-    for (const w of effectiveWidgets) {
-      const { series, sourceDoc } = getSeriesForWidget(w);
-      const key = sourceDoc?.id || 'fallback';
-      if (seen.has(key)) continue;
-      seen.add(key);
-      for (const pt of series) {
-        views += pt.views;
-        visitors += pt.visitors;
-        ugcReads += pt.ugcReads;
-      }
+    for (const pt of ds?.series || []) {
+      views += pt.views;
+      visitors += pt.visitors;
+      ugcReads += pt.ugcReads;
     }
-    return { views, visitors, ugcReads, sourcesCount: seen.size };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [effectiveWidgets, availableDocs, liveOverridesByDoc]);
+    return { views, visitors, ugcReads };
+  }, [availableDatasets]);
 
   const handleAddWidget = () => {
-    const targetDoc =
-      availableDocs.find((d) => d.id === newChartSourceId) || availableDocs[0];
+    const targetDs =
+      availableDatasets.find((d) => d.id === newChartSourceId) || availableDatasets[0];
     const chartMeta = CHART_TYPE_LIST.find((c) => c.id === newChartType);
-    const nextTitle = `${targetDoc?.title || 'Metrics'} — ${
+    const nextTitle = `${targetDs?.title || 'Analytics'} — ${
       lang === 'id' ? chartMeta?.labelId : chartMeta?.labelEn
     }`;
     const next = addDashboardWidget(effectiveWidgets, {
       title: nextTitle,
       chartType: newChartType,
       palette: PALETTE_LIST[effectiveWidgets.length % PALETTE_LIST.length].id,
-      sourceDocId: targetDoc?.id,
+      sourceDocId: targetDs?.id,
       colSpan: 6,
       rowSpan: 1,
     });
@@ -232,8 +254,23 @@ export function MetricsDashboardGrid({
   };
 
   const handleResetLayout = () => {
-    const defaultDoc = availableDocs[0];
-    onChangeWidgets(createDefaultDashboardWidgets(defaultDoc?.title || 'VZ Metrics', defaultDoc?.id));
+    if (mode === 'workspace') {
+      const base = createDefaultDashboardWidgets(
+        realBundle.liveDataset.title,
+        WORKSPACE_LIVE_SOURCE_ID
+      );
+      if (realBundle.sheetDatasets[0]) {
+        base[1] = {
+          ...base[1],
+          title: realBundle.sheetDatasets[0].title,
+          sourceDocId: realBundle.sheetDatasets[0].id,
+        };
+      }
+      onChangeWidgets(base);
+      return;
+    }
+    const defaultDs = availableDatasets[0];
+    onChangeWidgets(createDefaultDashboardWidgets(defaultDs?.title || 'VZ Metrics', defaultDs?.id));
   };
 
   const handleStartPointerResize = (
@@ -300,12 +337,20 @@ export function MetricsDashboardGrid({
             <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white truncate">
               {mode === 'workspace'
                 ? lang === 'id'
-                  ? 'Dasbor Analitik Multi-Berkas VZ Metrics'
-                  : 'Multi-Document VZ Metrics Analytics Dashboard'
+                  ? 'Dasbor Analitik Ruang Kerja (Data Nyata)'
+                  : 'Real Workspace Analytics Dashboard'
                 : lang === 'id'
                 ? 'Dasbor Grid Interaktif (Drag, Resize & Live Data)'
                 : 'Interactive Grid Dashboard (Drag, Resize & Live Data)'}
             </h3>
+            {mode === 'workspace' && (
+              <span
+                data-testid="dashboard-real-data-badge"
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300 font-mono text-[10px] font-semibold"
+              >
+                {lang === 'id' ? 'TELEMETRI NYATA' : 'LIVE TELEMETRY'}
+              </span>
+            )}
             {liveStreaming && (
               <span
                 data-testid="dashboard-live-badge"
@@ -317,23 +362,27 @@ export function MetricsDashboardGrid({
             )}
           </div>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-            {lang === 'id'
+            {mode === 'workspace'
+              ? lang === 'id'
+                ? `Dihitung langsung dari ${realBundle.kpis.totalActiveDocs} berkas ruang kerja, tayangan publik view.vz.gay, ${realBundle.kpis.sheetsSourceCount} tabel VZ Sheets, dan log aktivitas (${lastRefreshedAt}).`
+                : `Computed directly from ${realBundle.kpis.totalActiveDocs} workspace files, view.vz.gay public views, ${realBundle.kpis.sheetsSourceCount} VZ Sheets tables, and activity logs (${lastRefreshedAt}).`
+              : lang === 'id'
               ? 'Seret judul kartu untuk menata ulang, tarik sudut kanan bawah untuk mengubah ukuran grid 12-kolom, dan aktifkan Live Data.'
               : 'Drag card headers to reorder, drag bottom-right corner handles to resize on the 12-column grid, and toggle Live Data.'}
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 no-print">
-          {mode === 'workspace' && availableDocs.length > 0 && (
+          {mode === 'workspace' && availableDatasets.length > 0 && (
             <select
-              aria-label={lang === 'id' ? 'Sumber berkas Metrics' : 'Metrics source document'}
+              aria-label={lang === 'id' ? 'Sumber data bagan' : 'Chart data source'}
               value={newChartSourceId}
               onChange={(e) => setNewChartSourceId(e.target.value)}
-              className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-[#FAFAFA] dark:bg-[#0B0D11] text-xs text-slate-700 dark:text-slate-200 max-w-[180px]"
+              className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-[#FAFAFA] dark:bg-[#0B0D11] text-xs text-slate-700 dark:text-slate-200 max-w-[210px]"
             >
-              {availableDocs.map((d) => (
-                <option key={d.id} value={d.id}>
-                  {d.title}
+              {availableDatasets.map((ds) => (
+                <option key={ds.id} value={ds.id}>
+                  {ds.title}
                 </option>
               ))}
             </select>
@@ -373,18 +422,34 @@ export function MetricsDashboardGrid({
             }`}
           >
             {liveStreaming ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
-            <span>{liveStreaming ? 'Pause Live' : 'Live Stream'}</span>
+            <span>{liveStreaming ? (lang === 'id' ? 'Jeda Pantau' : 'Pause Live') : (lang === 'id' ? 'Pantau Live' : 'Live Sync')}</span>
           </button>
 
           <button
             type="button"
             data-testid="dashboard-live-tick-btn"
             onClick={triggerLiveTick}
-            title={lang === 'id' ? 'Perbarui data live sekarang (+1 tick)' : 'Refresh live data tick now'}
+            title={
+              mode === 'workspace'
+                ? lang === 'id'
+                  ? 'Muat ulang telemetri ruang kerja nyata sekarang'
+                  : 'Refresh live workspace telemetry now'
+                : lang === 'id'
+                ? 'Perbarui data live sekarang (+1 tick)'
+                : 'Refresh live data tick now'
+            }
             className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] text-xs font-medium cursor-pointer"
           >
             <RefreshCw className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">{lang === 'id' ? 'Tick Live' : 'Live Tick'}</span>
+            <span className="hidden sm:inline">
+              {mode === 'workspace'
+                ? lang === 'id'
+                  ? 'Segarkan'
+                  : 'Refresh'
+                : lang === 'id'
+                ? 'Tick Live'
+                : 'Live Tick'}
+            </span>
           </button>
 
           <button
@@ -424,47 +489,104 @@ export function MetricsDashboardGrid({
 
       {/* Live Aggregated KPI Strip */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        <div className="p-3.5 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732]">
-          <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-            {lang === 'id' ? 'Total Tayangan (Seri 1)' : 'Total Views (Series 1)'}
-          </div>
-          <div
-            data-testid="dashboard-kpi-views"
-            className="text-xl font-bold font-mono tabular-nums text-slate-900 dark:text-white mt-1"
-          >
-            {kpiSummary.views.toLocaleString()}
-          </div>
-        </div>
-        <div className="p-3.5 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732]">
-          <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-            {lang === 'id' ? 'Total Pengunjung (Seri 2)' : 'Total Visitors (Series 2)'}
-          </div>
-          <div className="text-xl font-bold font-mono tabular-nums text-blue-600 dark:text-blue-400 mt-1">
-            {kpiSummary.visitors.toLocaleString()}
-          </div>
-        </div>
-        <div className="p-3.5 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732]">
-          <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-            {lang === 'id' ? 'Pembaca UGC (Seri 3)' : 'UGC Reads (Series 3)'}
-          </div>
-          <div className="text-xl font-bold font-mono tabular-nums text-emerald-600 dark:text-emerald-400 mt-1">
-            {kpiSummary.ugcReads.toLocaleString()}
-          </div>
-        </div>
-        <div className="p-3.5 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732]">
-          <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-            {lang === 'id' ? 'Widget Bagan Aktif' : 'Active Chart Widgets'}
-          </div>
-          <div
-            data-testid="dashboard-kpi-widget-count"
-            className="text-xl font-bold font-mono tabular-nums text-slate-900 dark:text-white mt-1 flex items-center gap-2"
-          >
-            <span>{effectiveWidgets.length}</span>
-            <span className="text-[11px] font-normal text-slate-500">
-              · {kpiSummary.sourcesCount} {lang === 'id' ? 'sumber' : 'src'}
-            </span>
-          </div>
-        </div>
+        {mode === 'workspace' ? (
+          <>
+            <div className="p-3.5 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732]">
+              <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                {lang === 'id' ? 'Tayangan Publik (view.vz.gay)' : 'Public Views (view.vz.gay)'}
+              </div>
+              <div
+                data-testid="dashboard-kpi-views"
+                className="text-xl font-bold font-mono tabular-nums text-slate-900 dark:text-white mt-1"
+              >
+                {realBundle.kpis.totalPublicViews.toLocaleString(lang === 'id' ? 'id-ID' : 'en-US')}
+              </div>
+            </div>
+            <div className="p-3.5 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732]">
+              <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                {lang === 'id' ? 'Berkas Aktif & Terpublikasi' : 'Active & Published Files'}
+              </div>
+              <div
+                data-testid="dashboard-kpi-docs"
+                className="text-xl font-bold font-mono tabular-nums text-blue-600 dark:text-blue-400 mt-1 flex items-baseline gap-2"
+              >
+                <span>{realBundle.kpis.totalActiveDocs.toLocaleString(lang === 'id' ? 'id-ID' : 'en-US')}</span>
+                <span className="text-[11px] font-normal text-slate-500">
+                  · {realBundle.kpis.totalPublishedDocs} {lang === 'id' ? 'publik' : 'public'}
+                </span>
+              </div>
+            </div>
+            <div className="p-3.5 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732]">
+              <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                {lang === 'id' ? 'Aktivitas, Ekspor & Revisi' : 'Activity, Exports & Revisions'}
+              </div>
+              <div
+                data-testid="dashboard-kpi-activity"
+                className="text-xl font-bold font-mono tabular-nums text-emerald-600 dark:text-emerald-400 mt-1"
+              >
+                {realBundle.kpis.totalActivityEvents.toLocaleString(lang === 'id' ? 'id-ID' : 'en-US')}
+              </div>
+            </div>
+            <div className="p-3.5 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732]">
+              <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                {lang === 'id' ? 'Widget & Sumber Data Nyata' : 'Widgets & Real Data Sources'}
+              </div>
+              <div
+                data-testid="dashboard-kpi-widget-count"
+                className="text-xl font-bold font-mono tabular-nums text-slate-900 dark:text-white mt-1 flex items-center gap-2"
+              >
+                <span>{effectiveWidgets.length}</span>
+                <span className="text-[11px] font-normal text-slate-500">
+                  · {availableDatasets.length} {lang === 'id' ? 'sumber' : 'src'}
+                </span>
+              </div>
+            </div>
+          </>
+        ) : (
+          <>
+            <div className="p-3.5 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732]">
+              <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                {availableDatasets[0]?.seriesLabels.views || (lang === 'id' ? 'Seri 1' : 'Series 1')}
+              </div>
+              <div
+                data-testid="dashboard-kpi-views"
+                className="text-xl font-bold font-mono tabular-nums text-slate-900 dark:text-white mt-1"
+              >
+                {singleDocKpis.views.toLocaleString()}
+              </div>
+            </div>
+            <div className="p-3.5 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732]">
+              <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                {availableDatasets[0]?.seriesLabels.visitors || (lang === 'id' ? 'Seri 2' : 'Series 2')}
+              </div>
+              <div className="text-xl font-bold font-mono tabular-nums text-blue-600 dark:text-blue-400 mt-1">
+                {singleDocKpis.visitors.toLocaleString()}
+              </div>
+            </div>
+            <div className="p-3.5 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732]">
+              <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                {availableDatasets[0]?.seriesLabels.ugcReads || (lang === 'id' ? 'Seri 3' : 'Series 3')}
+              </div>
+              <div className="text-xl font-bold font-mono tabular-nums text-emerald-600 dark:text-emerald-400 mt-1">
+                {singleDocKpis.ugcReads.toLocaleString()}
+              </div>
+            </div>
+            <div className="p-3.5 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732]">
+              <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                {lang === 'id' ? 'Widget Bagan Aktif' : 'Active Chart Widgets'}
+              </div>
+              <div
+                data-testid="dashboard-kpi-widget-count"
+                className="text-xl font-bold font-mono tabular-nums text-slate-900 dark:text-white mt-1 flex items-center gap-2"
+              >
+                <span>{effectiveWidgets.length}</span>
+                <span className="text-[11px] font-normal text-slate-500">
+                  · {availableDatasets.length} {lang === 'id' ? 'sumber' : 'src'}
+                </span>
+              </div>
+            </div>
+          </>
+        )}
       </div>
 
       {/* 12-Column Responsive Draggable & Resizable Chart Grid */}
@@ -474,7 +596,9 @@ export function MetricsDashboardGrid({
         className="grid grid-cols-1 md:grid-cols-12 auto-rows-[minmax(285px,auto)] gap-4"
       >
         {effectiveWidgets.map((widget, idx) => {
-          const { series, sourceDoc } = getSeriesForWidget(widget);
+          const dataset = getDatasetForWidget(widget);
+          const series = dataset.series;
+          const sourceDoc = dataset.sourceDoc;
           const colClass = COL_SPAN_CLASS[clampColSpan(widget.colSpan)];
           const rowClass = ROW_SPAN_CLASS[clampRowSpan(widget.rowSpan)];
           const chartCfg: MetricsChartConfig = {
@@ -484,11 +608,7 @@ export function MetricsDashboardGrid({
             showValues: widget.showValues,
             showLegend: widget.showLegend,
             showGrid: widget.showGrid,
-            seriesLabels: sourceDoc?.metricsData?.chartConfig?.seriesLabels || {
-              views: lang === 'id' ? 'Tayangan' : 'Views',
-              visitors: lang === 'id' ? 'Pengunjung' : 'Visitors',
-              ugcReads: lang === 'id' ? 'UGC' : 'UGC',
-            },
+            seriesLabels: dataset.seriesLabels,
             activeMetricKey: 'all',
           };
           const svgMarkup = buildMetricsChartSvg(series, chartCfg);
@@ -630,14 +750,14 @@ export function MetricsDashboardGrid({
                 </div>
               </div>
 
-              {/* Multi-Doc Source Selector Strip (Workspace mode) */}
-              {mode === 'workspace' && availableDocs.length > 0 && (
+              {/* Multi-Source Selector Strip (Workspace mode: Real Telemetry + VZ Sheets + VZ Metrics) */}
+              {mode === 'workspace' && availableDatasets.length > 0 && (
                 <div className="px-3 py-1 bg-slate-50/70 dark:bg-[#10131A] border-b border-slate-100 dark:border-[#1E232D] flex items-center justify-between gap-2 text-[10px]">
                   <div className="flex items-center gap-1.5 min-w-0">
                     <BarChart3 className="w-3 h-3 text-blue-500 shrink-0" />
                     <select
                       aria-label={lang === 'id' ? 'Sumber data berkas' : 'Document data source'}
-                      value={sourceDoc?.id || ''}
+                      value={dataset.id}
                       onChange={(e) =>
                         onChangeWidgets(
                           updateDashboardWidget(effectiveWidgets, widget.id, {
@@ -645,11 +765,11 @@ export function MetricsDashboardGrid({
                           })
                         )
                       }
-                      className="bg-transparent font-mono text-slate-600 dark:text-slate-300 focus:outline-none truncate max-w-[200px]"
+                      className="bg-transparent font-mono text-slate-600 dark:text-slate-300 focus:outline-none truncate max-w-[230px]"
                     >
-                      {availableDocs.map((d) => (
-                        <option key={d.id} value={d.id} className="bg-white dark:bg-[#13161C]">
-                          {d.title}
+                      {availableDatasets.map((ds) => (
+                        <option key={ds.id} value={ds.id} className="bg-white dark:bg-[#13161C]">
+                          {ds.title}
                         </option>
                       ))}
                     </select>
