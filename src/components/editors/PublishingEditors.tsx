@@ -85,6 +85,7 @@ import {
   TableGridPickerPopover,
 } from './DocsAdvancedDrawers';
 import { MarkdownRenderer } from './MarkdownRenderer';
+import { UniversalRichTextField } from './UniversalRichTextField';
 
 interface DiaryEditorProps {
   doc: DeskDocument;
@@ -803,17 +804,14 @@ export function DiaryEditor({ doc, lang, onChangeDiary, onOpenAnfExport, onOpenP
                       <MarkdownRenderer markdown={activeEntry.body} />
                     </div>
                   ) : (
-                    <textarea
-                      aria-label="Journal entry content"
-                      spellCheck={spellCheckEnabled}
-                      lang={spellCheckLang}
+                    <UniversalRichTextField
+                      lang={lang}
+                      ariaLabel="Journal entry content"
                       value={activeEntry.body}
-                      onChange={(e) => updateEntry(activeEntry.id, { body: e.target.value })}
+                      onChange={(nextVal) => updateEntry(activeEntry.id, { body: nextVal })}
                       rows={14}
-                      style={{
-                        textIndent: firstLineIndentMm > 0 ? `${firstLineIndentMm * 2}px` : undefined,
-                      }}
-                      className="w-full p-4 rounded-xl bg-[#FAFAFA] dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] text-sm leading-relaxed text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600/40"
+                      showFormatBar="full"
+                      textareaClassName="p-4 bg-[#FAFAFA] dark:bg-[#13161C]"
                     />
                   )}
                 </div>
@@ -1482,14 +1480,14 @@ export function PressEditor({ doc, lang, onChangePress, onOpenPrintPreview }: Pr
                 onChange={(e) => onChangePress({ ...data, leadTitle: e.target.value })}
                 className="w-full px-3 py-1.5 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] text-sm font-semibold"
               />
-              <textarea
-                aria-label="Lead summary"
+              <UniversalRichTextField
+                lang={lang}
+                ariaLabel="Lead summary"
                 rows={3}
-                spellCheck={spellCheckEnabled}
-                lang={spellCheckLang}
                 value={data.leadSummary}
-                onChange={(e) => onChangePress({ ...data, leadSummary: e.target.value })}
-                className="w-full px-3 py-1.5 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] text-xs"
+                onChange={(nextVal) => onChangePress({ ...data, leadSummary: nextVal })}
+                showFormatBar="collapsible"
+                textareaClassName="text-xs px-3 py-1.5 bg-white dark:bg-[#13161C]"
               />
             </div>
 
@@ -1538,14 +1536,14 @@ export function PressEditor({ doc, lang, onChangePress, onOpenPrintPreview }: Pr
                     onChange={(e) => updateSection(sec.id, { heading: e.target.value })}
                     className="w-full px-2 py-1 rounded bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] text-xs font-semibold"
                   />
-                  <textarea
-                    aria-label="Section body"
-                    rows={3}
-                    spellCheck={spellCheckEnabled}
-                    lang={spellCheckLang}
+                  <UniversalRichTextField
+                    lang={lang}
+                    ariaLabel="Section body"
+                    rows={4}
                     value={sec.body}
-                    onChange={(e) => updateSection(sec.id, { body: e.target.value })}
-                    className="w-full px-2 py-1 rounded bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] text-xs"
+                    onChange={(nextVal) => updateSection(sec.id, { body: nextVal })}
+                    showFormatBar="collapsible"
+                    textareaClassName="text-xs px-2.5 py-1.5 bg-[#FAFAFA] dark:bg-[#0B0D11]"
                   />
                   <input
                     type="text"
@@ -1624,9 +1622,9 @@ export function PressEditor({ doc, lang, onChangePress, onOpenPrintPreview }: Pr
                   </header>
 
                   {data.leadSummary && (
-                    <p className="text-base text-slate-700 leading-relaxed border-b border-slate-200 pb-5">
-                      {data.leadSummary}
-                    </p>
+                    <div className="text-base text-slate-700 leading-relaxed border-b border-slate-200 pb-5">
+                      <MarkdownRenderer markdown={data.leadSummary} compact />
+                    </div>
                   )}
 
                   <div className={`grid gap-6 ${colsClass}`}>
@@ -1644,27 +1642,27 @@ export function PressEditor({ doc, lang, onChangePress, onOpenPrintPreview }: Pr
                           {sec.kicker}
                         </div>
                         <h2 className="font-display text-lg font-bold text-slate-900">{sec.heading}</h2>
-                        <p className="text-sm text-slate-700 leading-relaxed whitespace-pre-line">
-                          {sec.dropCap && sec.body.length > 1 ? (
-                            <>
-                              <span
-                                className="float-left text-4xl font-extrabold leading-none pr-2 pt-0.5"
-                                style={{ color: accentColor }}
-                              >
-                                {sec.body.charAt(0)}
-                              </span>
-                              {sec.body.slice(1)}
-                            </>
-                          ) : (
-                            sec.body
-                          )}
-                        </p>
+                        {sec.dropCap && sec.body.length > 1 && /^[A-Za-z0-9]/.test(sec.body) ? (
+                          <div className="text-sm text-slate-700 leading-relaxed">
+                            <span
+                              className="float-left text-4xl font-extrabold leading-none pr-2 pt-0.5"
+                              style={{ color: accentColor }}
+                            >
+                              {sec.body.charAt(0)}
+                            </span>
+                            <MarkdownRenderer markdown={sec.body.slice(1)} compact />
+                          </div>
+                        ) : (
+                          <div className="text-sm text-slate-700 leading-relaxed">
+                            <MarkdownRenderer markdown={sec.body} compact />
+                          </div>
+                        )}
                         {sec.pullQuote && (
                           <blockquote
                             className="pl-3 py-1.5 my-2 border-l-4 bg-slate-50 text-sm italic text-slate-800"
                             style={{ borderLeftColor: accentColor }}
                           >
-                            “{sec.pullQuote}”
+                            <MarkdownRenderer markdown={`“${sec.pullQuote}”`} compact />
                           </blockquote>
                         )}
                         {sec.calloutBox && (
@@ -1675,7 +1673,7 @@ export function PressEditor({ doc, lang, onChangePress, onOpenPrintPreview }: Pr
                               backgroundColor: `${accentColor}12`,
                             }}
                           >
-                            {sec.calloutBox}
+                            <MarkdownRenderer markdown={sec.calloutBox} compact />
                           </aside>
                         )}
                       </div>

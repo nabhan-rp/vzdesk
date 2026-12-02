@@ -62,6 +62,8 @@ import {
   HunspellSpellCheckModal,
   InlineSpellErrorBar,
 } from './DocsAdvancedDrawers';
+import { MarkdownRenderer } from './MarkdownRenderer';
+import { UniversalRichTextField } from './UniversalRichTextField';
 
 function isSafeFormMediaHref(url?: string): boolean {
   if (!url || typeof url !== 'string') return false;
@@ -690,14 +692,15 @@ export function FormsEditor({
             )}
 
             <div className="p-5 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] space-y-3">
-              <label className="block text-xs font-medium text-slate-500 dark:text-slate-400">
-                Form Description
-              </label>
-              <textarea
+              <UniversalRichTextField
+                lang={lang}
+                label={lang === 'id' ? 'Deskripsi Formulir' : 'Form Description'}
                 value={form.description}
-                onChange={(e) => onChangeForm({ ...form, description: e.target.value })}
-                rows={2}
-                className="w-full px-3 py-2 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600/40"
+                onChange={(nextVal) => onChangeForm({ ...form, description: nextVal })}
+                rows={3}
+                showFormatBar="collapsible"
+                enablePreviewToggle
+                compactPreview
               />
             </div>
 
@@ -948,7 +951,11 @@ export function FormsEditor({
                   forms.vz.gay
                 </p>
                 <h2 className="mt-1 font-display text-xl font-bold">{doc.title}</h2>
-                {form.description && <p className="mt-1.5 text-sm opacity-80">{form.description}</p>}
+                {form.description && (
+                  <div className="mt-1.5 text-sm opacity-90">
+                    <MarkdownRenderer markdown={form.description} compact />
+                  </div>
+                )}
               </div>
 
               {submitMessage && (
@@ -992,14 +999,15 @@ export function FormsEditor({
                       <p className="text-xs text-slate-400 italic">Tambahkan URL gambar (https://) atau pilih dari Galeri Aset pada tab Builder.</p>
                     )
                   ) : field.type === 'textarea' ? (
-                    <textarea
-                      id={`preview-${field.id}`}
-                      required={field.required}
+                    <UniversalRichTextField
+                      lang={lang}
                       value={draftValues[field.id] ?? ''}
-                      onChange={(e) => setDraftValues((prev) => ({ ...prev, [field.id]: e.target.value }))}
+                      onChange={(nextVal) => setDraftValues((prev) => ({ ...prev, [field.id]: nextVal }))}
                       placeholder={field.placeholder}
                       rows={3}
-                      className="w-full px-3 py-2 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] text-sm text-slate-900 dark:text-white"
+                      showFormatBar="collapsible"
+                      enablePreviewToggle
+                      compactPreview
                     />
                   ) : field.type === 'select' ? (
                     <select

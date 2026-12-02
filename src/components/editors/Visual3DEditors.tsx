@@ -44,8 +44,9 @@ import type {
   MotionEasing,
   MotionTrack,
 } from '../../types/desk';
-import { loadCustomFonts } from '../../utils/customFonts';
+import { loadCustomFonts, resolveFontFamilyCss } from '../../utils/customFonts';
 import { downloadTextFile, slugifyFilename } from '../../utils/download';
+import { transformTextCase } from '../../utils/hunspellEngine';
 import {
   applyMotionEasing,
   craftToAsciiStl,
@@ -67,6 +68,7 @@ import { ColorPickerPopover } from '../ColorPickerPopover';
 import { EditorRibbon } from '../EditorRibbon';
 import { PrintExportButtons } from '../PrintExportButtons';
 import { TemplatesModal } from '../TemplatesModal';
+import { UniversalRichTextField, VisualTextStyleBar } from './UniversalRichTextField';
 
 const COLOR_PALETTE = [
   '#2563EB',
@@ -701,18 +703,44 @@ export function DrawEditor({
     }
 
     if (s.kind === 'text') {
+      const fSize = s.fontSize || 18;
+      const fFam = s.fontFamily ? resolveFontFamilyCss(s.fontFamily) : 'Plus Jakarta Sans, sans-serif';
+      const anchor = s.align === 'center' ? 'middle' : s.align === 'right' ? 'end' : 'start';
+      const tx = s.align === 'center' ? s.x + s.w / 2 : s.align === 'right' ? s.x + s.w : s.x;
+      const deco = [
+        s.underline ? 'underline' : '',
+        s.strikethrough || s.doubleStrikethrough ? 'line-through' : '',
+      ]
+        .filter(Boolean)
+        .join(' ');
       return (
-        <text
-          x={s.x}
-          y={s.y + (s.fontSize || 18)}
-          fill={s.fill === 'none' ? s.stroke : s.fill}
-          fontSize={s.fontSize || 18}
-          fontWeight="600"
-          fontFamily="Plus Jakarta Sans, sans-serif"
-          opacity={op}
-        >
-          {s.text || 'VZ Vector'}
-        </text>
+        <g opacity={op}>
+          {s.highlightColor && (
+            <rect
+              x={s.x - 4}
+              y={s.y}
+              width={Math.max(s.w, (s.text || 'VZ Vector').length * fSize * 0.62) + 8}
+              height={fSize + 10}
+              rx="4"
+              fill={s.highlightColor}
+              opacity="0.85"
+            />
+          )}
+          <text
+            x={tx}
+            y={s.y + fSize}
+            textAnchor={anchor}
+            fill={s.textColor || (s.fill === 'none' ? s.stroke : s.fill)}
+            fontSize={fSize}
+            fontWeight={s.bold === false ? '400' : '700'}
+            fontStyle={s.italic ? 'italic' : 'normal'}
+            fontFamily={fFam}
+            textDecoration={deco || undefined}
+            style={s.doubleStrikethrough ? { textDecorationStyle: 'double' } : undefined}
+          >
+            {s.text || 'VZ Vector'}
+          </text>
+        </g>
       );
     }
 
@@ -1055,17 +1083,52 @@ export function DrawEditor({
                 >
                   {renderVectorShape(s)}
                   {s.text && s.kind !== 'text' && (
-                    <text
-                      x={s.x + s.w / 2}
-                      y={s.y + s.h / 2 + 5}
-                      textAnchor="middle"
-                      fill={s.stroke}
-                      fontSize={s.fontSize || 14}
-                      fontWeight="600"
-                      fontFamily="Plus Jakarta Sans, sans-serif"
-                    >
-                      {s.text}
-                    </text>
+                    <g>
+                      {s.highlightColor && (
+                        <rect
+                          x={s.x + 8}
+                          y={s.y + s.h / 2 - (s.fontSize || 14) * 0.65}
+                          width={Math.max(24, s.w - 16)}
+                          height={(s.fontSize || 14) + 8}
+                          rx="4"
+                          fill={s.highlightColor}
+                          opacity="0.8"
+                        />
+                      )}
+                      <text
+                        x={
+                          s.align === 'left'
+                            ? s.x + 12
+                            : s.align === 'right'
+                            ? s.x + s.w - 12
+                            : s.x + s.w / 2
+                        }
+                        y={s.y + s.h / 2 + 5}
+                        textAnchor={
+                          s.align === 'left' ? 'start' : s.align === 'right' ? 'end' : 'middle'
+                        }
+                        fill={s.textColor || s.stroke}
+                        fontSize={s.fontSize || 14}
+                        fontWeight={s.bold === false ? '400' : '700'}
+                        fontStyle={s.italic ? 'italic' : 'normal'}
+                        fontFamily={
+                          s.fontFamily
+                            ? resolveFontFamilyCss(s.fontFamily)
+                            : 'Plus Jakarta Sans, sans-serif'
+                        }
+                        textDecoration={
+                          [
+                            s.underline ? 'underline' : '',
+                            s.strikethrough || s.doubleStrikethrough ? 'line-through' : '',
+                          ]
+                            .filter(Boolean)
+                            .join(' ') || undefined
+                        }
+                        style={s.doubleStrikethrough ? { textDecorationStyle: 'double' } : undefined}
+                      >
+                        {s.text}
+                      </text>
+                    </g>
                   )}
                   {isSel && tool === 'select' && (
                     <rect
@@ -1139,16 +1202,59 @@ export function DrawEditor({
               </div>
 
               {selected.kind !== 'path' && (
-                <label className="block text-slate-500">
-                  {lang === 'id' ? 'Label / Teks Bentuk' : 'Shape Label / Text'}
-                  <input
-                    type="text"
-                    value={selected.text ?? ''}
-                    onChange={(e) => updateShape(selected.id, { text: e.target.value })}
-                    placeholder={lang === 'id' ? 'Tulis label...' : 'Type label...'}
-                    className="mt-1 w-full px-2.5 py-1.5 rounded border border-slate-200 dark:border-[#232732] bg-[#FAFAFA] dark:bg-[#0B0D11] text-slate-900 dark:text-white"
-                  />
-                </label>
+                <div className="space-y-2">
+                  <label className="block text-slate-500">
+                    {lang === 'id' ? 'Label / Teks Bentuk' : 'Shape Label / Text'}
+                    <input
+                      type="text"
+                      value={selected.text ?? ''}
+                      onChange={(e) => updateShape(selected.id, { text: e.target.value })}
+                      placeholder={lang === 'id' ? 'Tulis label...' : 'Type label...'}
+                      className="mt-1 w-full px-2.5 py-1.5 rounded border border-slate-200 dark:border-[#232732] bg-[#FAFAFA] dark:bg-[#0B0D11] text-slate-900 dark:text-white"
+                    />
+                  </label>
+                  {(selected.kind === 'text' || Boolean(selected.text)) && (
+                    <VisualTextStyleBar
+                      lang={lang}
+                      label={lang === 'id' ? 'Tipografi Teks' : 'Text Typography'}
+                      styleValue={{
+                        fontFamily: selected.fontFamily || 'jakarta',
+                        fontSize: selected.fontSize || (selected.kind === 'text' ? 18 : 14),
+                        bold: selected.bold !== false,
+                        italic: selected.italic,
+                        underline: selected.underline,
+                        strikethrough: selected.strikethrough,
+                        doubleStrikethrough: selected.doubleStrikethrough,
+                        textColor: selected.textColor || (selected.fill === 'none' ? selected.stroke : selected.fill),
+                        highlightColor: selected.highlightColor || '',
+                        align: selected.align || (selected.kind === 'text' ? 'left' : 'center'),
+                      }}
+                      onChangeStyle={(patch) => updateShape(selected.id, patch)}
+                      onTransformCase={(mode) =>
+                        updateShape(selected.id, {
+                          text: transformTextCase(selected.text || '', mode),
+                        })
+                      }
+                      onClearFormat={() =>
+                        updateShape(selected.id, {
+                          fontFamily: undefined,
+                          fontSize: selected.kind === 'text' ? 18 : 14,
+                          bold: undefined,
+                          italic: false,
+                          underline: false,
+                          strikethrough: false,
+                          doubleStrikethrough: false,
+                          textColor: undefined,
+                          highlightColor: undefined,
+                          align: undefined,
+                        })
+                      }
+                      showInlineBar={true}
+                      showContextualPopup={selected.kind === 'text'}
+                      anchorLabel={selected.text || 'Teks'}
+                    />
+                  )}
+                </div>
               )}
 
               <div>
@@ -2290,6 +2396,26 @@ export function CraftEditor({
               </button>
             </div>
           )}
+
+          {/* Rich 3D Scene Notes (VZ Craft) */}
+          <div className="pt-3 border-t border-slate-200 dark:border-[#232732]">
+            <UniversalRichTextField
+              lang={lang}
+              label={lang === 'id' ? 'Catatan Adegan 3D & Spesifikasi' : '3D Scene Notes & Specs'}
+              value={data.notes || ''}
+              onChange={(nextVal) => onChangeCraft({ ...data, notes: nextVal })}
+              rows={3}
+              showFormatBar="collapsible"
+              enablePreviewToggle
+              compactPreview
+              placeholder={
+                lang === 'id'
+                  ? 'Tulis spesifikasi dimensi, material, atau catatan teknis model 3D...'
+                  : 'Add 3D model dimensions, material specs, or design notes...'
+              }
+              textareaClassName="text-xs px-2.5 py-1.5"
+            />
+          </div>
         </aside>
       </div>
 
@@ -2945,13 +3071,21 @@ export function DesignEditor({
             {data.layers.map((l) => {
               const isSel = selected?.id === l.id;
               const fontStack =
-                l.fontFamily === 'mono'
-                  ? 'JetBrains Mono, monospace'
-                  : l.fontFamily === 'serif'
-                  ? 'Georgia, serif'
-                  : l.fontFamily && l.fontFamily !== 'display' && l.fontFamily !== 'sans'
-                  ? `"${l.fontFamily}", Plus Jakarta Sans, sans-serif`
+                l.fontFamily === 'display'
+                  ? 'Plus Jakarta Sans, sans-serif'
+                  : l.fontFamily
+                  ? resolveFontFamilyCss(l.fontFamily)
                   : 'Plus Jakarta Sans, sans-serif';
+              const deco = [
+                l.underline ? 'underline' : '',
+                l.strikethrough || l.doubleStrikethrough ? 'line-through' : '',
+              ]
+                .filter(Boolean)
+                .join(' ');
+              const textAnchor =
+                l.textAlign === 'center' ? 'middle' : l.textAlign === 'right' ? 'end' : 'start';
+              const textX =
+                l.textAlign === 'center' ? l.x + l.w / 2 : l.textAlign === 'right' ? l.x + l.w : l.x;
 
               return (
                 <g
@@ -2960,17 +3094,33 @@ export function DesignEditor({
                   className="cursor-move"
                 >
                   {l.kind === 'text' ? (
-                    <text
-                      x={l.x}
-                      y={l.y + (l.fontSize || 24)}
-                      fill={l.textColor || l.fill}
-                      fontSize={l.fontSize || 24}
-                      fontWeight={l.fontWeight === 'normal' ? '400' : '700'}
-                      fontFamily={fontStack}
-                      opacity={l.opacity}
-                    >
-                      {l.text}
-                    </text>
+                    <g opacity={l.opacity}>
+                      {l.highlightColor && (
+                        <rect
+                          x={l.x - 4}
+                          y={l.y}
+                          width={Math.max(l.w, (l.text || '').length * (l.fontSize || 24) * 0.58) + 8}
+                          height={(l.fontSize || 24) + 10}
+                          rx="6"
+                          fill={l.highlightColor}
+                          opacity="0.88"
+                        />
+                      )}
+                      <text
+                        x={textX}
+                        y={l.y + (l.fontSize || 24)}
+                        textAnchor={textAnchor}
+                        fill={l.textColor || l.fill}
+                        fontSize={l.fontSize || 24}
+                        fontWeight={l.fontWeight === 'normal' ? '400' : '700'}
+                        fontStyle={l.italic ? 'italic' : 'normal'}
+                        fontFamily={fontStack}
+                        textDecoration={deco || undefined}
+                        style={l.doubleStrikethrough ? { textDecorationStyle: 'double' } : undefined}
+                      >
+                        {l.text}
+                      </text>
+                    </g>
                   ) : l.kind === 'badge' ? (
                     <g opacity={l.opacity}>
                       <rect
@@ -2979,16 +3129,31 @@ export function DesignEditor({
                         width={l.w}
                         height={l.h}
                         rx={l.radius ?? 999}
-                        fill={l.fill}
+                        fill={l.highlightColor || l.fill}
                       />
                       <text
-                        x={l.x + l.w / 2}
+                        x={
+                          l.textAlign === 'left'
+                            ? l.x + 12
+                            : l.textAlign === 'right'
+                            ? l.x + l.w - 12
+                            : l.x + l.w / 2
+                        }
                         y={l.y + l.h / 2 + (l.fontSize || 13) * 0.35}
-                        textAnchor="middle"
+                        textAnchor={
+                          l.textAlign === 'left'
+                            ? 'start'
+                            : l.textAlign === 'right'
+                            ? 'end'
+                            : 'middle'
+                        }
                         fill={l.textColor || '#FFFFFF'}
                         fontSize={l.fontSize || 13}
-                        fontWeight="700"
-                        fontFamily="JetBrains Mono, monospace"
+                        fontWeight={l.fontWeight === 'normal' ? '400' : '700'}
+                        fontStyle={l.italic ? 'italic' : 'normal'}
+                        fontFamily={l.fontFamily ? fontStack : 'JetBrains Mono, monospace'}
+                        textDecoration={deco || undefined}
+                        style={l.doubleStrikethrough ? { textDecorationStyle: 'double' } : undefined}
                       >
                         {l.text || l.name}
                       </text>
@@ -3096,41 +3261,61 @@ export function DesignEditor({
                     onChange={(e) => updateLayer(selected.id, { text: e.target.value })}
                     className="w-full px-2.5 py-1.5 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732]"
                   />
-                  <div className="grid grid-cols-2 gap-2">
-                    <label className="text-slate-500">
-                      Font Size
-                      <input
-                        type="number"
-                        value={selected.fontSize ?? 24}
-                        onChange={(e) =>
-                          updateLayer(selected.id, { fontSize: Number(e.target.value) })
-                        }
-                        className="mt-1 w-full px-2 py-1 rounded border border-slate-200 dark:border-[#232732] bg-[#FAFAFA] dark:bg-[#0B0D11] font-mono"
-                      />
-                    </label>
-                    <label className="text-slate-500">
-                      Font Family
-                      <select
-                        value={selected.fontFamily ?? 'display'}
-                        onChange={(e) =>
-                          updateLayer(selected.id, {
-                            fontFamily: e.target.value as DesignLayer['fontFamily'],
-                          })
-                        }
-                        className="mt-1 w-full px-2 py-1 rounded border border-slate-200 dark:border-[#232732] bg-[#FAFAFA] dark:bg-[#0B0D11]"
-                      >
-                        <option value="display">Display</option>
-                        <option value="sans">Sans</option>
-                        <option value="serif">Serif</option>
-                        <option value="mono">Mono</option>
-                        {customFonts.map((f) => (
-                          <option key={f.id} value={f.familyName}>
-                            ★ {f.familyName}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                  </div>
+                  <VisualTextStyleBar
+                    lang={lang}
+                    label={lang === 'id' ? 'Tipografi Lapisan' : 'Layer Typography'}
+                    styleValue={{
+                      fontFamily: selected.fontFamily === 'display' ? 'jakarta' : (selected.fontFamily || 'jakarta'),
+                      fontSize: selected.fontSize ?? (selected.kind === 'badge' ? 13 : 24),
+                      bold: selected.fontWeight !== 'normal',
+                      italic: selected.italic,
+                      underline: selected.underline,
+                      strikethrough: selected.strikethrough,
+                      doubleStrikethrough: selected.doubleStrikethrough,
+                      textColor: selected.textColor || selected.fill,
+                      highlightColor: selected.highlightColor || '',
+                      align: selected.textAlign || (selected.kind === 'badge' ? 'center' : 'left'),
+                    }}
+                    onChangeStyle={(patch) =>
+                      updateLayer(selected.id, {
+                        ...(patch.fontFamily !== undefined ? { fontFamily: patch.fontFamily } : {}),
+                        ...(patch.fontSize !== undefined ? { fontSize: patch.fontSize } : {}),
+                        ...(patch.bold !== undefined ? { fontWeight: patch.bold ? 'bold' : 'normal' } : {}),
+                        ...(patch.italic !== undefined ? { italic: patch.italic } : {}),
+                        ...(patch.underline !== undefined ? { underline: patch.underline } : {}),
+                        ...(patch.strikethrough !== undefined ? { strikethrough: patch.strikethrough } : {}),
+                        ...(patch.doubleStrikethrough !== undefined
+                          ? { doubleStrikethrough: patch.doubleStrikethrough }
+                          : {}),
+                        ...(patch.textColor !== undefined ? { textColor: patch.textColor } : {}),
+                        ...(patch.highlightColor !== undefined
+                          ? { highlightColor: patch.highlightColor }
+                          : {}),
+                        ...(patch.align !== undefined ? { textAlign: patch.align } : {}),
+                      })
+                    }
+                    onTransformCase={(mode) =>
+                      updateLayer(selected.id, {
+                        text: transformTextCase(selected.text ?? '', mode),
+                      })
+                    }
+                    onClearFormat={() =>
+                      updateLayer(selected.id, {
+                        fontFamily: 'jakarta',
+                        fontSize: selected.kind === 'badge' ? 13 : 24,
+                        fontWeight: 'bold',
+                        italic: false,
+                        underline: false,
+                        strikethrough: false,
+                        doubleStrikethrough: false,
+                        highlightColor: '',
+                        textAlign: selected.kind === 'badge' ? 'center' : 'left',
+                      })
+                    }
+                    showInlineBar={true}
+                    showContextualPopup={true}
+                    anchorLabel={selected.name}
+                  />
                 </>
               )}
 
@@ -3777,17 +3962,46 @@ export function MotionEditor({
                       fill={tr.color}
                     />
                   ) : tr.shape === 'text' ? (
-                    <text
-                      x="0"
-                      y="6"
-                      textAnchor="middle"
-                      fill={tr.color}
-                      fontSize="22"
-                      fontWeight="700"
-                      fontFamily="Plus Jakarta Sans, sans-serif"
-                    >
-                      {tr.text || tr.name}
-                    </text>
+                    <g>
+                      {tr.highlightColor && (
+                        <rect
+                          x={-Math.max(50, ((tr.text || tr.name).length * (tr.fontSize || 22) * 0.62) / 2) - 8}
+                          y={-(tr.fontSize || 22) * 0.8}
+                          width={Math.max(100, (tr.text || tr.name).length * (tr.fontSize || 22) * 0.62) + 16}
+                          height={(tr.fontSize || 22) + 12}
+                          rx="6"
+                          fill={tr.highlightColor}
+                          opacity="0.88"
+                        />
+                      )}
+                      <text
+                        x="0"
+                        y="6"
+                        textAnchor={
+                          tr.align === 'left' ? 'start' : tr.align === 'right' ? 'end' : 'middle'
+                        }
+                        fill={tr.textColor || tr.color}
+                        fontSize={tr.fontSize || 22}
+                        fontWeight={tr.bold === false ? '400' : '700'}
+                        fontStyle={tr.italic ? 'italic' : 'normal'}
+                        fontFamily={
+                          tr.fontFamily
+                            ? resolveFontFamilyCss(tr.fontFamily)
+                            : 'Plus Jakarta Sans, sans-serif'
+                        }
+                        textDecoration={
+                          [
+                            tr.underline ? 'underline' : '',
+                            tr.strikethrough || tr.doubleStrikethrough ? 'line-through' : '',
+                          ]
+                            .filter(Boolean)
+                            .join(' ') || undefined
+                        }
+                        style={tr.doubleStrikethrough ? { textDecorationStyle: 'double' } : undefined}
+                      >
+                        {tr.text || tr.name}
+                      </text>
+                    </g>
                   ) : (
                     <rect
                       x={-tr.size / 2}
@@ -3890,6 +4104,63 @@ export function MotionEditor({
                 onChange={(e) => updateTrack(selectedTrack.id, { name: e.target.value })}
                 className="w-full px-2.5 py-1.5 rounded border border-slate-200 dark:border-[#232732] bg-[#FAFAFA] dark:bg-[#0B0D11] font-medium"
               />
+
+              {selectedTrack.shape === 'text' && (
+                <div className="space-y-2">
+                  <input
+                    type="text"
+                    aria-label="Motion track text"
+                    value={selectedTrack.text ?? selectedTrack.name}
+                    onChange={(e) => updateTrack(selectedTrack.id, { text: e.target.value })}
+                    placeholder={lang === 'id' ? 'Teks animasi...' : 'Animated text...'}
+                    className="w-full px-2.5 py-1.5 rounded border border-slate-200 dark:border-[#232732] bg-[#FAFAFA] dark:bg-[#0B0D11]"
+                  />
+                  <VisualTextStyleBar
+                    lang={lang}
+                    label={lang === 'id' ? 'Tipografi Teks Gerak' : 'Motion Text Style'}
+                    styleValue={{
+                      fontFamily: selectedTrack.fontFamily || 'jakarta',
+                      fontSize: selectedTrack.fontSize || 22,
+                      bold: selectedTrack.bold !== false,
+                      italic: selectedTrack.italic,
+                      underline: selectedTrack.underline,
+                      strikethrough: selectedTrack.strikethrough,
+                      doubleStrikethrough: selectedTrack.doubleStrikethrough,
+                      textColor: selectedTrack.textColor || selectedTrack.color,
+                      highlightColor: selectedTrack.highlightColor || '',
+                      align: selectedTrack.align || 'center',
+                    }}
+                    onChangeStyle={(patch) =>
+                      updateTrack(selectedTrack.id, {
+                        ...patch,
+                        ...(patch.textColor !== undefined ? { color: patch.textColor } : {}),
+                      })
+                    }
+                    onTransformCase={(mode) =>
+                      updateTrack(selectedTrack.id, {
+                        text: transformTextCase(selectedTrack.text ?? selectedTrack.name, mode),
+                      })
+                    }
+                    onClearFormat={() =>
+                      updateTrack(selectedTrack.id, {
+                        fontFamily: undefined,
+                        fontSize: 22,
+                        bold: true,
+                        italic: false,
+                        underline: false,
+                        strikethrough: false,
+                        doubleStrikethrough: false,
+                        textColor: undefined,
+                        highlightColor: undefined,
+                        align: 'center',
+                      })
+                    }
+                    showInlineBar={true}
+                    showContextualPopup={true}
+                    anchorLabel={selectedTrack.name}
+                  />
+                </div>
+              )}
 
               <label className="block text-slate-500">
                 Easing Curve

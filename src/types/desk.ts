@@ -320,13 +320,17 @@ export type SheetFormulaDialect = 'excel' | 'google' | 'libreoffice';
 
 export interface SheetCellStyle {
   fontFamily?: string;
+  fontSize?: number;
   color?: string;
   textColor?: string;
   backgroundColor?: string;
   bgColor?: string;
   bold?: boolean;
   italic?: boolean;
-  align?: 'left' | 'center' | 'right';
+  underline?: boolean;
+  strikethrough?: boolean;
+  doubleStrikethrough?: boolean;
+  align?: 'left' | 'center' | 'right' | 'justify';
 }
 
 export interface SheetData {
@@ -363,6 +367,16 @@ export interface FlowNode {
   kind: FlowNodeKind;
   x: number;
   y: number;
+  fontFamily?: string;
+  fontSize?: number;
+  bold?: boolean;
+  italic?: boolean;
+  underline?: boolean;
+  strikethrough?: boolean;
+  doubleStrikethrough?: boolean;
+  textColor?: string;
+  highlightColor?: string;
+  align?: 'left' | 'center' | 'right' | 'justify';
 }
 
 export interface FlowEdge {
@@ -530,6 +544,15 @@ export interface DrawShape {
   rotation?: number;
   text?: string;
   fontSize?: number;
+  fontFamily?: string;
+  bold?: boolean;
+  italic?: boolean;
+  underline?: boolean;
+  strikethrough?: boolean;
+  doubleStrikethrough?: boolean;
+  textColor?: string;
+  highlightColor?: string;
+  align?: 'left' | 'center' | 'right' | 'justify';
   brushStyle?: DrawBrushStyle;
   points?: { x: number; y: number }[];
 }
@@ -591,6 +614,7 @@ export interface CraftData {
   showAxes?: boolean;
   primitives: CraftPrimitive[];
   freeformPaths?: CraftFreeformPath[];
+  notes?: string;
 }
 
 // 10. VZ Design (layer-based graphic & photo studio)
@@ -620,7 +644,12 @@ export interface DesignLayer {
   fontSize?: number;
   fontFamily?: string;
   fontWeight?: 'normal' | 'semibold' | 'bold';
-  textAlign?: 'left' | 'center' | 'right';
+  italic?: boolean;
+  underline?: boolean;
+  strikethrough?: boolean;
+  doubleStrikethrough?: boolean;
+  highlightColor?: string;
+  textAlign?: 'left' | 'center' | 'right' | 'justify';
   radius?: number;
   rotation?: number;
   opacity: number;
@@ -666,6 +695,16 @@ export interface MotionTrack {
   depthZ?: number;
   startOpacity: number;
   endOpacity: number;
+  fontFamily?: string;
+  fontSize?: number;
+  bold?: boolean;
+  italic?: boolean;
+  underline?: boolean;
+  strikethrough?: boolean;
+  doubleStrikethrough?: boolean;
+  textColor?: string;
+  highlightColor?: string;
+  align?: 'left' | 'center' | 'right' | 'justify';
 }
 
 export interface MotionData {
@@ -696,6 +735,7 @@ export interface MathData {
   variables?: Record<string, number>;
   latexDraft?: string;
   latexDisplayMode?: 'block' | 'inline';
+  notes?: string;
 }
 
 // 13. VZ Ekonometrics
@@ -802,6 +842,7 @@ export interface MetricsData {
   linkedSheetDocId?: string;
   chartConfig?: MetricsChartConfig;
   dashboardWidgets?: MetricsDashboardWidget[];
+  notes?: string;
 }
 
 // 15. VZ Chat

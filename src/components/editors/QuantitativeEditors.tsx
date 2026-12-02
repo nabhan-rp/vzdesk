@@ -71,6 +71,7 @@ import { MetricsDashboardGrid } from '../MetricsDashboardGrid';
 import { EditorRibbon } from '../EditorRibbon';
 import { PrintExportButtons } from '../PrintExportButtons';
 import { TemplatesModal } from '../TemplatesModal';
+import { UniversalRichTextField } from './UniversalRichTextField';
 
 // ============================================================================
 // 12. VZ MATH — Mathematics, Physics & Chemistry Symbolic/Numeric Workbook
@@ -1252,6 +1253,24 @@ export function MathEditor({
         </>
       )}
 
+      {/* Rich Notes & Derivation Narrative (VZ Math) */}
+      <div className="p-4 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732]">
+        <UniversalRichTextField
+          lang={lang}
+          label={lang === 'id' ? 'Catatan Pembuktian & Penjelasan Rumus' : 'Derivation Notes & Explanations'}
+          value={data.notes || ''}
+          onChange={(nextVal) => onChangeMath({ ...data, notes: nextVal })}
+          rows={4}
+          showFormatBar="collapsible"
+          enablePreviewToggle
+          placeholder={
+            lang === 'id'
+              ? 'Tulis penjelasan langkah pembuktian, definisi variabel, atau catatan kuliah dengan format lengkap...'
+              : 'Write derivation steps, variable definitions, or rich study notes...'
+          }
+        />
+      </div>
+
       <TemplatesModal
         isOpen={templatesModalOpen}
         lang={lang}
@@ -2147,6 +2166,24 @@ export function EkonometricsEditor({
             </div>
           </div>
         </div>
+      </div>
+
+      {/* Rich Interpretation & Methodology Notes (VZ Ekonometrics) */}
+      <div className="p-4 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732]">
+        <UniversalRichTextField
+          lang={lang}
+          label={lang === 'id' ? 'Catatan Interpretasi Model & Uji Hipotesis' : 'Model Interpretation & Hypothesis Notes'}
+          value={data.notes || ''}
+          onChange={(nextVal) => onChangeEkonometrics({ ...data, notes: nextVal })}
+          rows={4}
+          showFormatBar="collapsible"
+          enablePreviewToggle
+          placeholder={
+            lang === 'id'
+              ? 'Tulis interpretasi koefisien regresi, hasil uji asumsi klasik, atau ringkasan riset dengan format kaya...'
+              : 'Write regression coefficient interpretations, assumption test findings, or research notes...'
+          }
+        />
       </div>
 
       <TemplatesModal
@@ -3129,6 +3166,24 @@ export function MetricsEditor({
       </div>
         </>
       )}
+
+      {/* Rich Executive Summary & Narrative Insights (VZ Metrics) */}
+      <div className="p-4 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732]">
+        <UniversalRichTextField
+          lang={lang}
+          label={lang === 'id' ? 'Ringkasan Eksekutif & Catatan Analitik' : 'Executive Summary & Analytics Notes'}
+          value={data.notes || ''}
+          onChange={(nextVal) => onChangeMetrics({ ...data, notes: nextVal })}
+          rows={4}
+          showFormatBar="collapsible"
+          enablePreviewToggle
+          placeholder={
+            lang === 'id'
+              ? 'Tulis narasi temuan metrik, sorotan KPI, atau rekomendasi strategis dengan format lengkap...'
+              : 'Write metric insights, KPI highlights, or strategic notes with full rich formatting...'
+          }
+        />
+      </div>
 
       <TemplatesModal
         isOpen={templatesModalOpen}

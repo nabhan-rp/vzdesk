@@ -15,6 +15,9 @@ import { EditorRibbon } from '../EditorRibbon';
 import { PrintExportButtons } from '../PrintExportButtons';
 import { TemplatesModal } from '../TemplatesModal';
 import type { PrintExportOptions } from '../../utils/pdfPrintEngine';
+import { resolveFontFamilyCss } from '../../utils/customFonts';
+import { transformTextCase } from '../../utils/hunspellEngine';
+import { VisualTextStyleBar } from './UniversalRichTextField';
 
 interface FlowchartsEditorProps {
   doc: DeskDocument;
@@ -655,6 +658,21 @@ export function FlowchartsEditor({
               {data.nodes.map((node) => {
                 const style = NODE_COLORS[node.kind] ?? NODE_COLORS.process;
                 const isSelected = node.id === selectedId || node.id === connectSourceId;
+                const nodeAlign = node.align || 'left';
+                const textAnchor =
+                  nodeAlign === 'center' ? 'middle' : nodeAlign === 'right' ? 'end' : 'start';
+                const textX =
+                  nodeAlign === 'center' ? NODE_W / 2 : nodeAlign === 'right' ? NODE_W - 14 : 14;
+                const nodeFontSize = node.fontSize || 13;
+                const nodeFontFamily = node.fontFamily
+                  ? resolveFontFamilyCss(node.fontFamily)
+                  : 'Plus Jakarta Sans, sans-serif';
+                const decoParts = [
+                  node.underline ? 'underline' : '',
+                  node.strikethrough || node.doubleStrikethrough ? 'line-through' : '',
+                ]
+                  .filter(Boolean)
+                  .join(' ');
                 return (
                   <g
                     key={node.id}
@@ -670,24 +688,44 @@ export function FlowchartsEditor({
                       stroke={isSelected ? '#2563EB' : style.stroke}
                       strokeWidth={isSelected ? 2.5 : 1.5}
                     />
+                    {node.highlightColor && (
+                      <rect
+                        x="10"
+                        y="10"
+                        width={NODE_W - 20}
+                        height={Math.min(26, nodeFontSize + 8)}
+                        rx="4"
+                        fill={node.highlightColor}
+                        opacity="0.8"
+                      />
+                    )}
                     <text
-                      x="14"
-                      y="24"
-                      fontSize="13"
-                      fontWeight="600"
-                      fontFamily="Plus Jakarta Sans, sans-serif"
-                      fill="#0F172A"
+                      x={textX}
+                      y="25"
+                      textAnchor={textAnchor}
+                      fontSize={Math.min(20, Math.max(9, nodeFontSize))}
+                      fontWeight={node.bold === false ? '400' : '700'}
+                      fontStyle={node.italic ? 'italic' : 'normal'}
+                      fontFamily={nodeFontFamily}
+                      textDecoration={decoParts || undefined}
+                      style={
+                        node.doubleStrikethrough
+                          ? { textDecorationStyle: 'double' }
+                          : undefined
+                      }
+                      fill={node.textColor || '#0F172A'}
                     >
-                      {node.label.slice(0, 22)}
+                      {node.label.slice(0, 24)}
                     </text>
                     <text
-                      x="14"
-                      y="44"
+                      x={textX}
+                      y="45"
+                      textAnchor={textAnchor}
                       fontSize="11"
                       fontFamily="JetBrains Mono, monospace"
                       fill="#475569"
                     >
-                      {(node.sublabel || style.badge).slice(0, 25)}
+                      {(node.sublabel || style.badge).slice(0, 26)}
                     </text>
                   </g>
                 );
@@ -749,6 +787,46 @@ export function FlowchartsEditor({
                   <option value="storage">Database / Archive</option>
                 </select>
               </div>
+
+              <VisualTextStyleBar
+                lang={lang}
+                label={lang === 'id' ? 'Gaya Teks Node' : 'Node Text Style'}
+                styleValue={{
+                  fontFamily: selectedNode.fontFamily || 'jakarta',
+                  fontSize: selectedNode.fontSize || 13,
+                  bold: selectedNode.bold !== false,
+                  italic: selectedNode.italic,
+                  underline: selectedNode.underline,
+                  strikethrough: selectedNode.strikethrough,
+                  doubleStrikethrough: selectedNode.doubleStrikethrough,
+                  textColor: selectedNode.textColor || '#0F172A',
+                  highlightColor: selectedNode.highlightColor || '',
+                  align: selectedNode.align || 'left',
+                }}
+                onChangeStyle={(patch) => updateSelectedNode(patch)}
+                onTransformCase={(mode) =>
+                  updateSelectedNode({
+                    label: transformTextCase(selectedNode.label, mode),
+                  })
+                }
+                onClearFormat={() =>
+                  updateSelectedNode({
+                    fontFamily: undefined,
+                    fontSize: undefined,
+                    bold: undefined,
+                    italic: false,
+                    underline: false,
+                    strikethrough: false,
+                    doubleStrikethrough: false,
+                    textColor: undefined,
+                    highlightColor: undefined,
+                    align: undefined,
+                  })
+                }
+                showInlineBar={true}
+                showContextualPopup={true}
+                anchorLabel={selectedNode.label}
+              />
 
               <button
                 type="button"

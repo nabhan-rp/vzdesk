@@ -74,6 +74,7 @@ import {
   TableGridPickerPopover,
 } from './DocsAdvancedDrawers';
 import { MarkdownRenderer } from './MarkdownRenderer';
+import { UniversalRichTextField } from './UniversalRichTextField';
 
 interface PresentationsEditorProps {
   doc: DeskDocument;
@@ -889,23 +890,23 @@ export function PresentationsEditor({
                         : 'border-slate-300 focus:border-blue-600 placeholder:text-slate-400'
                     }`}
                   />
-                  <textarea
-                    data-testid="slide-canvas-body-input"
-                    aria-label={lang === 'id' ? 'Isi Slide' : 'Slide Content'}
-                    spellCheck={spellCheckEnabled}
-                    lang={spellCheckLang}
+                  <UniversalRichTextField
+                    lang={lang}
+                    testId="slide-canvas-body-input"
+                    ariaLabel={lang === 'id' ? 'Isi Slide' : 'Slide Content'}
                     value={parsedSlide.bodyText}
-                    onChange={(e) => updateSlideBodyOnCanvas(e.target.value)}
+                    onChange={updateSlideBodyOnCanvas}
                     rows={6}
+                    showFormatBar="collapsible"
                     placeholder={
                       lang === 'id'
                         ? 'Ketik poin-poin slide, paragraf, atau tabel Markdown langsung di kanvas slide ini...'
                         : 'Type slide bullet points, paragraphs, or Markdown directly on this slide canvas...'
                     }
-                    className={`w-full bg-transparent text-sm sm:text-base leading-relaxed rounded-lg p-2.5 border border-dashed focus:outline-none resize-y ${
+                    textareaClassName={`bg-transparent text-sm sm:text-base leading-relaxed p-2.5 border-dashed ${
                       themeStyle.inverted
-                        ? 'border-white/20 focus:border-blue-400 placeholder:text-white/40'
-                        : 'border-slate-300/80 focus:border-blue-600 placeholder:text-slate-400'
+                        ? '!text-white border-white/25 focus:border-blue-400 placeholder:text-white/40'
+                        : '!text-slate-900 border-slate-300/80 focus:border-blue-600 placeholder:text-slate-400'
                     }`}
                   />
                   {parsedSlide.images.length > 0 && (
@@ -1037,33 +1038,39 @@ export function PresentationsEditor({
                 </button>
               </div>
             </div>
-            <textarea
-              key={`${doc.id}-slide-${safeIndex}`}
-              aria-label="Active slide markdown source"
-              spellCheck={spellCheckEnabled}
-              lang={spellCheckLang}
-              value={currentSlide.markdown}
-              onChange={(e) => updateCurrentSlideMarkdown(e.target.value)}
-              rows={5}
-              className="w-full p-4 bg-transparent font-mono text-xs sm:text-sm text-slate-900 dark:text-slate-100 leading-6 focus:outline-none resize-y"
-            />
+            <div className="p-3">
+              <UniversalRichTextField
+                key={`${doc.id}-slide-${safeIndex}`}
+                lang={lang}
+                ariaLabel="Active slide markdown source"
+                value={currentSlide.markdown}
+                onChange={updateCurrentSlideMarkdown}
+                rows={5}
+                showFormatBar="full"
+                textareaClassName="font-mono text-xs sm:text-sm leading-6"
+              />
+            </div>
             {/* Presenter Speaker Notes Drawer */}
             <div className="border-t border-slate-200 dark:border-[#232732] bg-slate-50/70 dark:bg-[#0F1218] px-4 py-2.5">
-              <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
-                {lang === 'id'
-                  ? `Catatan Pembicara (Speaker Notes — Slide ${safeIndex + 1})`
-                  : `Speaker Notes (Slide ${safeIndex + 1})`}
-              </label>
-              <textarea
+              <UniversalRichTextField
+                lang={lang}
+                label={
+                  lang === 'id'
+                    ? `Catatan Pembicara (Speaker Notes — Slide ${safeIndex + 1})`
+                    : `Speaker Notes (Slide ${safeIndex + 1})`
+                }
                 value={currentSpeakerNote}
-                onChange={(e) => updateSpeakerNote(e.target.value)}
+                onChange={updateSpeakerNote}
                 rows={2}
+                showFormatBar="collapsible"
+                enablePreviewToggle
+                compactPreview
                 placeholder={
                   lang === 'id'
                     ? 'Tulis panduan bicara atau poin penjelasan yang hanya tampil untuk presenter...'
                     : 'Add presenter talking points for this slide...'
                 }
-                className="w-full rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] px-3 py-1.5 text-xs text-slate-800 dark:text-slate-200 focus:outline-none focus:border-blue-500"
+                textareaClassName="text-xs px-3 py-1.5"
               />
             </div>
           </div>

@@ -20,7 +20,10 @@ import {
   Grid,
   Heading1,
   Heading2,
+  Heading3,
   Highlighter,
+  IndentDecrease,
+  IndentIncrease,
   Info,
   Italic,
   Link2,
@@ -33,6 +36,8 @@ import {
   Sliders,
   SpellCheck,
   Strikethrough,
+  Subscript,
+  Superscript,
   Table,
   Trash2,
   Underline,
@@ -48,8 +53,9 @@ import type {
   DocSpellCheckLang,
   Language,
   MetricsChartType,
+  UserCustomFont,
 } from '../../types/desk';
-import { BUILTIN_DESK_FONTS } from '../../utils/customFonts';
+import { BUILTIN_DESK_FONTS, loadUserCustomFonts } from '../../utils/customFonts';
 import {
   addWordToPersonalDictionary,
   fetchUpstreamHunspellDictionary,
@@ -2108,6 +2114,10 @@ export interface RichTextSelectionToolbarProps {
   } | null;
   activeFontId?: string;
   activeFontSizePt?: number;
+  customFonts?: UserCustomFont[];
+  showReviewComment?: boolean;
+  showBlockControls?: boolean;
+  useFixedPosition?: boolean;
   onAction: (
     kind:
       | 'bold'
@@ -2133,6 +2143,7 @@ export interface RichTextSelectionToolbarProps {
       | 'reviewComment',
     arg?: string
   ) => void;
+  onExtendedAction?: (kind: 'sup' | 'sub' | 'h3' | 'indent', arg?: string) => void;
   onClose?: () => void;
 }
 
@@ -2141,11 +2152,32 @@ export function RichTextSelectionToolbar({
   position,
   activeFontId = 'sans',
   activeFontSizePt = 12,
+  customFonts,
+  showReviewComment = true,
+  showBlockControls = true,
+  useFixedPosition = false,
   onAction,
+  onExtendedAction,
   onClose,
 }: RichTextSelectionToolbarProps) {
+  const [loadedCustomFonts, setLoadedCustomFonts] = useState<UserCustomFont[]>(() =>
+    customFonts ?? loadUserCustomFonts()
+  );
+
+  useEffect(() => {
+    if (customFonts) {
+      setLoadedCustomFonts(customFonts);
+      return;
+    }
+    const refresh = () => setLoadedCustomFonts(loadUserCustomFonts());
+    refresh();
+    window.addEventListener('vz:custom-fonts-updated', refresh);
+    return () => window.removeEventListener('vz:custom-fonts-updated', refresh);
+  }, [customFonts]);
+
   if (!position) return null;
 
+  const resolvedCustomFonts = customFonts ?? loadedCustomFonts;
   const isMobileDock = position.mode === 'mobile-dock';
   const mobileBottomOffsetPx = Math.max(0, position.bottomOffsetPx ?? 0);
 
@@ -2164,6 +2196,7 @@ export function RichTextSelectionToolbar({
     { hex: '#dc2626', label: 'Merah' },
     { hex: '#16a34a', label: 'Hijau' },
     { hex: '#9333ea', label: 'Ungu' },
+    { hex: '#ea580c', label: 'Oranye' },
   ];
 
   const handlePreserveSelectionMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
@@ -2172,6 +2205,25 @@ export function RichTextSelectionToolbar({
       e.preventDefault();
     }
   };
+
+  const renderFontOptions = () => (
+    <>
+      {BUILTIN_DESK_FONTS.map((f) => (
+        <option key={f.id} value={f.id}>
+          {f.label}
+        </option>
+      ))}
+      {resolvedCustomFonts.length > 0 && (
+        <optgroup label={lang === 'id' ? 'Font Kustom (/fonts)' : 'Custom Fonts (/fonts)'}>
+          {resolvedCustomFonts.map((cf) => (
+            <option key={cf.id} value={cf.id}>
+              {cf.familyName}
+            </option>
+          ))}
+        </optgroup>
+      )}
+    </>
+  );
 
   if (isMobileDock) {
     return (
@@ -2191,13 +2243,9 @@ export function RichTextSelectionToolbar({
             data-testid="floating-toolbar-font-select"
             value={activeFontId}
             onChange={(e) => onAction('fontFamily', e.target.value)}
-            className="px-1.5 py-1 rounded-md bg-slate-800 border border-slate-700 text-[11px] text-white max-w-[110px] shrink-0 cursor-pointer"
+            className="px-1.5 py-1 rounded-md bg-slate-800 border border-slate-700 text-[11px] text-white max-w-[115px] shrink-0 cursor-pointer"
           >
-            {BUILTIN_DESK_FONTS.map((f) => (
-              <option key={f.id} value={f.id}>
-                {f.label}
-              </option>
-            ))}
+            {renderFontOptions()}
           </select>
 
           <select
@@ -2207,7 +2255,7 @@ export function RichTextSelectionToolbar({
             onChange={(e) => onAction('fontSize', e.target.value)}
             className="px-1.5 py-1 rounded-md bg-slate-800 border border-slate-700 text-[11px] font-mono tabular-nums text-white shrink-0 cursor-pointer"
           >
-            {[9, 10, 11, 12, 14, 16, 18, 20, 24, 28, 32, 36].map((pt) => (
+            {[8, 9, 10, 11, 12, 14, 16, 18, 20, 24, 28, 32, 36, 48].map((pt) => (
               <option key={pt} value={pt}>
                 {pt}pt
               </option>
@@ -2256,6 +2304,26 @@ export function RichTextSelectionToolbar({
           >
             S=
           </button>
+          {onExtendedAction && (
+            <>
+              <button
+                type="button"
+                onClick={() => onExtendedAction('sup')}
+                className="p-1.5 rounded-md hover:bg-slate-800 shrink-0 cursor-pointer"
+                title={lang === 'id' ? 'Pangkat Atas (Superscript)' : 'Superscript'}
+              >
+                <Superscript className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => onExtendedAction('sub')}
+                className="p-1.5 rounded-md hover:bg-slate-800 shrink-0 cursor-pointer"
+                title={lang === 'id' ? 'Indeks Bawah (Subscript)' : 'Subscript'}
+              >
+                <Subscript className="w-3.5 h-3.5" />
+              </button>
+            </>
+          )}
           <button
             type="button"
             onClick={() => onAction('code')}
@@ -2265,48 +2333,61 @@ export function RichTextSelectionToolbar({
             <Code className="w-3.5 h-3.5" />
           </button>
 
-          <div className="h-4 w-px bg-slate-700 shrink-0" />
-
-          <button
-            type="button"
-            onClick={() => onAction('h1')}
-            className="p-1.5 rounded-md hover:bg-slate-800 shrink-0 cursor-pointer"
-            title="Heading 1"
-          >
-            <Heading1 className="w-3.5 h-3.5" />
-          </button>
-          <button
-            type="button"
-            onClick={() => onAction('h2')}
-            className="p-1.5 rounded-md hover:bg-slate-800 shrink-0 cursor-pointer"
-            title="Heading 2"
-          >
-            <Heading2 className="w-3.5 h-3.5" />
-          </button>
-          <button
-            type="button"
-            onClick={() => onAction('blockquote')}
-            className="p-1.5 rounded-md hover:bg-slate-800 shrink-0 cursor-pointer"
-            title="Blockquote"
-          >
-            <Quote className="w-3.5 h-3.5" />
-          </button>
-          <button
-            type="button"
-            onClick={() => onAction('ul')}
-            className="p-1.5 rounded-md hover:bg-slate-800 shrink-0 cursor-pointer"
-            title="Bullet List"
-          >
-            <List className="w-3.5 h-3.5" />
-          </button>
-          <button
-            type="button"
-            onClick={() => onAction('ol')}
-            className="p-1.5 rounded-md hover:bg-slate-800 shrink-0 cursor-pointer"
-            title="Numbered List"
-          >
-            <ListOrdered className="w-3.5 h-3.5" />
-          </button>
+          {showBlockControls && (
+            <>
+              <div className="h-4 w-px bg-slate-700 shrink-0" />
+              <button
+                type="button"
+                onClick={() => onAction('h1')}
+                className="p-1.5 rounded-md hover:bg-slate-800 shrink-0 cursor-pointer"
+                title="Heading 1"
+              >
+                <Heading1 className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => onAction('h2')}
+                className="p-1.5 rounded-md hover:bg-slate-800 shrink-0 cursor-pointer"
+                title="Heading 2"
+              >
+                <Heading2 className="w-3.5 h-3.5" />
+              </button>
+              {onExtendedAction && (
+                <button
+                  type="button"
+                  onClick={() => onExtendedAction('h3')}
+                  className="p-1.5 rounded-md hover:bg-slate-800 shrink-0 cursor-pointer"
+                  title="Heading 3"
+                >
+                  <Heading3 className="w-3.5 h-3.5" />
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => onAction('blockquote')}
+                className="p-1.5 rounded-md hover:bg-slate-800 shrink-0 cursor-pointer"
+                title="Blockquote"
+              >
+                <Quote className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => onAction('ul')}
+                className="p-1.5 rounded-md hover:bg-slate-800 shrink-0 cursor-pointer"
+                title="Bullet List"
+              >
+                <List className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => onAction('ol')}
+                className="p-1.5 rounded-md hover:bg-slate-800 shrink-0 cursor-pointer"
+                title="Numbered List"
+              >
+                <ListOrdered className="w-3.5 h-3.5" />
+              </button>
+            </>
+          )}
 
           <div className="h-4 w-px bg-slate-700 shrink-0" />
 
@@ -2359,40 +2440,65 @@ export function RichTextSelectionToolbar({
             <option value="lower">lowercase</option>
             <option value="title">Title Case</option>
             <option value="sentence">Sentence case</option>
+            <option value="toggle">tOGGLE cASE</option>
           </select>
 
-          <button
-            type="button"
-            onClick={() => onAction('align', 'left')}
-            className="p-1.5 rounded-md hover:bg-slate-800 shrink-0 cursor-pointer"
-            title="Rata Kiri"
-          >
-            <AlignLeft className="w-3.5 h-3.5" />
-          </button>
-          <button
-            type="button"
-            onClick={() => onAction('align', 'center')}
-            className="p-1.5 rounded-md hover:bg-slate-800 shrink-0 cursor-pointer"
-            title="Rata Tengah"
-          >
-            <AlignCenter className="w-3.5 h-3.5" />
-          </button>
-          <button
-            type="button"
-            onClick={() => onAction('align', 'right')}
-            className="p-1.5 rounded-md hover:bg-slate-800 shrink-0 cursor-pointer"
-            title="Rata Kanan"
-          >
-            <AlignRight className="w-3.5 h-3.5" />
-          </button>
-          <button
-            type="button"
-            onClick={() => onAction('align', 'justify')}
-            className="p-1.5 rounded-md hover:bg-slate-800 shrink-0 cursor-pointer"
-            title="Rata Kiri-Kanan"
-          >
-            <AlignJustify className="w-3.5 h-3.5" />
-          </button>
+          {showBlockControls && (
+            <>
+              <button
+                type="button"
+                onClick={() => onAction('align', 'left')}
+                className="p-1.5 rounded-md hover:bg-slate-800 shrink-0 cursor-pointer"
+                title="Rata Kiri"
+              >
+                <AlignLeft className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => onAction('align', 'center')}
+                className="p-1.5 rounded-md hover:bg-slate-800 shrink-0 cursor-pointer"
+                title="Rata Tengah"
+              >
+                <AlignCenter className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => onAction('align', 'right')}
+                className="p-1.5 rounded-md hover:bg-slate-800 shrink-0 cursor-pointer"
+                title="Rata Kanan"
+              >
+                <AlignRight className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => onAction('align', 'justify')}
+                className="p-1.5 rounded-md hover:bg-slate-800 shrink-0 cursor-pointer"
+                title="Rata Kiri-Kanan"
+              >
+                <AlignJustify className="w-3.5 h-3.5" />
+              </button>
+              {onExtendedAction && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => onExtendedAction('indent', '-1')}
+                    className="p-1.5 rounded-md hover:bg-slate-800 shrink-0 cursor-pointer"
+                    title={lang === 'id' ? 'Kurangi Indentasi' : 'Outdent'}
+                  >
+                    <IndentDecrease className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onExtendedAction('indent', '1')}
+                    className="p-1.5 rounded-md hover:bg-slate-800 shrink-0 cursor-pointer"
+                    title={lang === 'id' ? 'Tambah Indentasi' : 'Indent'}
+                  >
+                    <IndentIncrease className="w-3.5 h-3.5" />
+                  </button>
+                </>
+              )}
+            </>
+          )}
 
           <div className="h-4 w-px bg-slate-700 shrink-0" />
 
@@ -2420,13 +2526,15 @@ export function RichTextSelectionToolbar({
           >
             <Eraser className="w-3.5 h-3.5" />
           </button>
-          <button
-            type="button"
-            onClick={() => onAction('reviewComment')}
-            className="px-2 py-1 rounded-md bg-amber-500/20 text-amber-300 hover:bg-amber-500/30 font-semibold text-[11px] whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            + {lang === 'id' ? 'Revisi' : 'Comment'}
-          </button>
+          {showReviewComment && (
+            <button
+              type="button"
+              onClick={() => onAction('reviewComment')}
+              className="px-2 py-1 rounded-md bg-amber-500/20 text-amber-300 hover:bg-amber-500/30 font-semibold text-[11px] whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              + {lang === 'id' ? 'Revisi' : 'Comment'}
+            </button>
+          )}
         </div>
 
         {onClose && (
@@ -2455,22 +2563,18 @@ export function RichTextSelectionToolbar({
         left: `${Math.max(4, position.left)}px`,
       }}
       onMouseDown={handlePreserveSelectionMouseDown}
-      className="absolute z-40 max-w-[92vw] sm:max-w-[560px] p-1.5 rounded-xl bg-slate-900/95 text-white shadow-2xl border border-slate-700 text-[11px] space-y-1 no-print backdrop-blur-xs"
+      className={`${useFixedPosition ? 'fixed z-50' : 'absolute z-40'} max-w-[92vw] sm:max-w-[580px] p-1.5 rounded-xl bg-slate-900/95 text-white shadow-2xl border border-slate-700 text-[11px] space-y-1 no-print backdrop-blur-xs`}
     >
-      {/* Row 1: Font Family, Font Size, Inline Formatting (B, I, U, S, S=, Code), Headings & Lists */}
+      {/* Row 1: Font Family, Font Size, Inline Formatting (B, I, U, S, S=, Sup, Sub, Code), Headings & Lists */}
       <div className="flex flex-wrap items-center gap-1">
         <select
           aria-label="Floating selection font family"
           data-testid="floating-toolbar-font-select"
           value={activeFontId}
           onChange={(e) => onAction('fontFamily', e.target.value)}
-          className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-[10px] text-white max-w-[115px] cursor-pointer"
+          className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-[10px] text-white max-w-[125px] cursor-pointer"
         >
-          {BUILTIN_DESK_FONTS.map((f) => (
-            <option key={f.id} value={f.id}>
-              {f.label}
-            </option>
-          ))}
+          {renderFontOptions()}
         </select>
 
         <select
@@ -2480,7 +2584,7 @@ export function RichTextSelectionToolbar({
           onChange={(e) => onAction('fontSize', e.target.value)}
           className="px-1 py-0.5 rounded bg-slate-800 border border-slate-700 text-[10px] font-mono tabular-nums text-white cursor-pointer"
         >
-          {[9, 10, 11, 12, 14, 16, 18, 20, 24, 28, 32, 36].map((pt) => (
+          {[8, 9, 10, 11, 12, 14, 16, 18, 20, 24, 28, 32, 36, 48].map((pt) => (
             <option key={pt} value={pt}>
               {pt}pt
             </option>
@@ -2529,6 +2633,26 @@ export function RichTextSelectionToolbar({
         >
           S=
         </button>
+        {onExtendedAction && (
+          <>
+            <button
+              type="button"
+              onClick={() => onExtendedAction('sup')}
+              className="p-1 rounded hover:bg-slate-800 cursor-pointer"
+              title={lang === 'id' ? 'Pangkat Atas (Superscript)' : 'Superscript'}
+            >
+              <Superscript className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => onExtendedAction('sub')}
+              className="p-1 rounded hover:bg-slate-800 cursor-pointer"
+              title={lang === 'id' ? 'Indeks Bawah (Subscript)' : 'Subscript'}
+            >
+              <Subscript className="w-3.5 h-3.5" />
+            </button>
+          </>
+        )}
         <button
           type="button"
           onClick={() => onAction('code')}
@@ -2538,51 +2662,64 @@ export function RichTextSelectionToolbar({
           <Code className="w-3.5 h-3.5" />
         </button>
 
-        <div className="h-3.5 w-px bg-slate-700" />
-
-        <button
-          type="button"
-          onClick={() => onAction('h1')}
-          className="p-1 rounded hover:bg-slate-800 cursor-pointer"
-          title="Heading 1"
-        >
-          <Heading1 className="w-3.5 h-3.5" />
-        </button>
-        <button
-          type="button"
-          onClick={() => onAction('h2')}
-          className="p-1 rounded hover:bg-slate-800 cursor-pointer"
-          title="Heading 2"
-        >
-          <Heading2 className="w-3.5 h-3.5" />
-        </button>
-        <button
-          type="button"
-          onClick={() => onAction('blockquote')}
-          className="p-1 rounded hover:bg-slate-800 cursor-pointer"
-          title="Blockquote"
-        >
-          <Quote className="w-3.5 h-3.5" />
-        </button>
-        <button
-          type="button"
-          onClick={() => onAction('ul')}
-          className="p-1 rounded hover:bg-slate-800 cursor-pointer"
-          title="Bullet List"
-        >
-          <List className="w-3.5 h-3.5" />
-        </button>
-        <button
-          type="button"
-          onClick={() => onAction('ol')}
-          className="p-1 rounded hover:bg-slate-800 cursor-pointer"
-          title="Numbered List"
-        >
-          <ListOrdered className="w-3.5 h-3.5" />
-        </button>
+        {showBlockControls && (
+          <>
+            <div className="h-3.5 w-px bg-slate-700" />
+            <button
+              type="button"
+              onClick={() => onAction('h1')}
+              className="p-1 rounded hover:bg-slate-800 cursor-pointer"
+              title="Heading 1"
+            >
+              <Heading1 className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => onAction('h2')}
+              className="p-1 rounded hover:bg-slate-800 cursor-pointer"
+              title="Heading 2"
+            >
+              <Heading2 className="w-3.5 h-3.5" />
+            </button>
+            {onExtendedAction && (
+              <button
+                type="button"
+                onClick={() => onExtendedAction('h3')}
+                className="p-1 rounded hover:bg-slate-800 cursor-pointer"
+                title="Heading 3"
+              >
+                <Heading3 className="w-3.5 h-3.5" />
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => onAction('blockquote')}
+              className="p-1 rounded hover:bg-slate-800 cursor-pointer"
+              title="Blockquote"
+            >
+              <Quote className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => onAction('ul')}
+              className="p-1 rounded hover:bg-slate-800 cursor-pointer"
+              title="Bullet List"
+            >
+              <List className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => onAction('ol')}
+              className="p-1 rounded hover:bg-slate-800 cursor-pointer"
+              title="Numbered List"
+            >
+              <ListOrdered className="w-3.5 h-3.5" />
+            </button>
+          </>
+        )}
       </div>
 
-      {/* Row 2: Highlight Swatches, Text Colors, Case Transform (Aa), Alignment, Link, Copy, Clear, + Revisi */}
+      {/* Row 2: Highlight Swatches, Text Colors, Case Transform (Aa), Alignment, Indent, Link, Copy, Clear, + Revisi */}
       <div className="flex flex-wrap items-center gap-1 pt-1 border-t border-slate-800">
         <span className="inline-flex items-center gap-0.5 text-[10px] text-slate-400 mr-0.5">
           <Highlighter className="w-3 h-3 text-yellow-300" />
@@ -2613,7 +2750,7 @@ export function RichTextSelectionToolbar({
 
         <div className="h-3.5 w-px bg-slate-700 mx-0.5" />
 
-        {/* Case transformation quick buttons */}
+        {/* Case transformation quick selector */}
         <select
           aria-label="Floating selection text case"
           data-testid="floating-toolbar-case-select"
@@ -2634,41 +2771,66 @@ export function RichTextSelectionToolbar({
           <option value="lower">lowercase</option>
           <option value="title">Title Case</option>
           <option value="sentence">Sentence case</option>
+          <option value="toggle">tOGGLE cASE</option>
         </select>
 
-        {/* Alignment */}
-        <button
-          type="button"
-          onClick={() => onAction('align', 'left')}
-          className="p-1 rounded hover:bg-slate-800 cursor-pointer"
-          title="Rata Kiri"
-        >
-          <AlignLeft className="w-3 h-3" />
-        </button>
-        <button
-          type="button"
-          onClick={() => onAction('align', 'center')}
-          className="p-1 rounded hover:bg-slate-800 cursor-pointer"
-          title="Rata Tengah"
-        >
-          <AlignCenter className="w-3 h-3" />
-        </button>
-        <button
-          type="button"
-          onClick={() => onAction('align', 'right')}
-          className="p-1 rounded hover:bg-slate-800 cursor-pointer"
-          title="Rata Kanan"
-        >
-          <AlignRight className="w-3 h-3" />
-        </button>
-        <button
-          type="button"
-          onClick={() => onAction('align', 'justify')}
-          className="p-1 rounded hover:bg-slate-800 cursor-pointer"
-          title="Rata Kiri-Kanan"
-        >
-          <AlignJustify className="w-3 h-3" />
-        </button>
+        {/* Alignment & Indent */}
+        {showBlockControls && (
+          <>
+            <button
+              type="button"
+              onClick={() => onAction('align', 'left')}
+              className="p-1 rounded hover:bg-slate-800 cursor-pointer"
+              title="Rata Kiri"
+            >
+              <AlignLeft className="w-3 h-3" />
+            </button>
+            <button
+              type="button"
+              onClick={() => onAction('align', 'center')}
+              className="p-1 rounded hover:bg-slate-800 cursor-pointer"
+              title="Rata Tengah"
+            >
+              <AlignCenter className="w-3 h-3" />
+            </button>
+            <button
+              type="button"
+              onClick={() => onAction('align', 'right')}
+              className="p-1 rounded hover:bg-slate-800 cursor-pointer"
+              title="Rata Kanan"
+            >
+              <AlignRight className="w-3 h-3" />
+            </button>
+            <button
+              type="button"
+              onClick={() => onAction('align', 'justify')}
+              className="p-1 rounded hover:bg-slate-800 cursor-pointer"
+              title="Rata Kiri-Kanan"
+            >
+              <AlignJustify className="w-3 h-3" />
+            </button>
+            {onExtendedAction && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => onExtendedAction('indent', '-1')}
+                  className="p-1 rounded hover:bg-slate-800 cursor-pointer"
+                  title={lang === 'id' ? 'Kurangi Indentasi' : 'Outdent'}
+                >
+                  <IndentDecrease className="w-3 h-3" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onExtendedAction('indent', '1')}
+                  className="p-1 rounded hover:bg-slate-800 cursor-pointer"
+                  title={lang === 'id' ? 'Tambah Indentasi' : 'Indent'}
+                >
+                  <IndentIncrease className="w-3 h-3" />
+                </button>
+              </>
+            )}
+          </>
+        )}
 
         <div className="h-3.5 w-px bg-slate-700 mx-0.5" />
 
@@ -2696,13 +2858,15 @@ export function RichTextSelectionToolbar({
         >
           <Eraser className="w-3 h-3" />
         </button>
-        <button
-          type="button"
-          onClick={() => onAction('reviewComment')}
-          className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 hover:bg-amber-500/30 font-semibold cursor-pointer"
-        >
-          + {lang === 'id' ? 'Revisi' : 'Comment'}
-        </button>
+        {showReviewComment && (
+          <button
+            type="button"
+            onClick={() => onAction('reviewComment')}
+            className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 hover:bg-amber-500/30 font-semibold cursor-pointer"
+          >
+            + {lang === 'id' ? 'Revisi' : 'Comment'}
+          </button>
+        )}
         {onClose && (
           <button
             type="button"

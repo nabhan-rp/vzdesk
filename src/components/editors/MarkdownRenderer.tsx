@@ -1,4 +1,4 @@
-import { Fragment } from 'react';
+import { Fragment, type ReactNode } from 'react';
 import { parseInlineTokens, parseMarkdownBlocks } from '../../utils/markdownEngine';
 
 interface MarkdownRendererProps {
@@ -7,34 +7,60 @@ interface MarkdownRendererProps {
   compact?: boolean;
 }
 
-function renderInline(text: string, inverted?: boolean) {
+const BULLET_GLYPHS: Record<string, string> = {
+  arrow: '→',
+  square: '■',
+  triangle: '▸',
+  check: '✓',
+  diamond: '◆',
+};
+
+function renderInline(text: string, inverted?: boolean, depth = 0): ReactNode {
+  if (depth > 4) return text;
   const tokens = parseInlineTokens(text);
   return tokens.map((tok, i) => {
     if (tok.type === 'bold') {
       return (
-        <strong key={i} className={inverted ? 'font-semibold text-white' : 'font-semibold text-slate-900 dark:text-white'}>
-          {tok.value}
+        <strong
+          key={i}
+          className={inverted ? 'font-semibold text-white' : 'font-semibold text-slate-900 dark:text-white'}
+        >
+          {renderInline(tok.value, inverted, depth + 1)}
         </strong>
       );
     }
     if (tok.type === 'italic') {
-      return <em key={i}>{tok.value}</em>;
+      return <em key={i}>{renderInline(tok.value, inverted, depth + 1)}</em>;
     }
     if (tok.type === 'underline') {
-      return <u key={i}>{tok.value}</u>;
+      return <u key={i}>{renderInline(tok.value, inverted, depth + 1)}</u>;
     }
     if (tok.type === 'strike') {
       return (
         <del key={i} className="opacity-80">
-          {tok.value}
+          {renderInline(tok.value, inverted, depth + 1)}
         </del>
       );
     }
     if (tok.type === 'doubleStrike') {
       return (
         <span key={i} className="line-through decoration-double">
-          {tok.value}
+          {renderInline(tok.value, inverted, depth + 1)}
         </span>
+      );
+    }
+    if (tok.type === 'sup') {
+      return (
+        <sup key={i} className="text-[0.74em] align-super leading-none">
+          {renderInline(tok.value, inverted, depth + 1)}
+        </sup>
+      );
+    }
+    if (tok.type === 'sub') {
+      return (
+        <sub key={i} className="text-[0.74em] align-sub leading-none">
+          {renderInline(tok.value, inverted, depth + 1)}
+        </sub>
       );
     }
     if (tok.type === 'highlight') {
@@ -44,8 +70,29 @@ function renderInline(text: string, inverted?: boolean) {
           style={{ backgroundColor: tok.color }}
           className="px-1 rounded-xs text-slate-900"
         >
-          {tok.value}
+          {renderInline(tok.value, false, depth + 1)}
         </mark>
+      );
+    }
+    if (tok.type === 'color') {
+      return (
+        <span key={i} style={{ color: tok.color }}>
+          {renderInline(tok.value, inverted, depth + 1)}
+        </span>
+      );
+    }
+    if (tok.type === 'fontSize') {
+      return (
+        <span key={i} style={{ fontSize: `${tok.sizePt}pt`, lineHeight: 1.45 }}>
+          {renderInline(tok.value, inverted, depth + 1)}
+        </span>
+      );
+    }
+    if (tok.type === 'fontFamily') {
+      return (
+        <span key={i} style={{ fontFamily: tok.font }}>
+          {renderInline(tok.value, inverted, depth + 1)}
+        </span>
       );
     }
     if (tok.type === 'latex') {
@@ -112,7 +159,7 @@ function renderInline(text: string, inverted?: boolean) {
 }
 
 export function MarkdownRenderer({ markdown, inverted = false, compact = false }: MarkdownRendererProps) {
-  const blocks = parseMarkdownBlocks(markdown);
+  const blocks = parseMarkdownBlocks(markdown || '');
 
   if (blocks.length === 0) {
     return (
@@ -123,7 +170,7 @@ export function MarkdownRenderer({ markdown, inverted = false, compact = false }
   }
 
   return (
-    <div className={compact ? 'space-y-3' : 'space-y-4'}>
+    <div className={compact ? 'space-y-2.5' : 'space-y-4'}>
       {blocks.map((block, idx) => {
         switch (block.type) {
           case 'heading': {
@@ -138,12 +185,16 @@ export function MarkdownRenderer({ markdown, inverted = false, compact = false }
             const color = inverted ? 'text-white' : 'text-slate-900 dark:text-white';
             if (block.level === 1) return <h1 key={idx} className={`${cls} ${color}`}>{renderInline(block.text, inverted)}</h1>;
             if (block.level === 2) return <h2 key={idx} className={`${cls} ${color}`}>{renderInline(block.text, inverted)}</h2>;
-            return <h3 key={idx} className={`${cls} ${color}`}>{renderInline(block.text, inverted)}</h3>;
+            if (block.level === 3) return <h3 key={idx} className={`${cls} ${color}`}>{renderInline(block.text, inverted)}</h3>;
+            return <h4 key={idx} className={`text-sm font-semibold ${color}`}>{renderInline(block.text, inverted)}</h4>;
           }
-          case 'paragraph':
+          case 'paragraph': {
+            const alignStyle = block.align ? { textAlign: block.align } : undefined;
+            const indentStyle = block.indent ? { paddingLeft: `${block.indent * 24}px` } : undefined;
             return (
               <p
                 key={idx}
+                style={alignStyle || indentStyle ? { ...alignStyle, ...indentStyle } : undefined}
                 className={`leading-relaxed ${
                   compact ? 'text-sm sm:text-base' : 'text-[15px]'
                 } ${inverted ? 'text-white/90' : 'text-slate-700 dark:text-slate-300'}`}
@@ -151,6 +202,7 @@ export function MarkdownRenderer({ markdown, inverted = false, compact = false }
                 {renderInline(block.text, inverted)}
               </p>
             );
+          }
           case 'blockquote':
             return (
               <blockquote
@@ -177,7 +229,27 @@ export function MarkdownRenderer({ markdown, inverted = false, compact = false }
                 <code>{block.code}</code>
               </pre>
             );
-          case 'ul':
+          case 'ul': {
+            const customGlyph = block.bulletStyle ? BULLET_GLYPHS[block.bulletStyle] : undefined;
+            if (customGlyph) {
+              return (
+                <ul
+                  key={idx}
+                  className={`list-none pl-1 space-y-1.5 ${
+                    compact ? 'text-sm sm:text-base' : 'text-[15px]'
+                  } ${inverted ? 'text-white/90' : 'text-slate-700 dark:text-slate-300'}`}
+                >
+                  {block.items.map((item, i) => (
+                    <li key={i} className="flex items-start gap-2">
+                      <span aria-hidden="true" className="font-mono text-sky-600 dark:text-sky-400 shrink-0 select-none">
+                        {customGlyph}
+                      </span>
+                      <span className="flex-1 min-w-0">{renderInline(item, inverted)}</span>
+                    </li>
+                  ))}
+                </ul>
+              );
+            }
             return (
               <ul
                 key={idx}
@@ -190,11 +262,23 @@ export function MarkdownRenderer({ markdown, inverted = false, compact = false }
                 ))}
               </ul>
             );
-          case 'ol':
+          }
+          case 'ol': {
+            const listStyleType =
+              block.numStyle === 'lower-alpha'
+                ? 'lower-alpha'
+                : block.numStyle === 'upper-alpha'
+                ? 'upper-alpha'
+                : block.numStyle === 'lower-roman'
+                ? 'lower-roman'
+                : block.numStyle === 'upper-roman'
+                ? 'upper-roman'
+                : 'decimal';
             return (
               <ol
                 key={idx}
-                className={`list-decimal pl-5 space-y-1.5 ${
+                style={{ listStyleType }}
+                className={`pl-5 space-y-1.5 ${
                   compact ? 'text-sm sm:text-base' : 'text-[15px]'
                 } ${inverted ? 'text-white/90' : 'text-slate-700 dark:text-slate-300'}`}
               >
@@ -203,6 +287,7 @@ export function MarkdownRenderer({ markdown, inverted = false, compact = false }
                 ))}
               </ol>
             );
+          }
           case 'table':
             return (
               <div key={idx} className="overflow-x-auto rounded-lg border border-slate-200 dark:border-[#232732]">
@@ -255,6 +340,15 @@ export function MarkdownRenderer({ markdown, inverted = false, compact = false }
                 key={idx}
                 className={inverted ? 'border-white/20' : 'border-slate-200 dark:border-[#232732]'}
               />
+            );
+          case 'rawHtmlBlock':
+            return (
+              <p
+                key={idx}
+                className={`text-xs font-mono ${inverted ? 'text-white/75' : 'text-slate-500 dark:text-slate-400'}`}
+              >
+                {block.html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()}
+              </p>
             );
         }
       })}

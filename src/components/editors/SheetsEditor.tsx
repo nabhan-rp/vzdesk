@@ -54,6 +54,7 @@ import { ColorPickerPopover } from '../ColorPickerPopover';
 import { EditorRibbon } from '../EditorRibbon';
 import { PrintExportButtons } from '../PrintExportButtons';
 import { TemplatesModal } from '../TemplatesModal';
+import { VisualTextStyleBar } from './UniversalRichTextField';
 
 interface SheetsEditorProps {
   doc: DeskDocument;
@@ -468,48 +469,64 @@ export function SheetsEditor({
 
                 <span className="h-4 w-px bg-slate-200 dark:bg-[#232732] hidden sm:inline-block" />
 
-                <select
-                  aria-label="Font sel aktif"
-                  value={activeCellStyle.fontFamily || 'sans'}
-                  onChange={(e) => updateActiveCellStyle({ fontFamily: e.target.value })}
-                  className="px-2 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#0B0D11] text-xs max-w-[130px]"
-                >
-                  {BUILTIN_DESK_FONTS.map((f) => (
-                    <option key={f.id} value={f.id}>{f.label}</option>
-                  ))}
-                  {customFonts.map((f) => (
-                    <option key={f.id} value={f.familyName}>{f.familyName}</option>
-                  ))}
-                </select>
-
-                <select
-                  aria-label="Sheet cell capitalization"
-                  defaultValue=""
-                  onChange={(e) => {
-                    const mode = e.target.value as TextCaseMode;
-                    if (mode) handleSheetCellCaseTransform(mode);
-                    e.target.value = '';
+                <VisualTextStyleBar
+                  lang={lang}
+                  styleValue={{
+                    fontFamily: activeCellStyle.fontFamily || 'sans',
+                    fontSize: activeCellStyle.fontSize || 12,
+                    bold: activeCellStyle.bold,
+                    italic: activeCellStyle.italic,
+                    underline: activeCellStyle.underline,
+                    strikethrough: activeCellStyle.strikethrough,
+                    doubleStrikethrough: activeCellStyle.doubleStrikethrough,
+                    textColor: activeCellStyle.textColor || activeCellStyle.color || '#0f172a',
+                    highlightColor: activeCellStyle.bgColor || activeCellStyle.backgroundColor || '',
+                    align: activeCellStyle.align || 'left',
                   }}
-                  className="px-2 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#0B0D11] text-xs font-semibold"
-                >
-                  <option value="" disabled>Aa</option>
-                  <option value="uppercase">UPPERCASE</option>
-                  <option value="lowercase">lowercase</option>
-                  <option value="titlecase">Title Case</option>
-                  <option value="sentencecase">Sentence case</option>
-                </select>
-
-                <ColorPickerPopover
-                  label={lang === 'id' ? 'Teks' : 'Text'}
-                  value={activeCellStyle.textColor || '#0f172a'}
-                  onChange={(textColor) => updateActiveCellStyle({ textColor })}
-                  compact
-                />
-                <ColorPickerPopover
-                  label={lang === 'id' ? 'Isi' : 'Fill'}
-                  value={activeCellStyle.bgColor || '#ffffff'}
-                  onChange={(bgColor) => updateActiveCellStyle({ bgColor })}
-                  compact
+                  onChangeStyle={(patch) =>
+                    updateActiveCellStyle({
+                      ...(patch.fontFamily !== undefined ? { fontFamily: patch.fontFamily } : {}),
+                      ...(patch.fontSize !== undefined ? { fontSize: patch.fontSize } : {}),
+                      ...(patch.bold !== undefined ? { bold: patch.bold } : {}),
+                      ...(patch.italic !== undefined ? { italic: patch.italic } : {}),
+                      ...(patch.underline !== undefined ? { underline: patch.underline } : {}),
+                      ...(patch.strikethrough !== undefined ? { strikethrough: patch.strikethrough } : {}),
+                      ...(patch.doubleStrikethrough !== undefined
+                        ? { doubleStrikethrough: patch.doubleStrikethrough }
+                        : {}),
+                      ...(patch.textColor !== undefined ? { textColor: patch.textColor, color: patch.textColor } : {}),
+                      ...(patch.highlightColor !== undefined
+                        ? { bgColor: patch.highlightColor, backgroundColor: patch.highlightColor }
+                        : {}),
+                      ...(patch.align !== undefined ? { align: patch.align } : {}),
+                    })
+                  }
+                  onTransformCase={(mode) => {
+                    const currentVal = sheet.cells[selectedRef] ?? '';
+                    if (currentVal && !currentVal.trim().startsWith('=')) {
+                      updateCell(selectedRef, transformTextCase(currentVal, mode));
+                    }
+                  }}
+                  onClearFormat={() =>
+                    updateActiveCellStyle({
+                      fontFamily: undefined,
+                      fontSize: undefined,
+                      bold: false,
+                      italic: false,
+                      underline: false,
+                      strikethrough: false,
+                      doubleStrikethrough: false,
+                      textColor: undefined,
+                      color: undefined,
+                      bgColor: undefined,
+                      backgroundColor: undefined,
+                      align: undefined,
+                    })
+                  }
+                  showInlineBar={true}
+                  showContextualPopup={Boolean(selectedRef)}
+                  anchorLabel={selectedRef}
+                  className="!p-1 !border-0 !bg-transparent"
                 />
 
                 <span className="h-4 w-px bg-slate-200 dark:bg-[#232732] hidden sm:inline-block" />
@@ -1046,7 +1063,22 @@ export function SheetsEditor({
                           }}
                           style={{
                             ...(cellStyle?.fontFamily ? { fontFamily: resolveFontFamilyCss(cellStyle.fontFamily) } : {}),
+                            ...(cellStyle?.fontSize ? { fontSize: `${cellStyle.fontSize}pt` } : {}),
                             ...(cellStyle?.textColor ? { color: cellStyle.textColor } : {}),
+                            ...(cellStyle?.bold ? { fontWeight: 700 } : {}),
+                            ...(cellStyle?.italic ? { fontStyle: 'italic' } : {}),
+                            ...(cellStyle?.align ? { textAlign: cellStyle.align } : {}),
+                            ...(cellStyle?.underline || cellStyle?.strikethrough || cellStyle?.doubleStrikethrough
+                              ? {
+                                  textDecorationLine: [
+                                    cellStyle.underline ? 'underline' : '',
+                                    cellStyle.strikethrough || cellStyle.doubleStrikethrough ? 'line-through' : '',
+                                  ]
+                                    .filter(Boolean)
+                                    .join(' '),
+                                  ...(cellStyle.doubleStrikethrough ? { textDecorationStyle: 'double' } : {}),
+                                }
+                              : {}),
                           }}
                           className="w-full h-9 px-2.5 bg-transparent text-xs sm:text-sm font-mono text-slate-900 dark:text-white focus:outline-none"
                         />
@@ -1055,10 +1087,32 @@ export function SheetsEditor({
                           data-cell={ref}
                           style={{
                             ...(cellStyle?.fontFamily ? { fontFamily: resolveFontFamilyCss(cellStyle.fontFamily) } : {}),
+                            ...(cellStyle?.fontSize ? { fontSize: `${cellStyle.fontSize}pt` } : {}),
                             ...(cellStyle?.textColor && !ev?.error ? { color: cellStyle.textColor } : {}),
+                            ...(cellStyle?.bold ? { fontWeight: 700 } : {}),
+                            ...(cellStyle?.italic ? { fontStyle: 'italic' } : {}),
+                            ...(cellStyle?.underline || cellStyle?.strikethrough || cellStyle?.doubleStrikethrough
+                              ? {
+                                  textDecorationLine: [
+                                    cellStyle.underline ? 'underline' : '',
+                                    cellStyle.strikethrough || cellStyle.doubleStrikethrough ? 'line-through' : '',
+                                  ]
+                                    .filter(Boolean)
+                                    .join(' '),
+                                  ...(cellStyle.doubleStrikethrough ? { textDecorationStyle: 'double' } : {}),
+                                }
+                              : {}),
                           }}
                           className={`w-full h-9 px-2.5 flex items-center text-xs sm:text-sm truncate cursor-cell ${
-                            isNumeric ? 'justify-end font-mono tabular-nums' : 'justify-start'
+                            cellStyle?.align === 'center'
+                              ? 'justify-center'
+                              : cellStyle?.align === 'right'
+                              ? 'justify-end'
+                              : cellStyle?.align === 'left'
+                              ? 'justify-start'
+                              : isNumeric
+                              ? 'justify-end font-mono tabular-nums'
+                              : 'justify-start'
                           } ${
                             ev?.error
                               ? 'text-rose-600 font-mono font-semibold'

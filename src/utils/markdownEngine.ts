@@ -5,6 +5,8 @@ export type InlineToken =
   | { type: 'underline'; value: string }
   | { type: 'strike'; value: string }
   | { type: 'doubleStrike'; value: string }
+  | { type: 'sup'; value: string }
+  | { type: 'sub'; value: string }
   | { type: 'highlight'; value: string; color: string }
   | { type: 'color'; value: string; color: string }
   | { type: 'fontSize'; value: string; sizePt: number }
@@ -62,7 +64,7 @@ export function sanitizeHref(rawUrl: string): string | null {
 export function parseInlineTokens(input: string): InlineToken[] {
   const tokens: InlineToken[] = [];
   const pattern =
-    /(\$\$[^$]+\$\$|\\cite\{[A-Za-z0-9_.:-]{1,80}\}|<span style="text-decoration:line-through double">[^<]+<\/span>|<span style="color:#[0-9a-fA-F]{3,8}">[^<]+<\/span>|<span style="font-size:\d{1,2}pt">[^<]+<\/span>|<span (?:data-vz-font="[^"]+"\s+)?style="font-family:[^"]+">[^<]+<\/span>|~~~[^~]+~~~|~~[^~]+~~|<u>[^<]+<\/u>|<mark style="background(?:-color)?:(#[0-9a-fA-F]{3,8})[^"]*">[^<]+<\/mark>|\*\*[^*]+\*\*|\*[^*]+\*|`[^`]+`|\[[^\]]+\]\([^)]+\))/g;
+    /(\$\$[^$]+\$\$|\\cite\{[A-Za-z0-9_.:-]{1,80}\}|<span style="text-decoration:line-through double">[\s\S]*?<\/span>|<span style="color:#[0-9a-fA-F]{3,8}">[\s\S]*?<\/span>|<span style="font-size:\d{1,2}pt">[\s\S]*?<\/span>|<span (?:data-vz-font="[^"]+"\s+)?style="font-family:[^"]+">[\s\S]*?<\/span>|~~~[^~]+~~~|~~[^~]+~~|<u>[\s\S]*?<\/u>|<sup>[\s\S]*?<\/sup>|<sub>[\s\S]*?<\/sub>|<mark style="background(?:-color)?:(#[0-9a-fA-F]{3,8})[^"]*">[\s\S]*?<\/mark>|\*\*[^*]+\*\*|\*[^*]+\*|`[^`]+`|\[[^\]]+\]\([^)]+\))/g;
   let lastIndex = 0;
   let match: RegExpExecArray | null;
 
@@ -81,14 +83,14 @@ export function parseInlineTokens(input: string): InlineToken[] {
         value: seg.slice('<span style="text-decoration:line-through double">'.length, -'</span>'.length),
       });
     } else if (seg.startsWith('<span style="color:') && seg.endsWith('</span>')) {
-      const m = /^<span style="color:(#[0-9a-fA-F]{3,8})">([^<]+)<\/span>$/.exec(seg);
+      const m = /^<span style="color:(#[0-9a-fA-F]{3,8})">([\s\S]*)<\/span>$/.exec(seg);
       if (m) {
         tokens.push({ type: 'color', color: sanitizeInlineHexColor(m[1], '#0f172a'), value: m[2] });
       } else {
         tokens.push({ type: 'text', value: seg });
       }
     } else if (seg.startsWith('<span style="font-size:') && seg.endsWith('</span>')) {
-      const m = /^<span style="font-size:(\d{1,2})pt">([^<]+)<\/span>$/.exec(seg);
+      const m = /^<span style="font-size:(\d{1,2})pt">([\s\S]*)<\/span>$/.exec(seg);
       if (m) {
         const pt = Math.max(8, Math.min(72, Number(m[1]) || 12));
         tokens.push({ type: 'fontSize', sizePt: pt, value: m[2] });
@@ -96,7 +98,7 @@ export function parseInlineTokens(input: string): InlineToken[] {
         tokens.push({ type: 'text', value: seg });
       }
     } else if (seg.includes('style="font-family:') && seg.endsWith('</span>')) {
-      const m = /^<span (?:data-vz-font="[^"]+"\s+)?style="font-family:([^"]+)">([^<]+)<\/span>$/.exec(seg);
+      const m = /^<span (?:data-vz-font="[^"]+"\s+)?style="font-family:([^"]+)">([\s\S]*)<\/span>$/.exec(seg);
       if (m) {
         tokens.push({ type: 'fontFamily', font: sanitizeFontFamilyToken(m[1]), value: m[2] });
       } else {
@@ -108,8 +110,12 @@ export function parseInlineTokens(input: string): InlineToken[] {
       tokens.push({ type: 'strike', value: seg.slice(2, -2) });
     } else if (seg.startsWith('<u>') && seg.endsWith('</u>')) {
       tokens.push({ type: 'underline', value: seg.slice(3, -4) });
+    } else if (seg.startsWith('<sup>') && seg.endsWith('</sup>')) {
+      tokens.push({ type: 'sup', value: seg.slice(5, -6) });
+    } else if (seg.startsWith('<sub>') && seg.endsWith('</sub>')) {
+      tokens.push({ type: 'sub', value: seg.slice(5, -6) });
     } else if (seg.startsWith('<mark ') && seg.endsWith('</mark>')) {
-      const m = /^<mark style="background(?:-color)?:(#[0-9a-fA-F]{3,8})[^"]*">([^<]+)<\/mark>$/.exec(seg);
+      const m = /^<mark style="background(?:-color)?:(#[0-9a-fA-F]{3,8})[^"]*">([\s\S]*)<\/mark>$/.exec(seg);
       if (m) {
         tokens.push({
           type: 'highlight',
@@ -253,14 +259,20 @@ export function parseMarkdownBlocks(markdown: string): MarkdownBlock[] {
       continue;
     }
 
-    // Unordered list
-    if (/^[-*+]\s+/.test(trimmed)) {
+    // Styled unordered list (bullet markers: disc, arrow, square, triangle, check, diamond)
+    if (/^(?:[-*+]|→|■|▸|✓|◆)\s+/.test(trimmed)) {
       const items: string[] = [];
-      while (i < lines.length && /^[-*+]\s+/.test(lines[i].trim())) {
-        items.push(lines[i].trim().replace(/^[-*+]\s+/, ''));
+      let bulletStyle: string | undefined;
+      if (trimmed.startsWith('→ ')) bulletStyle = 'arrow';
+      else if (trimmed.startsWith('■ ')) bulletStyle = 'square';
+      else if (trimmed.startsWith('▸ ')) bulletStyle = 'triangle';
+      else if (trimmed.startsWith('✓ ')) bulletStyle = 'check';
+      else if (trimmed.startsWith('◆ ')) bulletStyle = 'diamond';
+      while (i < lines.length && /^(?:[-*+]|→|■|▸|✓|◆)\s+/.test(lines[i].trim())) {
+        items.push(lines[i].trim().replace(/^(?:[-*+]|→|■|▸|✓|◆)\s+/, ''));
         i++;
       }
-      blocks.push({ type: 'ul', items });
+      blocks.push({ type: 'ul', items, bulletStyle });
       continue;
     }
 
@@ -381,6 +393,8 @@ function renderInlineToSafeHtml(text: string): string {
       if (tok.type === 'italic') return `<em>${renderInlineToSafeHtml(tok.value)}</em>`;
       if (tok.type === 'underline') return `<u>${renderInlineToSafeHtml(tok.value)}</u>`;
       if (tok.type === 'strike') return `<del>${renderInlineToSafeHtml(tok.value)}</del>`;
+      if (tok.type === 'sup') return `<sup>${renderInlineToSafeHtml(tok.value)}</sup>`;
+      if (tok.type === 'sub') return `<sub>${renderInlineToSafeHtml(tok.value)}</sub>`;
       if (tok.type === 'doubleStrike') {
         return `<span data-vz-double-strike="true" style="text-decoration:line-through double">${renderInlineToSafeHtml(
           tok.value
@@ -509,6 +523,8 @@ export function exportCleanMarkdown(rawDocContent: string): string {
     .replace(/<mark[^>]*>([\s\S]*?)<\/mark>/gi, '$1')
     .replace(/<span[^>]*>([\s\S]*?)<\/span>/gi, '$1')
     .replace(/<u>([\s\S]*?)<\/u>/gi, '$1')
+    .replace(/<sup>([\s\S]*?)<\/sup>/gi, '$1')
+    .replace(/<sub>([\s\S]*?)<\/sub>/gi, '$1')
     .replace(/#vzimg=[^)\s]+/gi, '')
     .replace(
       /<figure[^>]*data-vz-img-alt="([^"]*)"[^>]*data-vz-img-src="([^"]*)"[^>]*>[\s\S]*?<\/figure>/gi,

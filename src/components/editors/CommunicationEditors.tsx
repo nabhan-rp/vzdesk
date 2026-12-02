@@ -62,6 +62,8 @@ import { EditorRibbon } from '../EditorRibbon';
 import { PrintExportButtons } from '../PrintExportButtons';
 import { TemplatesModal } from '../TemplatesModal';
 import type { PrintExportOptions } from '../../utils/pdfPrintEngine';
+import { MarkdownRenderer } from './MarkdownRenderer';
+import { UniversalRichTextField } from './UniversalRichTextField';
 
 // ============================================================================
 // 1. VZ CHAT (chat.vz.gay) — Real-Time Multi-Channel Chat Rooms (CF DO)
@@ -119,8 +121,8 @@ export function ChatEditor({
     : false;
   const canShareChannels = scoped ? scoped.canShareChannels : true;
 
-  const sendMessage = (e: React.FormEvent) => {
-    e.preventDefault();
+  const sendMessage = (e?: React.FormEvent) => {
+    e?.preventDefault();
     const text = draft.trim();
     if (!text || !activeChannel || !canPostInActiveChannel) return;
     const msg = {
@@ -667,9 +669,9 @@ export function ChatEditor({
                           </div>
                         )}
                       </div>
-                      <p className="text-sm text-slate-700 dark:text-slate-200 leading-relaxed whitespace-pre-wrap">
-                        {m.text}
-                      </p>
+                      <div className="text-sm text-slate-700 dark:text-slate-200 leading-relaxed">
+                        <MarkdownRenderer markdown={m.text} compact />
+                      </div>
                     </div>
                   );
                 })
@@ -679,26 +681,33 @@ export function ChatEditor({
             {canPostInActiveChannel ? (
               <form
                 onSubmit={sendMessage}
-                className="p-4 border-t border-slate-200 dark:border-[#232732] flex items-center gap-2 no-print"
+                className="p-3 sm:p-4 border-t border-slate-200 dark:border-[#232732] flex flex-col gap-2 no-print"
               >
-                <input
-                  type="text"
-                  value={draft}
-                  onChange={(e) => setDraft(e.target.value)}
-                  placeholder={
-                    isId
-                      ? `Kirim pesan ke ${activeChannel.name}...`
-                      : `Message ${activeChannel.name}...`
-                  }
-                  className="flex-1 min-w-0 px-3.5 py-2 rounded-lg bg-[#FAFAFA] dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] text-sm focus:outline-none focus:ring-2 focus:ring-blue-600/40"
-                />
-                <button
-                  type="submit"
-                  className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
-                >
-                  <Send className="w-3.5 h-3.5" />
-                  <span>{isId ? 'Kirim' : 'Send'}</span>
-                </button>
+                <div className="flex items-end gap-2">
+                  <UniversalRichTextField
+                    lang={lang}
+                    value={draft}
+                    onChange={setDraft}
+                    rows={2}
+                    showFormatBar="collapsible"
+                    submitOnEnter
+                    onSubmit={() => sendMessage()}
+                    placeholder={
+                      isId
+                        ? `Kirim pesan ke ${activeChannel.name}... (Enter kirim, Shift+Enter baris baru)`
+                        : `Message ${activeChannel.name}... (Enter to send, Shift+Enter newline)`
+                    }
+                    className="flex-1 min-w-0"
+                    textareaClassName="px-3.5 py-2 text-sm bg-[#FAFAFA] dark:bg-[#13161C]"
+                  />
+                  <button
+                    type="submit"
+                    className="px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    <Send className="w-3.5 h-3.5" />
+                    <span>{isId ? 'Kirim' : 'Send'}</span>
+                  </button>
+                </div>
               </form>
             ) : (
               <div className="px-4 py-3 border-t border-slate-200 dark:border-[#232732] bg-slate-50 dark:bg-[#13161C] text-xs text-slate-500 dark:text-slate-400 flex items-center gap-2 no-print">
@@ -1298,16 +1307,18 @@ export function GroupsEditor({
                   <h3 className="font-display font-semibold text-base text-slate-900 dark:text-white mt-0.5 truncate">
                     {grp.name}
                   </h3>
-                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                    {grp.description}
-                  </p>
+                  {grp.description && (
+                    <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                      <MarkdownRenderer markdown={grp.description} compact />
+                    </div>
+                  )}
                   {grp.rules && (
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
                       <span className="font-medium text-slate-700 dark:text-slate-300">
                         {isId ? 'Aturan: ' : 'Rules: '}
                       </span>
-                      {grp.rules}
-                    </p>
+                      <MarkdownRenderer markdown={grp.rules} compact />
+                    </div>
                   )}
                 </div>
 
@@ -1427,31 +1438,37 @@ export function GroupsEditor({
                       className="px-2.5 py-1.5 rounded-md bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] font-mono tabular-nums"
                     />
                   </div>
-                  <input
-                    type="text"
+                  <UniversalRichTextField
+                    lang={lang}
+                    label={isId ? 'Deskripsi Grup' : 'Group Description'}
+                    rows={2}
                     value={grp.description}
-                    onChange={(e) =>
+                    onChange={(nextVal) =>
                       onChangeGroups({
                         groups: data.groups.map((g) =>
-                          g.id === grp.id ? { ...g, description: e.target.value } : g
+                          g.id === grp.id ? { ...g, description: nextVal } : g
                         ),
                       })
                     }
+                    showFormatBar="collapsible"
                     placeholder={isId ? 'Deskripsi singkat grup...' : 'Short group description...'}
-                    className="w-full px-2.5 py-1.5 rounded-md bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732]"
+                    textareaClassName="text-xs px-2.5 py-1.5 bg-white dark:bg-[#13161C]"
                   />
-                  <textarea
+                  <UniversalRichTextField
+                    lang={lang}
+                    label={isId ? 'Catatan & Aturan Grup' : 'Group Rules & Notes'}
                     rows={2}
                     value={grp.rules || ''}
-                    onChange={(e) =>
+                    onChange={(nextVal) =>
                       onChangeGroups({
                         groups: data.groups.map((g) =>
-                          g.id === grp.id ? { ...g, rules: e.target.value } : g
+                          g.id === grp.id ? { ...g, rules: nextVal } : g
                         ),
                       })
                     }
+                    showFormatBar="collapsible"
                     placeholder={isId ? 'Catatan & aturan akses grup...' : 'Group access rules & notes...'}
-                    className="w-full px-2.5 py-1.5 rounded-md bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732]"
+                    textareaClassName="text-xs px-2.5 py-1.5 bg-white dark:bg-[#13161C]"
                   />
                 </div>
               )}
@@ -2418,15 +2435,21 @@ export function ContactsEditor({
               />
             </div>
 
-            {/* Row 5: Notes & Submit */}
-            <div className="flex flex-col sm:flex-row gap-3">
-              <input
-                type="text"
+            {/* Row 5: Rich Notes & Submit */}
+            <div className="flex flex-col gap-3">
+              <UniversalRichTextField
+                lang={lang}
+                label={isId ? 'Catatan Kontak (Terenkripsi AES-256-GCM)' : 'Contact Notes (AES-256-GCM Encrypted)'}
                 value={draft.notes || ''}
-                onChange={(e) => setDraft((p) => ({ ...p, notes: e.target.value }))}
+                onChange={(nextVal) => setDraft((p) => ({ ...p, notes: nextVal }))}
+                rows={2}
+                showFormatBar="collapsible"
+                enablePreviewToggle
+                compactPreview
                 placeholder={isId ? 'Catatan tambahan (terenkripsi AES-256-GCM)...' : 'Private notes (AES-256-GCM encrypted)...'}
-                className="flex-1 px-3 py-2 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] text-xs"
+                textareaClassName="text-xs px-3 py-2 bg-[#FAFAFA] dark:bg-[#0B0D11]"
               />
+              <div className="flex justify-end">
               <button
                 type="submit"
                 className="px-5 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
@@ -2442,6 +2465,7 @@ export function ContactsEditor({
                     : 'Save Full Contact'}
                 </span>
               </button>
+              </div>
             </div>
           </div>
         )}
@@ -2659,9 +2683,9 @@ export function ContactsEditor({
                 )}
 
                 {c.notes && (
-                  <p className="text-xs text-slate-500 dark:text-slate-400 pt-2 border-t border-slate-100 dark:border-[#1E232D]">
-                    {c.notes}
-                  </p>
+                  <div className="text-xs text-slate-500 dark:text-slate-400 pt-2 border-t border-slate-100 dark:border-[#1E232D]">
+                    <MarkdownRenderer markdown={c.notes} compact />
+                  </div>
                 )}
               </div>
             );
