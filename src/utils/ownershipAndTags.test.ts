@@ -12,9 +12,11 @@ import {
   isCitationLibraryDocument,
   MAX_DOCUMENT_TAGS,
   removeTagFromList,
+  renameTagInList,
   sanitizeDocumentTags,
   validateOwnershipTransfer,
 } from './ownershipAndTags';
+import { filterAndSortDriveDocuments } from './dataDriveEngine';
 import {
   appendExportHistoryEntry,
   EXPORT_HISTORY_MAX_ITEMS,
@@ -194,6 +196,44 @@ test('Custom document tags sanitize, deduplicate, cap, aggregate, and filter acc
     filterDocumentsBySelectedTags(docs, ['q4', 'finance']).map((d) => d.id),
     ['d1']
   );
+
+  // Rename existing tag in-place preserving order
+  assert.deepEqual(
+    renameTagInList(['alpha', 'test', 'beta'], 'test', '#penting'),
+    ['alpha', 'penting', 'beta']
+  );
+  // Case-insensitive match and deduplication when renaming to an existing tag
+  assert.deepEqual(
+    renameTagInList(['test', 'urgent', 'draft'], 'TEST', 'URGENT'),
+    ['URGENT', 'draft']
+  );
+  // Empty / whitespace replacement leaves existing tags unchanged
+  assert.deepEqual(renameTagInList(['test', 'lama'], 'test', '   ###  '), ['test', 'lama']);
+
+  // VZ Data search matches tags with or without leading '#'
+  const driveMatchesHash = filterAndSortDriveDocuments(docs, {
+    section: 'my_drive',
+    activeFolder: null,
+    activeBucketId: null,
+    appTypeFilter: 'all',
+    visibilityFilter: 'all',
+    searchQuery: '#academic',
+    sortKey: 'updatedAt',
+    sortDir: 'desc',
+  });
+  assert.deepEqual(driveMatchesHash.map((d) => d.id), ['d2']);
+
+  const driveMatchesPlain = filterAndSortDriveDocuments(docs, {
+    section: 'my_drive',
+    activeFolder: null,
+    activeBucketId: null,
+    appTypeFilter: 'all',
+    visibilityFilter: 'all',
+    searchQuery: 'finance',
+    sortKey: 'updatedAt',
+    sortDir: 'desc',
+  });
+  assert.deepEqual(driveMatchesPlain.map((d) => d.id).sort(), ['d1', 'd3']);
 });
 
 test('Export History store appends newest-first, enforces max cap, and removes cleanly', () => {

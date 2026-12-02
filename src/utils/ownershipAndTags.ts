@@ -35,6 +35,7 @@ export function sanitizeDocumentTags(rawTags: unknown): string[] {
   for (const item of rawTags) {
     if (typeof item !== 'string') continue;
     const cleaned = item
+      .trim()
       .replace(/^#+/, '')
       .replace(/[\r\n\t]+/g, ' ')
       .replace(/\s{2,}/g, ' ')
@@ -61,6 +62,24 @@ export function addTagToList(existing: string[] | undefined, rawTag: string): st
 export function removeTagFromList(existing: string[] | undefined, tagToRemove: string): string[] {
   const target = tagToRemove.trim().toLowerCase();
   return sanitizeDocumentTags(existing).filter((t) => t.toLowerCase() !== target);
+}
+
+/**
+ * Renames an existing tag in-place while preserving tag order, sanitizing the replacement,
+ * and deduplicating case-insensitively if the renamed tag already exists.
+ */
+export function renameTagInList(
+  existing: string[] | undefined,
+  oldTag: string,
+  nextRawTag: string
+): string[] {
+  const cleanExisting = sanitizeDocumentTags(existing);
+  const oldKey = oldTag.trim().replace(/^#+/, '').toLowerCase();
+  const [cleanNext] = sanitizeDocumentTags([nextRawTag]);
+  if (!oldKey || !cleanNext) return cleanExisting;
+
+  const replaced = cleanExisting.map((t) => (t.toLowerCase() === oldKey ? cleanNext : t));
+  return sanitizeDocumentTags(replaced);
 }
 
 export interface WorkspaceTagCount {

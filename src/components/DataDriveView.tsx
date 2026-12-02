@@ -27,6 +27,7 @@ import {
   List,
   Lock,
   MoreVertical,
+  Pencil,
   Plus,
   RotateCcw,
   Search,
@@ -34,6 +35,7 @@ import {
   ShieldCheck,
   Square,
   Star,
+  Tag,
   Trash2,
   Type,
   Users,
@@ -70,6 +72,14 @@ import {
   type DataDriveViewMode,
 } from '../utils/dataDriveEngine';
 import { APP_SUBDOMAIN_MAP, DATA_SUBDOMAIN_HOST } from '../utils/hybridRouter';
+import {
+  addTagToList,
+  collectWorkspaceTagCounts,
+  filterDocumentsBySelectedTags,
+  removeTagFromList,
+  renameTagInList,
+  sanitizeDocumentTags,
+} from '../utils/ownershipAndTags';
 import { COMM_DOC_TYPES, evaluateSharePermissionsMatrix, getRecycleBinDaysRemaining } from '../utils/securityPolicy';
 import { computeUserStorageSummary, formatStorageBytes } from '../utils/storageMeter';
 import {
@@ -106,6 +116,7 @@ interface DataDriveViewProps {
   onMoveDocToBucket: (doc: DeskDocument, bucketId: string | null) => Promise<void> | void;
   onDuplicateDocument: (doc: DeskDocument) => Promise<void> | void;
   onToggleStar: (doc: DeskDocument) => Promise<void> | void;
+  onUpdateDocumentTags?: (doc: DeskDocument, tags: string[]) => Promise<void> | void;
   onDeleteDocument: (doc: DeskDocument) => Promise<void> | void;
   onRestoreTrashedDoc: (docId: string) => Promise<void> | void;
   onPermanentDeleteDoc: (docId: string) => Promise<void> | void;
@@ -198,6 +209,7 @@ export function DataDriveView({
   onMoveDocToBucket,
   onDuplicateDocument,
   onToggleStar,
+  onUpdateDocumentTags,
   onDeleteDocument,
   onRestoreTrashedDoc,
   onPermanentDeleteDoc,
@@ -247,9 +259,13 @@ export function DataDriveView({
 
   // Selection & Inspector state
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [selectedTags, setSelectedTags] = useState<string[]>([]);
   const [inspectedDocId, setInspectedDocId] = useState<string | null>(null);
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const [inspectorTab, setInspectorTab] = useState<'details' | 'activity'>('details');
+  const [inspectorTagInput, setInspectorTagInput] = useState('');
+  const [inspectorRenamingTag, setInspectorRenamingTag] = useState<string | null>(null);
+  const [inspectorRenameDraft, setInspectorRenameDraft] = useState('');
   const [openMenuDocId, setOpenMenuDocId] = useState<string | null>(null);
   const [collapsedTreeFolders, setCollapsedTreeFolders] = useState<Record<string, boolean>>({});
   const [showAllFolders, setShowAllFolders] = useState(false);
@@ -316,21 +332,62 @@ export function DataDriveView({
 
   const sourceDocs = section === 'trash' ? trashedDocuments : documents;
 
-  const visibleDocs = useMemo(
-    () =>
-      filterAndSortDriveDocuments(sourceDocs, {
-        section,
-        activeFolder,
-        activeBucketId,
-        appTypeFilter,
-        visibilityFilter,
-        searchQuery,
-        sortKey,
-        sortDir,
-        sharedWithMeIds,
-      }),
-    [
-      sourceDocs,
+  const workspaceTagCounts = useMemo(
+    () => collectWorkspaceTagCounts(documents),
+    [documents]
+  );
+
+  // Auto-prune active tag filters if a tag is deleted or renamed across all documents
+  useEffect(() => {
+    setSelectedTags((prev) => {
+      if (prev.length === 0) return prev;
+      const available = new Set(workspaceTagCounts.map((item) => item.tag.toLowerCase()));
+      const next = prev.filter((t) => available.has(t.toLowerCase()));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [workspaceTagCounts]);
+
+  // Reset inline inspector tag edit state when switching inspected files
+  useEffect(() => {
+    setInspectorRenamingTag(null);
+    setInspectorRenameDraft('');
+    setInspectorTagInput('');
+  }, [inspectedDocId]);
+
+  const toggleSelectedTag = (tag: string) => {
+    const key = tag.trim().toLowerCase();
+    setSelectedTags((prev) =>
+      prev.some((t) => t.toLowerCase() === key)
+        ? prev.filter((t) => t.toLowerCase() !== key)
+        : [...prev, tag]
+    );
+  };
+
+  const handleInspectorAddTag = (doc: DeskDocument, rawInput?: string) => {
+    if (!onUpdateDocumentTags) return;
+    const raw = (rawInput ?? inspectorTagInput).trim();
+    if (!raw) return;
+    const nextTags = addTagToList(doc.tags, raw);
+    void onUpdateDocumentTags(doc, nextTags);
+    if (rawInput === undefined) setInspectorTagInput('');
+  };
+
+  const handleInspectorRenameTag = (doc: DeskDocument, oldTag: string) => {
+    if (!onUpdateDocumentTags) return;
+    const trimmed = inspectorRenameDraft.trim();
+    if (!trimmed) {
+      setInspectorRenamingTag(null);
+      setInspectorRenameDraft('');
+      return;
+    }
+    const nextTags = renameTagInList(doc.tags, oldTag, trimmed);
+    void onUpdateDocumentTags(doc, nextTags);
+    setInspectorRenamingTag(null);
+    setInspectorRenameDraft('');
+  };
+
+  const visibleDocs = useMemo(() => {
+    const base = filterAndSortDriveDocuments(sourceDocs, {
       section,
       activeFolder,
       activeBucketId,
@@ -340,8 +397,21 @@ export function DataDriveView({
       sortKey,
       sortDir,
       sharedWithMeIds,
-    ]
-  );
+    });
+    return selectedTags.length > 0 ? filterDocumentsBySelectedTags(base, selectedTags) : base;
+  }, [
+    sourceDocs,
+    section,
+    activeFolder,
+    activeBucketId,
+    appTypeFilter,
+    visibilityFilter,
+    searchQuery,
+    sortKey,
+    sortDir,
+    sharedWithMeIds,
+    selectedTags,
+  ]);
 
   const inspectedDoc = useMemo(() => {
     if (!inspectedDocId) return visibleDocs[0] ?? null;
@@ -1016,6 +1086,57 @@ export function DataDriveView({
             </button>
           </div>
         </div>
+
+        {/* Workspace Tag Filter Bar inside VZ Data */}
+        {section !== 'trash' && (workspaceTagCounts.length > 0 || selectedTags.length > 0) && (
+          <div
+            data-testid="drive-tag-filter-bar"
+            className="pt-2.5 border-t border-slate-100 dark:border-[#1E222D] flex flex-wrap items-center gap-1.5"
+          >
+            <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-500 dark:text-slate-400 mr-1">
+              <Tag className="w-3.5 h-3.5" />
+              <span>{lang === 'id' ? 'Daftar Tag:' : 'Tags:'}</span>
+            </span>
+            {workspaceTagCounts.map((item) => {
+              const active = selectedTags.some(
+                (t) => t.toLowerCase() === item.tag.toLowerCase()
+              );
+              return (
+                <button
+                  key={item.tag}
+                  type="button"
+                  data-testid={`drive-tag-filter-${item.tag.toLowerCase()}`}
+                  onClick={() => toggleSelectedTag(item.tag)}
+                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium border transition-colors cursor-pointer ${
+                    active
+                      ? 'bg-sky-600 text-white border-sky-600'
+                      : 'bg-slate-50 dark:bg-[#0E1117] text-slate-700 dark:text-slate-300 border-slate-200 dark:border-[#232732] hover:border-sky-400'
+                  }`}
+                >
+                  <span>#{item.tag}</span>
+                  <span
+                    className={`font-mono text-[10px] ${
+                      active ? 'text-sky-100' : 'text-slate-400'
+                    }`}
+                  >
+                    {item.count}
+                  </span>
+                </button>
+              );
+            })}
+            {selectedTags.length > 0 && (
+              <button
+                type="button"
+                data-testid="drive-tag-filter-clear"
+                onClick={() => setSelectedTags([])}
+                className="ml-auto inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 cursor-pointer"
+              >
+                <X className="w-3 h-3" />
+                <span>{lang === 'id' ? 'Reset Filter' : 'Clear Filter'}</span>
+              </button>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Batch Multi-Select Action Bar */}
@@ -1412,6 +1533,36 @@ export function DataDriveView({
                                   <span>·</span>
                                   <span className="truncate">{doc.ownerName || doc.ownerEmail || 'VZ Desk'}</span>
                                 </div>
+                                {(() => {
+                                  const rowTags = sanitizeDocumentTags(doc.tags);
+                                  if (rowTags.length === 0) return null;
+                                  return (
+                                    <div className="mt-1 flex flex-wrap items-center gap-1">
+                                      {rowTags.map((tag) => {
+                                        const active = selectedTags.some(
+                                          (t) => t.toLowerCase() === tag.toLowerCase()
+                                        );
+                                        return (
+                                          <button
+                                            key={tag}
+                                            type="button"
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              toggleSelectedTag(tag);
+                                            }}
+                                            className={`px-1.5 py-0.5 rounded text-[10px] font-medium border transition-colors cursor-pointer ${
+                                              active
+                                                ? 'bg-sky-600 text-white border-sky-600'
+                                                : 'bg-slate-100 dark:bg-[#1C212C] text-slate-600 dark:text-slate-300 border-slate-200 dark:border-[#2A3040] hover:border-sky-400'
+                                            }`}
+                                          >
+                                            #{tag}
+                                          </button>
+                                        );
+                                      })}
+                                    </div>
+                                  );
+                                })()}
                               </div>
                             </div>
                           </td>
@@ -1789,6 +1940,36 @@ export function DataDriveView({
                         )}
                         <span className={`px-1.5 py-0.5 rounded border ${vis.cls}`}>{vis.label}</span>
                       </div>
+                      {(() => {
+                        const cardTags = sanitizeDocumentTags(doc.tags);
+                        if (cardTags.length === 0) return null;
+                        return (
+                          <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                            {cardTags.map((tag) => {
+                              const active = selectedTags.some(
+                                (t) => t.toLowerCase() === tag.toLowerCase()
+                              );
+                              return (
+                                <button
+                                  key={tag}
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    toggleSelectedTag(tag);
+                                  }}
+                                  className={`px-1.5 py-0.5 rounded text-[10px] font-medium border transition-colors cursor-pointer ${
+                                    active
+                                      ? 'bg-sky-600 text-white border-sky-600'
+                                      : 'bg-slate-100 dark:bg-[#1C212C] text-slate-600 dark:text-slate-300 border-slate-200 dark:border-[#2A3040] hover:border-sky-400'
+                                  }`}
+                                >
+                                  #{tag}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        );
+                      })()}
                     </div>
 
                     <div className="pt-2 border-t border-slate-100 dark:border-[#1E222D] flex items-center justify-between gap-1 text-[11px]">
@@ -2285,6 +2466,229 @@ export function DataDriveView({
                             {formatDateTime(inspectedDoc.updatedAt, lang)}
                           </dd>
                         </div>
+
+                        {/* File Tags List & Inline Add / Edit / Delete inside Detail & Metadata */}
+                        {(() => {
+                          const docTags = sanitizeDocumentTags(inspectedDoc.tags);
+                          const canEditTags = Boolean(onUpdateDocumentTags && !inspectedDoc.deletedAt);
+                          const suggestedTags = workspaceTagCounts
+                            .map((item) => item.tag)
+                            .filter(
+                              (t) => !docTags.some((dt) => dt.toLowerCase() === t.toLowerCase())
+                            )
+                            .slice(0, 6);
+
+                          return (
+                            <div
+                              data-testid="drive-inspector-tags"
+                              className="pt-2.5 border-t border-slate-100 dark:border-[#1E222D] space-y-2"
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <dt className="inline-flex items-center gap-1.5 text-slate-500 dark:text-slate-400">
+                                  <Tag className="w-3.5 h-3.5" />
+                                  <span>
+                                    {lang === 'id'
+                                      ? `Daftar Tag (${docTags.length})`
+                                      : `Tags (${docTags.length})`}
+                                  </span>
+                                </dt>
+                              </div>
+
+                              {docTags.length === 0 ? (
+                                <p className="text-[11px] text-slate-400 dark:text-slate-500 italic">
+                                  {lang === 'id'
+                                    ? 'Belum ada tag pada berkas ini.'
+                                    : 'No tags on this file yet.'}
+                                </p>
+                              ) : (
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  {docTags.map((tag) => {
+                                    const isActiveFilter = selectedTags.some(
+                                      (s) => s.toLowerCase() === tag.toLowerCase()
+                                    );
+                                    const isRenaming =
+                                      inspectorRenamingTag !== null &&
+                                      inspectorRenamingTag.toLowerCase() === tag.toLowerCase();
+
+                                    if (isRenaming && canEditTags) {
+                                      return (
+                                        <div
+                                          key={tag}
+                                          className="inline-flex items-center gap-1"
+                                        >
+                                          <input
+                                            type="text"
+                                            data-testid={`drive-inspector-tag-rename-input-${tag}`}
+                                            value={inspectorRenameDraft}
+                                            onChange={(e) => setInspectorRenameDraft(e.target.value)}
+                                            onKeyDown={(e) => {
+                                              if (e.key === 'Enter') {
+                                                e.preventDefault();
+                                                handleInspectorRenameTag(inspectedDoc, tag);
+                                              } else if (e.key === 'Escape') {
+                                                setInspectorRenamingTag(null);
+                                                setInspectorRenameDraft('');
+                                              }
+                                            }}
+                                            aria-label={
+                                              lang === 'id' ? `Ubah tag ${tag}` : `Rename tag ${tag}`
+                                            }
+                                            autoFocus
+                                            className="w-24 px-1.5 py-0.5 text-[11px] rounded border border-sky-500 bg-white dark:bg-[#0B0D11] text-slate-900 dark:text-white focus:outline-none"
+                                          />
+                                          <button
+                                            type="button"
+                                            data-testid={`drive-inspector-tag-rename-save-${tag}`}
+                                            onClick={() => handleInspectorRenameTag(inspectedDoc, tag)}
+                                            aria-label={lang === 'id' ? 'Simpan tag' : 'Save tag'}
+                                            className="p-1 rounded bg-sky-600 text-white hover:bg-sky-700 cursor-pointer"
+                                          >
+                                            <Check className="w-3 h-3" />
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              setInspectorRenamingTag(null);
+                                              setInspectorRenameDraft('');
+                                            }}
+                                            aria-label={lang === 'id' ? 'Batal' : 'Cancel'}
+                                            className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                                          >
+                                            <X className="w-3 h-3" />
+                                          </button>
+                                        </div>
+                                      );
+                                    }
+
+                                    return (
+                                      <span
+                                        key={tag}
+                                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium border ${
+                                          isActiveFilter
+                                            ? 'bg-sky-600 text-white border-sky-600'
+                                            : 'bg-slate-100 dark:bg-[#1C212C] text-slate-700 dark:text-slate-200 border-slate-200 dark:border-[#2A3040]'
+                                        }`}
+                                      >
+                                        <button
+                                          type="button"
+                                          onClick={() => toggleSelectedTag(tag)}
+                                          className="hover:underline cursor-pointer"
+                                          title={
+                                            lang === 'id'
+                                              ? `Filter berkas dengan #${tag}`
+                                              : `Filter files by #${tag}`
+                                          }
+                                        >
+                                          #{tag}
+                                        </button>
+                                        {canEditTags && (
+                                          <>
+                                            <button
+                                              type="button"
+                                              data-testid={`drive-inspector-tag-rename-btn-${tag}`}
+                                              onClick={() => {
+                                                setInspectorRenamingTag(tag);
+                                                setInspectorRenameDraft(tag);
+                                              }}
+                                              aria-label={
+                                                lang === 'id' ? `Edit tag ${tag}` : `Edit tag ${tag}`
+                                              }
+                                              title={lang === 'id' ? 'Edit tag' : 'Edit tag'}
+                                              className={`p-0.5 rounded cursor-pointer ${
+                                                isActiveFilter
+                                                  ? 'text-sky-100 hover:text-white'
+                                                  : 'text-slate-400 hover:text-sky-600 dark:hover:text-sky-400'
+                                              }`}
+                                            >
+                                              <Pencil className="w-2.5 h-2.5" />
+                                            </button>
+                                            <button
+                                              type="button"
+                                              data-testid={`drive-inspector-tag-delete-btn-${tag}`}
+                                              onClick={() =>
+                                                void onUpdateDocumentTags!(
+                                                  inspectedDoc,
+                                                  removeTagFromList(inspectedDoc.tags, tag)
+                                                )
+                                              }
+                                              aria-label={
+                                                lang === 'id' ? `Hapus tag ${tag}` : `Delete tag ${tag}`
+                                              }
+                                              title={lang === 'id' ? 'Hapus tag' : 'Delete tag'}
+                                              className={`p-0.5 rounded cursor-pointer ${
+                                                isActiveFilter
+                                                  ? 'text-sky-100 hover:text-white'
+                                                  : 'text-slate-400 hover:text-rose-500'
+                                              }`}
+                                            >
+                                              <X className="w-2.5 h-2.5" />
+                                            </button>
+                                          </>
+                                        )}
+                                      </span>
+                                    );
+                                  })}
+                                </div>
+                              )}
+
+                              {canEditTags && (
+                                <div className="space-y-1.5 pt-0.5">
+                                  <div className="flex items-center gap-1.5">
+                                    <input
+                                      type="text"
+                                      data-testid="drive-inspector-tag-input"
+                                      value={inspectorTagInput}
+                                      onChange={(e) => setInspectorTagInput(e.target.value)}
+                                      onKeyDown={(e) => {
+                                        if (e.key === 'Enter') {
+                                          e.preventDefault();
+                                          handleInspectorAddTag(inspectedDoc);
+                                        }
+                                      }}
+                                      placeholder={
+                                        lang === 'id'
+                                          ? 'Tambah tag baru (pisahkan koma)...'
+                                          : 'Add new tag (comma-separated)...'
+                                      }
+                                      aria-label={
+                                        lang === 'id' ? 'Tambah tag berkas' : 'Add file tag'
+                                      }
+                                      className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-[#FAFAFA] dark:bg-[#0B0D11] text-[11px] text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-sky-500/40"
+                                    />
+                                    <button
+                                      type="button"
+                                      data-testid="drive-inspector-tag-add-btn"
+                                      disabled={!inspectorTagInput.trim()}
+                                      onClick={() => handleInspectorAddTag(inspectedDoc)}
+                                      className="px-2.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 disabled:opacity-40 text-white text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer shrink-0"
+                                    >
+                                      <Plus className="w-3 h-3" />
+                                      <span>{lang === 'id' ? 'Tambah' : 'Add'}</span>
+                                    </button>
+                                  </div>
+
+                                  {suggestedTags.length > 0 && (
+                                    <div className="flex flex-wrap items-center gap-1 text-[10px]">
+                                      <span className="text-slate-400 mr-0.5">
+                                        {lang === 'id' ? 'Tag tersedia:' : 'Existing:'}
+                                      </span>
+                                      {suggestedTags.map((st) => (
+                                        <button
+                                          key={st}
+                                          type="button"
+                                          onClick={() => handleInspectorAddTag(inspectedDoc, st)}
+                                          className="px-1.5 py-0.5 rounded border border-dashed border-slate-300 dark:border-[#2C3344] text-slate-500 dark:text-slate-400 hover:text-sky-600 dark:hover:text-sky-400 hover:border-sky-400 cursor-pointer"
+                                        >
+                                          + #{st}
+                                        </button>
+                                      ))}
+                                    </div>
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })()}
 
                         <div className="pt-2.5 border-t border-slate-100 dark:border-[#1E222D] space-y-2">
                           <div className="flex items-center justify-between">

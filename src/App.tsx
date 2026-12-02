@@ -3920,6 +3920,7 @@ export default function App() {
               onMoveDocToBucket={handleMoveDocToBucket}
               onDuplicateDocument={handleDuplicateDocument}
               onToggleStar={handleToggleStar}
+              onUpdateDocumentTags={(doc, tags) => void handleUpdateDocumentTags(doc, tags)}
               onDeleteDocument={handleDeleteDocument}
               onRestoreTrashedDoc={handleRestoreTrashedDoc}
               onPermanentDeleteDoc={handlePermanentDeleteDoc}

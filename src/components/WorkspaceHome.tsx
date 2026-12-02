@@ -21,6 +21,7 @@ import {
   Link2,
   List,
   Lock,
+  Pencil,
   Plus,
   Search,
   Share2,
@@ -61,6 +62,7 @@ import {
   collectWorkspaceTagCounts,
   filterDocumentsBySelectedTags,
   removeTagFromList,
+  renameTagInList,
   sanitizeDocumentTags,
 } from '../utils/ownershipAndTags';
 import { evaluateSharePermissionsMatrix } from '../utils/securityPolicy';
@@ -181,6 +183,11 @@ export function WorkspaceHome({
   const [selectedTags, setSelectedTags] = useState<string[]>([]);
   const [editingTagsDocId, setEditingTagsDocId] = useState<string | null>(null);
   const [tagDraftInput, setTagDraftInput] = useState('');
+  const [renamingTagTarget, setRenamingTagTarget] = useState<{
+    docId: string;
+    oldTag: string;
+  } | null>(null);
+  const [renamingTagDraft, setRenamingTagDraft] = useState('');
   const [appsDropdownOpen, setAppsDropdownOpen] = useState(false);
   const appsDropdownRef = useRef<HTMLDivElement | null>(null);
 
@@ -237,6 +244,16 @@ export function WorkspaceHome({
     [documents]
   );
 
+  // Auto-prune active tag filters if a tag is deleted or renamed from all documents
+  useEffect(() => {
+    setSelectedTags((prev) => {
+      if (prev.length === 0) return prev;
+      const available = new Set(workspaceTagCounts.map((item) => item.tag.toLowerCase()));
+      const next = prev.filter((t) => available.has(t.toLowerCase()));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [workspaceTagCounts]);
+
   const toggleSelectedTag = (tag: string) => {
     const key = tag.trim().toLowerCase();
     setSelectedTags((prev) =>
@@ -251,6 +268,20 @@ export function WorkspaceHome({
     const nextTags = addTagToList(doc.tags, tagDraftInput);
     onUpdateDocumentTags(doc, nextTags);
     setTagDraftInput('');
+  };
+
+  const handleConfirmRenameTag = (doc: DeskDocument, oldTag: string) => {
+    if (!onUpdateDocumentTags) return;
+    const trimmed = renamingTagDraft.trim();
+    if (!trimmed) {
+      setRenamingTagTarget(null);
+      setRenamingTagDraft('');
+      return;
+    }
+    const nextTags = renameTagInList(doc.tags, oldTag, trimmed);
+    onUpdateDocumentTags(doc, nextTags);
+    setRenamingTagTarget(null);
+    setRenamingTagDraft('');
   };
 
   const normalizedQuery = searchQuery.trim().toLowerCase();
@@ -467,38 +498,123 @@ export function WorkspaceHome({
             const isEditingTags = editingTagsDocId === doc.id;
             if (docTags.length === 0 && !isEditingTags && !onUpdateDocumentTags) return null;
             return (
-              <div className="mt-1.5 pl-9 flex flex-wrap items-center gap-1">
+              <div className="mt-1.5 pl-9 flex flex-wrap items-center gap-1.5">
                 {docTags.map((tag) => {
                   const isActiveTag = selectedTags.some(
                     (s) => s.toLowerCase() === tag.toLowerCase()
                   );
+                  const isRenamingThis =
+                    renamingTagTarget?.docId === doc.id &&
+                    renamingTagTarget.oldTag.toLowerCase() === tag.toLowerCase();
+
+                  if (isRenamingThis && onUpdateDocumentTags) {
+                    return (
+                      <div
+                        key={tag}
+                        className="inline-flex items-center gap-1"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <input
+                          type="text"
+                          data-testid={`doc-tag-rename-input-${doc.id}-${tag}`}
+                          value={renamingTagDraft}
+                          onChange={(e) => setRenamingTagDraft(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              handleConfirmRenameTag(doc, tag);
+                            } else if (e.key === 'Escape') {
+                              setRenamingTagTarget(null);
+                              setRenamingTagDraft('');
+                            }
+                          }}
+                          aria-label={lang === 'id' ? `Ubah nama tag ${tag}` : `Rename tag ${tag}`}
+                          autoFocus
+                          className="w-24 px-1.5 py-0.5 text-[11px] rounded border border-blue-500 bg-white dark:bg-[#0D1016] text-slate-900 dark:text-white focus:outline-none"
+                        />
+                        <button
+                          type="button"
+                          data-testid={`doc-tag-rename-save-${doc.id}-${tag}`}
+                          onClick={() => handleConfirmRenameTag(doc, tag)}
+                          aria-label={lang === 'id' ? 'Simpan nama tag' : 'Save tag name'}
+                          className="px-1.5 py-0.5 rounded bg-blue-600 text-white text-[10px] font-semibold cursor-pointer"
+                        >
+                          <Check className="w-3 h-3" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setRenamingTagTarget(null);
+                            setRenamingTagDraft('');
+                          }}
+                          aria-label={lang === 'id' ? 'Batal ubah tag' : 'Cancel rename tag'}
+                          className="p-0.5 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </div>
+                    );
+                  }
+
                   return (
                     <span
                       key={tag}
-                      className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium border ${
+                      className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-medium border ${
                         isActiveTag
                           ? 'bg-blue-600 text-white border-blue-600'
-                          : 'bg-slate-100 dark:bg-[#1C212C] text-slate-600 dark:text-slate-300 border-slate-200 dark:border-[#2A3040]'
+                          : 'bg-slate-100 dark:bg-[#1C212C] text-slate-700 dark:text-slate-200 border-slate-200 dark:border-[#2A3040]'
                       }`}
                     >
                       <button
                         type="button"
                         onClick={() => toggleSelectedTag(tag)}
                         className="hover:underline cursor-pointer"
+                        title={
+                          lang === 'id'
+                            ? `Filter berdasarkan #${tag}`
+                            : `Filter by #${tag}`
+                        }
                       >
                         #{tag}
                       </button>
-                      {onUpdateDocumentTags && isEditingTags && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            onUpdateDocumentTags(doc, removeTagFromList(doc.tags, tag))
-                          }
-                          aria-label={`Remove tag ${tag}`}
-                          className="hover:text-rose-500 cursor-pointer"
-                        >
-                          <X className="w-2.5 h-2.5" />
-                        </button>
+                      {onUpdateDocumentTags && (
+                        <>
+                          <button
+                            type="button"
+                            data-testid={`doc-tag-rename-btn-${doc.id}-${tag}`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setRenamingTagTarget({ docId: doc.id, oldTag: tag });
+                              setRenamingTagDraft(tag);
+                            }}
+                            aria-label={lang === 'id' ? `Edit tag ${tag}` : `Edit tag ${tag}`}
+                            title={lang === 'id' ? 'Edit tag' : 'Edit tag'}
+                            className={`p-0.5 rounded transition-colors cursor-pointer ${
+                              isActiveTag
+                                ? 'text-blue-100 hover:text-white hover:bg-blue-500/40'
+                                : 'text-slate-400 hover:text-blue-600 dark:hover:text-blue-400'
+                            }`}
+                          >
+                            <Pencil className="w-2.5 h-2.5" />
+                          </button>
+                          <button
+                            type="button"
+                            data-testid={`doc-tag-delete-btn-${doc.id}-${tag}`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onUpdateDocumentTags(doc, removeTagFromList(doc.tags, tag));
+                            }}
+                            aria-label={lang === 'id' ? `Hapus tag ${tag}` : `Delete tag ${tag}`}
+                            title={lang === 'id' ? 'Hapus tag' : 'Delete tag'}
+                            className={`p-0.5 rounded transition-colors cursor-pointer ${
+                              isActiveTag
+                                ? 'text-blue-100 hover:text-white hover:bg-rose-500/50'
+                                : 'text-slate-400 hover:text-rose-500'
+                            }`}
+                          >
+                            <X className="w-2.5 h-2.5" />
+                          </button>
+                        </>
                       )}
                     </span>
                   );
@@ -511,7 +627,7 @@ export function WorkspaceHome({
                       setEditingTagsDocId(doc.id);
                       setTagDraftInput('');
                     }}
-                    className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-500/10 cursor-pointer"
+                    className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[11px] text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-500/10 cursor-pointer"
                   >
                     <Tag className="w-2.5 h-2.5" />
                     <span>+ Tag</span>
@@ -541,6 +657,7 @@ export function WorkspaceHome({
                       type="button"
                       data-testid={`doc-tag-add-confirm-${doc.id}`}
                       onClick={() => handleAddTagsToDoc(doc)}
+                      aria-label={lang === 'id' ? 'Tambahkan tag' : 'Add tag'}
                       className="px-1.5 py-0.5 rounded bg-blue-600 text-white text-[10px] font-semibold cursor-pointer"
                     >
                       <Check className="w-3 h-3" />
@@ -551,6 +668,7 @@ export function WorkspaceHome({
                         setEditingTagsDocId(null);
                         setTagDraftInput('');
                       }}
+                      aria-label={lang === 'id' ? 'Tutup input tag' : 'Close tag input'}
                       className="p-0.5 text-slate-400 hover:text-slate-700 cursor-pointer"
                     >
                       <X className="w-3 h-3" />

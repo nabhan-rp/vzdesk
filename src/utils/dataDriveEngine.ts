@@ -180,6 +180,9 @@ export function filterAndSortDriveDocuments(
     }
 
     if (q) {
+      const tagTokens = Array.isArray(doc.tags)
+        ? doc.tags.flatMap((t) => [t, `#${t}`])
+        : [];
       const hay = [
         doc.title,
         doc.folder,
@@ -187,6 +190,7 @@ export function filterAndSortDriveDocuments(
         doc.ownerName,
         doc.ownerEmail,
         doc.sharing.publish?.slug || '',
+        ...tagTokens,
       ]
         .join(' ')
         .toLowerCase();
