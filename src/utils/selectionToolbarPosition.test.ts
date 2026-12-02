@@ -2,20 +2,102 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   computeSelectionToolbarPosition,
+  computeVisualViewportBottomOffset,
   DESKTOP_SELECTION_TOOLBAR_ESTIMATED_HEIGHT,
   DESKTOP_SELECTION_TOOLBAR_GAP,
+  shouldShowMobileSelectionDock,
 } from './selectionToolbarPosition';
 
-test('Mobile viewport (< 640px) always uses non-overlapping docked selection bar mode', () => {
+test('Mobile viewport (< 640px) always uses non-overlapping docked selection bar mode with keyboard offset', () => {
   const pos = computeSelectionToolbarPosition({
     selectionRect: { top: 220, bottom: 242, left: 48, width: 120, height: 22 },
     containerRect: { top: 200, bottom: 800, left: 16, width: 358, height: 600 },
     viewportWidth: 390,
+    bottomOffsetPx: 284,
   });
 
   assert.ok(pos);
   assert.equal(pos.mode, 'mobile-dock');
   assert.equal(pos.placement, 'docked');
+  assert.equal(pos.bottomOffsetPx, 284);
+});
+
+test('Mobile dock activates on active typing cursor (collapsed selection) as well as text selection', () => {
+  // Typing cursor only (no text selected yet)
+  assert.equal(
+    shouldShowMobileSelectionDock({
+      viewportWidth: 390,
+      hasTextSelection: false,
+      isEditorFocused: true,
+      isDismissed: false,
+    }),
+    true
+  );
+
+  // Text selected
+  assert.equal(
+    shouldShowMobileSelectionDock({
+      viewportWidth: 390,
+      hasTextSelection: true,
+      isEditorFocused: false,
+      isDismissed: false,
+    }),
+    true
+  );
+
+  // Dismissed by user
+  assert.equal(
+    shouldShowMobileSelectionDock({
+      viewportWidth: 390,
+      hasTextSelection: true,
+      isEditorFocused: true,
+      isDismissed: true,
+    }),
+    false
+  );
+
+  // Desktop viewport never shows mobile dock
+  assert.equal(
+    shouldShowMobileSelectionDock({
+      viewportWidth: 1440,
+      hasTextSelection: true,
+      isEditorFocused: true,
+      isDismissed: false,
+    }),
+    false
+  );
+});
+
+test('computeVisualViewportBottomOffset tracks virtual keyboard height across overlay and resize viewports', () => {
+  // Overlay keyboard (e.g. iOS Safari / Chrome VisualViewport overlay): layout=844, visual=520, offsetTop=0 -> 324px keyboard offset
+  assert.equal(
+    computeVisualViewportBottomOffset({
+      layoutViewportHeight: 844,
+      visualViewportHeight: 520,
+      visualViewportOffsetTop: 0,
+    }),
+    324
+  );
+
+  // Overlay keyboard with visualViewport scrolled down by 20px: 844 - (520 + 20) = 304px
+  assert.equal(
+    computeVisualViewportBottomOffset({
+      layoutViewportHeight: 844,
+      visualViewportHeight: 520,
+      visualViewportOffsetTop: 20,
+    }),
+    304
+  );
+
+  // Resized layout viewport (Android browser / PWA where innerHeight shrinks with keyboard): layout=520, visual=520 -> 0px
+  assert.equal(
+    computeVisualViewportBottomOffset({
+      layoutViewportHeight: 520,
+      visualViewportHeight: 520,
+      visualViewportOffsetTop: 0,
+    }),
+    0
+  );
 });
 
 test('Desktop viewport places floating toolbar ABOVE selection when sufficient room exists above', () => {

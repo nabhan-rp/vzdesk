@@ -11,6 +11,7 @@ export interface SelectionToolbarPosition {
   placement: 'above' | 'below' | 'docked';
   top: number;
   left: number;
+  bottomOffsetPx?: number;
 }
 
 export const MOBILE_SELECTION_DOCK_BREAKPOINT = 640;
@@ -19,10 +20,69 @@ export const DESKTOP_SELECTION_TOOLBAR_ESTIMATED_WIDTH = 440;
 export const DESKTOP_SELECTION_TOOLBAR_GAP = 12;
 
 /**
+ * Computes the fixed bottom offset (in CSS pixels) required to anchor a mobile bar
+ * directly on top of the active virtual keyboard across mobile browsers (Chrome Android,
+ * Yandex, iOS Safari) and standalone PWAs.
+ *
+ * - In browsers where the virtual keyboard resizes the layout viewport (`innerHeight`
+ *   shrinks along with `visualViewport.height`), `innerHeight - (vvHeight + vvOffsetTop)`
+ *   evaluates to `0`, so `position: fixed; bottom: 0px` sits directly above the keyboard.
+ * - In browsers/PWAs where the virtual keyboard overlays the layout viewport (`innerHeight`
+ *   stays full-screen while `visualViewport.height` shrinks), this returns the exact
+ *   occluded bottom height so `position: fixed; bottom: <offset>px` rides right on top
+ *   of the keyboard.
+ */
+export function computeVisualViewportBottomOffset(params: {
+  layoutViewportHeight: number;
+  visualViewportHeight?: number;
+  visualViewportOffsetTop?: number;
+}): number {
+  const {
+    layoutViewportHeight,
+    visualViewportHeight = layoutViewportHeight,
+    visualViewportOffsetTop = 0,
+  } = params;
+
+  if (
+    !Number.isFinite(layoutViewportHeight) ||
+    layoutViewportHeight <= 0 ||
+    !Number.isFinite(visualViewportHeight) ||
+    visualViewportHeight <= 0
+  ) {
+    return 0;
+  }
+
+  const visibleBottom = visualViewportHeight + Math.max(0, visualViewportOffsetTop);
+  const occludedBottom = layoutViewportHeight - visibleBottom;
+  return Math.max(0, Math.round(occludedBottom));
+}
+
+/**
+ * Determines whether the mobile keyboard-pinned formatting dock should be displayed.
+ * On mobile (< 640px), it shows both when text is selected AND when the user is actively
+ * typing (editor focused / cursor active), unless manually dismissed with the close button.
+ */
+export function shouldShowMobileSelectionDock(params: {
+  viewportWidth: number;
+  hasTextSelection: boolean;
+  isEditorFocused: boolean;
+  isDismissed: boolean;
+}): boolean {
+  const { viewportWidth, hasTextSelection, isEditorFocused, isDismissed } = params;
+  if (viewportWidth >= MOBILE_SELECTION_DOCK_BREAKPOINT) {
+    return false;
+  }
+  if (isDismissed) {
+    return false;
+  }
+  return Boolean(hasTextSelection || isEditorFocused);
+}
+
+/**
  * Computes collision-free positioning for VZ Docs' selection formatting toolbar:
- * - On mobile viewports (< 640px), returns a docked mode (`mobile-dock`) so the toolbar
- *   anchors cleanly above the bottom status bar and never covers selected text, native
- *   OS Cut/Copy/Select-all popups, or mobile selection handles.
+ * - On mobile viewports (< 640px), returns a docked mode (`mobile-dock`) pinned directly
+ *   above the virtual keyboard (`bottomOffsetPx`) whenever text is selected OR the typing
+ *   cursor is active, so the user never has to scroll to the bottom of the page.
  * - On desktop viewports (>= 640px), returns a floating mode (`desktop-floating`) placed
  *   ABOVE the selection when there is sufficient clearance, or automatically FLIPPED BELOW
  *   the selection line when near the top of the paper container so it never overlaps the
@@ -35,6 +95,7 @@ export function computeSelectionToolbarPosition(params: {
   toolbarHeight?: number;
   toolbarWidth?: number;
   gap?: number;
+  bottomOffsetPx?: number;
 }): SelectionToolbarPosition | null {
   const {
     selectionRect,
@@ -43,11 +104,8 @@ export function computeSelectionToolbarPosition(params: {
     toolbarHeight = DESKTOP_SELECTION_TOOLBAR_ESTIMATED_HEIGHT,
     toolbarWidth = DESKTOP_SELECTION_TOOLBAR_ESTIMATED_WIDTH,
     gap = DESKTOP_SELECTION_TOOLBAR_GAP,
+    bottomOffsetPx = 0,
   } = params;
-
-  if (selectionRect.width <= 0 && selectionRect.height <= 0) {
-    return null;
-  }
 
   if (viewportWidth < MOBILE_SELECTION_DOCK_BREAKPOINT) {
     return {
@@ -55,7 +113,12 @@ export function computeSelectionToolbarPosition(params: {
       placement: 'docked',
       top: 0,
       left: 0,
+      bottomOffsetPx: Math.max(0, Math.round(bottomOffsetPx)),
     };
+  }
+
+  if (selectionRect.width <= 0 && selectionRect.height <= 0) {
+    return null;
   }
 
   const relTop = selectionRect.top - containerRect.top;

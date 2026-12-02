@@ -156,6 +156,9 @@ import {
 } from './DocsAdvancedDrawers';
 import {
   computeSelectionToolbarPosition,
+  computeVisualViewportBottomOffset,
+  MOBILE_SELECTION_DOCK_BREAKPOINT,
+  shouldShowMobileSelectionDock,
   type SelectionToolbarPosition,
 } from '../../utils/selectionToolbarPosition';
 
@@ -290,6 +293,12 @@ export function DocsEditor({
   const [floatingToolbarPos, setFloatingToolbarPos] = useState<SelectionToolbarPosition | null>(
     null
   );
+  const [isCleanEditorFocused, setIsCleanEditorFocused] = useState(false);
+  const [isMobileDockDismissed, setIsMobileDockDismissed] = useState(false);
+  const [mobileViewportWidth, setMobileViewportWidth] = useState<number>(() =>
+    typeof window !== 'undefined' ? window.innerWidth : 1440
+  );
+  const [mobileKeyboardBottomOffset, setMobileKeyboardBottomOffset] = useState<number>(0);
   const [activeTableCell, setActiveTableCell] = useState<HTMLTableCellElement | null>(null);
   const [selectedFigureEl, setSelectedFigureEl] = useState<HTMLElement | null>(null);
   const [imageTransformMode, setImageTransformMode] = useState<ImageTransformMode>('resize');
@@ -302,6 +311,35 @@ export function DocsEditor({
   const lastHydratedContextRef = useRef<string>('');
   const lastRemoteSyncRevRef = useRef<number>(remoteSyncRevision);
 
+  // Track mobile virtual keyboard height and viewport width via window.visualViewport
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const syncVisualViewport = () => {
+      const vv = window.visualViewport;
+      setMobileViewportWidth(window.innerWidth);
+      const offset = computeVisualViewportBottomOffset({
+        layoutViewportHeight: window.innerHeight,
+        visualViewportHeight: vv ? vv.height : window.innerHeight,
+        visualViewportOffsetTop: vv ? vv.offsetTop : 0,
+      });
+      setMobileKeyboardBottomOffset(offset);
+    };
+    syncVisualViewport();
+    window.addEventListener('resize', syncVisualViewport);
+    const vv = window.visualViewport;
+    if (vv) {
+      vv.addEventListener('resize', syncVisualViewport);
+      vv.addEventListener('scroll', syncVisualViewport);
+    }
+    return () => {
+      window.removeEventListener('resize', syncVisualViewport);
+      if (vv) {
+        vv.removeEventListener('resize', syncVisualViewport);
+        vv.removeEventListener('scroll', syncVisualViewport);
+      }
+    };
+  }, []);
+
   // Capture selection inside Clean Paper editor so clicking toolbar dropdowns or ColorPickerPopover never loses selection
   const captureCleanEditorSelection = () => {
     const root = cleanEditableRef.current;
@@ -312,8 +350,10 @@ export function DocsEditor({
     if (!root.contains(range.commonAncestorContainer)) return;
     savedSelectionRangeRef.current = range.cloneRange();
     const text = range.toString().trim();
+    const isMobileViewport = window.innerWidth < MOBILE_SELECTION_DOCK_BREAKPOINT;
     if (text) {
       setSelectedQuoteText(text);
+      setIsMobileDockDismissed(false);
       const rect = range.getBoundingClientRect();
       const rootRect = root.getBoundingClientRect();
       const computedPos = computeSelectionToolbarPosition({
@@ -332,11 +372,22 @@ export function DocsEditor({
           height: rootRect.height,
         },
         viewportWidth: window.innerWidth,
+        bottomOffsetPx: mobileKeyboardBottomOffset,
       });
       if (computedPos) {
         setFloatingToolbarPos(computedPos);
       }
+    } else if (isMobileViewport && document.activeElement === root) {
+      setSelectedQuoteText('');
+      setFloatingToolbarPos({
+        mode: 'mobile-dock',
+        placement: 'docked',
+        top: 0,
+        left: 0,
+        bottomOffsetPx: mobileKeyboardBottomOffset,
+      });
     } else {
+      setSelectedQuoteText('');
       setFloatingToolbarPos(null);
     }
   };
@@ -355,7 +406,7 @@ export function DocsEditor({
     };
     document.addEventListener('selectionchange', handleSelectionChange);
     return () => document.removeEventListener('selectionchange', handleSelectionChange);
-  }, [editorMode]);
+  }, [editorMode, mobileKeyboardBottomOffset]);
 
   // Paint MS Word / Google Docs style red wavy underlines under misspelled words when Auto-Spell is enabled
   useHunspellDomHighlight(
@@ -3805,9 +3856,27 @@ export function DocsEditor({
                       aria-multiline="true"
                       aria-label={doc.title}
                       onKeyDown={handleCleanPaperAutoMarkdownKeyDown}
+                      onFocus={() => {
+                        setIsCleanEditorFocused(true);
+                        setIsMobileDockDismissed(false);
+                        captureCleanEditorSelection();
+                      }}
+                      onBlur={(e) => {
+                        const nextTarget = e.relatedTarget as HTMLElement | null;
+                        if (
+                          nextTarget &&
+                          nextTarget.closest('[data-testid="docs-mobile-selection-dock"]')
+                        ) {
+                          return;
+                        }
+                        setIsCleanEditorFocused(false);
+                      }}
                       onMouseUp={captureCleanEditorSelection}
                       onKeyUp={captureCleanEditorSelection}
-                      onTouchEnd={captureCleanEditorSelection}
+                      onTouchEnd={() => {
+                        setIsMobileDockDismissed(false);
+                        captureCleanEditorSelection();
+                      }}
                       onClick={(e) => {
                         const target = e.target as HTMLElement;
                         const cell = target.closest('td, th') as HTMLTableCellElement | null;
@@ -4183,41 +4252,62 @@ export function DocsEditor({
         )}
       </div>
 
-      {/* Mobile Docked Selection Format Bar (< 640px): anchored above status bar so selected text, handles & OS Cut/Copy menu remain 100% unobstructed */}
-      {editorMode === 'clean' && floatingToolbarPos?.mode === 'mobile-dock' && (
-        <RichTextSelectionToolbar
-          lang={lang}
-          position={floatingToolbarPos}
-          activeFontId={pageLayout.fontFamily || 'sans'}
-          activeFontSizePt={activeFontSizePt}
-          onClose={() => setFloatingToolbarPos(null)}
-          onAction={(kind, arg) => {
-            if (kind === 'reviewComment') {
-              setShowReviewComments(true);
+      {/* Mobile Keyboard-Pinned Format Bar (< 640px): anchored directly above virtual keyboard (or bottom viewport edge) whenever typing OR selecting text */}
+      {editorMode === 'clean' &&
+        shouldShowMobileSelectionDock({
+          viewportWidth: mobileViewportWidth,
+          hasTextSelection: Boolean(
+            selectedQuoteText.trim() || floatingToolbarPos?.mode === 'mobile-dock'
+          ),
+          isEditorFocused: isCleanEditorFocused,
+          isDismissed: isMobileDockDismissed,
+        }) && (
+          <RichTextSelectionToolbar
+            lang={lang}
+            position={{
+              mode: 'mobile-dock',
+              placement: 'docked',
+              top: 0,
+              left: 0,
+              bottomOffsetPx: mobileKeyboardBottomOffset,
+            }}
+            activeFontId={pageLayout.fontFamily || 'sans'}
+            activeFontSizePt={activeFontSizePt}
+            onClose={() => {
+              setIsMobileDockDismissed(true);
               setFloatingToolbarPos(null);
-              return;
-            }
-            if (kind === 'copy') {
-              if (selectedQuoteText && typeof navigator !== 'undefined' && navigator.clipboard) {
-                void navigator.clipboard.writeText(selectedQuoteText);
+            }}
+            onAction={(kind, arg) => {
+              if (kind === 'reviewComment') {
+                setShowReviewComments(true);
+                setFloatingToolbarPos(null);
+                return;
               }
-              return;
-            }
-            if (kind === 'clearFormat') {
-              if (typeof document !== 'undefined') {
-                document.execCommand('removeFormat');
-                syncCleanDomNow(true);
+              if (kind === 'copy') {
+                if (
+                  selectedQuoteText &&
+                  typeof navigator !== 'undefined' &&
+                  navigator.clipboard
+                ) {
+                  void navigator.clipboard.writeText(selectedQuoteText);
+                }
+                return;
               }
-              return;
-            }
-            if (kind === 'link') {
-              insertSnippet('[', '](https://vz.gay)', selectedQuoteText || 'Tautan');
-              return;
-            }
-            applyCleanInlineOrBlockFormat(kind, arg);
-          }}
-        />
-      )}
+              if (kind === 'clearFormat') {
+                if (typeof document !== 'undefined') {
+                  document.execCommand('removeFormat');
+                  syncCleanDomNow(true);
+                }
+                return;
+              }
+              if (kind === 'link') {
+                insertSnippet('[', '](https://vz.gay)', selectedQuoteText || 'Tautan');
+                return;
+              }
+              applyCleanInlineOrBlockFormat(kind, arg);
+            }}
+          />
+        )}
 
       {/* Real-Time Word, Character, Paragraph, Reading Time, Hunspell 12-Language Spell Check & Multi-Page Grid Status Bar */}
       <EditorTextStatusBar

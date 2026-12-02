@@ -2104,6 +2104,7 @@ export interface RichTextSelectionToolbarProps {
     left: number;
     mode?: 'mobile-dock' | 'desktop-floating';
     placement?: 'above' | 'below' | 'docked';
+    bottomOffsetPx?: number;
   } | null;
   activeFontId?: string;
   activeFontSizePt?: number;
@@ -2146,6 +2147,7 @@ export function RichTextSelectionToolbar({
   if (!position) return null;
 
   const isMobileDock = position.mode === 'mobile-dock';
+  const mobileBottomOffsetPx = Math.max(0, position.bottomOffsetPx ?? 0);
 
   const highlightSwatches = [
     { hex: '#fef08a', label: 'Kuning' },
@@ -2176,8 +2178,12 @@ export function RichTextSelectionToolbar({
       <div
         data-testid="docs-mobile-selection-dock"
         data-mode="mobile-dock"
+        data-bottom-offset={mobileBottomOffsetPx}
+        style={{
+          bottom: `${mobileBottomOffsetPx}px`,
+        }}
         onMouseDown={handlePreserveSelectionMouseDown}
-        className="w-full shrink-0 z-30 bg-slate-900/95 text-white border-t border-slate-700/90 px-2 py-1.5 shadow-lg no-print backdrop-blur-xs flex items-center gap-1.5"
+        className="fixed left-0 right-0 z-50 w-full bg-slate-900/95 text-white border-t border-slate-700/90 px-2 py-1.5 shadow-2xl no-print backdrop-blur-xs flex items-center gap-1.5"
       >
         <div className="flex-1 flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5">
           <select
