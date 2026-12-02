@@ -2099,7 +2099,12 @@ export function InlineSpellErrorBar({
  * ============================================================================ */
 export interface RichTextSelectionToolbarProps {
   lang: Language;
-  position: { top: number; left: number } | null;
+  position: {
+    top: number;
+    left: number;
+    mode?: 'mobile-dock' | 'desktop-floating';
+    placement?: 'above' | 'below' | 'docked';
+  } | null;
   activeFontId?: string;
   activeFontSizePt?: number;
   onAction: (
@@ -2140,6 +2145,8 @@ export function RichTextSelectionToolbar({
 }: RichTextSelectionToolbarProps) {
   if (!position) return null;
 
+  const isMobileDock = position.mode === 'mobile-dock';
+
   const highlightSwatches = [
     { hex: '#fef08a', label: 'Kuning' },
     { hex: '#bbf7d0', label: 'Hijau' },
@@ -2157,19 +2164,291 @@ export function RichTextSelectionToolbar({
     { hex: '#9333ea', label: 'Ungu' },
   ];
 
+  const handlePreserveSelectionMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
+    // Allow <select> interaction while preventing focus loss on buttons
+    if ((e.target as HTMLElement).tagName !== 'SELECT') {
+      e.preventDefault();
+    }
+  };
+
+  if (isMobileDock) {
+    return (
+      <div
+        data-testid="docs-mobile-selection-dock"
+        data-mode="mobile-dock"
+        onMouseDown={handlePreserveSelectionMouseDown}
+        className="w-full shrink-0 z-30 bg-slate-900/95 text-white border-t border-slate-700/90 px-2 py-1.5 shadow-lg no-print backdrop-blur-xs flex items-center gap-1.5"
+      >
+        <div className="flex-1 flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5">
+          <select
+            aria-label="Floating selection font family"
+            data-testid="floating-toolbar-font-select"
+            value={activeFontId}
+            onChange={(e) => onAction('fontFamily', e.target.value)}
+            className="px-1.5 py-1 rounded-md bg-slate-800 border border-slate-700 text-[11px] text-white max-w-[110px] shrink-0 cursor-pointer"
+          >
+            {BUILTIN_DESK_FONTS.map((f) => (
+              <option key={f.id} value={f.id}>
+                {f.label}
+              </option>
+            ))}
+          </select>
+
+          <select
+            aria-label="Floating selection font size"
+            data-testid="floating-toolbar-fontsize-select"
+            value={activeFontSizePt}
+            onChange={(e) => onAction('fontSize', e.target.value)}
+            className="px-1.5 py-1 rounded-md bg-slate-800 border border-slate-700 text-[11px] font-mono tabular-nums text-white shrink-0 cursor-pointer"
+          >
+            {[9, 10, 11, 12, 14, 16, 18, 20, 24, 28, 32, 36].map((pt) => (
+              <option key={pt} value={pt}>
+                {pt}pt
+              </option>
+            ))}
+          </select>
+
+          <div className="h-4 w-px bg-slate-700 shrink-0" />
+
+          <button
+            type="button"
+            onClick={() => onAction('bold')}
+            className="p-1.5 rounded-md hover:bg-slate-800 shrink-0 cursor-pointer"
+            title="Bold (Ctrl+B)"
+          >
+            <Bold className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => onAction('italic')}
+            className="p-1.5 rounded-md hover:bg-slate-800 shrink-0 cursor-pointer"
+            title="Italic (Ctrl+I)"
+          >
+            <Italic className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => onAction('underline')}
+            className="p-1.5 rounded-md hover:bg-slate-800 shrink-0 cursor-pointer"
+            title="Underline (Ctrl+U)"
+          >
+            <Underline className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => onAction('strike')}
+            className="p-1.5 rounded-md hover:bg-slate-800 shrink-0 cursor-pointer"
+            title="Strikethrough"
+          >
+            <Strikethrough className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => onAction('doubleStrike')}
+            className="px-1.5 py-1 rounded-md hover:bg-slate-800 font-mono text-[11px] font-bold shrink-0 cursor-pointer"
+            title={lang === 'id' ? 'Coret Ganda (Double Strikethrough)' : 'Double Strikethrough'}
+          >
+            S=
+          </button>
+          <button
+            type="button"
+            onClick={() => onAction('code')}
+            className="p-1.5 rounded-md hover:bg-slate-800 shrink-0 cursor-pointer"
+            title="Inline Code"
+          >
+            <Code className="w-3.5 h-3.5" />
+          </button>
+
+          <div className="h-4 w-px bg-slate-700 shrink-0" />
+
+          <button
+            type="button"
+            onClick={() => onAction('h1')}
+            className="p-1.5 rounded-md hover:bg-slate-800 shrink-0 cursor-pointer"
+            title="Heading 1"
+          >
+            <Heading1 className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => onAction('h2')}
+            className="p-1.5 rounded-md hover:bg-slate-800 shrink-0 cursor-pointer"
+            title="Heading 2"
+          >
+            <Heading2 className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => onAction('blockquote')}
+            className="p-1.5 rounded-md hover:bg-slate-800 shrink-0 cursor-pointer"
+            title="Blockquote"
+          >
+            <Quote className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => onAction('ul')}
+            className="p-1.5 rounded-md hover:bg-slate-800 shrink-0 cursor-pointer"
+            title="Bullet List"
+          >
+            <List className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => onAction('ol')}
+            className="p-1.5 rounded-md hover:bg-slate-800 shrink-0 cursor-pointer"
+            title="Numbered List"
+          >
+            <ListOrdered className="w-3.5 h-3.5" />
+          </button>
+
+          <div className="h-4 w-px bg-slate-700 shrink-0" />
+
+          <span className="inline-flex items-center text-[10px] text-slate-400 shrink-0">
+            <Highlighter className="w-3.5 h-3.5 text-yellow-300" />
+          </span>
+          {highlightSwatches.map((sw) => (
+            <button
+              key={sw.hex}
+              type="button"
+              onClick={() => onAction('highlight', sw.hex)}
+              title={`Sorot ${sw.label}`}
+              style={{ backgroundColor: sw.hex }}
+              className="w-4 h-4 rounded-full border border-slate-600 shrink-0 cursor-pointer"
+            />
+          ))}
+
+          <div className="h-4 w-px bg-slate-700 shrink-0" />
+
+          {textSwatches.map((sw) => (
+            <button
+              key={sw.hex}
+              type="button"
+              onClick={() => onAction('color', sw.hex)}
+              title={`Warna Teks ${sw.label}`}
+              style={{ backgroundColor: sw.hex }}
+              className="w-4 h-4 rounded-xs border border-slate-500 shrink-0 cursor-pointer"
+            />
+          ))}
+
+          <div className="h-4 w-px bg-slate-700 shrink-0" />
+
+          <select
+            aria-label="Floating selection text case"
+            data-testid="floating-toolbar-case-select"
+            defaultValue=""
+            onChange={(e) => {
+              const val = e.target.value;
+              if (val) {
+                onAction('case', val);
+                e.target.value = '';
+              }
+            }}
+            className="px-1.5 py-1 rounded-md bg-slate-800 border border-slate-700 text-[11px] font-mono text-white shrink-0 cursor-pointer"
+          >
+            <option value="" disabled>
+              Aa Case
+            </option>
+            <option value="upper">UPPERCASE</option>
+            <option value="lower">lowercase</option>
+            <option value="title">Title Case</option>
+            <option value="sentence">Sentence case</option>
+          </select>
+
+          <button
+            type="button"
+            onClick={() => onAction('align', 'left')}
+            className="p-1.5 rounded-md hover:bg-slate-800 shrink-0 cursor-pointer"
+            title="Rata Kiri"
+          >
+            <AlignLeft className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => onAction('align', 'center')}
+            className="p-1.5 rounded-md hover:bg-slate-800 shrink-0 cursor-pointer"
+            title="Rata Tengah"
+          >
+            <AlignCenter className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => onAction('align', 'right')}
+            className="p-1.5 rounded-md hover:bg-slate-800 shrink-0 cursor-pointer"
+            title="Rata Kanan"
+          >
+            <AlignRight className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => onAction('align', 'justify')}
+            className="p-1.5 rounded-md hover:bg-slate-800 shrink-0 cursor-pointer"
+            title="Rata Kiri-Kanan"
+          >
+            <AlignJustify className="w-3.5 h-3.5" />
+          </button>
+
+          <div className="h-4 w-px bg-slate-700 shrink-0" />
+
+          <button
+            type="button"
+            onClick={() => onAction('link')}
+            className="p-1.5 rounded-md hover:bg-slate-800 text-blue-300 shrink-0 cursor-pointer"
+            title={lang === 'id' ? 'Sisipkan Tautan' : 'Insert Link'}
+          >
+            <Link2 className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => onAction('copy')}
+            className="p-1.5 rounded-md hover:bg-slate-800 shrink-0 cursor-pointer"
+            title={lang === 'id' ? 'Salin Teks' : 'Copy Text'}
+          >
+            <Copy className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => onAction('clearFormat')}
+            className="p-1.5 rounded-md hover:bg-slate-800 text-rose-300 shrink-0 cursor-pointer"
+            title={lang === 'id' ? 'Bersihkan Format' : 'Clear Formatting'}
+          >
+            <Eraser className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => onAction('reviewComment')}
+            className="px-2 py-1 rounded-md bg-amber-500/20 text-amber-300 hover:bg-amber-500/30 font-semibold text-[11px] whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            + {lang === 'id' ? 'Revisi' : 'Comment'}
+          </button>
+        </div>
+
+        {onClose && (
+          <button
+            type="button"
+            data-testid="docs-selection-toolbar-close"
+            onClick={onClose}
+            className="p-1.5 rounded-md bg-slate-800/90 hover:bg-slate-700 text-slate-300 shrink-0 cursor-pointer"
+            title="Tutup"
+            aria-label={lang === 'id' ? 'Tutup bilah format seleksi' : 'Close selection format bar'}
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        )}
+      </div>
+    );
+  }
+
   return (
     <div
       data-testid="docs-floating-selection-toolbar"
+      data-mode="desktop-floating"
+      data-placement={position.placement || 'above'}
       style={{
         top: `${Math.max(4, position.top)}px`,
         left: `${Math.max(4, position.left)}px`,
       }}
-      onMouseDown={(e) => {
-        // Allow <select> interaction while preventing focus loss on buttons
-        if ((e.target as HTMLElement).tagName !== 'SELECT') {
-          e.preventDefault();
-        }
-      }}
+      onMouseDown={handlePreserveSelectionMouseDown}
       className="absolute z-40 max-w-[92vw] sm:max-w-[560px] p-1.5 rounded-xl bg-slate-900/95 text-white shadow-2xl border border-slate-700 text-[11px] space-y-1 no-print backdrop-blur-xs"
     >
       {/* Row 1: Font Family, Font Size, Inline Formatting (B, I, U, S, S=, Code), Headings & Lists */}
@@ -2193,7 +2472,7 @@ export function RichTextSelectionToolbar({
           data-testid="floating-toolbar-fontsize-select"
           value={activeFontSizePt}
           onChange={(e) => onAction('fontSize', e.target.value)}
-          className="px-1 py-0.5 rounded bg-slate-800 border border-slate-700 text-[10px] font-mono text-white cursor-pointer"
+          className="px-1 py-0.5 rounded bg-slate-800 border border-slate-700 text-[10px] font-mono tabular-nums text-white cursor-pointer"
         >
           {[9, 10, 11, 12, 14, 16, 18, 20, 24, 28, 32, 36].map((pt) => (
             <option key={pt} value={pt}>
@@ -2421,6 +2700,7 @@ export function RichTextSelectionToolbar({
         {onClose && (
           <button
             type="button"
+            data-testid="docs-selection-toolbar-close"
             onClick={onClose}
             className="p-0.5 rounded hover:bg-slate-800 text-slate-400 cursor-pointer ml-auto"
             title="Tutup"

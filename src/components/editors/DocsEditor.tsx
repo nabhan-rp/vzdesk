@@ -154,6 +154,10 @@ import {
   useHunspellDomHighlight,
   type ImageTransformMode,
 } from './DocsAdvancedDrawers';
+import {
+  computeSelectionToolbarPosition,
+  type SelectionToolbarPosition,
+} from '../../utils/selectionToolbarPosition';
 
 const GLOBAL_DEFAULT_LAYOUT_STORAGE_KEY = 'vz_docs_global_default_page_layout_v1';
 
@@ -283,10 +287,9 @@ export function DocsEditor({
   const savedSelectionRangeRef = useRef<Range | null>(null);
   const lastHighlightMarkRef = useRef<HTMLElement | null>(null);
   const [selectedQuoteText, setSelectedQuoteText] = useState('');
-  const [floatingToolbarPos, setFloatingToolbarPos] = useState<{
-    top: number;
-    left: number;
-  } | null>(null);
+  const [floatingToolbarPos, setFloatingToolbarPos] = useState<SelectionToolbarPosition | null>(
+    null
+  );
   const [activeTableCell, setActiveTableCell] = useState<HTMLTableCellElement | null>(null);
   const [selectedFigureEl, setSelectedFigureEl] = useState<HTMLElement | null>(null);
   const [imageTransformMode, setImageTransformMode] = useState<ImageTransformMode>('resize');
@@ -313,16 +316,46 @@ export function DocsEditor({
       setSelectedQuoteText(text);
       const rect = range.getBoundingClientRect();
       const rootRect = root.getBoundingClientRect();
-      if (rect.width > 0 && rootRect.width > 0) {
-        setFloatingToolbarPos({
-          top: Math.max(0, rect.top - rootRect.top - 72),
-          left: Math.max(4, Math.min(Math.max(8, rootRect.width - 420), rect.left - rootRect.left)),
-        });
+      const computedPos = computeSelectionToolbarPosition({
+        selectionRect: {
+          top: rect.top,
+          bottom: rect.bottom,
+          left: rect.left,
+          width: rect.width,
+          height: rect.height,
+        },
+        containerRect: {
+          top: rootRect.top,
+          bottom: rootRect.bottom,
+          left: rootRect.left,
+          width: rootRect.width,
+          height: rootRect.height,
+        },
+        viewportWidth: window.innerWidth,
+      });
+      if (computedPos) {
+        setFloatingToolbarPos(computedPos);
       }
     } else {
       setFloatingToolbarPos(null);
     }
   };
+
+  useEffect(() => {
+    if (typeof document === 'undefined' || editorMode !== 'clean') return;
+    const handleSelectionChange = () => {
+      const root = cleanEditableRef.current;
+      if (!root) return;
+      const sel = window.getSelection();
+      if (!sel || sel.rangeCount === 0) return;
+      const range = sel.getRangeAt(0);
+      if (root.contains(range.commonAncestorContainer)) {
+        captureCleanEditorSelection();
+      }
+    };
+    document.addEventListener('selectionchange', handleSelectionChange);
+    return () => document.removeEventListener('selectionchange', handleSelectionChange);
+  }, [editorMode]);
 
   // Paint MS Word / Google Docs style red wavy underlines under misspelled words when Auto-Spell is enabled
   useHunspellDomHighlight(
@@ -3662,39 +3695,45 @@ export function DocsEditor({
                   )}
 
                   <div className="relative flex-1 flex flex-col">
-                    {/* Expanded Rich Floating Selection Toolbar */}
-                    <RichTextSelectionToolbar
-                      lang={lang}
-                      position={floatingToolbarPos}
-                      activeFontId={pageLayout.fontFamily || 'sans'}
-                      activeFontSizePt={activeFontSizePt}
-                      onClose={() => setFloatingToolbarPos(null)}
-                      onAction={(kind, arg) => {
-                        if (kind === 'reviewComment') {
-                          setShowReviewComments(true);
-                          setFloatingToolbarPos(null);
-                          return;
-                        }
-                        if (kind === 'copy') {
-                          if (selectedQuoteText && typeof navigator !== 'undefined' && navigator.clipboard) {
-                            void navigator.clipboard.writeText(selectedQuoteText);
+                    {/* Desktop Floating Selection Toolbar (Collision-free above/below selected text line) */}
+                    {floatingToolbarPos?.mode !== 'mobile-dock' && (
+                      <RichTextSelectionToolbar
+                        lang={lang}
+                        position={floatingToolbarPos}
+                        activeFontId={pageLayout.fontFamily || 'sans'}
+                        activeFontSizePt={activeFontSizePt}
+                        onClose={() => setFloatingToolbarPos(null)}
+                        onAction={(kind, arg) => {
+                          if (kind === 'reviewComment') {
+                            setShowReviewComments(true);
+                            setFloatingToolbarPos(null);
+                            return;
                           }
-                          return;
-                        }
-                        if (kind === 'clearFormat') {
-                          if (typeof document !== 'undefined') {
-                            document.execCommand('removeFormat');
-                            syncCleanDomNow(true);
+                          if (kind === 'copy') {
+                            if (
+                              selectedQuoteText &&
+                              typeof navigator !== 'undefined' &&
+                              navigator.clipboard
+                            ) {
+                              void navigator.clipboard.writeText(selectedQuoteText);
+                            }
+                            return;
                           }
-                          return;
-                        }
-                        if (kind === 'link') {
-                          insertSnippet('[', '](https://vz.gay)', selectedQuoteText || 'Tautan');
-                          return;
-                        }
-                        applyCleanInlineOrBlockFormat(kind, arg);
-                      }}
-                    />
+                          if (kind === 'clearFormat') {
+                            if (typeof document !== 'undefined') {
+                              document.execCommand('removeFormat');
+                              syncCleanDomNow(true);
+                            }
+                            return;
+                          }
+                          if (kind === 'link') {
+                            insertSnippet('[', '](https://vz.gay)', selectedQuoteText || 'Tautan');
+                            return;
+                          }
+                          applyCleanInlineOrBlockFormat(kind, arg);
+                        }}
+                      />
+                    )}
 
                     {/* 8-Handle Overlay around Selected Picture / Figure */}
                     {selectedFigureEl && cleanEditableRef.current?.contains(selectedFigureEl) && (
@@ -4143,6 +4182,42 @@ export function DocsEditor({
           />
         )}
       </div>
+
+      {/* Mobile Docked Selection Format Bar (< 640px): anchored above status bar so selected text, handles & OS Cut/Copy menu remain 100% unobstructed */}
+      {editorMode === 'clean' && floatingToolbarPos?.mode === 'mobile-dock' && (
+        <RichTextSelectionToolbar
+          lang={lang}
+          position={floatingToolbarPos}
+          activeFontId={pageLayout.fontFamily || 'sans'}
+          activeFontSizePt={activeFontSizePt}
+          onClose={() => setFloatingToolbarPos(null)}
+          onAction={(kind, arg) => {
+            if (kind === 'reviewComment') {
+              setShowReviewComments(true);
+              setFloatingToolbarPos(null);
+              return;
+            }
+            if (kind === 'copy') {
+              if (selectedQuoteText && typeof navigator !== 'undefined' && navigator.clipboard) {
+                void navigator.clipboard.writeText(selectedQuoteText);
+              }
+              return;
+            }
+            if (kind === 'clearFormat') {
+              if (typeof document !== 'undefined') {
+                document.execCommand('removeFormat');
+                syncCleanDomNow(true);
+              }
+              return;
+            }
+            if (kind === 'link') {
+              insertSnippet('[', '](https://vz.gay)', selectedQuoteText || 'Tautan');
+              return;
+            }
+            applyCleanInlineOrBlockFormat(kind, arg);
+          }}
+        />
+      )}
 
       {/* Real-Time Word, Character, Paragraph, Reading Time, Hunspell 12-Language Spell Check & Multi-Page Grid Status Bar */}
       <EditorTextStatusBar
