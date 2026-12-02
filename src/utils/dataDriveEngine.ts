@@ -2,6 +2,7 @@ import type { DeskDocType, DeskDocument, ShareVisibility, SharedBucket } from '.
 import { APP_SUBDOMAIN_MAP, UGC_CANONICAL_HOST } from './hybridRouter';
 
 export type DataDriveSection =
+  | 'quick_access'
   | 'my_drive'
   | 'shared_buckets'
   | 'shared_with_me'
@@ -33,6 +34,17 @@ export interface DriveFilterOptions {
   sortKey: DataDriveSortKey;
   sortDir: DataDriveSortDir;
   sharedWithMeIds?: Set<string>;
+  /**
+   * When true (default in My Drive root without active search/filters),
+   * only uncategorized root documents (folder empty or 'Workspace') are returned
+   * so categorized files stay neatly inside their folders.
+   */
+  myDriveRootUncategorizedOnly?: boolean;
+  /**
+   * Indicates whether external filters (such as tag filters) are active,
+   * allowing My Drive root to display matching categorized files too.
+   */
+  hasExternalFilter?: boolean;
 }
 
 /**
@@ -88,17 +100,39 @@ export function normalizeDriveFolderName(raw: string): string {
 }
 
 /**
+ * Returns true if a folder string represents the default root / uncategorized
+ * Drive level (empty string or default 'Workspace').
+ */
+export function isRootWorkspaceFolder(folder?: string | null): boolean {
+  const raw = String(folder || '').trim();
+  if (!raw) return true;
+  return normalizeDriveFolderName(raw).toLowerCase() === 'workspace';
+}
+
+/**
+ * Returns true if a document has not been placed into any specific named folder.
+ */
+export function isUncategorizedDriveDocument(doc: Pick<DeskDocument, 'folder'>): boolean {
+  return isRootWorkspaceFolder(doc.folder);
+}
+
+/**
  * Aggregates all unique folders from documents + custom folders with file counts,
  * total estimated bytes, and most recent modification timestamp.
+ * When `excludeRootWorkspace` is true, omits the default uncategorized 'Workspace'
+ * root bucket so My Drive shows real named folders alongside uncategorized root files.
  */
 export function buildDriveFolderStats(
   docs: DeskDocument[],
-  customFolders: string[] = []
+  customFolders: string[] = [],
+  options?: { excludeRootWorkspace?: boolean }
 ): DriveFolderStat[] {
+  const excludeRoot = Boolean(options?.excludeRootWorkspace);
   const map = new Map<string, DriveFolderStat>();
 
   for (const rawFolder of customFolders) {
     const name = normalizeDriveFolderName(rawFolder);
+    if (excludeRoot && isRootWorkspaceFolder(name)) continue;
     if (!map.has(name)) {
       map.set(name, {
         name,
@@ -112,6 +146,7 @@ export function buildDriveFolderStats(
   for (const doc of docs) {
     if (doc.deletedAt) continue;
     const name = normalizeDriveFolderName(doc.folder || 'Workspace');
+    if (excludeRoot && isRootWorkspaceFolder(name)) continue;
     const bytes = estimateDocumentSizeBytes(doc);
     const existing = map.get(name);
     if (!existing) {
@@ -142,6 +177,11 @@ export function filterAndSortDriveDocuments(
   opts: DriveFilterOptions
 ): DeskDocument[] {
   const q = opts.searchQuery.trim().toLowerCase();
+  const hasAnyActiveFilter =
+    Boolean(q) ||
+    opts.appTypeFilter !== 'all' ||
+    opts.visibilityFilter !== 'all' ||
+    Boolean(opts.hasExternalFilter);
 
   let filtered = docs.filter((doc) => {
     if (opts.section === 'trash') {
@@ -165,9 +205,18 @@ export function filterAndSortDriveDocuments(
       }
     }
 
-    if (opts.section === 'my_drive' && opts.activeFolder) {
-      if (normalizeDriveFolderName(doc.folder || 'Workspace') !== normalizeDriveFolderName(opts.activeFolder)) {
-        return false;
+    if (opts.section === 'my_drive') {
+      if (opts.activeFolder) {
+        if (
+          normalizeDriveFolderName(doc.folder || 'Workspace') !==
+          normalizeDriveFolderName(opts.activeFolder)
+        ) {
+          return false;
+        }
+      } else if (opts.myDriveRootUncategorizedOnly && !hasAnyActiveFilter) {
+        if (!isUncategorizedDriveDocument(doc)) {
+          return false;
+        }
       }
     }
 

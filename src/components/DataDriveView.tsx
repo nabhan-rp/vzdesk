@@ -40,6 +40,7 @@ import {
   Type,
   Users,
   X,
+  Zap,
 } from 'lucide-react';
 import { VZ_DESK_SUITE_APPS } from '../data/suiteApps';
 import type {
@@ -65,6 +66,7 @@ import {
   filterAndSortDriveDocuments,
   findBucketForDocument,
   getDriveFileShareUrl,
+  isRootWorkspaceFolder,
   normalizeDriveFolderName,
   type DataDriveSection,
   type DataDriveSortDir,
@@ -223,7 +225,7 @@ export function DataDriveView({
   onNotify,
 }: DataDriveViewProps) {
   const vzImportInputRef = useRef<HTMLInputElement | null>(null);
-  const [section, setSection] = useState<DataDriveSection>('my_drive');
+  const [section, setSection] = useState<DataDriveSection>('quick_access');
   const [activeFolder, setActiveFolder] = useState<string | null>(null);
   const [activeBucketId, setActiveBucketId] = useState<string | null>(null);
   const [viewMode, setViewMode] = useState<DataDriveViewMode>('list');
@@ -321,13 +323,17 @@ export function DataDriveView({
   );
 
   const folderStats = useMemo(
-    () => buildDriveFolderStats(documents, customFolders),
+    () => buildDriveFolderStats(documents, customFolders, { excludeRootWorkspace: true }),
     [documents, customFolders]
   );
 
   const allFolderNames = useMemo(() => {
     const names = new Set<string>(['Workspace', ...folderStats.map((f) => f.name)]);
-    return Array.from(names).sort((a, b) => a.localeCompare(b));
+    return Array.from(names).sort((a, b) => {
+      if (a === 'Workspace') return -1;
+      if (b === 'Workspace') return 1;
+      return a.localeCompare(b);
+    });
   }, [folderStats]);
 
   const sourceDocs = section === 'trash' ? trashedDocuments : documents;
@@ -386,6 +392,41 @@ export function DataDriveView({
     setInspectorRenameDraft('');
   };
 
+  // Allow closing Info Detail drawer/panel with Escape when no modal is open
+  useEffect(() => {
+    if (!inspectorOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (
+        event.key === 'Escape' &&
+        !renameTarget &&
+        !moveFolderTargets &&
+        !moveBucketTargets &&
+        !newFolderModalOpen &&
+        !renameFolderTarget
+      ) {
+        setInspectorOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    inspectorOpen,
+    renameTarget,
+    moveFolderTargets,
+    moveBucketTargets,
+    newFolderModalOpen,
+    renameFolderTarget,
+  ]);
+
+  const hasActiveDriveFilters =
+    Boolean(searchQuery.trim()) ||
+    appTypeFilter !== 'all' ||
+    visibilityFilter !== 'all' ||
+    selectedTags.length > 0;
+
+  const isMyDriveRootUncategorizedView =
+    section === 'my_drive' && !activeFolder && viewMode !== 'tree' && !hasActiveDriveFilters;
+
   const visibleDocs = useMemo(() => {
     const base = filterAndSortDriveDocuments(sourceDocs, {
       section,
@@ -397,6 +438,8 @@ export function DataDriveView({
       sortKey,
       sortDir,
       sharedWithMeIds,
+      myDriveRootUncategorizedOnly: viewMode !== 'tree',
+      hasExternalFilter: selectedTags.length > 0,
     });
     return selectedTags.length > 0 ? filterDocumentsBySelectedTags(base, selectedTags) : base;
   }, [
@@ -411,6 +454,7 @@ export function DataDriveView({
     sortDir,
     sharedWithMeIds,
     selectedTags,
+    viewMode,
   ]);
 
   const inspectedDoc = useMemo(() => {
@@ -565,9 +609,15 @@ export function DataDriveView({
     icon: typeof HardDrive;
   }[] = [
     {
+      id: 'quick_access',
+      label: lang === 'id' ? 'Akses Cepat' : 'Quick Access',
+      count: documents.length,
+      icon: Zap,
+    },
+    {
       id: 'my_drive',
       label: lang === 'id' ? 'Drive Saya' : 'My Drive',
-      count: documents.length,
+      count: folderStats.length,
       icon: HardDrive,
     },
     {
@@ -779,9 +829,17 @@ export function DataDriveView({
               }}
               className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer"
             >
-              <HardDrive className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
+              {section === 'quick_access' ? (
+                <Zap className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
+              ) : (
+                <HardDrive className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
+              )}
               <span>
-                {section === 'my_drive'
+                {section === 'quick_access'
+                  ? lang === 'id'
+                    ? 'Akses Cepat'
+                    : 'Quick Access'
+                  : section === 'my_drive'
                   ? lang === 'id'
                     ? 'Drive Saya'
                     : 'My Drive'
@@ -1190,13 +1248,15 @@ export function DataDriveView({
         </div>
       )}
 
-      {/* Main Split Workspace: Left Navigation Sidebar + File/Asset Browser + Optional Detail Inspector */}
-      <div className="flex flex-col xl:flex-row items-start gap-4">
-        {/* Dedicated Left Navigation Sidebar for VZ Data (data.vz.gay) */}
+      {/* Main Split Workspace: Left Navigation Sidebar + File/Asset Browser + Sticky/Drawer Detail Inspector */}
+      <div className="flex flex-col lg:flex-row items-start gap-4">
+        {/* Dedicated Left Navigation Sidebar for VZ Data (auto-collapses when Info Detail is open on < 2xl so center stays spacious) */}
         <aside
           data-testid="drive-left-sidebar"
           aria-label={lang === 'id' ? 'Navigasi VZ Data' : 'VZ Data Navigation'}
-          className="w-full xl:w-64 shrink-0 bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] rounded-xl p-3 space-y-3 xl:sticky xl:top-20"
+          className={`${
+            inspectorOpen ? 'hidden 2xl:block' : 'hidden xl:block'
+          } w-60 shrink-0 bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] rounded-xl p-3 space-y-3 xl:sticky xl:top-[4.5rem] xl:max-h-[calc(100dvh-5.5rem)] xl:overflow-y-auto`}
         >
           <div className="px-2 pt-0.5 flex items-center justify-between">
             <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
@@ -1268,14 +1328,18 @@ export function DataDriveView({
             </div>
           ) : (
             <>
-          {/* Folder Cards Strip (Shown in My Drive Root; shows top 6 by default so file list stays above the fold) */}
+          {/* Folder Cards Grid (Primary focus in My Drive Root — spacious cards with 2-line readable titles) */}
           {section === 'my_drive' && !activeFolder && folderStats.length > 0 && viewMode !== 'tree' && (
-            <section aria-label={lang === 'id' ? 'Folder Saya' : 'Folders'} className="space-y-2">
+            <section
+              data-testid="drive-folders-section"
+              aria-label={lang === 'id' ? 'Folder Saya' : 'Folders'}
+              className="space-y-2.5"
+            >
               <div className="flex items-center justify-between gap-2">
                 <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                   {lang === 'id' ? `Folder (${folderStats.length})` : `Folders (${folderStats.length})`}
                 </h2>
-                {folderStats.length > 6 && (
+                {folderStats.length > 12 && (
                   <button
                     type="button"
                     data-testid="drive-toggle-all-folders-btn"
@@ -1292,23 +1356,33 @@ export function DataDriveView({
                   </button>
                 )}
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-                {(showAllFolders ? folderStats : folderStats.slice(0, 6)).map((f) => (
+              <div
+                className={`grid gap-3 ${
+                  inspectorOpen
+                    ? 'grid-cols-1 sm:grid-cols-2 2xl:grid-cols-3'
+                    : 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3'
+                }`}
+              >
+                {(showAllFolders ? folderStats : folderStats.slice(0, 12)).map((f) => (
                   <div
                     key={f.name}
-                    className="group bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] hover:border-sky-400 dark:hover:border-sky-500/50 rounded-xl px-3.5 py-2.5 flex items-center justify-between gap-2 transition-colors"
+                    data-testid={`drive-folder-card-${f.name}`}
+                    className="group bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] hover:border-sky-400 dark:hover:border-sky-500/50 rounded-xl px-3.5 py-3 min-h-[68px] flex items-start justify-between gap-2.5 transition-colors"
                   >
                     <button
                       type="button"
                       onClick={() => setActiveFolder(f.name)}
-                      className="flex items-center gap-2.5 min-w-0 flex-1 text-left cursor-pointer"
+                      title={f.name}
+                      className="flex items-start gap-3 min-w-0 flex-1 text-left cursor-pointer"
                     >
-                      <Folder className="w-5 h-5 text-sky-600 dark:text-sky-400 shrink-0" />
-                      <div className="min-w-0">
-                        <div className="text-xs font-semibold text-slate-900 dark:text-white truncate">
+                      <span className="w-9 h-9 rounded-lg bg-sky-50 dark:bg-sky-500/10 text-sky-600 dark:text-sky-400 flex items-center justify-center shrink-0 mt-0.5">
+                        <Folder className="w-4.5 h-4.5" />
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <div className="text-[13px] font-semibold leading-snug text-slate-900 dark:text-white line-clamp-2 break-words">
                           {f.name}
                         </div>
-                        <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400 tabular-nums">
+                        <div className="mt-1 text-[11px] font-mono text-slate-500 dark:text-slate-400 tabular-nums whitespace-nowrap">
                           {f.count} {lang === 'id' ? 'berkas' : 'files'} · {formatStorageBytes(f.totalBytes)}
                         </div>
                       </div>
@@ -1321,7 +1395,7 @@ export function DataDriveView({
                       }}
                       aria-label={`${lang === 'id' ? 'Ganti nama folder' : 'Rename folder'} ${f.name}`}
                       title={lang === 'id' ? 'Ganti nama folder' : 'Rename folder'}
-                      className="p-1.5 rounded-lg text-slate-400 hover:text-slate-800 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-[#1C202B] opacity-70 group-hover:opacity-100 cursor-pointer"
+                      className="p-1.5 rounded-lg text-slate-400 hover:text-slate-800 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-[#1C202B] opacity-70 group-hover:opacity-100 shrink-0 cursor-pointer"
                     >
                       <Edit3 className="w-3.5 h-3.5" />
                     </button>
@@ -1393,30 +1467,82 @@ export function DataDriveView({
             </section>
           )}
 
+          {/* Contextual Section Label above File List (My Drive Root Uncategorized Files or Quick Access) */}
+          {!loading && section === 'my_drive' && !activeFolder && viewMode !== 'tree' && visibleDocs.length > 0 && (
+            <div className="flex items-center justify-between gap-2 pt-1">
+              <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                {isMyDriveRootUncategorizedView
+                  ? lang === 'id'
+                    ? `Berkas Tanpa Folder (${visibleDocs.length})`
+                    : `Uncategorized Files (${visibleDocs.length})`
+                  : lang === 'id'
+                  ? `Hasil Pencarian & Filter (${visibleDocs.length})`
+                  : `Filtered Results (${visibleDocs.length})`}
+              </h2>
+              {isMyDriveRootUncategorizedView && (
+                <button
+                  type="button"
+                  onClick={() => switchSection('quick_access')}
+                  className="text-xs font-medium text-sky-600 dark:text-sky-400 hover:underline cursor-pointer"
+                >
+                  {lang === 'id' ? 'Lihat Semua di Akses Cepat →' : 'View All in Quick Access →'}
+                </button>
+              )}
+            </div>
+          )}
+
           {/* Files Section */}
           {loading ? (
             <div className="bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] rounded-xl p-10 text-center text-xs text-slate-500 dark:text-slate-400">
               {lang === 'id' ? 'Memuat daftar berkas VZ Data...' : 'Loading VZ Data files...'}
             </div>
           ) : visibleDocs.length === 0 ? (
-            <div className="bg-white dark:bg-[#13161C] border border-dashed border-slate-300 dark:border-[#2A3040] rounded-xl p-10 text-center space-y-2">
-              <p className="text-sm font-semibold text-slate-800 dark:text-slate-200">
-                {section === 'trash'
-                  ? lang === 'id'
-                    ? 'Recycle Bin kosong'
-                    : 'Recycle Bin is empty'
-                  : lang === 'id'
-                  ? 'Tidak ada berkas di tampilan ini'
-                  : 'No files match this view'}
-              </p>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                {lang === 'id'
-                  ? 'Ubah filter pencarian atau buat berkas baru dari 17 aplikasi VZ Desk.'
-                  : 'Adjust filters or create a new document from any of the 17 VZ Desk apps.'}
-              </p>
-            </div>
+            isMyDriveRootUncategorizedView && folderStats.length > 0 ? (
+              <div
+                data-testid="drive-my-drive-root-clean-banner"
+                className="bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] rounded-xl px-4 py-3.5 flex flex-wrap items-center justify-between gap-3"
+              >
+                <div className="space-y-0.5">
+                  <p className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                    {lang === 'id'
+                      ? 'Semua berkas sudah tertata rapi di dalam folder'
+                      : 'All files are neatly organized inside folders'}
+                  </p>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    {lang === 'id'
+                      ? 'Buka salah satu folder di atas untuk melihat isinya, atau gunakan tab Akses Cepat untuk melihat seluruh berkas sekaligus.'
+                      : 'Open any folder above to browse its files, or switch to Quick Access to see every file at once.'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => switchSection('quick_access')}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-sky-50 dark:bg-sky-500/15 border border-sky-200 dark:border-sky-500/30 text-sky-700 dark:text-sky-300 text-xs font-semibold hover:bg-sky-100 dark:hover:bg-sky-500/25 transition-colors cursor-pointer shrink-0"
+                >
+                  <Zap className="w-3.5 h-3.5" />
+                  <span>{lang === 'id' ? 'Buka Akses Cepat' : 'Open Quick Access'}</span>
+                </button>
+              </div>
+            ) : (
+              <div className="bg-white dark:bg-[#13161C] border border-dashed border-slate-300 dark:border-[#2A3040] rounded-xl p-10 text-center space-y-2">
+                <p className="text-sm font-semibold text-slate-800 dark:text-slate-200">
+                  {section === 'trash'
+                    ? lang === 'id'
+                      ? 'Recycle Bin kosong'
+                      : 'Recycle Bin is empty'
+                    : lang === 'id'
+                    ? 'Tidak ada berkas di tampilan ini'
+                    : 'No files match this view'}
+                </p>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  {lang === 'id'
+                    ? 'Ubah filter pencarian atau buat berkas baru dari 17 aplikasi VZ Desk.'
+                    : 'Adjust filters or create a new document from any of the 17 VZ Desk apps.'}
+                </p>
+              </div>
+            )
           ) : viewMode === 'list' ? (
-            /* Detail Table View (Google Drive Style) */
+            /* Detail Table View (Google Drive Style, adapts columns cleanly when Info Detail is open) */
             <div className="bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] rounded-xl overflow-visible">
               <div className="overflow-x-auto">
                 <table className="w-full text-left border-collapse">
@@ -1439,10 +1565,28 @@ export function DataDriveView({
                         </th>
                       )}
                       <th className="py-2.5 px-3">{lang === 'id' ? 'Nama Berkas' : 'Name'}</th>
-                      <th className="py-2.5 px-3 hidden md:table-cell">{lang === 'id' ? 'Lokasi / Ember' : 'Location / Bucket'}</th>
-                      <th className="py-2.5 px-3 hidden lg:table-cell">{lang === 'id' ? 'Akses' : 'Access'}</th>
+                      <th
+                        className={`py-2.5 px-3 ${
+                          inspectorOpen ? 'hidden 2xl:table-cell' : 'hidden md:table-cell'
+                        }`}
+                      >
+                        {lang === 'id' ? 'Lokasi / Ember' : 'Location / Bucket'}
+                      </th>
+                      <th
+                        className={`py-2.5 px-3 ${
+                          inspectorOpen ? 'hidden 2xl:table-cell' : 'hidden lg:table-cell'
+                        }`}
+                      >
+                        {lang === 'id' ? 'Akses' : 'Access'}
+                      </th>
                       <th className="py-2.5 px-3 hidden sm:table-cell">{lang === 'id' ? 'Diubah' : 'Modified'}</th>
-                      <th className="py-2.5 px-3 hidden xl:table-cell text-right">{lang === 'id' ? 'Ukuran' : 'Size'}</th>
+                      <th
+                        className={`py-2.5 px-3 text-right ${
+                          inspectorOpen ? 'hidden 2xl:table-cell' : 'hidden xl:table-cell'
+                        }`}
+                      >
+                        {lang === 'id' ? 'Ukuran' : 'Size'}
+                      </th>
                       <th className="py-2.5 px-3 text-right">{lang === 'id' ? 'Aksi' : 'Actions'}</th>
                     </tr>
                   </thead>
@@ -1489,7 +1633,7 @@ export function DataDriveView({
                             </td>
                           )}
 
-                          <td className="py-2.5 px-3 min-w-[200px] max-w-[360px]">
+                          <td className="py-2.5 px-3 min-w-[180px] max-w-[380px]">
                             <div className="flex items-center gap-2.5 min-w-0">
                               <span className="w-7 h-7 rounded-lg bg-slate-100 dark:bg-[#1C202B] text-sky-600 dark:text-sky-400 flex items-center justify-center shrink-0">
                                 <ServiceIcon name={appSpec?.iconName || 'FileText'} className="w-4 h-4" />
@@ -1528,10 +1672,19 @@ export function DataDriveView({
                                     </span>
                                   )}
                                 </div>
-                                <div className="flex items-center gap-2 text-[11px] text-slate-500 dark:text-slate-400 font-mono">
-                                  <span>{appSpec?.name[lang] || doc.type}</span>
+                                <div className="flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400 font-mono min-w-0">
+                                  <span className="shrink-0">{appSpec?.name[lang] || doc.type}</span>
                                   <span>·</span>
                                   <span className="truncate">{doc.ownerName || doc.ownerEmail || 'VZ Desk'}</span>
+                                  {inspectorOpen && !isRootWorkspaceFolder(doc.folder) && (
+                                    <>
+                                      <span className="2xl:hidden">·</span>
+                                      <span className="inline-flex 2xl:hidden items-center gap-1 text-slate-500 dark:text-slate-400 truncate">
+                                        <Folder className="w-3 h-3 shrink-0" />
+                                        <span className="truncate">{doc.folder}</span>
+                                      </span>
+                                    </>
+                                  )}
                                 </div>
                                 {(() => {
                                   const rowTags = sanitizeDocumentTags(doc.tags);
@@ -1567,11 +1720,21 @@ export function DataDriveView({
                             </div>
                           </td>
 
-                          <td className="py-2.5 px-3 hidden md:table-cell">
+                          <td
+                            className={`py-2.5 px-3 ${
+                              inspectorOpen ? 'hidden 2xl:table-cell' : 'hidden md:table-cell'
+                            }`}
+                          >
                             <div className="flex flex-col gap-1">
                               <span className="inline-flex items-center gap-1 text-slate-700 dark:text-slate-300 truncate max-w-[160px]">
                                 <Folder className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                                <span className="truncate">{doc.folder || 'Workspace'}</span>
+                                <span className="truncate">
+                                  {isRootWorkspaceFolder(doc.folder)
+                                    ? lang === 'id'
+                                      ? 'Tanpa Folder'
+                                      : 'Drive Root'
+                                    : doc.folder}
+                                </span>
                               </span>
                               {bucket && (
                                 <span className="inline-flex items-center gap-1 text-[10px] font-medium px-1.5 py-0.5 rounded bg-sky-50 dark:bg-sky-500/15 text-sky-700 dark:text-sky-300 w-fit max-w-[160px] truncate">
@@ -1585,7 +1748,11 @@ export function DataDriveView({
                             </div>
                           </td>
 
-                          <td className="py-2.5 px-3 hidden lg:table-cell">
+                          <td
+                            className={`py-2.5 px-3 ${
+                              inspectorOpen ? 'hidden 2xl:table-cell' : 'hidden lg:table-cell'
+                            }`}
+                          >
                             <span className={`inline-flex items-center px-2 py-0.5 rounded-md border text-[10px] font-medium ${vis.cls}`}>
                               {vis.label}
                             </span>
@@ -1597,7 +1764,11 @@ export function DataDriveView({
                               : formatShortDate(doc.updatedAt, lang)}
                           </td>
 
-                          <td className="py-2.5 px-3 hidden xl:table-cell text-right font-mono text-[11px] text-slate-500 dark:text-slate-400 whitespace-nowrap tabular-nums">
+                          <td
+                            className={`py-2.5 px-3 text-right font-mono text-[11px] text-slate-500 dark:text-slate-400 whitespace-nowrap tabular-nums ${
+                              inspectorOpen ? 'hidden 2xl:table-cell' : 'hidden xl:table-cell'
+                            }`}
+                          >
                             {formatStorageBytes(sizeBytes)}
                           </td>
 
@@ -1625,7 +1796,7 @@ export function DataDriveView({
                                 </button>
                               </div>
                             ) : (
-                              <div className="inline-flex items-center gap-1 relative">
+                              <div className="inline-flex items-center gap-0.5 sm:gap-1 relative">
                                 <button
                                   type="button"
                                   onClick={() => onOpenDocument(doc)}
@@ -1642,7 +1813,9 @@ export function DataDriveView({
                                     onClick={() => onOpenVersionHistory(doc)}
                                     aria-label={`${lang === 'id' ? 'Riwayat versi' : 'Version history'} ${doc.title}`}
                                     title={lang === 'id' ? 'Riwayat & Pratinjau Versi' : 'Version History & Preview'}
-                                    className="p-1.5 rounded-md text-slate-500 hover:text-blue-600 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer"
+                                    className={`p-1.5 rounded-md text-slate-500 hover:text-blue-600 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer ${
+                                      inspectorOpen ? 'hidden 2xl:inline-flex' : 'inline-flex'
+                                    }`}
                                   >
                                     <History className="w-3.5 h-3.5" />
                                   </button>
@@ -1652,7 +1825,9 @@ export function DataDriveView({
                                   onClick={() => openInspectorFor(doc)}
                                   aria-label={`Info detail ${doc.title}`}
                                   title={lang === 'id' ? 'Info & Detail' : 'Details & Info'}
-                                  className="p-1.5 rounded-md text-slate-500 hover:text-sky-600 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer"
+                                  className={`p-1.5 rounded-md text-slate-500 hover:text-sky-600 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer ${
+                                    isInspected ? 'text-sky-600 dark:text-sky-400 bg-sky-50 dark:bg-sky-500/15' : ''
+                                  }`}
                                 >
                                   <Info className="w-3.5 h-3.5" />
                                 </button>
@@ -1661,7 +1836,9 @@ export function DataDriveView({
                                   onClick={() => onOpenShareModal(doc)}
                                   aria-label={`${lang === 'id' ? 'Bagikan' : 'Share'} ${doc.title}`}
                                   title={lang === 'id' ? 'Berbagi & Publikasi' : 'Share & Publish'}
-                                  className="p-1.5 rounded-md text-slate-500 hover:text-sky-600 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer"
+                                  className={`p-1.5 rounded-md text-slate-500 hover:text-sky-600 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer ${
+                                    inspectorOpen ? 'hidden 2xl:inline-flex' : 'inline-flex'
+                                  }`}
                                 >
                                   <Share2 className="w-3.5 h-3.5" />
                                 </button>
@@ -2247,47 +2424,54 @@ export function DataDriveView({
           )}
         </div>
 
-        {/* Right-Hand Google Drive-Style Info & Detail Inspector Drawer */}
+        {/* Right-Hand Info & Detail Inspector (Viewport-Pinned Sticky on Desktop lg+, Fixed Slide-Over Drawer on Mobile/Tablet) */}
         {inspectorOpen && (
-          <aside
-            data-testid="drive-detail-inspector"
-            aria-label={lang === 'id' ? 'Panel Info & Detail Berkas' : 'File Info & Details Panel'}
-            className="w-full xl:w-96 shrink-0 bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] rounded-xl overflow-hidden xl:sticky xl:top-20"
-          >
-            <div className="px-4 py-3 border-b border-slate-200 dark:border-[#232732] flex items-center justify-between gap-2 bg-[#FAFAFA] dark:bg-[#0E1117]">
-              <div className="flex items-center gap-2 min-w-0">
-                <Info className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
-                <span className="text-xs font-semibold text-slate-900 dark:text-white truncate">
-                  {inspectedDoc ? inspectedDoc.title : lang === 'id' ? 'Info & Detail' : 'Details'}
-                </span>
+          <>
+            <div
+              aria-hidden="true"
+              onClick={() => setInspectorOpen(false)}
+              className="fixed inset-0 z-40 bg-slate-950/50 backdrop-blur-[1px] lg:hidden"
+            />
+            <aside
+              data-testid="drive-detail-inspector"
+              aria-label={lang === 'id' ? 'Panel Info & Detail Berkas' : 'File Info & Details Panel'}
+              className="fixed inset-y-0 right-0 z-50 w-full max-w-md h-dvh flex flex-col bg-white dark:bg-[#13161C] border-l lg:border border-slate-200 dark:border-[#232732] shadow-2xl lg:shadow-none lg:rounded-xl overflow-hidden lg:sticky lg:top-[4.5rem] lg:inset-y-auto lg:right-auto lg:z-10 lg:w-[360px] xl:w-[390px] lg:max-w-none lg:h-auto lg:max-h-[calc(100dvh-5.5rem)] shrink-0"
+            >
+              <div className="px-4 py-3 border-b border-slate-200 dark:border-[#232732] flex items-center justify-between gap-2 bg-[#FAFAFA] dark:bg-[#0E1117] shrink-0">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Info className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
+                  <span className="text-xs font-semibold text-slate-900 dark:text-white truncate">
+                    {inspectedDoc ? inspectedDoc.title : lang === 'id' ? 'Info & Detail' : 'Details'}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setInspectorOpen(false)}
+                  aria-label={lang === 'id' ? 'Tutup panel info' : 'Close details panel'}
+                  className="p-1 rounded-md text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
               </div>
-              <button
-                type="button"
-                onClick={() => setInspectorOpen(false)}
-                aria-label={lang === 'id' ? 'Tutup panel info' : 'Close details panel'}
-                className="p-1 rounded-md text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
 
-            {!inspectedDoc ? (
-              <div className="p-6 text-center text-xs text-slate-500 dark:text-slate-400">
-                {lang === 'id'
-                  ? 'Pilih salah satu berkas untuk melihat metadata lengkap, izin berbagi, Ember Bersama, dan riwayat aktivitas.'
-                  : 'Select a file to inspect full metadata, sharing permissions, Shared Bucket assignment, and activity history.'}
-              </div>
-            ) : (
-              (() => {
-                const appSpec = APP_MAP.get(inspectedDoc.type);
-                const bucket = findBucketForDocument(inspectedDoc, sharedBuckets);
-                const vis = visibilityLabel(inspectedDoc.sharing.visibility, lang);
-                const perms = evaluateSharePermissionsMatrix(inspectedDoc, 'viewer');
-                const isComm = COMM_DOC_TYPES.has(inspectedDoc.type);
-                const activity = inspectedDoc.activityLog || [];
+              <div className="flex-1 min-h-0 overflow-y-auto">
+              {!inspectedDoc ? (
+                <div className="p-6 text-center text-xs text-slate-500 dark:text-slate-400">
+                  {lang === 'id'
+                    ? 'Pilih salah satu berkas untuk melihat metadata lengkap, izin berbagi, Ember Bersama, dan riwayat aktivitas.'
+                    : 'Select a file to inspect full metadata, sharing permissions, Shared Bucket assignment, and activity history.'}
+                </div>
+              ) : (
+                (() => {
+                  const appSpec = APP_MAP.get(inspectedDoc.type);
+                  const bucket = findBucketForDocument(inspectedDoc, sharedBuckets);
+                  const vis = visibilityLabel(inspectedDoc.sharing.visibility, lang);
+                  const perms = evaluateSharePermissionsMatrix(inspectedDoc, 'viewer');
+                  const isComm = COMM_DOC_TYPES.has(inspectedDoc.type);
+                  const activity = inspectedDoc.activityLog || [];
 
-                return (
-                  <div className="p-4 space-y-4">
+                  return (
+                    <div className="p-4 space-y-4">
                     {/* File Identity Card */}
                     <div className="flex items-start gap-3">
                       <span className="w-10 h-10 rounded-xl bg-sky-50 dark:bg-sky-500/15 text-sky-600 dark:text-sky-400 flex items-center justify-center shrink-0">
@@ -2796,11 +2980,13 @@ export function DataDriveView({
                         )}
                       </div>
                     )}
-                  </div>
-                );
-              })()
-            )}
-          </aside>
+                    </div>
+                  );
+                })()
+              )}
+              </div>
+            </aside>
+          </>
         )}
       </div>
 
@@ -2902,7 +3088,13 @@ export function DataDriveView({
                   >
                     <span className="inline-flex items-center gap-2 truncate">
                       <Folder className="w-4 h-4 shrink-0" />
-                      <span className="truncate">{folderName}</span>
+                      <span className="truncate">
+                        {folderName === 'Workspace'
+                          ? lang === 'id'
+                            ? 'Workspace (Tanpa Folder / Akar Drive)'
+                            : 'Workspace (Uncategorized / Drive Root)'
+                          : folderName}
+                      </span>
                     </span>
                     {selected && <Check className="w-4 h-4 shrink-0" />}
                   </button>

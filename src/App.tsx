@@ -3798,7 +3798,7 @@ export default function App() {
           onNotify={showActionToast}
         />
 
-        <main className="flex-1 min-w-0 max-w-full overflow-x-hidden">
+        <main className="flex-1 min-w-0 max-w-full overflow-x-clip">
           {accountBanned && (
             <div
               role="alert"
