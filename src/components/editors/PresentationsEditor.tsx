@@ -48,6 +48,7 @@ import { presentationToOdpXml } from '../../utils/exportFormats';
 import { markdownToWordHtml, splitSlides } from '../../utils/markdownEngine';
 import {
   checkMultilingualSpelling,
+  replaceWordPreservingMarkup,
   transformTextCase,
   type SpellCheckLangCode,
   type TextCaseMode,
@@ -254,9 +255,7 @@ export function PresentationsEditor({
   };
 
   const handleReplaceSlideSpellWord = (wrongWord: string, suggestion: string) => {
-    const escaped = wrongWord.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const regex = new RegExp(`\\b${escaped}\\b`, 'gi');
-    updateCurrentSlideMarkdown(currentSlide.markdown.replace(regex, suggestion));
+    updateCurrentSlideMarkdown(replaceWordPreservingMarkup(currentSlide.markdown, wrongWord, suggestion));
   };
 
   const handleSlideCaseTransform = (mode: TextCaseMode) => {
@@ -925,7 +924,7 @@ export function PresentationsEditor({
                     }
                     textareaClassName={`bg-transparent text-sm sm:text-base leading-relaxed p-2.5 border-dashed ${
                       themeStyle.inverted
-                        ? '!text-white border-white/25 focus:border-blue-400 placeholder:text-white/40'
+                        ? 'vz-dark-surface !text-white border-white/25 focus:border-blue-400 placeholder:text-white/40'
                         : '!text-slate-900 border-slate-300/80 focus:border-blue-600 placeholder:text-slate-400'
                     }`}
                   />

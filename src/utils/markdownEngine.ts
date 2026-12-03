@@ -61,70 +61,371 @@ export function sanitizeHref(rawUrl: string): string | null {
   }
 }
 
-export function parseInlineTokens(input: string): InlineToken[] {
-  const tokens: InlineToken[] = [];
-  const pattern =
-    /(\$\$[^$]+\$\$|\\cite\{[A-Za-z0-9_.:-]{1,80}\}|<span style="text-decoration:line-through double">[\s\S]*?<\/span>|<span style="color:#[0-9a-fA-F]{3,8}">[\s\S]*?<\/span>|<span style="font-size:\d{1,2}pt">[\s\S]*?<\/span>|<span (?:data-vz-font="[^"]+"\s+)?style="font-family:[^"]+">[\s\S]*?<\/span>|~~~[^~]+~~~|~~[^~]+~~|<u>[\s\S]*?<\/u>|<sup>[\s\S]*?<\/sup>|<sub>[\s\S]*?<\/sub>|<mark style="background(?:-color)?:(#[0-9a-fA-F]{3,8})[^"]*">[\s\S]*?<\/mark>|\*\*[^*]+\*\*|\*[^*]+\*|`[^`]+`|\[[^\]]+\]\([^)]+\))/g;
-  let lastIndex = 0;
-  let match: RegExpExecArray | null;
+/**
+ * Strips inline HTML & Markdown wrappers into clean human-readable plain text
+ * (used for slide thumbnails, TOC previews, and word counts).
+ */
+export function stripInlineMarkupToPlainText(input: string): string {
+  let text = String(input || '');
+  let prev = '';
+  let guard = 0;
+  while (text !== prev && guard < 8) {
+    prev = text;
+    guard++;
+    text = text
+      .replace(/<\/?(?:span|mark|u|sup|sub|strong|b|em|i|del|s|strike|code|font|a|p|div)[^>]*>/gi, '')
+      .replace(/~~~([^~]+)~~~/g, '$1')
+      .replace(/~~([^~]+)~~/g, '$1')
+      .replace(/\*\*([^*]+)\*\*/g, '$1')
+      .replace(/\*([^*]+)\*/g, '$1')
+      .replace(/`([^`]+)`/g, '$1')
+      .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1');
+  }
+  return text.replace(/\s+/g, ' ').trim();
+}
 
-  while ((match = pattern.exec(input)) !== null) {
-    if (match.index > lastIndex) {
-      tokens.push({ type: 'text', value: input.slice(lastIndex, match.index) });
+type InlineSpanKind =
+  | { type: 'color'; color: string }
+  | { type: 'fontSize'; sizePt: number }
+  | { type: 'fontFamily'; font: string }
+  | { type: 'doubleStrike' }
+  | { type: 'highlight'; color: string }
+  | { type: 'underline' }
+  | { type: 'strike' }
+  | { type: 'plain' };
+
+function parseCssColorHexLoose(raw: string): string | null {
+  const clean = (raw || '').trim();
+  if (SAFE_HEX_COLOR_RE.test(clean)) return clean.toLowerCase();
+  const rgb = /^rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})(?:\s*,\s*[\d.]+)?\s*\)$/i.exec(clean);
+  if (rgb) {
+    const toHex = (n: number) => Math.max(0, Math.min(255, n)).toString(16).padStart(2, '0');
+    return `#${toHex(Number(rgb[1]))}${toHex(Number(rgb[2]))}${toHex(Number(rgb[3]))}`;
+  }
+  return null;
+}
+
+function classifySpanOpenTag(openTag: string): InlineSpanKind[] {
+  const attrs = openTag;
+  const styles: InlineSpanKind[] = [];
+  const styleAttrMatch = /style\s*=\s*"([^"]*)"/i.exec(attrs) || /style\s*=\s*'([^']*)'/i.exec(attrs);
+  const styleStr = styleAttrMatch ? styleAttrMatch[1] : '';
+
+  const doubleStrikeMatch =
+    /data-vz-double-strike\s*=\s*"true"/i.test(attrs) ||
+    /text-decoration\s*:\s*[^;"]*line-through[^;"]*double/i.test(styleStr) ||
+    (/text-decoration[^:]*:\s*[^;"]*line-through/i.test(styleStr) && /double/i.test(styleStr));
+  if (doubleStrikeMatch) {
+    styles.push({ type: 'doubleStrike' });
+  } else {
+    if (/text-decoration[^:]*:\s*[^;"]*underline/i.test(styleStr)) {
+      styles.push({ type: 'underline' });
     }
+    if (/text-decoration[^:]*:\s*[^;"]*line-through/i.test(styleStr)) {
+      styles.push({ type: 'strike' });
+    }
+  }
+
+  const fontFamMatch = /font-family\s*:\s*([^;"]+)/i.exec(styleStr);
+  const dataFontMatch = /data-vz-font\s*=\s*"([^"]+)"/i.exec(attrs);
+  if (fontFamMatch) {
+    styles.push({ type: 'fontFamily', font: sanitizeFontFamilyToken(fontFamMatch[1]) });
+  } else if (dataFontMatch) {
+    styles.push({ type: 'fontFamily', font: sanitizeFontFamilyToken(dataFontMatch[1]) });
+  }
+
+  const fontSizeMatch = /font-size\s*:\s*(\d{1,2})(?:\.\d+)?pt/i.exec(styleStr);
+  const dataSizeMatch = /data-vz-fontsize\s*=\s*"(\d{1,2})"/i.exec(attrs);
+  if (fontSizeMatch || dataSizeMatch) {
+    const pt = Math.max(8, Math.min(72, Number(fontSizeMatch?.[1] || dataSizeMatch?.[1]) || 12));
+    styles.push({ type: 'fontSize', sizePt: pt });
+  }
+
+  // Match `color:` but NOT `background-color:`
+  const colorStyleMatch = /(?:^|;)\s*color\s*:\s*([^;"]+)/i.exec(styleStr);
+  const dataColorMatch = /data-vz-color\s*=\s*"([^"]+)"/i.exec(attrs);
+  const resolvedColor =
+    parseCssColorHexLoose(colorStyleMatch?.[1] || '') ||
+    parseCssColorHexLoose(dataColorMatch?.[1] || '');
+  if (resolvedColor) {
+    styles.push({ type: 'color', color: sanitizeInlineHexColor(resolvedColor, '#0f172a') });
+  }
+
+  const bgStyleMatch = /background(?:-color)?\s*:\s*([^;"]+)/i.exec(styleStr);
+  const dataHlMatch = /data-vz-highlight\s*=\s*"([^"]+)"/i.exec(attrs);
+  const resolvedBg =
+    parseCssColorHexLoose(bgStyleMatch?.[1] || '') ||
+    parseCssColorHexLoose(dataHlMatch?.[1] || '');
+  if (resolvedBg) {
+    styles.push({ type: 'highlight', color: sanitizeInlineHexColor(resolvedBg, '#fef08a') });
+  }
+
+  return styles.length > 0 ? styles : [{ type: 'plain' }];
+}
+
+/**
+ * Finds the matching closing tag index for an opening HTML tag (`span`, `mark`, `u`, `sup`, `sub`)
+ * using depth-aware balanced scanning. If the tag is unclosed (legacy corrupted data),
+ * gracefully heals by returning end-of-string so raw `<span ...>` never leaks as literal text.
+ */
+function findBalancedClosingTag(
+  input: string,
+  tagName: string,
+  afterOpenIndex: number
+): { innerEnd: number; nextIndex: number } {
+  const re = new RegExp(`<(\\/)?${tagName}(?:\\s[^>]*)?>`, 'gi');
+  re.lastIndex = afterOpenIndex;
+  let depth = 1;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(input)) !== null) {
+    if (m[1]) {
+      depth -= 1;
+      if (depth === 0) {
+        return { innerEnd: m.index, nextIndex: re.lastIndex };
+      }
+    } else {
+      depth += 1;
+    }
+  }
+  // Self-heal unclosed tag: treat rest of line/string as inner content
+  return { innerEnd: input.length, nextIndex: input.length };
+}
+
+/**
+ * Strips inner redundant spans of the exact same style type (e.g. `<span style="color:#0f172a">`
+ * trapped inside `<span style="color:#dc2626">`) so the outer (most recently applied) style wins
+ * cleanly and legacy stacked tags are automatically healed.
+ */
+function unwrapRedundantInnerSpans(inner: string, outerKind: 'color' | 'fontSize' | 'fontFamily' | 'highlight' | 'doubleStrike'): string {
+  let result = '';
+  let cursor = 0;
+  const openRe = /<(span|mark)(\s[^>]*)?>/gi;
+
+  while (cursor < inner.length) {
+    openRe.lastIndex = cursor;
+    const m = openRe.exec(inner);
+    if (!m) {
+      result += inner.slice(cursor);
+      break;
+    }
+    if (m.index > cursor) {
+      result += inner.slice(cursor, m.index);
+    }
+    const tag = m[1].toLowerCase();
+    const openFull = m[0];
+    const { innerEnd, nextIndex } = findBalancedClosingTag(inner, tag, openRe.lastIndex);
+    const childInner = inner.slice(openRe.lastIndex, innerEnd);
+    const cleanedChild = unwrapRedundantInnerSpans(childInner, outerKind);
+
+    if (tag === 'mark' && outerKind === 'highlight') {
+      result += cleanedChild;
+    } else if (tag === 'span') {
+      const kinds = classifySpanOpenTag(openFull);
+      const isSameSingleKind =
+        kinds.length === 1 &&
+        (kinds[0].type === outerKind || kinds[0].type === 'plain');
+      if (isSameSingleKind) {
+        result += cleanedChild;
+      } else {
+        result += `${openFull}${cleanedChild}</span>`;
+      }
+    } else {
+      result += `${openFull}${cleanedChild}</${tag}>`;
+    }
+    cursor = nextIndex;
+  }
+
+  return result;
+}
+
+/**
+ * Normalizes legacy stacked or imbalanced inline `<span>` / `<mark>` markup into
+ * clean, canonical, balanced VZ inline markup without dropping user formatting.
+ */
+export function normalizeNestedInlineTags(input: string): string {
+  const raw = String(input || '');
+  if (!raw.includes('<')) return raw;
+
+  let out = '';
+  let cursor = 0;
+  const tagRe = /<(\/?)(span|mark)(\s[^>]*)?>/gi;
+
+  while (cursor < raw.length) {
+    tagRe.lastIndex = cursor;
+    const m = tagRe.exec(raw);
+    if (!m) {
+      out += raw.slice(cursor);
+      break;
+    }
+    if (m.index > cursor) {
+      out += raw.slice(cursor, m.index);
+    }
+    const isClosing = Boolean(m[1]);
+    const tag = m[2].toLowerCase();
+    const openFull = m[0];
+
+    if (isClosing) {
+      // Stray unmatched closing </span> or </mark>: drop gracefully
+      cursor = tagRe.lastIndex;
+      continue;
+    }
+
+    const { innerEnd, nextIndex } = findBalancedClosingTag(raw, tag, tagRe.lastIndex);
+    const innerRaw = raw.slice(tagRe.lastIndex, innerEnd);
+    const normalizedInner = normalizeNestedInlineTags(innerRaw);
+
+    if (tag === 'mark') {
+      const bgMatch = /background(?:-color)?\s*:\s*([^;"]+)/i.exec(openFull);
+      const dataHlMatch = /data-vz-highlight\s*=\s*"([^"]+)"/i.exec(openFull);
+      const hex = sanitizeInlineHexColor(
+        parseCssColorHexLoose(bgMatch?.[1] || '') || parseCssColorHexLoose(dataHlMatch?.[1] || '') || '#fef08a',
+        '#fef08a'
+      );
+      const deduped = unwrapRedundantInnerSpans(normalizedInner, 'highlight');
+      out += deduped ? `<mark style="background:${hex};padding:0 3px;border-radius:3px">${deduped}</mark>` : '';
+    } else {
+      const kinds = classifySpanOpenTag(openFull);
+      let wrapped = normalizedInner;
+      // Apply in reverse so the first style ends up outermost
+      for (let k = kinds.length - 1; k >= 0; k--) {
+        const kind = kinds[k];
+        if (kind.type === 'color') {
+          wrapped = `<span style="color:${kind.color}">${unwrapRedundantInnerSpans(wrapped, 'color')}</span>`;
+        } else if (kind.type === 'fontSize') {
+          wrapped = `<span style="font-size:${kind.sizePt}pt">${unwrapRedundantInnerSpans(wrapped, 'fontSize')}</span>`;
+        } else if (kind.type === 'fontFamily') {
+          wrapped = `<span data-vz-font="${escapeHtml(kind.font)}" style="font-family:${escapeHtml(kind.font)}">${unwrapRedundantInnerSpans(wrapped, 'fontFamily')}</span>`;
+        } else if (kind.type === 'doubleStrike') {
+          wrapped = `<span style="text-decoration:line-through double">${unwrapRedundantInnerSpans(wrapped, 'doubleStrike')}</span>`;
+        } else if (kind.type === 'highlight') {
+          wrapped = `<mark style="background:${kind.color};padding:0 3px;border-radius:3px">${unwrapRedundantInnerSpans(wrapped, 'highlight')}</mark>`;
+        } else if (kind.type === 'underline') {
+          wrapped = `<u>${wrapped}</u>`;
+        } else if (kind.type === 'strike') {
+          wrapped = `~~${wrapped}~~`;
+        }
+      }
+      out += wrapped;
+    }
+
+    cursor = nextIndex;
+  }
+
+  return out;
+}
+
+function buildWrappedInlineToken(kinds: InlineSpanKind[], inner: string): InlineToken {
+  // Wrap nested styles inside-out into a single InlineToken whose `value` preserves inner styles
+  let currentInner = inner;
+  for (let i = kinds.length - 1; i >= 1; i--) {
+    const k = kinds[i];
+    if (k.type === 'color') currentInner = `<span style="color:${k.color}">${currentInner}</span>`;
+    else if (k.type === 'fontSize') currentInner = `<span style="font-size:${k.sizePt}pt">${currentInner}</span>`;
+    else if (k.type === 'fontFamily') currentInner = `<span style="font-family:${k.font}">${currentInner}</span>`;
+    else if (k.type === 'doubleStrike') currentInner = `<span style="text-decoration:line-through double">${currentInner}</span>`;
+    else if (k.type === 'highlight') currentInner = `<mark style="background:${k.color}">${currentInner}</mark>`;
+    else if (k.type === 'underline') currentInner = `<u>${currentInner}</u>`;
+    else if (k.type === 'strike') currentInner = `~~${currentInner}~~`;
+  }
+  const outer = kinds[0];
+  switch (outer.type) {
+    case 'color':
+      return { type: 'color', color: outer.color, value: unwrapRedundantInnerSpans(currentInner, 'color') };
+    case 'fontSize':
+      return { type: 'fontSize', sizePt: outer.sizePt, value: unwrapRedundantInnerSpans(currentInner, 'fontSize') };
+    case 'fontFamily':
+      return { type: 'fontFamily', font: outer.font, value: unwrapRedundantInnerSpans(currentInner, 'fontFamily') };
+    case 'doubleStrike':
+      return { type: 'doubleStrike', value: unwrapRedundantInnerSpans(currentInner, 'doubleStrike') };
+    case 'highlight':
+      return { type: 'highlight', color: outer.color, value: unwrapRedundantInnerSpans(currentInner, 'highlight') };
+    case 'underline':
+      return { type: 'underline', value: currentInner };
+    case 'strike':
+      return { type: 'strike', value: currentInner };
+    default:
+      return { type: 'text', value: currentInner };
+  }
+}
+
+export function parseInlineTokens(input: string): InlineToken[] {
+  const src = String(input || '');
+  const tokens: InlineToken[] = [];
+  const startPattern =
+    /(\$\$[^$]+\$\$|\\cite\{[A-Za-z0-9_.:-]{1,80}\}|<(?:\/)?(?:span|mark|u|sup|sub)(?:\s[^>]*)?>|~~~[^~]+~~~|~~[^~]+~~|\*\*[^*]+\*\*|\*[^*]+\*|`[^`]+`|\[[^\]]+\]\([^)]+\))/gi;
+
+  let cursor = 0;
+
+  while (cursor < src.length) {
+    startPattern.lastIndex = cursor;
+    const match = startPattern.exec(src);
+    if (!match) {
+      tokens.push({ type: 'text', value: src.slice(cursor) });
+      break;
+    }
+
+    if (match.index > cursor) {
+      tokens.push({ type: 'text', value: src.slice(cursor, match.index) });
+    }
+
     const seg = match[0];
+    const segLower = seg.toLowerCase();
+
+    // Balanced HTML inline tags (depth-aware — supports arbitrarily nested <span> / <mark> / <u> / <sup> / <sub>)
+    const htmlTagMatch = /^<(\/?)(span|mark|u|sup|sub)(\s[^>]*)?>$/i.exec(seg);
+    if (htmlTagMatch) {
+      const isClosing = Boolean(htmlTagMatch[1]);
+      const tag = htmlTagMatch[2].toLowerCase();
+
+      if (isClosing) {
+        // Stray unmatched closing tag: ignore safely instead of printing raw `</span>`
+        cursor = startPattern.lastIndex;
+        continue;
+      }
+
+      const { innerEnd, nextIndex } = findBalancedClosingTag(src, tag, startPattern.lastIndex);
+      const inner = src.slice(startPattern.lastIndex, innerEnd);
+
+      if (tag === 'span') {
+        const kinds = classifySpanOpenTag(seg);
+        if (kinds.length === 1 && kinds[0].type === 'plain') {
+          // Unwrap plain span by parsing its inner tokens directly
+          tokens.push(...parseInlineTokens(inner));
+        } else {
+          tokens.push(buildWrappedInlineToken(kinds, inner));
+        }
+      } else if (tag === 'mark') {
+        const bgMatch = /background(?:-color)?\s*:\s*([^;"]+)/i.exec(seg);
+        const dataHlMatch = /data-vz-highlight\s*=\s*"([^"]+)"/i.exec(seg);
+        const hex = sanitizeInlineHexColor(
+          parseCssColorHexLoose(bgMatch?.[1] || '') || parseCssColorHexLoose(dataHlMatch?.[1] || '') || '#fef08a',
+          '#fef08a'
+        );
+        tokens.push({
+          type: 'highlight',
+          color: hex,
+          value: unwrapRedundantInnerSpans(inner, 'highlight'),
+        });
+      } else if (tag === 'u') {
+        tokens.push({ type: 'underline', value: inner });
+      } else if (tag === 'sup') {
+        tokens.push({ type: 'sup', value: inner });
+      } else if (tag === 'sub') {
+        tokens.push({ type: 'sub', value: inner });
+      }
+
+      cursor = nextIndex;
+      continue;
+    }
+
     if (seg.startsWith('$$') && seg.endsWith('$$')) {
       tokens.push({ type: 'latex', value: seg.slice(2, -2).trim(), display: true });
-    } else if (seg.startsWith('\\cite{') && seg.endsWith('}')) {
+    } else if (segLower.startsWith('\\cite{') && seg.endsWith('}')) {
       tokens.push({ type: 'cite', key: seg.slice(6, -1).trim() });
-    } else if (seg.startsWith('<span style="text-decoration:line-through double">') && seg.endsWith('</span>')) {
-      tokens.push({
-        type: 'doubleStrike',
-        value: seg.slice('<span style="text-decoration:line-through double">'.length, -'</span>'.length),
-      });
-    } else if (seg.startsWith('<span style="color:') && seg.endsWith('</span>')) {
-      const m = /^<span style="color:(#[0-9a-fA-F]{3,8})">([\s\S]*)<\/span>$/.exec(seg);
-      if (m) {
-        tokens.push({ type: 'color', color: sanitizeInlineHexColor(m[1], '#0f172a'), value: m[2] });
-      } else {
-        tokens.push({ type: 'text', value: seg });
-      }
-    } else if (seg.startsWith('<span style="font-size:') && seg.endsWith('</span>')) {
-      const m = /^<span style="font-size:(\d{1,2})pt">([\s\S]*)<\/span>$/.exec(seg);
-      if (m) {
-        const pt = Math.max(8, Math.min(72, Number(m[1]) || 12));
-        tokens.push({ type: 'fontSize', sizePt: pt, value: m[2] });
-      } else {
-        tokens.push({ type: 'text', value: seg });
-      }
-    } else if (seg.includes('style="font-family:') && seg.endsWith('</span>')) {
-      const m = /^<span (?:data-vz-font="[^"]+"\s+)?style="font-family:([^"]+)">([\s\S]*)<\/span>$/.exec(seg);
-      if (m) {
-        tokens.push({ type: 'fontFamily', font: sanitizeFontFamilyToken(m[1]), value: m[2] });
-      } else {
-        tokens.push({ type: 'text', value: seg });
-      }
     } else if (seg.startsWith('~~~') && seg.endsWith('~~~')) {
       tokens.push({ type: 'doubleStrike', value: seg.slice(3, -3) });
     } else if (seg.startsWith('~~') && seg.endsWith('~~')) {
       tokens.push({ type: 'strike', value: seg.slice(2, -2) });
-    } else if (seg.startsWith('<u>') && seg.endsWith('</u>')) {
-      tokens.push({ type: 'underline', value: seg.slice(3, -4) });
-    } else if (seg.startsWith('<sup>') && seg.endsWith('</sup>')) {
-      tokens.push({ type: 'sup', value: seg.slice(5, -6) });
-    } else if (seg.startsWith('<sub>') && seg.endsWith('</sub>')) {
-      tokens.push({ type: 'sub', value: seg.slice(5, -6) });
-    } else if (seg.startsWith('<mark ') && seg.endsWith('</mark>')) {
-      const m = /^<mark style="background(?:-color)?:(#[0-9a-fA-F]{3,8})[^"]*">([\s\S]*)<\/mark>$/.exec(seg);
-      if (m) {
-        tokens.push({
-          type: 'highlight',
-          color: sanitizeInlineHexColor(m[1]),
-          value: m[2],
-        });
-      } else {
-        tokens.push({ type: 'text', value: seg });
-      }
     } else if (seg.startsWith('**') && seg.endsWith('**')) {
       tokens.push({ type: 'bold', value: seg.slice(2, -2) });
     } else if (seg.startsWith('*') && seg.endsWith('*')) {
@@ -142,11 +443,8 @@ export function parseInlineTokens(input: string): InlineToken[] {
         }
       }
     }
-    lastIndex = pattern.lastIndex;
-  }
 
-  if (lastIndex < input.length) {
-    tokens.push({ type: 'text', value: input.slice(lastIndex) });
+    cursor = startPattern.lastIndex;
   }
 
   return tokens;
@@ -364,13 +662,18 @@ export function splitSlides(deckMarkdown: string): ParsedSlide[] {
     const blocks = parseMarkdownBlocks(md);
     const firstHeading = blocks.find((b) => b.type === 'heading');
     const firstParagraph = blocks.find((b) => b.type === 'paragraph');
+    const cleanTitle =
+      firstHeading && firstHeading.type === 'heading'
+        ? stripInlineMarkupToPlainText(firstHeading.text)
+        : '';
+    const cleanSubtitle =
+      firstParagraph && firstParagraph.type === 'paragraph'
+        ? stripInlineMarkupToPlainText(firstParagraph.text).slice(0, 90)
+        : '';
     return {
       index: idx,
-      title: firstHeading && firstHeading.type === 'heading' ? firstHeading.text : `Slide ${idx + 1}`,
-      subtitle:
-        firstParagraph && firstParagraph.type === 'paragraph'
-          ? firstParagraph.text.slice(0, 90)
-          : '',
+      title: cleanTitle || `Slide ${idx + 1}`,
+      subtitle: cleanSubtitle,
       markdown: md,
       blocks,
     };
@@ -987,5 +1290,15 @@ export function cleanDomElementToMarkdown(
     }
   }
 
-  return blocks.join('\n\n');
+  return blocks
+    .map((block) =>
+      block.startsWith('<table ') ||
+      block.startsWith('<ul ') ||
+      block.startsWith('<ol ') ||
+      block.startsWith('<div ') ||
+      block.startsWith('```')
+        ? block
+        : normalizeNestedInlineTags(block)
+    )
+    .join('\n\n');
 }

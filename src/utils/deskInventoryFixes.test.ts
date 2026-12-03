@@ -1,7 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { DeskDocument, FormField } from '../types/desk';
-import { splitSlides } from './markdownEngine';
+import {
+  markdownToSafeHtml,
+  normalizeNestedInlineTags,
+  parseInlineTokens,
+  splitSlides,
+} from './markdownEngine';
+import { replaceWordPreservingMarkup, transformTextCase } from './hunspellEngine';
 import {
   applyBorderPresetToRange,
   formatSelectionLabel,
@@ -208,4 +214,60 @@ test('workspaceAnalytics computes real workspace KPIs (zero mock values) and ext
   assert.equal(sheetDs.series[0].visitors, 150);
   assert.equal(sheetDs.series[0].ugcReads, 300);
   assert.equal(sheetDs.seriesLabels.ugcReads, 'Subtotal');
+});
+
+test('parseInlineTokens & normalizeNestedInlineTags heal stacked/unclosed <span> tags without leaking HTML', () => {
+  // Exact reproduction from VZ Press screenshot
+  const stacked =
+    '<span style="color:#dc2626"><span style="color:#0f172a">Perubahan kebijakan privasi dan keamanan enkripsi E2EE pada VZ Data.</span></span>';
+  const normalized = normalizeNestedInlineTags(stacked);
+  assert.equal(
+    normalized,
+    '<span style="color:#dc2626">Perubahan kebijakan privasi dan keamanan enkripsi E2EE pada VZ Data.</span>'
+  );
+
+  const tokens = parseInlineTokens(stacked);
+  assert.equal(tokens.length, 1);
+  assert.equal(tokens[0].type, 'color');
+  if (tokens[0].type === 'color') {
+    assert.equal(tokens[0].color, '#dc2626');
+    assert.equal(tokens[0].value.includes('<span'), false);
+    assert.equal(tokens[0].value.includes('</span>'), false);
+    assert.equal(tokens[0].value, 'Perubahan kebijakan privasi dan keamanan enkripsi E2EE pada VZ Data.');
+  }
+
+  // Multi-property nested spans (font + size + color + highlight) must all parse with zero leaked tags
+  const combo =
+    '<span data-vz-font="Georgia, serif" style="font-family:Georgia, serif"><span style="font-size:18pt"><span style="color:#2563eb"><mark style="background:#fef08a">Sorotan Biru</mark></span></span></span>';
+  const safeHtml = markdownToSafeHtml(combo);
+  assert.equal(safeHtml.includes('&lt;span'), false);
+  assert.equal(safeHtml.includes('&lt;/span'), false);
+  assert.equal(safeHtml.includes('data-vz-color="#2563eb"'), true);
+  assert.equal(safeHtml.includes('data-vz-fontsize="18"'), true);
+  assert.equal(safeHtml.includes('data-vz-highlight="#fef08a"'), true);
+
+  // Unclosed legacy span and stray closing span heal gracefully
+  const broken = '<span style="color:#dc2626">Teks tanpa penutup</span></span> dan <span style="color:#16a34a">Hijau';
+  const brokenHtml = markdownToSafeHtml(broken);
+  assert.equal(brokenHtml.includes('&lt;span'), false);
+  assert.equal(brokenHtml.includes('&lt;/span'), false);
+  assert.equal(brokenHtml.includes('data-vz-color="#dc2626"'), true);
+  assert.equal(brokenHtml.includes('data-vz-color="#16a34a"'), true);
+});
+
+test('transformTextCase, replaceWordPreservingMarkup, and splitSlides keep inline HTML markup intact and clean', () => {
+  const colored = '<span style="color:#dc2626">halo dunia</span>';
+  assert.equal(transformTextCase(colored, 'upper'), '<span style="color:#dc2626">HALO DUNIA</span>');
+  assert.equal(transformTextCase(colored, 'title'), '<span style="color:#dc2626">Halo Dunia</span>');
+
+  const replaced = replaceWordPreservingMarkup(
+    '<span style="color:#dc2626">kata color span salah</span>',
+    'color',
+    'warna'
+  );
+  assert.equal(replaced, '<span style="color:#dc2626">kata warna span salah</span>');
+
+  const slides = splitSlides('# **Judul Slide**\n<span style="color:#dc2626">Subjudul Merah</span>');
+  assert.equal(slides[0].title, 'Judul Slide');
+  assert.equal(slides[0].subtitle, 'Subjudul Merah');
 });

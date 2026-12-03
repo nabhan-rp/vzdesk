@@ -114,11 +114,51 @@ function findClosestBlockElement(node: Node | null, root: HTMLElement): HTMLElem
   return null;
 }
 
+function unwrapDescendantStyleNodes(
+  fragment: DocumentFragment,
+  attrName: string
+): void {
+  const matches = Array.from(fragment.querySelectorAll(`[${attrName}]`));
+  for (const node of matches) {
+    const parent = node.parentNode;
+    if (!parent) continue;
+    while (node.firstChild) {
+      parent.insertBefore(node.firstChild, node);
+    }
+    parent.removeChild(node);
+  }
+}
+
 function wrapDomRangeWithElement(
   range: Range,
   el: HTMLElement,
-  fallbackText: string
+  fallbackText: string,
+  root?: HTMLElement,
+  dedupeAttrName?: string
 ): Range {
+  // If selection is collapsed inside an existing element with the same style attribute, update it in-place
+  if (dedupeAttrName && root) {
+    const ancestorNode =
+      range.commonAncestorContainer.nodeType === 1
+        ? (range.commonAncestorContainer as HTMLElement)
+        : range.commonAncestorContainer.parentElement;
+    const existing = ancestorNode?.closest(`[${dedupeAttrName}]`) as HTMLElement | null;
+    if (existing && root.contains(existing)) {
+      const selectedText = range.toString().trim();
+      const existingText = (existing.textContent || '').trim();
+      if (!range.collapsed && selectedText && selectedText === existingText) {
+        const attrVal = el.getAttribute(dedupeAttrName);
+        if (attrVal !== null) existing.setAttribute(dedupeAttrName, attrVal);
+        if (el.getAttribute('style')) {
+          existing.setAttribute('style', el.getAttribute('style') || '');
+        }
+        const nextRange = document.createRange();
+        nextRange.selectNodeContents(existing);
+        return nextRange;
+      }
+    }
+  }
+
   if (range.collapsed) {
     el.textContent = fallbackText;
     range.insertNode(el);
@@ -126,7 +166,11 @@ function wrapDomRangeWithElement(
     nextRange.selectNodeContents(el);
     return nextRange;
   }
+
   const contents = range.extractContents();
+  if (dedupeAttrName) {
+    unwrapDescendantStyleNodes(contents, dedupeAttrName);
+  }
   el.appendChild(contents);
   range.insertNode(el);
   const nextRange = document.createRange();
@@ -480,9 +524,9 @@ export function UniversalRichTextField({
         return;
       }
 
-      const applyWrapper = (node: HTMLElement, fallback: string) => {
+      const applyWrapper = (node: HTMLElement, fallback: string, dedupeAttrName?: string) => {
         if (!range || !sel) return;
-        const nextRange = wrapDomRangeWithElement(range, node, fallback);
+        const nextRange = wrapDomRangeWithElement(range, node, fallback, el, dedupeAttrName);
         sel.removeAllRanges();
         sel.addRange(nextRange);
         savedRangeRef.current = nextRange.cloneRange();
@@ -505,7 +549,7 @@ export function UniversalRichTextField({
           const span = document.createElement('span');
           span.setAttribute('data-vz-double-strike', 'true');
           span.style.textDecoration = 'line-through double';
-          applyWrapper(span, lang === 'id' ? 'coret ganda' : 'double strike');
+          applyWrapper(span, lang === 'id' ? 'coret ganda' : 'double strike', 'data-vz-double-strike');
           break;
         }
         case 'sup': {
@@ -528,7 +572,7 @@ export function UniversalRichTextField({
           const span = document.createElement('span');
           span.setAttribute('data-vz-color', hex);
           span.style.color = hex;
-          applyWrapper(span, lang === 'id' ? 'teks berwarna' : 'colored text');
+          applyWrapper(span, lang === 'id' ? 'teks berwarna' : 'colored text', 'data-vz-color');
           break;
         }
         case 'highlight': {
@@ -539,7 +583,7 @@ export function UniversalRichTextField({
           mark.style.color = '#0f172a';
           mark.style.padding = '0 3px';
           mark.style.borderRadius = '3px';
-          applyWrapper(mark, lang === 'id' ? 'sorotan' : 'highlighted');
+          applyWrapper(mark, lang === 'id' ? 'sorotan' : 'highlighted', 'data-vz-highlight');
           break;
         }
         case 'fontSize': {
@@ -547,7 +591,7 @@ export function UniversalRichTextField({
           const span = document.createElement('span');
           span.setAttribute('data-vz-fontsize', String(pt));
           span.style.fontSize = `${pt}pt`;
-          applyWrapper(span, lang === 'id' ? 'ukuran teks' : 'sized text');
+          applyWrapper(span, lang === 'id' ? 'ukuran teks' : 'sized text', 'data-vz-fontsize');
           break;
         }
         case 'fontFamily': {
@@ -555,7 +599,7 @@ export function UniversalRichTextField({
           const span = document.createElement('span');
           span.setAttribute('data-vz-font', cssFont);
           span.style.fontFamily = cssFont;
-          applyWrapper(span, lang === 'id' ? 'gaya huruf' : 'styled font');
+          applyWrapper(span, lang === 'id' ? 'gaya huruf' : 'styled font', 'data-vz-font');
           break;
         }
         case 'case': {

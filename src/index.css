@@ -109,6 +109,28 @@
     border-radius: 4px;
     background: rgba(148, 163, 184, 0.16);
   }
+  /* Auto-adapt dark default ink (#0f172a / #000000) to crisp light ink inside dark editor boxes,
+     while keeping true black ink on white paper previews, view.vz.gay, and PDF print. */
+  .dark .vz-wysiwyg-field [data-vz-color="#0f172a" i],
+  .dark .vz-wysiwyg-field [data-vz-color="#000000" i],
+  .dark .vz-wysiwyg-field [data-vz-color="#000" i],
+  .dark .vz-wysiwyg-field [data-vz-color="#111827" i],
+  .dark .vz-wysiwyg-field [data-vz-color="#1e293b" i],
+  .vz-dark-surface [data-vz-color="#0f172a" i],
+  .vz-dark-surface [data-vz-color="#000000" i],
+  .vz-dark-surface [data-vz-color="#000" i],
+  .vz-dark-surface [data-vz-color="#111827" i],
+  .vz-dark-surface [data-vz-color="#1e293b" i] {
+    color: #f8fafc !important;
+  }
+  /* Ensure highlighted text inside <mark> always stays legible dark-on-pastel even in dark mode */
+  .dark .vz-wysiwyg-field mark,
+  .dark .vz-wysiwyg-field mark [data-vz-color="#0f172a" i],
+  .dark .vz-wysiwyg-field mark [data-vz-color="#000000" i],
+  .vz-dark-surface mark,
+  .vz-dark-surface mark [data-vz-color="#0f172a" i] {
+    color: #0f172a !important;
+  }
 
   /* MS Word / Google Docs style red wavy underline for Hunspell Auto-Spell errors */
   ::highlight(vz-spell-error) {

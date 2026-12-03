@@ -1,6 +1,10 @@
 import { resolveFontFamilyCss } from './customFonts';
 import { transformTextCase, type TextCaseTransformMode } from './hunspellEngine';
-import { sanitizeFontFamilyToken, sanitizeInlineHexColor } from './markdownEngine';
+import {
+  normalizeNestedInlineTags,
+  sanitizeFontFamilyToken,
+  sanitizeInlineHexColor,
+} from './markdownEngine';
 
 export type RichTextActionKind =
   | 'bold'
@@ -118,8 +122,10 @@ export function applyRichTextAction(params: {
       return wrap('<u>', '</u>', 'garis bawah');
     case 'strike':
       return wrap('~~', '~~', 'coret');
-    case 'doubleStrike':
-      return wrap('<span style="text-decoration:line-through double">', '</span>', 'coret ganda');
+    case 'doubleStrike': {
+      const res = wrap('<span style="text-decoration:line-through double">', '</span>', 'coret ganda');
+      return { ...res, nextValue: normalizeNestedInlineTags(res.nextValue) };
+    }
     case 'sup':
       return wrap('<sup>', '</sup>', '2');
     case 'sub':
@@ -128,20 +134,24 @@ export function applyRichTextAction(params: {
       return wrap('`', '`', 'kode');
     case 'color': {
       const hex = sanitizeInlineHexColor(arg || '#2563eb', '#2563eb');
-      return wrap(`<span style="color:${hex}">`, '</span>', 'teks berwarna');
+      const res = wrap(`<span style="color:${hex}">`, '</span>', 'teks berwarna');
+      return { ...res, nextValue: normalizeNestedInlineTags(res.nextValue) };
     }
     case 'highlight': {
       const hex = sanitizeInlineHexColor(arg || '#fef08a', '#fef08a');
-      return wrap(`<mark style="background:${hex};padding:0 3px;border-radius:3px">`, '</mark>', 'sorotan');
+      const res = wrap(`<mark style="background:${hex};padding:0 3px;border-radius:3px">`, '</mark>', 'sorotan');
+      return { ...res, nextValue: normalizeNestedInlineTags(res.nextValue) };
     }
     case 'fontSize': {
       const pt = Math.max(8, Math.min(48, Math.round(Number(arg) || 14)));
-      return wrap(`<span style="font-size:${pt}pt">`, '</span>', 'teks ukuran khusus');
+      const res = wrap(`<span style="font-size:${pt}pt">`, '</span>', 'teks ukuran khusus');
+      return { ...res, nextValue: normalizeNestedInlineTags(res.nextValue) };
     }
     case 'fontFamily': {
       const cssFont = sanitizeFontFamilyToken(resolveFontFamilyCss(arg || 'sans'));
       const fontKey = sanitizeFontFamilyToken(arg || 'sans');
-      return wrap(`<span data-vz-font="${fontKey}" style="font-family:${cssFont}">`, '</span>', 'teks font khusus');
+      const res = wrap(`<span data-vz-font="${fontKey}" style="font-family:${cssFont}">`, '</span>', 'teks font khusus');
+      return { ...res, nextValue: normalizeNestedInlineTags(res.nextValue) };
     }
     case 'case': {
       const mode = (arg || 'upper') as TextCaseTransformMode;

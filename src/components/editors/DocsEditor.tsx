@@ -1080,6 +1080,38 @@ export function DocsEditor({
         sel.removeAllRanges();
         sel.addRange(range);
       }
+
+      const dedupeAttr = Object.keys(attrs).find((k) =>
+        ['data-vz-color', 'data-vz-fontsize', 'data-vz-font', 'data-vz-highlight', 'data-vz-double-strike'].includes(k)
+      );
+
+      if (dedupeAttr && !range.collapsed) {
+        const anc =
+          range.commonAncestorContainer.nodeType === Node.ELEMENT_NODE
+            ? (range.commonAncestorContainer as HTMLElement)
+            : range.commonAncestorContainer.parentElement;
+        const existing = anc?.closest(`[${dedupeAttr}]`) as HTMLElement | null;
+        if (
+          existing &&
+          root.contains(existing) &&
+          range.toString().trim() &&
+          range.toString().trim() === (existing.textContent || '').trim()
+        ) {
+          Object.entries(attrs).forEach(([k, v]) => existing.setAttribute(k, v));
+          const nextRange = document.createRange();
+          if (keepSelected) {
+            nextRange.selectNodeContents(existing);
+          } else {
+            nextRange.setStartAfter(existing);
+            nextRange.collapse(true);
+          }
+          sel.removeAllRanges();
+          sel.addRange(nextRange);
+          savedSelectionRangeRef.current = nextRange.cloneRange();
+          return existing;
+        }
+      }
+
       const el = document.createElement(tagName);
       Object.entries(attrs).forEach(([k, v]) => el.setAttribute(k, v));
       if (!range.collapsed) {
@@ -1087,6 +1119,14 @@ export function DocsEditor({
         if (extracted.querySelector('figure')) {
           range.insertNode(extracted);
           return null;
+        }
+        if (dedupeAttr) {
+          Array.from(extracted.querySelectorAll(`[${dedupeAttr}]`)).forEach((dup) => {
+            const p = dup.parentNode;
+            if (!p) return;
+            while (dup.firstChild) p.insertBefore(dup.firstChild, dup);
+            p.removeChild(dup);
+          });
         }
         el.appendChild(extracted);
       } else if (fallbackText) {

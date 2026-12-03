@@ -1,10 +1,16 @@
 import { Fragment, type ReactNode } from 'react';
-import { parseInlineTokens, parseMarkdownBlocks } from '../../utils/markdownEngine';
+import {
+  parseInlineTokens,
+  parseMarkdownBlocks,
+  stripInlineMarkupToPlainText,
+} from '../../utils/markdownEngine';
 
 interface MarkdownRendererProps {
   markdown: string;
   inverted?: boolean;
   compact?: boolean;
+  /** Forces dark-on-white paper typography even when the host app shell is in Dark Mode */
+  lightSurface?: boolean;
 }
 
 const BULLET_GLYPHS: Record<string, string> = {
@@ -15,17 +21,23 @@ const BULLET_GLYPHS: Record<string, string> = {
   diamond: '◆',
 };
 
-function renderInline(text: string, inverted?: boolean, depth = 0): ReactNode {
-  if (depth > 4) return text;
+function renderInline(text: string, inverted?: boolean, depth = 0, lightSurface = false): ReactNode {
+  if (depth > 10) return stripInlineMarkupToPlainText(text);
   const tokens = parseInlineTokens(text);
   return tokens.map((tok, i) => {
     if (tok.type === 'bold') {
       return (
         <strong
           key={i}
-          className={inverted ? 'font-semibold text-white' : 'font-semibold text-slate-900 dark:text-white'}
+          className={
+            inverted
+              ? 'font-semibold text-white'
+              : lightSurface
+              ? 'font-semibold text-slate-900'
+              : 'font-semibold text-slate-900 dark:text-white'
+          }
         >
-          {renderInline(tok.value, inverted, depth + 1)}
+          {renderInline(tok.value, inverted, depth + 1, lightSurface)}
         </strong>
       );
     }
@@ -158,12 +170,27 @@ function renderInline(text: string, inverted?: boolean, depth = 0): ReactNode {
   });
 }
 
-export function MarkdownRenderer({ markdown, inverted = false, compact = false }: MarkdownRendererProps) {
+export function MarkdownRenderer({
+  markdown,
+  inverted = false,
+  compact = false,
+  lightSurface = false,
+}: MarkdownRendererProps) {
   const blocks = parseMarkdownBlocks(markdown || '');
+  const bodyTone = inverted
+    ? 'text-white/90'
+    : lightSurface
+    ? 'text-slate-700'
+    : 'text-slate-700 dark:text-slate-300';
+  const headingTone = inverted
+    ? 'text-white'
+    : lightSurface
+    ? 'text-slate-900'
+    : 'text-slate-900 dark:text-white';
 
   if (blocks.length === 0) {
     return (
-      <p className={inverted ? 'text-white/60 text-sm' : 'text-slate-400 dark:text-slate-500 text-sm'}>
+      <p className={inverted ? 'text-white/60 text-sm' : lightSurface ? 'text-slate-400 text-sm' : 'text-slate-400 dark:text-slate-500 text-sm'}>
         Empty document...
       </p>
     );
@@ -178,15 +205,14 @@ export function MarkdownRenderer({ markdown, inverted = false, compact = false }
               block.level === 1
                 ? compact
                   ? 'font-display text-2xl sm:text-3xl font-bold tracking-tight text-balance'
-                  : 'font-display text-2xl sm:text-3xl font-bold tracking-tight pb-2 border-b border-slate-200 dark:border-[#232732] text-balance'
+                  : `font-display text-2xl sm:text-3xl font-bold tracking-tight pb-2 border-b ${lightSurface ? 'border-slate-200' : 'border-slate-200 dark:border-[#232732]'} text-balance`
                 : block.level === 2
                 ? 'font-display text-xl font-semibold tracking-tight pt-2 text-balance'
                 : 'font-display text-base font-semibold pt-1';
-            const color = inverted ? 'text-white' : 'text-slate-900 dark:text-white';
-            if (block.level === 1) return <h1 key={idx} className={`${cls} ${color}`}>{renderInline(block.text, inverted)}</h1>;
-            if (block.level === 2) return <h2 key={idx} className={`${cls} ${color}`}>{renderInline(block.text, inverted)}</h2>;
-            if (block.level === 3) return <h3 key={idx} className={`${cls} ${color}`}>{renderInline(block.text, inverted)}</h3>;
-            return <h4 key={idx} className={`text-sm font-semibold ${color}`}>{renderInline(block.text, inverted)}</h4>;
+            if (block.level === 1) return <h1 key={idx} className={`${cls} ${headingTone}`}>{renderInline(block.text, inverted, 0, lightSurface)}</h1>;
+            if (block.level === 2) return <h2 key={idx} className={`${cls} ${headingTone}`}>{renderInline(block.text, inverted, 0, lightSurface)}</h2>;
+            if (block.level === 3) return <h3 key={idx} className={`${cls} ${headingTone}`}>{renderInline(block.text, inverted, 0, lightSurface)}</h3>;
+            return <h4 key={idx} className={`text-sm font-semibold ${headingTone}`}>{renderInline(block.text, inverted, 0, lightSurface)}</h4>;
           }
           case 'paragraph': {
             const alignStyle = block.align ? { textAlign: block.align } : undefined;
@@ -197,9 +223,9 @@ export function MarkdownRenderer({ markdown, inverted = false, compact = false }
                 style={alignStyle || indentStyle ? { ...alignStyle, ...indentStyle } : undefined}
                 className={`leading-relaxed ${
                   compact ? 'text-sm sm:text-base' : 'text-[15px]'
-                } ${inverted ? 'text-white/90' : 'text-slate-700 dark:text-slate-300'}`}
+                } ${bodyTone}`}
               >
-                {renderInline(block.text, inverted)}
+                {renderInline(block.text, inverted, 0, lightSurface)}
               </p>
             );
           }
@@ -210,10 +236,12 @@ export function MarkdownRenderer({ markdown, inverted = false, compact = false }
                 className={`px-4 py-3 rounded-lg text-sm leading-relaxed border ${
                   inverted
                     ? 'bg-white/10 border-white/20 text-white/90'
+                    : lightSurface
+                    ? 'bg-slate-50 border-slate-200 text-slate-700'
                     : 'bg-slate-50 dark:bg-[#191E28] border-slate-200 dark:border-[#2A303E] text-slate-700 dark:text-slate-300'
                 }`}
               >
-                {renderInline(block.text, inverted)}
+                {renderInline(block.text, inverted, 0, lightSurface)}
               </blockquote>
             );
           case 'code':
@@ -237,14 +265,14 @@ export function MarkdownRenderer({ markdown, inverted = false, compact = false }
                   key={idx}
                   className={`list-none pl-1 space-y-1.5 ${
                     compact ? 'text-sm sm:text-base' : 'text-[15px]'
-                  } ${inverted ? 'text-white/90' : 'text-slate-700 dark:text-slate-300'}`}
+                  } ${bodyTone}`}
                 >
                   {block.items.map((item, i) => (
                     <li key={i} className="flex items-start gap-2">
                       <span aria-hidden="true" className="font-mono text-sky-600 dark:text-sky-400 shrink-0 select-none">
                         {customGlyph}
                       </span>
-                      <span className="flex-1 min-w-0">{renderInline(item, inverted)}</span>
+                      <span className="flex-1 min-w-0">{renderInline(item, inverted, 0, lightSurface)}</span>
                     </li>
                   ))}
                 </ul>
@@ -255,10 +283,10 @@ export function MarkdownRenderer({ markdown, inverted = false, compact = false }
                 key={idx}
                 className={`list-disc pl-5 space-y-1.5 ${
                   compact ? 'text-sm sm:text-base' : 'text-[15px]'
-                } ${inverted ? 'text-white/90' : 'text-slate-700 dark:text-slate-300'}`}
+                } ${bodyTone}`}
               >
                 {block.items.map((item, i) => (
-                  <li key={i}>{renderInline(item, inverted)}</li>
+                  <li key={i}>{renderInline(item, inverted, 0, lightSurface)}</li>
                 ))}
               </ul>
             );

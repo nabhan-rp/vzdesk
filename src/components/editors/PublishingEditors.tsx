@@ -71,10 +71,12 @@ import {
 } from '../../utils/tocAndMetricsEngine';
 import {
   checkMultilingualSpelling,
+  replaceWordPreservingMarkup,
   transformTextCase,
   type SpellCheckLangCode,
   type TextCaseMode,
 } from '../../utils/hunspellEngine';
+import { markdownToSafeHtml } from '../../utils/markdownEngine';
 import {
   HunspellSpellCheckModal,
   InlineSpellErrorBar,
@@ -217,11 +219,9 @@ export function DiaryEditor({ doc, lang, onChangeDiary, onOpenAnfExport, onOpenP
 
   const handleReplaceDiarySpellWord = (wrongWord: string, suggestion: string) => {
     if (!activeEntry) return;
-    const escaped = wrongWord.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const regex = new RegExp(`\\b${escaped}\\b`, 'gi');
     updateEntry(activeEntry.id, {
-      title: activeEntry.title.replace(regex, suggestion),
-      body: activeEntry.body.replace(regex, suggestion),
+      title: replaceWordPreservingMarkup(activeEntry.title, wrongWord, suggestion),
+      body: replaceWordPreservingMarkup(activeEntry.body, wrongWord, suggestion),
     });
   };
 
@@ -954,19 +954,17 @@ export function PressEditor({ doc, lang, onChangePress, onOpenPrintPreview }: Pr
   );
 
   const handleReplacePressSpellWord = (wrongWord: string, suggestion: string) => {
-    const escaped = wrongWord.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const regex = new RegExp(`\\b${escaped}\\b`, 'gi');
     onChangePress({
       ...data,
-      leadTitle: data.leadTitle.replace(regex, suggestion),
-      leadSummary: data.leadSummary.replace(regex, suggestion),
+      leadTitle: replaceWordPreservingMarkup(data.leadTitle, wrongWord, suggestion),
+      leadSummary: replaceWordPreservingMarkup(data.leadSummary, wrongWord, suggestion),
       sections: data.sections.map((s) => ({
         ...s,
-        kicker: s.kicker.replace(regex, suggestion),
-        heading: s.heading.replace(regex, suggestion),
-        body: s.body.replace(regex, suggestion),
-        pullQuote: s.pullQuote ? s.pullQuote.replace(regex, suggestion) : s.pullQuote,
-        calloutBox: s.calloutBox ? s.calloutBox.replace(regex, suggestion) : s.calloutBox,
+        kicker: replaceWordPreservingMarkup(s.kicker, wrongWord, suggestion),
+        heading: replaceWordPreservingMarkup(s.heading, wrongWord, suggestion),
+        body: replaceWordPreservingMarkup(s.body, wrongWord, suggestion),
+        pullQuote: s.pullQuote ? replaceWordPreservingMarkup(s.pullQuote, wrongWord, suggestion) : s.pullQuote,
+        calloutBox: s.calloutBox ? replaceWordPreservingMarkup(s.calloutBox, wrongWord, suggestion) : s.calloutBox,
       })),
     });
   };
@@ -1040,15 +1038,15 @@ export function PressEditor({ doc, lang, onChangePress, onOpenPrintPreview }: Pr
       .map((sec) => {
         const dropCapClass = sec.dropCap ? ' class="drop-cap"' : '';
         const pullQuoteHtml = sec.pullQuote
-          ? `<blockquote style="border-left:4px solid ${safeAccent};padding:10px 14px;margin:14px 0;background:#f8fafc;font-style:italic;color:#1e293b;">${escapeHtml(sec.pullQuote)}</blockquote>`
+          ? `<blockquote style="border-left:4px solid ${safeAccent};padding:10px 14px;margin:14px 0;background:#f8fafc;font-style:italic;color:#1e293b;">${markdownToSafeHtml(sec.pullQuote)}</blockquote>`
           : '';
         const calloutHtml = sec.calloutBox
-          ? `<aside style="margin-top:12px;padding:12px 14px;border-radius:10px;border:1px solid ${safeAccent}44;background:${safeAccent}12;font-size:13px;color:#0f172a;">${escapeHtml(sec.calloutBox)}</aside>`
+          ? `<aside style="margin-top:12px;padding:12px 14px;border-radius:10px;border:1px solid ${safeAccent}44;background:${safeAccent}12;font-size:13px;color:#0f172a;">${markdownToSafeHtml(sec.calloutBox)}</aside>`
           : '';
         return `<section style="background:#ffffff;border:1px solid #e2e8f0;border-radius:14px;padding:20px;">
           <div style="font-family:monospace;font-size:11px;font-weight:700;color:${safeAccent};letter-spacing:0.06em;text-transform:uppercase;">${escapeHtml(sec.kicker)}</div>
           <h2 style="margin:6px 0 10px;font-size:20px;line-height:1.3;color:#0f172a;">${escapeHtml(sec.heading)}</h2>
-          <p${dropCapClass} style="margin:0;font-size:14px;line-height:1.7;color:#334155;white-space:pre-line;">${escapeHtml(sec.body)}</p>
+          <div${dropCapClass} style="margin:0;font-size:14px;line-height:1.7;color:#334155;">${markdownToSafeHtml(sec.body)}</div>
           ${pullQuoteHtml}
           ${calloutHtml}
         </section>`;
@@ -1066,7 +1064,7 @@ export function PressEditor({ doc, lang, onChangePress, onOpenPrintPreview }: Pr
     .wrap{max-width:960px;margin:0 auto;padding:32px 20px 64px;}
     .hero{background:#ffffff;border-top:5px solid ${safeAccent};border-radius:16px;padding:32px;box-shadow:0 8px 24px rgba(15,23,42,.06);margin-bottom:24px;}
     .grid{display:grid;gap:20px;${colCss}}
-    .drop-cap::first-letter{float:left;font-size:3.1em;line-height:0.86;padding-right:8px;font-weight:800;color:${safeAccent};}
+    .drop-cap p:first-child::first-letter{float:left;font-size:3.1em;line-height:0.86;padding-right:8px;font-weight:800;color:${safeAccent};}
     footer{margin-top:32px;text-align:center;font-size:12px;color:#64748b;font-family:monospace;}
   </style>
 </head>
@@ -1078,7 +1076,7 @@ export function PressEditor({ doc, lang, onChangePress, onOpenPrintPreview }: Pr
         <span>${escapeHtml(data.issueLabel)}</span>
       </div>
       <h1 style="margin:12px 0;font-size:34px;line-height:1.15;letter-spacing:-0.02em;">${escapeHtml(data.leadTitle)}</h1>
-      ${data.leadSummary ? `<p style="margin:0;font-size:16px;line-height:1.65;color:#475569;">${escapeHtml(data.leadSummary)}</p>` : ''}
+      ${data.leadSummary ? `<div style="margin:0;font-size:16px;line-height:1.65;color:#475569;">${markdownToSafeHtml(data.leadSummary)}</div>` : ''}
     </header>
     <div class="grid">${sectionsHtml}</div>
     <footer>${escapeHtml(data.masthead)} · Published with VZ Press (press.vz.gay)</footer>
@@ -1620,7 +1618,7 @@ export function PressEditor({ doc, lang, onChangePress, onOpenPrintPreview }: Pr
 
                   {data.leadSummary && (
                     <div className="text-base text-slate-700 leading-relaxed border-b border-slate-200 pb-5">
-                      <MarkdownRenderer markdown={data.leadSummary} compact />
+                      <MarkdownRenderer markdown={data.leadSummary} compact lightSurface />
                     </div>
                   )}
 
@@ -1647,11 +1645,11 @@ export function PressEditor({ doc, lang, onChangePress, onOpenPrintPreview }: Pr
                             >
                               {sec.body.charAt(0)}
                             </span>
-                            <MarkdownRenderer markdown={sec.body.slice(1)} compact />
+                            <MarkdownRenderer markdown={sec.body.slice(1)} compact lightSurface />
                           </div>
                         ) : (
                           <div className="text-sm text-slate-700 leading-relaxed">
-                            <MarkdownRenderer markdown={sec.body} compact />
+                            <MarkdownRenderer markdown={sec.body} compact lightSurface />
                           </div>
                         )}
                         {sec.pullQuote && (
@@ -1659,7 +1657,7 @@ export function PressEditor({ doc, lang, onChangePress, onOpenPrintPreview }: Pr
                             className="pl-3 py-1.5 my-2 border-l-4 bg-slate-50 text-sm italic text-slate-800"
                             style={{ borderLeftColor: accentColor }}
                           >
-                            <MarkdownRenderer markdown={`“${sec.pullQuote}”`} compact />
+                            <MarkdownRenderer markdown={`“${sec.pullQuote}”`} compact lightSurface />
                           </blockquote>
                         )}
                         {sec.calloutBox && (
@@ -1670,7 +1668,7 @@ export function PressEditor({ doc, lang, onChangePress, onOpenPrintPreview }: Pr
                               backgroundColor: `${accentColor}12`,
                             }}
                           >
-                            <MarkdownRenderer markdown={sec.calloutBox} compact />
+                            <MarkdownRenderer markdown={sec.calloutBox} compact lightSurface />
                           </aside>
                         )}
                       </div>

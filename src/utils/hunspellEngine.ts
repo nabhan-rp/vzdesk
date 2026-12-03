@@ -1631,17 +1631,7 @@ export type TextCaseMode = TextCaseTransformMode;
 export type SpellCheckLangCode = DocSpellCheckLang;
 export const checkMultilingualSpelling = scanDocumentSpellCheck;
 
-/**
- * Transforms text capitalization according to the selected mode:
- * - lower: semua huruf kecil
- * - upper: SEMUA HURUF BESAR
- * - title: Setiap Kata Huruf Besar (Title Case)
- * - toggle: sETIAP kATA kEBALIKAN (tOGGLE cASE)
- * - sentence: Huruf besar di awal kalimat (Sentence case)
- */
-export function transformTextCase(input: string, mode: TextCaseTransformMode): string {
-  const text = String(input || '');
-  if (!text) return '';
+function transformPlainCaseSegment(text: string, mode: TextCaseTransformMode): string {
   switch (mode) {
     case 'lower':
       return text.toLowerCase();
@@ -1666,4 +1656,48 @@ export function transformTextCase(input: string, mode: TextCaseTransformMode): s
     default:
       return text;
   }
+}
+
+/**
+ * Transforms text capitalization according to the selected mode while preserving
+ * inline HTML tags (`<span style="...">`, `<mark ...>`) intact so markup is never corrupted:
+ * - lower: semua huruf kecil
+ * - upper: SEMUA HURUF BESAR
+ * - title: Setiap Kata Huruf Besar (Title Case)
+ * - toggle: sETIAP kATA kEBALIKAN (tOGGLE cASE)
+ * - sentence: Huruf besar di awal kalimat (Sentence case)
+ */
+export function transformTextCase(input: string, mode: TextCaseTransformMode): string {
+  const text = String(input || '');
+  if (!text) return '';
+  if (!text.includes('<')) {
+    return transformPlainCaseSegment(text, mode);
+  }
+  // Split HTML tags and transform only visible text chunks
+  return text
+    .split(/(<[^>]+>)/g)
+    .map((part) => (part.startsWith('<') && part.endsWith('>') ? part : transformPlainCaseSegment(part, mode)))
+    .join('');
+}
+
+/**
+ * Replaces a misspelled word across rich Markdown/HTML content without ever
+ * mutating HTML tag names or attributes (e.g. `<span style="color:#dc2626">`).
+ */
+export function replaceWordPreservingMarkup(
+  input: string,
+  wrongWord: string,
+  suggestion: string
+): string {
+  const text = String(input || '');
+  if (!text || !wrongWord) return text;
+  const escaped = wrongWord.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const regex = new RegExp(`\\b${escaped}\\b`, 'gi');
+  if (!text.includes('<')) {
+    return text.replace(regex, suggestion);
+  }
+  return text
+    .split(/(<[^>]+>)/g)
+    .map((part) => (part.startsWith('<') && part.endsWith('>') ? part : part.replace(regex, suggestion)))
+    .join('');
 }
