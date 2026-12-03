@@ -1,3 +1,4 @@
+import { useCallback, useState, type MouseEvent as ReactMouseEvent } from 'react';
 import type {
   AuthUser,
   ChatData,
@@ -22,6 +23,10 @@ import type {
   SheetData,
 } from '../types/desk';
 import type { PrintExportOptions } from '../utils/pdfPrintEngine';
+import {
+  EditorContextMenu,
+  type ActiveEditorContextMenuState,
+} from './EditorContextMenu';
 import { EditorTextStatusBar } from './EditorTextStatusBar';
 import {
   ChatEditor,
@@ -128,8 +133,55 @@ export function UniversalDocumentEditor({
       if (typeof window !== 'undefined') window.print();
     });
 
+  const [contextMenu, setContextMenu] = useState<ActiveEditorContextMenuState | null>(null);
+
+  const handleEditorContextMenu = useCallback(
+    (e: ReactMouseEvent<HTMLDivElement>) => {
+      e.preventDefault();
+      const targetEl = e.target as HTMLElement | null;
+      const tagName = targetEl?.tagName?.toUpperCase() || '';
+      const isInputOrTextarea = tagName === 'INPUT' || tagName === 'TEXTAREA';
+      const editableRoot = targetEl?.closest('[contenteditable="true"]') as HTMLElement | null;
+      const isEditableTarget = isInputOrTextarea || Boolean(editableRoot);
+
+      let selectedText = '';
+      if (targetEl instanceof HTMLInputElement || targetEl instanceof HTMLTextAreaElement) {
+        const s = targetEl.selectionStart ?? 0;
+        const en = targetEl.selectionEnd ?? 0;
+        selectedText = en > s ? targetEl.value.slice(s, en) : '';
+      } else {
+        selectedText = window.getSelection()?.toString() || '';
+      }
+
+      const tableCellEl = (targetEl?.closest('td, th') as HTMLTableCellElement | null) ?? null;
+      const insideTable = Boolean(tableCellEl && tableCellEl.closest('table'));
+      const sheetCellEl = targetEl?.closest('[data-sheet-ref]') as HTMLElement | null;
+      const sheetCellRef = sheetCellEl?.getAttribute('data-sheet-ref') || null;
+
+      setContextMenu({
+        x: e.clientX,
+        y: e.clientY,
+        targetEl,
+        tableCellEl,
+        snapshot: {
+          appType: doc.type,
+          hasSelection: selectedText.length > 0,
+          selectedText,
+          isEditableTarget,
+          insideTable,
+          sheetCellRef,
+          targetTagName: tagName,
+        },
+      });
+    },
+    [doc.type]
+  );
+
   return (
-    <div data-testid={`universal-editor-${doc.type}`}>
+    <div
+      data-testid={`universal-editor-${doc.type}`}
+      onContextMenu={handleEditorContextMenu}
+    >
       {doc.type === 'docs' && (
         <DocsEditor
           doc={doc}
@@ -399,6 +451,16 @@ export function UniversalDocumentEditor({
         doc.type !== 'press' &&
         doc.type !== 'diary' &&
         doc.type !== 'presentations' && <EditorTextStatusBar doc={doc} lang={lang} />}
+
+      <EditorContextMenu
+        menu={contextMenu}
+        lang={lang}
+        appType={doc.type}
+        onClose={() => setContextMenu(null)}
+        onOpenPrintPreview={() => fallbackPrint(doc)}
+        onOpenAppHelp={onOpenAppHelp ? () => onOpenAppHelp(doc.type) : undefined}
+        onNotify={onNotify}
+      />
     </div>
   );
 }

@@ -51,6 +51,7 @@ import {
   SpellCheck,
   Strikethrough,
   Table,
+  Trash2,
   Type,
   Underline,
   X,
@@ -1484,6 +1485,120 @@ export function DocsEditor({
     syncCleanDomNow(true);
   };
 
+  const docsContextActionRef = useRef<
+    (actionId: string, tableCell?: HTMLTableCellElement | null) => void
+  >(() => {});
+  docsContextActionRef.current = (actionId: string, tableCell?: HTMLTableCellElement | null) => {
+    const cell = tableCell || activeTableCell;
+    const table = cell?.closest('table') || null;
+    const row = cell?.closest('tr') || null;
+
+    switch (actionId) {
+      case 'docs_bold':
+        applyCleanInlineOrBlockFormat('bold');
+        break;
+      case 'docs_italic':
+        applyCleanInlineOrBlockFormat('italic');
+        break;
+      case 'docs_underline':
+        applyCleanInlineOrBlockFormat('underline');
+        break;
+      case 'docs_clear_format':
+        if (editorMode === 'clean' && cleanEditableRef.current) {
+          cleanEditableRef.current.focus();
+          document.execCommand('removeFormat');
+          syncCleanDomNow(true);
+        }
+        break;
+      case 'docs_insert_table':
+        if (editorMode === 'clean') {
+          insertRawHtmlIntoCleanDom(
+            '<table><thead><tr><th>Kolom 1</th><th>Kolom 2</th><th>Kolom 3</th></tr></thead><tbody><tr><td>Data 1</td><td>Data 2</td><td>Data 3</td></tr><tr><td>Data 4</td><td>Data 5</td><td>Data 6</td></tr></tbody></table><p><br/></p>'
+          );
+        } else {
+          insertSnippet(
+            '\n| Kolom 1 | Kolom 2 | Kolom 3 |\n| :--- | :--- | :--- |\n| Data 1 | Data 2 | Data 3 |\n',
+            '',
+            ''
+          );
+        }
+        break;
+      case 'docs_add_row':
+        if (table && row) {
+          const colCount = row.cells.length || 3;
+          const tr = document.createElement('tr');
+          for (let i = 0; i < colCount; i++) {
+            const td = document.createElement('td');
+            td.innerHTML = '&nbsp;';
+            tr.appendChild(td);
+          }
+          row.insertAdjacentElement('afterend', tr);
+          syncCleanDomNow(true);
+        }
+        break;
+      case 'docs_add_col':
+        if (table && cell) {
+          const cIdx = cell.cellIndex;
+          Array.from(table.rows).forEach((tr, rIdx) => {
+            const el = document.createElement(rIdx === 0 ? 'th' : 'td');
+            el.innerHTML = rIdx === 0 ? 'Kolom Baru' : '&nbsp;';
+            const refCell = tr.cells[cIdx + 1] || null;
+            tr.insertBefore(el, refCell);
+          });
+          syncCleanDomNow(true);
+        }
+        break;
+      case 'docs_delete_row':
+        if (table && row) {
+          if (table.rows.length <= 1) {
+            table.remove();
+            setActiveTableCell(null);
+          } else {
+            row.remove();
+          }
+          syncCleanDomNow(true);
+        }
+        break;
+      case 'docs_delete_col':
+        if (table && cell) {
+          const cIdx = cell.cellIndex;
+          const maxCols = Math.max(...Array.from(table.rows).map((r) => r.cells.length));
+          if (maxCols <= 1) {
+            table.remove();
+            setActiveTableCell(null);
+          } else {
+            Array.from(table.rows).forEach((tr) => {
+              if (tr.cells[cIdx]) tr.deleteCell(cIdx);
+            });
+          }
+          syncCleanDomNow(true);
+        }
+        break;
+      case 'docs_delete_table':
+        if (table) {
+          table.remove();
+          setActiveTableCell(null);
+          syncCleanDomNow(true);
+        }
+        break;
+      default:
+        break;
+    }
+  };
+
+  useEffect(() => {
+    const onDocsContextAction = (ev: Event) => {
+      const detail = (
+        ev as CustomEvent<{ actionId?: string; tableCell?: HTMLTableCellElement | null }>
+      ).detail;
+      if (detail?.actionId) {
+        docsContextActionRef.current(detail.actionId, detail.tableCell);
+      }
+    };
+    window.addEventListener('vz:docs-context-action', onDocsContextAction);
+    return () => window.removeEventListener('vz:docs-context-action', onDocsContextAction);
+  }, []);
+
   const insertSnippet = (prefix: string, suffix = '', fallback = 'Teks') => {
     const isBlockSnippet =
       prefix.startsWith('\n') ||
@@ -2655,6 +2770,24 @@ export function DocsEditor({
                     }
                   }}
                 />
+                {activeTableCell && (
+                  <button
+                    type="button"
+                    data-testid="docs-ribbon-delete-table-btn"
+                    onClick={() => {
+                      const table = activeTableCell.closest('table');
+                      if (table) {
+                        table.remove();
+                        setActiveTableCell(null);
+                        syncCleanDomNow(true);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-rose-200 dark:border-rose-500/30 bg-rose-50/70 dark:bg-rose-500/10 text-rose-700 dark:text-rose-300 hover:bg-rose-100 font-semibold cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>{lang === 'id' ? 'Hapus Tabel' : 'Delete Table'}</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   data-testid="docs-open-cross-app-embed-btn"
@@ -3702,7 +3835,7 @@ export function DocsEditor({
               /* Primary Editable Paper Surface + Left Vertical Ruler (Scaled ONLY by paperZoomFactor, keeping Ribbon at 100%) */
               <div
                 style={{ zoom: paperZoomFactor }}
-                className="flex items-start justify-center gap-2.5 mx-auto"
+                className="flex items-stretch justify-center gap-2 sm:gap-2.5 mx-auto"
               >
                 {!isFixedMd && pageLayout.showRuler !== false && (
                   <InteractiveVerticalPaperRuler

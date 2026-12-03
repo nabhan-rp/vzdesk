@@ -928,6 +928,7 @@ interface InteractivePaperRulerProps {
   onChangeLeftMargin?: (left: number) => void;
   onChangeRightMargin?: (right: number) => void;
   onChangeFirstLineIndent?: (indent: number) => void;
+  className?: string;
 }
 
 export function InteractivePaperRuler({
@@ -941,6 +942,7 @@ export function InteractivePaperRuler({
   onChangeLeftMargin,
   onChangeRightMargin,
   onChangeFirstLineIndent,
+  className = 'mx-auto mb-2 max-w-[816px]',
 }: InteractivePaperRulerProps) {
   const rulerRef = useRef<HTMLDivElement | null>(null);
   const customMargins: DocCustomMarginsMm = pageLayout?.customMarginsMm || {
@@ -970,7 +972,19 @@ export function InteractivePaperRuler({
       : 25.4);
   const firstLineIndentMm = propFirstLineIndentMm ?? (pageLayout?.firstLineIndentMm || 0);
 
-  const totalMm = paperWidthMm || 210; // A4 width reference
+  const totalMm =
+    paperWidthMm ||
+    (pageLayout?.orientation === 'landscape'
+      ? pageLayout?.paperSize === 'a3'
+        ? 420
+        : pageLayout?.paperSize === 'legal'
+        ? 356
+        : 297
+      : pageLayout?.paperSize === 'a3'
+      ? 297
+      : 210);
+  const maxCm = Math.max(12, Math.round(totalMm / 10));
+  const tickStep = maxCm > 28 ? 2 : 1;
   const leftPct = Math.max(2, Math.min(40, (leftMarginMm / totalMm) * 100));
   const rightPct = Math.max(2, Math.min(40, (rightMarginMm / totalMm) * 100));
   const indentPct = Math.max(
@@ -980,14 +994,14 @@ export function InteractivePaperRuler({
 
   const handleRulerDrag = (
     kind: 'left' | 'right' | 'indent',
-    e: React.MouseEvent<HTMLButtonElement>
+    e: React.PointerEvent<HTMLButtonElement>
   ) => {
     e.preventDefault();
     const bar = rulerRef.current;
     if (!bar) return;
     const rect = bar.getBoundingClientRect();
 
-    const onMove = (ev: MouseEvent) => {
+    const onMove = (ev: PointerEvent) => {
       const relX = Math.max(0, Math.min(rect.width, ev.clientX - rect.left));
       const mm = Math.round((relX / rect.width) * totalMm);
       if (kind === 'left') {
@@ -1011,18 +1025,18 @@ export function InteractivePaperRuler({
       }
     };
     const onUp = () => {
-      window.removeEventListener('mousemove', onMove);
-      window.removeEventListener('mouseup', onUp);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
     };
-    window.addEventListener('mousemove', onMove);
-    window.addEventListener('mouseup', onUp);
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
   };
 
   return (
     <div
       ref={rulerRef}
       data-testid="docs-interactive-ruler"
-      className="relative mx-auto mb-2 max-w-[816px] h-6 rounded-md bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] select-none overflow-hidden no-print shadow-2xs"
+      className={`relative h-6 rounded-md bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] select-none overflow-hidden no-print shadow-2xs ${className}`}
       title={
         lang === 'id'
           ? 'Garis Mistar (Ruler): Geser segitiga biru untuk mengatur Margin Kiri, Inden Baris Pertama, dan Margin Kanan'
@@ -1039,11 +1053,11 @@ export function InteractivePaperRuler({
         style={{ width: `${rightPct}%` }}
       />
 
-      {/* Centimeter Ticks (0..21 cm) */}
+      {/* Centimeter Ticks (0..maxCm cm) */}
       <div className="relative h-full flex items-end justify-between px-2 font-mono text-[9px] text-slate-400">
-        {Array.from({ length: 22 }).map((_, cm) => (
+        {Array.from({ length: maxCm + 1 }).map((_, cm) => (
           <div key={cm} className="flex flex-col items-center">
-            {cm > 0 && cm < 21 && <span>{cm}</span>}
+            {cm > 0 && cm < maxCm && cm % tickStep === 0 && <span>{cm}</span>}
             <div className="w-px h-1.5 bg-slate-300 dark:bg-slate-600" />
           </div>
         ))}
@@ -1052,35 +1066,38 @@ export function InteractivePaperRuler({
       {/* Left Margin Marker */}
       <button
         type="button"
-        onMouseDown={(e) => handleRulerDrag('left', e)}
+        onPointerDown={(e) => handleRulerDrag('left', e)}
         style={{ left: `${leftPct}%` }}
         title={`Margin Kiri: ${leftMarginMm.toFixed(1)} mm`}
-        className="absolute bottom-0 -translate-x-1/2 w-3 h-3 bg-blue-600 hover:bg-blue-700 text-white rounded-t-xs cursor-ew-resize"
+        aria-label="Left Margin Marker"
+        className="absolute bottom-0 -translate-x-1/2 w-3 h-3 bg-blue-600 hover:bg-blue-700 text-white rounded-t-xs cursor-ew-resize touch-none"
       />
 
       {/* First-Line Indent Marker */}
       <button
         type="button"
-        onMouseDown={(e) => handleRulerDrag('indent', e)}
+        onPointerDown={(e) => handleRulerDrag('indent', e)}
         style={{ left: `${indentPct}%` }}
         title={`Inden Baris Pertama: ${firstLineIndentMm.toFixed(1)} mm`}
-        className="absolute top-0 -translate-x-1/2 w-3 h-2.5 bg-indigo-500 hover:bg-indigo-600 rounded-b-xs cursor-ew-resize"
+        aria-label="First-Line Indent Marker"
+        className="absolute top-0 -translate-x-1/2 w-3 h-2.5 bg-indigo-500 hover:bg-indigo-600 rounded-b-xs cursor-ew-resize touch-none"
       />
 
       {/* Right Margin Marker */}
       <button
         type="button"
-        onMouseDown={(e) => handleRulerDrag('right', e)}
+        onPointerDown={(e) => handleRulerDrag('right', e)}
         style={{ right: `${rightPct}%` }}
         title={`Margin Kanan: ${rightMarginMm.toFixed(1)} mm`}
-        className="absolute bottom-0 translate-x-1/2 w-3 h-3 bg-blue-600 hover:bg-blue-700 text-white rounded-t-xs cursor-ew-resize"
+        aria-label="Right Margin Marker"
+        className="absolute bottom-0 translate-x-1/2 w-3 h-3 bg-blue-600 hover:bg-blue-700 text-white rounded-t-xs cursor-ew-resize touch-none"
       />
     </div>
   );
 }
 
 /* ============================================================================
- * 4B. INTERACTIVE VERTICAL LEFT RULER (Top & Bottom Margins, Toggleable)
+ * 4B. INTERACTIVE VERTICAL LEFT RULER (Full-Height Stretch + Mobile Portrait Fix)
  * ============================================================================ */
 interface InteractiveVerticalPaperRulerProps {
   lang?: Language;
@@ -1093,6 +1110,7 @@ interface InteractiveVerticalPaperRulerProps {
   displayHeightPx?: number;
   onChangeTopMargin?: (top: number) => void;
   onChangeBottomMargin?: (bottom: number) => void;
+  className?: string;
 }
 
 export function InteractiveVerticalPaperRuler({
@@ -1106,9 +1124,28 @@ export function InteractiveVerticalPaperRuler({
   displayHeightPx,
   onChangeTopMargin,
   onChangeBottomMargin,
+  className = '',
 }: InteractiveVerticalPaperRulerProps) {
   const rulerRef = useRef<HTMLDivElement | null>(null);
-  const effectiveHeightPx = displayHeightPx ?? heightPx;
+  const effectiveMinHeightPx = displayHeightPx ?? heightPx;
+  const [measuredHeightPx, setMeasuredHeightPx] = useState<number>(effectiveMinHeightPx);
+
+  useEffect(() => {
+    const el = rulerRef.current;
+    if (!el) return;
+    const syncHeight = () => {
+      const nextH = Math.round(el.getBoundingClientRect().height);
+      if (nextH > 0) {
+        setMeasuredHeightPx((prev) => (Math.abs(prev - nextH) > 4 ? nextH : prev));
+      }
+    };
+    syncHeight();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(syncHeight);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [effectiveMinHeightPx]);
+
   const customMargins: DocCustomMarginsMm = pageLayout?.customMarginsMm || {
     top: 25.4,
     bottom: 25.4,
@@ -1141,26 +1178,43 @@ export function InteractiveVerticalPaperRuler({
       ? 279
       : pageLayout?.paperSize === 'legal'
       ? 356
+      : pageLayout?.paperSize === 'f4'
+      ? 330
+      : pageLayout?.paperSize === 'a3'
+      ? 420
       : 297);
-  const totalMm = pageLayout?.orientation === 'landscape' ? 210 : baseHeightMm;
-  const maxCm = Math.round(totalMm / 10);
+  const singlePageMm = pageLayout?.orientation === 'landscape' ? 210 : baseHeightMm;
+  const singlePageCm = Math.max(12, Math.round(singlePageMm / 10));
 
-  const topPct = Math.max(2, Math.min(35, (topMarginMm / totalMm) * 100));
-  const bottomPct = Math.max(2, Math.min(35, (bottomMarginMm / totalMm) * 100));
+  // Scale cm ticks dynamically so the vertical ruler runs cleanly from the very top
+  // to the very bottom of tall portrait papers (especially on narrow mobile viewports).
+  const basePagePx = Math.max(effectiveMinHeightPx, 720);
+  const actualHeightPx = Math.max(effectiveMinHeightPx, measuredHeightPx);
+  const pageScaleMultiplier = Math.max(1, actualHeightPx / basePagePx);
+  const totalCm = Math.min(180, Math.max(singlePageCm, Math.round(singlePageCm * pageScaleMultiplier)));
+  const labelEveryCm = totalCm > 80 ? 5 : totalCm > 42 ? 2 : 1;
+
+  // Keep margin markers anchored proportionally to single-page height (not bloated across multi-page height)
+  const topMarginPx = Math.round(
+    Math.max(14, Math.min(actualHeightPx * 0.32, (topMarginMm / singlePageMm) * basePagePx))
+  );
+  const bottomMarginPx = Math.round(
+    Math.max(14, Math.min(actualHeightPx * 0.32, (bottomMarginMm / singlePageMm) * basePagePx))
+  );
 
   const handleVerticalDrag = (
     kind: 'top' | 'bottom',
-    e: React.MouseEvent<HTMLButtonElement>
+    e: React.PointerEvent<HTMLButtonElement>
   ) => {
     e.preventDefault();
     const bar = rulerRef.current;
     if (!bar) return;
     const rect = bar.getBoundingClientRect();
 
-    const onMove = (ev: MouseEvent) => {
-      const relY = Math.max(0, Math.min(rect.height, ev.clientY - rect.top));
-      const mm = Math.round((relY / rect.height) * totalMm);
+    const onMove = (ev: PointerEvent) => {
       if (kind === 'top') {
+        const relY = Math.max(0, Math.min(basePagePx, ev.clientY - rect.top));
+        const mm = Math.round((relY / basePagePx) * singlePageMm);
         const clamped = Math.max(5, Math.min(80, mm));
         onChangeTopMargin?.(clamped);
         onUpdatePageLayout?.({
@@ -1168,28 +1222,31 @@ export function InteractiveVerticalPaperRuler({
           customMarginsMm: { ...customMargins, top: clamped },
         });
       } else {
-        const fromBottomMm = Math.max(5, Math.min(80, totalMm - mm));
-        onChangeBottomMargin?.(fromBottomMm);
+        const fromBottomPx = Math.max(0, Math.min(basePagePx, rect.bottom - ev.clientY));
+        const mm = Math.round((fromBottomPx / basePagePx) * singlePageMm);
+        const clamped = Math.max(5, Math.min(80, mm));
+        onChangeBottomMargin?.(clamped);
         onUpdatePageLayout?.({
           margins: 'custom',
-          customMarginsMm: { ...customMargins, bottom: fromBottomMm },
+          customMarginsMm: { ...customMargins, bottom: clamped },
         });
       }
     };
     const onUp = () => {
-      window.removeEventListener('mousemove', onMove);
-      window.removeEventListener('mouseup', onUp);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
     };
-    window.addEventListener('mousemove', onMove);
-    window.addEventListener('mouseup', onUp);
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
   };
 
   return (
     <div
       ref={rulerRef}
       data-testid="docs-interactive-vertical-ruler"
-      style={{ minHeight: `${effectiveHeightPx}px` }}
-      className="relative w-6 shrink-0 rounded-md bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] select-none overflow-hidden no-print shadow-2xs"
+      data-ruler-height-px={actualHeightPx}
+      style={{ minHeight: `${effectiveMinHeightPx}px` }}
+      className={`relative w-6 shrink-0 self-stretch rounded-md bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] select-none overflow-hidden no-print shadow-2xs ${className}`}
       title={
         lang === 'id'
           ? `Mistar Vertikal (Kiri): Geser penanda biru naik/turun untuk mengatur Margin Atas (${topMarginMm.toFixed(
@@ -1203,43 +1260,56 @@ export function InteractiveVerticalPaperRuler({
       {/* Shaded Top & Bottom Margin Zones */}
       <div
         className="absolute inset-x-0 top-0 bg-slate-200/70 dark:bg-slate-800/70"
-        style={{ height: `${topPct}%` }}
+        style={{ height: `${topMarginPx}px` }}
       />
       <div
         className="absolute inset-x-0 bottom-0 bg-slate-200/70 dark:bg-slate-800/70"
-        style={{ height: `${bottomPct}%` }}
+        style={{ height: `${bottomMarginPx}px` }}
       />
 
-      {/* Vertical Centimeter Ticks (0..maxCm cm) */}
+      {/* Full-Height Continuous Vertical Centimeter Ticks (0..totalCm cm) */}
       <div className="relative h-full w-full flex flex-col justify-between py-1.5 font-mono text-[8px] text-slate-400">
-        {Array.from({ length: maxCm + 1 }).map((_, cm) => (
-          <div key={cm} className="flex items-center justify-end pr-0.5 gap-0.5">
-            {cm > 0 && cm < maxCm && <span>{cm}</span>}
-            <div className="h-px w-1.5 bg-slate-300 dark:bg-slate-600" />
-          </div>
-        ))}
+        {Array.from({ length: totalCm + 1 }).map((_, cm) => {
+          const isPageBoundary = cm > 0 && cm < totalCm && cm % singlePageCm === 0;
+          return (
+            <div key={cm} className="flex items-center justify-end pr-0.5 gap-0.5 leading-none">
+              {cm > 0 && cm < totalCm && cm % labelEveryCm === 0 && (
+                <span className={isPageBoundary ? 'text-blue-600 dark:text-blue-400 font-bold' : ''}>
+                  {cm}
+                </span>
+              )}
+              <div
+                className={
+                  isPageBoundary
+                    ? 'h-[1.5px] w-2.5 bg-blue-500/80'
+                    : 'h-px w-1.5 bg-slate-300 dark:bg-slate-600'
+                }
+              />
+            </div>
+          );
+        })}
       </div>
 
       {/* Top Margin Marker */}
       <button
         type="button"
         data-testid="vertical-ruler-top-margin-handle"
-        onMouseDown={(e) => handleVerticalDrag('top', e)}
-        style={{ top: `${topPct}%` }}
+        onPointerDown={(e) => handleVerticalDrag('top', e)}
+        style={{ top: `${topMarginPx}px` }}
         title={`Margin Atas: ${topMarginMm.toFixed(1)} mm`}
         aria-label="Top Margin Marker"
-        className="absolute right-0 -translate-y-1/2 w-3.5 h-3 bg-blue-600 hover:bg-blue-700 text-white rounded-l-xs cursor-ns-resize shadow-2xs"
+        className="absolute right-0 -translate-y-1/2 w-3.5 h-3 bg-blue-600 hover:bg-blue-700 text-white rounded-l-xs cursor-ns-resize shadow-2xs touch-none"
       />
 
       {/* Bottom Margin Marker */}
       <button
         type="button"
         data-testid="vertical-ruler-bottom-margin-handle"
-        onMouseDown={(e) => handleVerticalDrag('bottom', e)}
-        style={{ bottom: `${bottomPct}%` }}
+        onPointerDown={(e) => handleVerticalDrag('bottom', e)}
+        style={{ bottom: `${bottomMarginPx}px` }}
         title={`Margin Bawah: ${bottomMarginMm.toFixed(1)} mm`}
         aria-label="Bottom Margin Marker"
-        className="absolute right-0 translate-y-1/2 w-3.5 h-3 bg-blue-600 hover:bg-blue-700 text-white rounded-l-xs cursor-ns-resize shadow-2xs"
+        className="absolute right-0 translate-y-1/2 w-3.5 h-3 bg-blue-600 hover:bg-blue-700 text-white rounded-l-xs cursor-ns-resize shadow-2xs touch-none"
       />
     </div>
   );

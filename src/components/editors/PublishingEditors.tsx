@@ -724,18 +724,16 @@ export function DiaryEditor({ doc, lang, onChangeDiary, onOpenAnfExport, onOpenP
                   onChangeFirstLineIndent={setFirstLineIndentMm}
                 />
               )}
-              <div className="flex items-start gap-3">
+              <div className="flex items-stretch gap-2 sm:gap-3">
                 {showRuler && (
-                  <div className="hidden sm:block shrink-0">
-                    <InteractiveVerticalPaperRuler
-                      paperHeightMm={297}
-                      topMarginMm={marginsMm.top}
-                      bottomMarginMm={marginsMm.bottom}
-                      displayHeightPx={520}
-                      onChangeTopMargin={(top) => setMarginsMm((m) => ({ ...m, top }))}
-                      onChangeBottomMargin={(bottom) => setMarginsMm((m) => ({ ...m, bottom }))}
-                    />
-                  </div>
+                  <InteractiveVerticalPaperRuler
+                    paperHeightMm={297}
+                    topMarginMm={marginsMm.top}
+                    bottomMarginMm={marginsMm.bottom}
+                    displayHeightPx={520}
+                    onChangeTopMargin={(top) => setMarginsMm((m) => ({ ...m, top }))}
+                    onChangeBottomMargin={(bottom) => setMarginsMm((m) => ({ ...m, bottom }))}
+                  />
                 )}
                 <div
                   style={{
@@ -1572,18 +1570,16 @@ export function PressEditor({ doc, lang, onChangePress, onOpenPrintPreview }: Pr
                   onChangeFirstLineIndent={setFirstLineIndentMm}
                 />
               )}
-              <div className="flex items-start gap-3">
+              <div className="flex items-stretch gap-2 sm:gap-3">
                 {showRuler && (
-                  <div className="hidden sm:block shrink-0">
-                    <InteractiveVerticalPaperRuler
-                      paperHeightMm={297}
-                      topMarginMm={marginsMm.top}
-                      bottomMarginMm={marginsMm.bottom}
-                      displayHeightPx={560}
-                      onChangeTopMargin={(top) => setMarginsMm((m) => ({ ...m, top }))}
-                      onChangeBottomMargin={(bottom) => setMarginsMm((m) => ({ ...m, bottom }))}
-                    />
-                  </div>
+                  <InteractiveVerticalPaperRuler
+                    paperHeightMm={297}
+                    topMarginMm={marginsMm.top}
+                    bottomMarginMm={marginsMm.bottom}
+                    displayHeightPx={560}
+                    onChangeTopMargin={(top) => setMarginsMm((m) => ({ ...m, top }))}
+                    onChangeBottomMargin={(bottom) => setMarginsMm((m) => ({ ...m, bottom }))}
+                  />
                 )}
                 <article
                   style={{

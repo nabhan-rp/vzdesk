@@ -350,6 +350,10 @@ export interface SheetData {
   columnWidths?: Record<string, number>;
   freezeHeader?: boolean;
   numberFormat?: 'auto' | 'idr' | 'usd' | 'percent';
+  /** Inherited from VZ Docs Page Layout (paper size, orientation, margins, ruler) */
+  pageLayout?: Partial<DocPageLayoutConfig>;
+  /** Shows dashed print page boundary lines directly inside the spreadsheet grid */
+  showPrintPageBreaks?: boolean;
 }
 
 export type SlideTheme = 'editorial' | 'slate' | 'blueprint';

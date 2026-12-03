@@ -5,6 +5,7 @@ import {
   ArrowUpAZ,
   BookOpen,
   Download,
+  Eraser,
   ExternalLink,
   FileSpreadsheet,
   Grid3x3,
@@ -13,6 +14,10 @@ import {
   Maximize2,
   Minimize2,
   Plus,
+  Printer,
+  RotateCcw,
+  Ruler,
+  Trash2,
   Upload,
   X,
 } from 'lucide-react';
@@ -21,6 +26,9 @@ import type { BuiltInTemplate } from '../../data/templatesGallery';
 import type {
   CollaboratorPresence,
   DeskDocument,
+  DocMarginPreset,
+  DocPageLayoutConfig,
+  DocPaperSize,
   Language,
   SheetCellStyle,
   SheetData,
@@ -46,11 +54,16 @@ import {
 } from '../../utils/sheetEngine';
 import {
   applyBorderPresetToRange,
+  clearRangeFromSheet,
+  computeSheetPrintPageBreaks,
+  deleteSelectedColsFromSheet,
+  deleteSelectedRowsFromSheet,
   formatSelectionLabel,
   getSelectedCellRefs,
   isCellInSelection,
   normalizeSelectionRange,
   parseCellRefToCoords,
+  resetSheetTable,
   selectAllCellsRange,
   selectCellRange,
   selectColRange,
@@ -62,6 +75,10 @@ import { ColorPickerPopover } from '../ColorPickerPopover';
 import { EditorRibbon } from '../EditorRibbon';
 import { PrintExportButtons } from '../PrintExportButtons';
 import { TemplatesModal } from '../TemplatesModal';
+import {
+  InteractivePaperRuler,
+  InteractiveVerticalPaperRuler,
+} from './DocsAdvancedDrawers';
 import { VisualTextStyleBar } from './UniversalRichTextField';
 
 interface SheetsEditorProps {
@@ -117,15 +134,109 @@ export function SheetsEditor({
   const [borderMenuOpen, setBorderMenuOpen] = useState(false);
   const [borderColor, setBorderColor] = useState('#334155');
   const [borderStyleSpec, setBorderStyleSpec] = useState<'1px solid' | '2px solid' | '1px dashed' | '3px double'>('1px solid');
+  const [deleteMenuOpen, setDeleteMenuOpen] = useState(false);
+  const [deletePopoverPos, setDeletePopoverPos] = useState<{ top: number; left: number } | null>(null);
+  const [confirmResetTable, setConfirmResetTable] = useState(false);
+  const [cellSelectionAnchor, setCellSelectionAnchor] = useState<{
+    top: number;
+    left: number;
+    placement: 'above' | 'below';
+  } | null>(null);
   const [templatesModalOpen, setTemplatesModalOpen] = useState(false);
   const [formulaGuideOpen, setFormulaGuideOpen] = useState(false);
   const [formulaGuideDisplayMode, setFormulaGuideDisplayMode] = useState<'inline' | 'popup'>('popup');
   const [formulaCategoryFilter, setFormulaCategoryFilter] = useState<string>('all');
   const [formulaQuery, setFormulaQuery] = useState('');
-  const [printLandscape, setPrintLandscape] = useState(true);
   const [convertNotice, setConvertNotice] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const borderPopoverRef = useRef<HTMLDivElement | null>(null);
+  const deleteTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const deletePopoverRef = useRef<HTMLDivElement | null>(null);
+
+  const sheetPageLayout: DocPageLayoutConfig = useMemo(
+    () => ({
+      paperSize: sheet.pageLayout?.paperSize || 'a4',
+      customWidthMm: sheet.pageLayout?.customWidthMm ?? 210,
+      customHeightMm: sheet.pageLayout?.customHeightMm ?? 297,
+      orientation: sheet.pageLayout?.orientation || 'landscape',
+      margins: sheet.pageLayout?.margins || 'normal',
+      customMarginsMm: sheet.pageLayout?.customMarginsMm || {
+        top: 25.4,
+        bottom: 25.4,
+        left: 25.4,
+        right: 25.4,
+        unit: 'mm',
+      },
+      columns: 1,
+      lineSpacing: '1.15',
+      pageNumberPosition: sheet.pageLayout?.pageNumberPosition || 'none',
+      pageNumberFormat: sheet.pageLayout?.pageNumberFormat || 'number',
+      headerText: sheet.pageLayout?.headerText || '',
+      footerText: sheet.pageLayout?.footerText || '',
+      showRuler: sheet.pageLayout?.showRuler !== false,
+      firstLineIndentMm: sheet.pageLayout?.firstLineIndentMm ?? 0,
+    }),
+    [sheet.pageLayout]
+  );
+
+  const showPrintPageBreaks = sheet.showPrintPageBreaks !== false;
+
+  const updateSheetPageLayout = (patch: Partial<DocPageLayoutConfig>) => {
+    onChangeSheet({
+      ...sheet,
+      pageLayout: {
+        ...sheetPageLayout,
+        ...patch,
+      },
+    });
+  };
+
+  const toggleShowPrintPageBreaks = () => {
+    onChangeSheet({
+      ...sheet,
+      showPrintPageBreaks: !showPrintPageBreaks,
+    });
+  };
+
+  const printMetrics = useMemo(
+    () => computeSheetPrintPageBreaks(sheet.rows, sheet.columns, sheetPageLayout),
+    [sheet.rows, sheet.columns, sheetPageLayout]
+  );
+
+  const colBreakSet = useMemo(
+    () => new Set(printMetrics.colBreakIndices),
+    [printMetrics.colBreakIndices]
+  );
+
+  const rowBreakSet = useMemo(
+    () => new Set(printMetrics.rowBreakIndices),
+    [printMetrics.rowBreakIndices]
+  );
+
+  const syncCellInputSelectionAnchor = (input: HTMLInputElement | null) => {
+    if (!input) {
+      setCellSelectionAnchor(null);
+      return;
+    }
+    const start = input.selectionStart;
+    const end = input.selectionEnd;
+    if (start === null || end === null || start === end) {
+      setCellSelectionAnchor(null);
+      return;
+    }
+    const rect = input.getBoundingClientRect();
+    const placement: 'above' | 'below' = rect.top > 84 ? 'above' : 'below';
+    const top =
+      placement === 'above'
+        ? Math.max(8, rect.top - 52)
+        : Math.min(window.innerHeight - 54, rect.bottom + 8);
+    const halfBarWidth = Math.min(355, Math.floor((window.innerWidth - 24) / 2));
+    const left = Math.max(
+      halfBarWidth + 12,
+      Math.min(window.innerWidth - halfBarWidth - 12, rect.left + rect.width / 2)
+    );
+    setCellSelectionAnchor({ top, left, placement });
+  };
 
   useEffect(() => {
     if (!dragState) return;
@@ -144,6 +255,23 @@ export function SheetsEditor({
     document.addEventListener('mousedown', handleOutside);
     return () => document.removeEventListener('mousedown', handleOutside);
   }, [borderMenuOpen]);
+
+  useEffect(() => {
+    if (!deleteMenuOpen) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (
+        deletePopoverRef.current &&
+        !deletePopoverRef.current.contains(e.target as Node) &&
+        deleteTriggerRef.current &&
+        !deleteTriggerRef.current.contains(e.target as Node)
+      ) {
+        setDeleteMenuOpen(false);
+        setConfirmResetTable(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    return () => document.removeEventListener('mousedown', handleOutside);
+  }, [deleteMenuOpen]);
 
   const evaluated = useMemo(() => evaluateSheet(sheet), [sheet]);
 
@@ -210,18 +338,70 @@ export function SheetsEditor({
   };
 
   const clearSelectedCellsContent = () => {
-    if (selectedCellRefs.length === 0) return;
-    const nextCells = { ...sheet.cells };
-    let changed = false;
-    for (const ref of selectedCellRefs) {
-      if (nextCells[ref] !== undefined) {
-        delete nextCells[ref];
-        changed = true;
-      }
+    onChangeSheet(clearRangeFromSheet(sheet, selectionRange, 'content'));
+  };
+
+  const handleClearSelection = (mode: 'content' | 'format' | 'both') => {
+    onChangeSheet(clearRangeFromSheet(sheet, selectionRange, mode));
+    setDeleteMenuOpen(false);
+    setConfirmResetTable(false);
+  };
+
+  const handleDeleteSelectedRows = () => {
+    const next = deleteSelectedRowsFromSheet(sheet, selectionRange);
+    onChangeSheet(next);
+    const clampedRow = Math.min(normalizedRange.minRow, Math.max(0, next.rows - 1));
+    const clampedCol = Math.min(normalizedRange.minCol, Math.max(0, next.columns - 1));
+    const nextRef = formatCellRef(clampedCol, clampedRow);
+    setSelectedRef(nextRef);
+    setSelectionRange(selectCellRange(clampedRow, clampedCol));
+    setEditingCellRef(null);
+    setCellSelectionAnchor(null);
+    onActiveCellChange(nextRef);
+    setDeleteMenuOpen(false);
+    setConfirmResetTable(false);
+  };
+
+  const handleDeleteSelectedCols = () => {
+    const next = deleteSelectedColsFromSheet(sheet, selectionRange);
+    onChangeSheet(next);
+    const clampedRow = Math.min(normalizedRange.minRow, Math.max(0, next.rows - 1));
+    const clampedCol = Math.min(normalizedRange.minCol, Math.max(0, next.columns - 1));
+    const nextRef = formatCellRef(clampedCol, clampedRow);
+    setSelectedRef(nextRef);
+    setSelectionRange(selectCellRange(clampedRow, clampedCol));
+    setEditingCellRef(null);
+    setCellSelectionAnchor(null);
+    onActiveCellChange(nextRef);
+    setDeleteMenuOpen(false);
+    setConfirmResetTable(false);
+  };
+
+  const handleResetTable = () => {
+    const next = resetSheetTable(sheet, 12, 6);
+    onChangeSheet(next);
+    setSelectedRef('A1');
+    setSelectionRange(selectCellRange(0, 0));
+    setEditingCellRef(null);
+    setCellSelectionAnchor(null);
+    onActiveCellChange('A1');
+    setDeleteMenuOpen(false);
+    setConfirmResetTable(false);
+  };
+
+  const toggleDeleteMenu = () => {
+    if (deleteMenuOpen) {
+      setDeleteMenuOpen(false);
+      setConfirmResetTable(false);
+      return;
     }
-    if (changed) {
-      onChangeSheet({ ...sheet, cells: nextCells });
+    const rect = deleteTriggerRef.current?.getBoundingClientRect();
+    if (rect) {
+      const left = Math.max(8, Math.min(rect.left, window.innerWidth - 268));
+      setDeletePopoverPos({ top: rect.bottom + 6, left });
     }
+    setConfirmResetTable(false);
+    setDeleteMenuOpen(true);
   };
 
   const filteredFormulaDocs = useMemo(() => {
@@ -626,6 +806,90 @@ export function SheetsEditor({
   const activeRaw = sheet.cells[selectedRef] ?? '';
   const activeEval = evaluated[selectedRef];
 
+  const contextActionHandlersRef = useRef<(actionId: string, payload?: string) => void>(() => {});
+  contextActionHandlersRef.current = (actionId: string, payload?: string) => {
+    switch (actionId) {
+      case 'sheets_add_row':
+        addRow();
+        break;
+      case 'sheets_add_col':
+        addColumn();
+        break;
+      case 'sheets_delete_rows':
+        handleDeleteSelectedRows();
+        break;
+      case 'sheets_delete_cols':
+        handleDeleteSelectedCols();
+        break;
+      case 'sheets_clear_content':
+        handleClearSelection('content');
+        break;
+      case 'sheets_clear_format':
+        handleClearSelection('format');
+        break;
+      case 'sheets_clear_both':
+        handleClearSelection('both');
+        break;
+      case 'sheets_reset_table':
+        handleResetTable();
+        break;
+      case 'sheets_sort_asc':
+        sortActiveColumn('asc');
+        break;
+      case 'sheets_sort_desc':
+        sortActiveColumn('desc');
+        break;
+      case 'sheets_toggle_bold':
+        updateSelectedCellsStyle({ bold: !activeCellStyle.bold });
+        break;
+      case 'sheets_toggle_italic':
+        updateSelectedCellsStyle({ italic: !activeCellStyle.italic });
+        break;
+      case 'sheets_border_all':
+        applyBorderPreset('all');
+        break;
+      case 'sheets_border_none':
+        applyBorderPreset('none');
+        break;
+      case 'sheets_toggle_pagebreaks':
+        toggleShowPrintPageBreaks();
+        break;
+      case 'sheets_toggle_ruler':
+        updateSheetPageLayout({ showRuler: sheetPageLayout.showRuler === false });
+        break;
+      case 'sheets_select_all':
+        handleSelectAllTable();
+        break;
+      case 'sheets_paste_text':
+        if (typeof payload === 'string') {
+          updateCell(selectedRef, payload);
+        }
+        break;
+      case 'sheets_print_preview':
+        onOpenPrintPreview?.(doc, {
+          paperSize: sheetPageLayout.paperSize,
+          customWidthMm: sheetPageLayout.customWidthMm,
+          customHeightMm: sheetPageLayout.customHeightMm,
+          orientation: sheetPageLayout.orientation,
+          margin: sheetPageLayout.margins,
+        });
+        break;
+      default:
+        break;
+    }
+  };
+
+  useEffect(() => {
+    const onSheetContextAction = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ actionId?: string; payload?: string }>).detail;
+      if (detail?.actionId) {
+        contextActionHandlersRef.current(detail.actionId, detail.payload);
+      }
+    };
+    window.addEventListener('vz:sheets-context-action', onSheetContextAction);
+    return () => window.removeEventListener('vz:sheets-context-action', onSheetContextAction);
+  }, []);
+
   return (
     <div className="flex flex-col h-[calc(100dvh-3rem)] sm:h-[calc(100dvh-3.5rem)] max-w-full overflow-x-hidden bg-white dark:bg-[#13161C]">
       {/* Hidden Spreadsheet File Import Input (always mounted across ribbon tabs) */}
@@ -730,6 +994,8 @@ export function SheetsEditor({
                   showInlineBar={true}
                   showContextualPopup={editingCellRef !== null}
                   mobileOnlyContextualDock={true}
+                  desktopAnchorRect={cellSelectionAnchor}
+                  onDismissContextual={() => setCellSelectionAnchor(null)}
                   anchorLabel={selectionLabel}
                   className="!p-1 !border-0 !bg-transparent"
                 />
@@ -748,6 +1014,22 @@ export function SheetsEditor({
                 >
                   <Grid3x3 className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
                   <span>{lang === 'id' ? 'Garis Tepi' : 'Borders'}</span>
+                </button>
+
+                <button
+                  ref={deleteTriggerRef}
+                  type="button"
+                  data-testid="sheets-delete-menu-btn"
+                  onClick={toggleDeleteMenu}
+                  title={lang === 'id' ? 'Hapus baris, kolom, isi sel, atau reset seluruh tabel' : 'Delete rows, columns, clear cells, or reset table'}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium cursor-pointer whitespace-nowrap ${
+                    deleteMenuOpen
+                      ? 'border-rose-500 bg-rose-50 dark:bg-rose-500/15 text-rose-700 dark:text-rose-300'
+                      : 'border-rose-200/80 dark:border-rose-500/30 bg-white dark:bg-[#13161C] text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-500/10'
+                  }`}
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>{lang === 'id' ? 'Hapus Tabel / Sel' : 'Delete'}</span>
                 </button>
 
                 <span className="h-4 w-px bg-slate-200 dark:bg-[#232732] hidden sm:inline-block" />
@@ -777,6 +1059,176 @@ export function SheetsEditor({
                   <LayoutTemplate className="w-3.5 h-3.5" />
                   <span>{lang === 'id' ? 'Galeri Template' : 'Templates Gallery'}</span>
                 </button>
+              </>
+            ),
+          },
+          {
+            id: 'layout',
+            labelId: 'Tata Letak',
+            labelEn: 'Page Layout',
+            content: (
+              <>
+                <select
+                  aria-label={lang === 'id' ? 'Ukuran Kertas Cetak' : 'Print Paper Size'}
+                  data-testid="sheets-paper-size-select"
+                  value={sheetPageLayout.paperSize}
+                  onChange={(e) =>
+                    updateSheetPageLayout({ paperSize: e.target.value as DocPaperSize })
+                  }
+                  className="px-2 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#0B0D11] text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer"
+                >
+                  <option value="a4">A4 (210 × 297 mm)</option>
+                  <option value="letter">Letter (216 × 279 mm)</option>
+                  <option value="legal">Legal (216 × 356 mm)</option>
+                  <option value="f4">F4 / Folio (215 × 330 mm)</option>
+                  <option value="a3">A3 (297 × 420 mm)</option>
+                  <option value="a5">A5 (148 × 210 mm)</option>
+                  <option value="b5">B5 (176 × 250 mm)</option>
+                  <option value="custom">{lang === 'id' ? 'Kustom (mm)' : 'Custom (mm)'}</option>
+                </select>
+
+                {sheetPageLayout.paperSize === 'custom' && (
+                  <div className="inline-flex items-center gap-1 text-[11px] font-mono text-slate-600 dark:text-slate-300">
+                    <input
+                      type="number"
+                      min={60}
+                      max={600}
+                      aria-label="Custom paper width mm"
+                      value={sheetPageLayout.customWidthMm ?? 210}
+                      onChange={(e) =>
+                        updateSheetPageLayout({
+                          customWidthMm: Math.max(60, Math.min(600, Number(e.target.value) || 210)),
+                        })
+                      }
+                      className="w-14 px-1.5 py-1 rounded border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#0B0D11] text-xs"
+                    />
+                    <span>×</span>
+                    <input
+                      type="number"
+                      min={60}
+                      max={800}
+                      aria-label="Custom paper height mm"
+                      value={sheetPageLayout.customHeightMm ?? 297}
+                      onChange={(e) =>
+                        updateSheetPageLayout({
+                          customHeightMm: Math.max(60, Math.min(800, Number(e.target.value) || 297)),
+                        })
+                      }
+                      className="w-14 px-1.5 py-1 rounded border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#0B0D11] text-xs"
+                    />
+                    <span>mm</span>
+                  </div>
+                )}
+
+                <div className="inline-flex rounded-lg border border-slate-200 dark:border-[#232732] overflow-hidden bg-white dark:bg-[#13161C]">
+                  <button
+                    type="button"
+                    data-testid="sheets-orient-portrait"
+                    onClick={() => updateSheetPageLayout({ orientation: 'portrait' })}
+                    className={`px-2.5 py-1.5 text-xs font-medium cursor-pointer transition-colors ${
+                      sheetPageLayout.orientation === 'portrait'
+                        ? 'bg-blue-600 text-white'
+                        : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B]'
+                    }`}
+                  >
+                    {lang === 'id' ? 'Potret' : 'Portrait'}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="sheets-orient-landscape"
+                    onClick={() => updateSheetPageLayout({ orientation: 'landscape' })}
+                    className={`px-2.5 py-1.5 text-xs font-medium border-l border-slate-200 dark:border-[#232732] cursor-pointer transition-colors ${
+                      sheetPageLayout.orientation === 'landscape'
+                        ? 'bg-blue-600 text-white'
+                        : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B]'
+                    }`}
+                  >
+                    {lang === 'id' ? 'Lanskap' : 'Landscape'}
+                  </button>
+                </div>
+
+                <select
+                  aria-label={lang === 'id' ? 'Margin Halaman' : 'Page Margins'}
+                  data-testid="sheets-margins-select"
+                  value={sheetPageLayout.margins}
+                  onChange={(e) =>
+                    updateSheetPageLayout({ margins: e.target.value as DocMarginPreset })
+                  }
+                  className="px-2 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#0B0D11] text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer"
+                >
+                  <option value="normal">{lang === 'id' ? 'Margin Normal (2.54 cm)' : 'Normal (2.54 cm)'}</option>
+                  <option value="narrow">{lang === 'id' ? 'Margin Sempit (1.27 cm)' : 'Narrow (1.27 cm)'}</option>
+                  <option value="wide">{lang === 'id' ? 'Margin Lebar (3.18 cm)' : 'Wide (3.18 cm)'}</option>
+                  <option value="custom">{lang === 'id' ? 'Margin Kustom (mm)' : 'Custom (mm)'}</option>
+                </select>
+
+                {sheetPageLayout.margins === 'custom' && (
+                  <div className="inline-flex items-center gap-1 text-[11px] font-mono text-slate-600 dark:text-slate-300">
+                    {(['top', 'bottom', 'left', 'right'] as const).map((side) => (
+                      <label key={side} className="inline-flex items-center gap-0.5">
+                        <span className="uppercase text-[10px] text-slate-400">{side[0]}:</span>
+                        <input
+                          type="number"
+                          min={5}
+                          max={70}
+                          value={Math.round(sheetPageLayout.customMarginsMm?.[side] ?? 25.4)}
+                          onChange={(e) => {
+                            const val = Math.max(5, Math.min(70, Number(e.target.value) || 25));
+                            updateSheetPageLayout({
+                              margins: 'custom',
+                              customMarginsMm: {
+                                top: sheetPageLayout.customMarginsMm?.top ?? 25.4,
+                                bottom: sheetPageLayout.customMarginsMm?.bottom ?? 25.4,
+                                left: sheetPageLayout.customMarginsMm?.left ?? 25.4,
+                                right: sheetPageLayout.customMarginsMm?.right ?? 25.4,
+                                unit: 'mm',
+                                [side]: val,
+                              },
+                            });
+                          }}
+                          className="w-11 px-1 py-1 rounded border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#0B0D11] text-[11px]"
+                        />
+                      </label>
+                    ))}
+                  </div>
+                )}
+
+                <span className="h-4 w-px bg-slate-200 dark:bg-[#232732] hidden sm:inline-block" />
+
+                <button
+                  type="button"
+                  data-testid="sheets-toggle-ruler-btn"
+                  onClick={() => updateSheetPageLayout({ showRuler: sheetPageLayout.showRuler === false })}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium cursor-pointer whitespace-nowrap ${
+                    sheetPageLayout.showRuler !== false
+                      ? 'border-blue-500 bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300'
+                      : 'border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B]'
+                  }`}
+                >
+                  <Ruler className="w-3.5 h-3.5" />
+                  <span>{lang === 'id' ? 'Mistar (Ruler)' : 'Ruler'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  data-testid="sheets-toggle-pagebreaks-btn"
+                  onClick={toggleShowPrintPageBreaks}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium cursor-pointer whitespace-nowrap ${
+                    showPrintPageBreaks
+                      ? 'border-blue-500 bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300'
+                      : 'border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B]'
+                  }`}
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  <span>{lang === 'id' ? 'Garis Batas Cetak' : 'Print Page Breaks'}</span>
+                </button>
+
+                <span
+                  data-testid="sheets-print-metrics-badge"
+                  className="font-mono text-[11px] text-slate-500 dark:text-slate-400 tabular-nums px-2 whitespace-nowrap"
+                >
+                  {printMetrics.paperWidthMm}×{printMetrics.paperHeightMm}mm · {printMetrics.colsPerPage} kol × {printMetrics.rowsPerPage} brs/hal · {printMetrics.totalPages} {lang === 'id' ? 'hal' : 'pg'}
+                </span>
               </>
             ),
           },
@@ -942,7 +1394,13 @@ export function SheetsEditor({
                   doc={doc}
                   lang={lang}
                   onOpenPrintPreview={onOpenPrintPreview}
-                  defaultOverrides={{ orientation: printLandscape ? 'landscape' : 'portrait' }}
+                  defaultOverrides={{
+                    paperSize: sheetPageLayout.paperSize,
+                    customWidthMm: sheetPageLayout.customWidthMm,
+                    customHeightMm: sheetPageLayout.customHeightMm,
+                    orientation: sheetPageLayout.orientation,
+                    margin: sheetPageLayout.margins,
+                  }}
                 />
               </>
             ),
@@ -1243,6 +1701,126 @@ export function SheetsEditor({
           document.body
         )}
 
+      {/* Delete Row/Col/Clear/Reset Table Popover Portal */}
+      {deleteMenuOpen &&
+        deletePopoverPos &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            ref={deletePopoverRef}
+            data-testid="sheets-delete-popover"
+            style={{ top: `${deletePopoverPos.top}px`, left: `${deletePopoverPos.left}px` }}
+            className="fixed z-[110] w-[264px] rounded-xl border border-slate-200 dark:border-[#2A3142] bg-white dark:bg-[#13161C] shadow-2xl p-2 space-y-1"
+          >
+            <div className="flex items-center justify-between px-2 py-1 border-b border-slate-100 dark:border-[#232732]">
+              <span className="text-[11px] font-bold text-slate-900 dark:text-white">
+                {lang === 'id' ? `Hapus & Bersihkan (${selectionLabel})` : `Delete & Clear (${selectionLabel})`}
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setDeleteMenuOpen(false);
+                  setConfirmResetTable(false);
+                }}
+                className="p-0.5 rounded text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer"
+                aria-label="Tutup menu hapus"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            <button
+              type="button"
+              data-testid="sheets-delete-rows-btn"
+              onClick={handleDeleteSelectedRows}
+              className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs font-medium text-left text-slate-700 dark:text-slate-200 hover:bg-rose-50 dark:hover:bg-rose-500/15 hover:text-rose-700 dark:hover:text-rose-300 cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5 text-rose-500 shrink-0" />
+              <span>
+                {lang === 'id'
+                  ? `Hapus Baris Terpilih (${normalizedRange.minRow + 1}${normalizedRange.maxRow > normalizedRange.minRow ? `–${normalizedRange.maxRow + 1}` : ''})`
+                  : `Delete Selected Row(s)`}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              data-testid="sheets-delete-cols-btn"
+              onClick={handleDeleteSelectedCols}
+              className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs font-medium text-left text-slate-700 dark:text-slate-200 hover:bg-rose-50 dark:hover:bg-rose-500/15 hover:text-rose-700 dark:hover:text-rose-300 cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5 text-rose-500 shrink-0" />
+              <span>
+                {lang === 'id'
+                  ? `Hapus Kolom Terpilih (${colIndexToLetter(normalizedRange.minCol)}${normalizedRange.maxCol > normalizedRange.minCol ? `–${colIndexToLetter(normalizedRange.maxCol)}` : ''})`
+                  : `Delete Selected Column(s)`}
+              </span>
+            </button>
+
+            <div className="h-px bg-slate-100 dark:bg-[#232732] my-1" />
+
+            <button
+              type="button"
+              data-testid="sheets-clear-content-btn"
+              onClick={() => handleClearSelection('content')}
+              className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs font-medium text-left text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer"
+            >
+              <Eraser className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+              <span>{lang === 'id' ? 'Kosongkan Isi Sel Terpilih' : 'Clear Selected Cell Content'}</span>
+            </button>
+
+            <button
+              type="button"
+              data-testid="sheets-clear-both-btn"
+              onClick={() => handleClearSelection('both')}
+              className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs font-medium text-left text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer"
+            >
+              <Eraser className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+              <span>{lang === 'id' ? 'Bersihkan Isi & Format Sel' : 'Clear Content & Formatting'}</span>
+            </button>
+
+            <div className="h-px bg-slate-100 dark:bg-[#232732] my-1" />
+
+            {!confirmResetTable ? (
+              <button
+                type="button"
+                data-testid="sheets-reset-table-btn"
+                onClick={() => setConfirmResetTable(true)}
+                className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs font-semibold text-left text-rose-700 dark:text-rose-300 bg-rose-50/70 dark:bg-rose-500/10 hover:bg-rose-100 dark:hover:bg-rose-500/20 cursor-pointer"
+              >
+                <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+                <span>{lang === 'id' ? 'Hapus / Reset Seluruh Tabel' : 'Delete / Reset Entire Table'}</span>
+              </button>
+            ) : (
+              <div className="p-2 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-500/40 space-y-2">
+                <p className="text-[11px] text-rose-800 dark:text-rose-200 leading-snug">
+                  {lang === 'id'
+                    ? 'Hapus semua isi & format lalu kembalikan ke grid kosong 12×6?'
+                    : 'Clear all data & formatting and reset to a blank 12×6 grid?'}
+                </p>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    data-testid="sheets-confirm-reset-table-btn"
+                    onClick={handleResetTable}
+                    className="flex-1 px-2.5 py-1 rounded-md bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold cursor-pointer"
+                  >
+                    {lang === 'id' ? 'Ya, Reset Tabel' : 'Yes, Reset'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmResetTable(false)}
+                    className="px-2.5 py-1 rounded-md border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-xs text-slate-600 dark:text-slate-300 cursor-pointer"
+                  >
+                    {lang === 'id' ? 'Batal' : 'Cancel'}
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>,
+          document.body
+        )}
+
       {/* Formula Bar */}
       <div className="px-3 sm:px-6 py-2 bg-[#FAFAFA] dark:bg-[#0B0D11] border-b border-slate-200 dark:border-[#232732] flex items-center gap-2 sm:gap-3">
         <div
@@ -1283,7 +1861,7 @@ export function SheetsEditor({
         )}
       </div>
 
-      {/* Interactive Spreadsheet Grid (Self-contained scroll so viewport never shifts) */}
+      {/* Interactive Spreadsheet Grid + Inherited VZ Docs Rulers + Dashed Print Page-Break Preview */}
       <div
         tabIndex={0}
         onKeyDown={(e) => {
@@ -1297,261 +1875,408 @@ export function SheetsEditor({
             clearSelectedCellsContent();
           }
         }}
-        className="flex-1 overflow-auto overscroll-contain max-w-full focus:outline-none"
+        className="flex-1 overflow-auto overscroll-contain max-w-full focus:outline-none bg-slate-50/60 dark:bg-[#0D1016]"
       >
-        <table className="w-full border-collapse table-fixed min-w-[680px]">
-          <thead className="sticky top-0 z-10 bg-slate-50 dark:bg-[#191E28]">
-            <tr>
-              <th className="sticky left-0 z-20 bg-slate-50 dark:bg-[#191E28] w-11 border-b border-r border-slate-200 dark:border-[#232732] p-0">
-                <button
-                  type="button"
-                  data-testid="sheets-select-all-btn"
-                  onClick={handleSelectAllTable}
-                  title={lang === 'id' ? 'Pilih semua sel tabel (Select All)' : 'Select all cells in table'}
-                  className={`w-full h-full py-1.5 text-[11px] font-mono font-bold transition-colors cursor-pointer ${
-                    selectionRange.mode === 'all'
-                      ? 'bg-blue-600 text-white'
-                      : 'text-slate-500 dark:text-slate-400 hover:bg-blue-50 dark:hover:bg-blue-500/20 hover:text-blue-600'
-                  }`}
+        {/* Horizontal Inherited VZ Docs Ruler */}
+        {sheetPageLayout.showRuler !== false && (
+          <div className="sticky top-0 z-30 flex items-center bg-slate-100/95 dark:bg-[#11141B]/95 border-b border-slate-200 dark:border-[#232732] py-1 pr-1 no-print">
+            <div className="sticky left-0 z-30 w-7 shrink-0 text-center font-mono text-[9px] text-slate-400 bg-slate-100/95 dark:bg-[#11141B]/95 select-none">
+              cm
+            </div>
+            <div className="w-11 shrink-0 text-center font-mono text-[9px] text-slate-400 select-none">
+              #
+            </div>
+            <div className="flex-1 min-w-[640px]">
+              <InteractivePaperRuler
+                lang={lang}
+                pageLayout={sheetPageLayout}
+                onUpdatePageLayout={updateSheetPageLayout}
+                paperWidthMm={printMetrics.paperWidthMm}
+                className="w-full"
+              />
+            </div>
+          </div>
+        )}
+
+        <div className="flex items-stretch w-full min-w-0">
+          {/* Vertical Inherited VZ Docs Ruler */}
+          {sheetPageLayout.showRuler !== false && (
+            <div className="sticky left-0 z-25 w-7 bg-slate-100/95 dark:bg-[#11141B]/95 border-r border-slate-200 dark:border-[#232732] px-0.5 py-1 flex items-stretch justify-center shrink-0 no-print">
+              <InteractiveVerticalPaperRuler
+                lang={lang}
+                pageLayout={sheetPageLayout}
+                onUpdatePageLayout={updateSheetPageLayout}
+                paperHeightMm={printMetrics.paperHeightMm}
+                heightPx={Math.max(360, sheet.rows * 36 + 32)}
+              />
+            </div>
+          )}
+
+          <table
+            style={{ minWidth: `${Math.max(680, 44 + sheet.columns * 136)}px` }}
+            className="flex-1 w-full border-collapse table-fixed bg-white dark:bg-[#13161C]"
+          >
+            <colgroup>
+              <col className="w-11" />
+              {Array.from({ length: sheet.columns }).map((_, cIdx) => (
+                <col key={cIdx} style={{ minWidth: '128px' }} />
+              ))}
+            </colgroup>
+            <thead
+              className={`sticky ${
+                sheetPageLayout.showRuler !== false ? 'top-[33px]' : 'top-0'
+              } z-20 bg-slate-50 dark:bg-[#191E28]`}
+            >
+              <tr>
+                <th
+                  className={`sticky ${
+                    sheetPageLayout.showRuler !== false ? 'left-7' : 'left-0'
+                  } z-20 bg-slate-50 dark:bg-[#191E28] w-11 border-b border-r border-slate-200 dark:border-[#232732] p-0`}
                 >
-                  #
-                </button>
-              </th>
-              {Array.from({ length: sheet.columns }).map((_, cIdx) => {
-                const colLetter = colIndexToLetter(cIdx);
-                const isColHighlighted =
-                  cIdx >= normalizedRange.minCol && cIdx <= normalizedRange.maxCol;
-                const isFullColSelected =
-                  selectionRange.mode === 'all' ||
-                  (selectionRange.mode === 'col' && isColHighlighted);
-                return (
-                  <th
-                    key={cIdx}
-                    data-testid={`sheets-col-header-${colLetter}`}
-                    onPointerDown={(e) => {
-                      e.preventDefault();
-                      handleColHeaderPointerDown(cIdx, e.shiftKey);
-                    }}
-                    onPointerEnter={() => {
-                      if (dragState?.kind === 'col') {
-                        setSelectionRange(selectColRange(dragState.anchorCol, cIdx, sheet.rows));
-                      }
-                    }}
-                    title={
-                      lang === 'id'
-                        ? `Pilih Kolom ${colLetter} (Shift+Klik atau seret untuk multi-kolom)`
-                        : `Select Column ${colLetter} (Shift+Click or drag for multiple)`
-                    }
-                    className={`border-b border-r border-slate-200 dark:border-[#232732] text-xs font-mono py-1.5 px-2 text-center select-none cursor-pointer transition-colors ${
-                      isFullColSelected
-                        ? 'bg-blue-600 text-white font-bold'
-                        : isColHighlighted
-                        ? 'bg-blue-50 dark:bg-blue-500/20 text-blue-700 dark:text-blue-300 font-semibold'
-                        : 'text-slate-500 dark:text-slate-400 font-medium hover:bg-slate-100 dark:hover:bg-[#232A38]'
+                  <button
+                    type="button"
+                    data-testid="sheets-select-all-btn"
+                    onClick={handleSelectAllTable}
+                    title={lang === 'id' ? 'Pilih semua sel tabel (Select All)' : 'Select all cells in table'}
+                    className={`w-full h-full py-1.5 text-[11px] font-mono font-bold transition-colors cursor-pointer ${
+                      selectionRange.mode === 'all'
+                        ? 'bg-blue-600 text-white'
+                        : 'text-slate-500 dark:text-slate-400 hover:bg-blue-50 dark:hover:bg-blue-500/20 hover:text-blue-600'
                     }`}
                   >
-                    {colLetter}
-                  </th>
+                    #
+                  </button>
+                </th>
+                {Array.from({ length: sheet.columns }).map((_, cIdx) => {
+                  const colLetter = colIndexToLetter(cIdx);
+                  const isColHighlighted =
+                    cIdx >= normalizedRange.minCol && cIdx <= normalizedRange.maxCol;
+                  const isFullColSelected =
+                    selectionRange.mode === 'all' ||
+                    (selectionRange.mode === 'col' && isColHighlighted);
+                  const isColPrintBreak = showPrintPageBreaks && colBreakSet.has(cIdx);
+                  return (
+                    <th
+                      key={cIdx}
+                      data-testid={`sheets-col-header-${colLetter}`}
+                      data-print-break-col={isColPrintBreak ? 'true' : undefined}
+                      onPointerDown={(e) => {
+                        if (e.button === 2) return;
+                        e.preventDefault();
+                        handleColHeaderPointerDown(cIdx, e.shiftKey);
+                      }}
+                      onContextMenu={() => {
+                        if (!isFullColSelected) {
+                          handleColHeaderPointerDown(cIdx, false);
+                        }
+                      }}
+                      onPointerEnter={() => {
+                        if (dragState?.kind === 'col') {
+                          setSelectionRange(selectColRange(dragState.anchorCol, cIdx, sheet.rows));
+                        }
+                      }}
+                      title={
+                        lang === 'id'
+                          ? `Pilih Kolom ${colLetter} (Shift+Klik atau seret untuk multi-kolom)`
+                          : `Select Column ${colLetter} (Shift+Click or drag for multiple)`
+                      }
+                      className={`relative border-b border-r border-slate-200 dark:border-[#232732] text-xs font-mono py-1.5 px-2 text-center select-none cursor-pointer transition-colors ${
+                        isFullColSelected
+                          ? 'bg-blue-600 text-white font-bold'
+                          : isColHighlighted
+                          ? 'bg-blue-50 dark:bg-blue-500/20 text-blue-700 dark:text-blue-300 font-semibold'
+                          : 'text-slate-500 dark:text-slate-400 font-medium hover:bg-slate-100 dark:hover:bg-[#232A38]'
+                      }`}
+                    >
+                      {colLetter}
+                      {isColPrintBreak && (
+                        <span
+                          aria-hidden="true"
+                          data-testid={`sheet-col-break-${cIdx}`}
+                          className="pointer-events-none absolute inset-y-0 right-0 w-0 border-r-2 border-dashed border-blue-500/90 z-20"
+                        />
+                      )}
+                    </th>
+                  );
+                })}
+              </tr>
+            </thead>
+            <tbody>
+              {Array.from({ length: sheet.rows }).map((_, rIdx) => {
+                const isRowHighlighted =
+                  rIdx >= normalizedRange.minRow && rIdx <= normalizedRange.maxRow;
+                const isFullRowSelected =
+                  selectionRange.mode === 'all' ||
+                  (selectionRange.mode === 'row' && isRowHighlighted);
+                const isRowPrintBreak = showPrintPageBreaks && rowBreakSet.has(rIdx);
+                return (
+                  <tr
+                    key={rIdx}
+                    className={`h-9 ${
+                      rIdx === 0 && sheet.freezeHeader
+                        ? `sticky ${sheetPageLayout.showRuler !== false ? 'top-[63px]' : 'top-[30px]'} z-10 shadow-xs`
+                        : ''
+                    }`}
+                  >
+                    <td
+                      data-testid={`sheets-row-header-${rIdx + 1}`}
+                      data-print-break-row={isRowPrintBreak ? 'true' : undefined}
+                      onPointerDown={(e) => {
+                        if (e.button === 2) return;
+                        e.preventDefault();
+                        handleRowHeaderPointerDown(rIdx, e.shiftKey);
+                      }}
+                      onContextMenu={() => {
+                        if (!isFullRowSelected) {
+                          handleRowHeaderPointerDown(rIdx, false);
+                        }
+                      }}
+                      onPointerEnter={() => {
+                        if (dragState?.kind === 'row') {
+                          setSelectionRange(selectRowRange(dragState.anchorRow, rIdx, sheet.columns));
+                        }
+                      }}
+                      title={
+                        lang === 'id'
+                          ? `Pilih Baris ${rIdx + 1} (Shift+Klik atau seret untuk multi-baris)`
+                          : `Select Row ${rIdx + 1} (Shift+Click or drag for multiple)`
+                      }
+                      className={`relative sticky ${
+                        sheetPageLayout.showRuler !== false ? 'left-7' : 'left-0'
+                      } z-10 border-b border-r border-slate-200 dark:border-[#232732] text-center font-mono text-[11px] tabular-nums select-none cursor-pointer transition-colors ${
+                        isFullRowSelected
+                          ? 'bg-blue-600 text-white font-bold'
+                          : isRowHighlighted
+                          ? 'bg-blue-50 dark:bg-blue-500/20 text-blue-700 dark:text-blue-300 font-semibold'
+                          : 'bg-slate-50/90 dark:bg-[#161A23] text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-[#232A38]'
+                      }`}
+                    >
+                      {rIdx + 1}
+                      {isRowPrintBreak && (
+                        <span
+                          aria-hidden="true"
+                          data-testid={`sheet-row-break-${rIdx}`}
+                          className="pointer-events-none absolute inset-x-0 bottom-0 h-0 border-b-2 border-dashed border-blue-500/90 z-20"
+                        />
+                      )}
+                    </td>
+                    {Array.from({ length: sheet.columns }).map((__, cIdx) => {
+                      const ref = formatCellRef(cIdx, rIdx);
+                      const isPrimaryCell = selectedRef === ref;
+                      const inRange = isCellInSelection(
+                        selectionRange,
+                        rIdx,
+                        cIdx,
+                        sheet.rows,
+                        sheet.columns
+                      );
+                      const isMultiRange = selectedCellRefs.length > 1;
+                      const isEditingThis = isPrimaryCell && !isMultiRange && editingCellRef === ref;
+                      const ev = evaluated[ref];
+                      const peer = peerCellMap.get(ref);
+                      const isHeaderRow = rIdx === 0;
+                      const isNumeric = ev?.numeric !== null && !ev?.error;
+                      const cellStyle = sheet.cellStyles?.[ref];
+                      const isColPrintBreak = showPrintPageBreaks && colBreakSet.has(cIdx);
+                      const isPageOriginCell =
+                        showPrintPageBreaks &&
+                        rIdx % printMetrics.rowsPerPage === 0 &&
+                        cIdx % printMetrics.colsPerPage === 0;
+                      const pageNumber = isPageOriginCell
+                        ? Math.floor(rIdx / printMetrics.rowsPerPage) * printMetrics.horizontalPages +
+                          Math.floor(cIdx / printMetrics.colsPerPage) +
+                          1
+                        : null;
+
+                      return (
+                        <td
+                          key={ref}
+                          data-testid={`sheet-cell-${ref}`}
+                          data-sheet-ref={ref}
+                          data-in-selection={inRange ? 'true' : 'false'}
+                          data-print-break-col={isColPrintBreak ? 'true' : undefined}
+                          data-print-break-row={isRowPrintBreak ? 'true' : undefined}
+                          onPointerDown={(e) => {
+                            if (e.button === 2) return;
+                            if ((e.target as HTMLElement).tagName === 'INPUT') return;
+                            handleCellPointerDown(rIdx, cIdx, e.shiftKey);
+                          }}
+                          onContextMenu={() => {
+                            if (!inRange) {
+                              setSelectedRef(ref);
+                              setSelectionRange(selectCellRange(rIdx, cIdx));
+                              setEditingCellRef(null);
+                              setCellSelectionAnchor(null);
+                              onActiveCellChange(ref);
+                            }
+                          }}
+                          onPointerEnter={() => handleCellPointerEnter(rIdx, cIdx)}
+                          onClick={() => {
+                            if (selectedCellRefs.length === 1 && selectedRef === ref) {
+                              setEditingCellRef(ref);
+                            }
+                          }}
+                          onDoubleClick={() => {
+                            setSelectedRef(ref);
+                            setSelectionRange(selectCellRange(rIdx, cIdx));
+                            setEditingCellRef(ref);
+                          }}
+                          style={{
+                            ...(peer ? { boxShadow: `inset 0 0 0 2px ${peer.color}` } : {}),
+                            ...(cellStyle?.bgColor ? { backgroundColor: cellStyle.bgColor } : {}),
+                            ...(cellStyle?.borders?.top ? { borderTop: cellStyle.borders.top } : {}),
+                            ...(cellStyle?.borders?.right ? { borderRight: cellStyle.borders.right } : {}),
+                            ...(cellStyle?.borders?.bottom ? { borderBottom: cellStyle.borders.bottom } : {}),
+                            ...(cellStyle?.borders?.left ? { borderLeft: cellStyle.borders.left } : {}),
+                          }}
+                          className={`relative border-b border-r border-slate-200 dark:border-[#232732] p-0 transition-colors select-none ${
+                            isPrimaryCell
+                              ? 'ring-2 ring-inset ring-blue-600 bg-blue-50/40 dark:bg-blue-500/15 z-1'
+                              : inRange
+                              ? 'bg-blue-50/55 dark:bg-blue-500/15'
+                              : isHeaderRow
+                              ? 'bg-slate-50 dark:bg-[#161A23]'
+                              : 'hover:bg-slate-50/60 dark:hover:bg-[#181C25]'
+                          }`}
+                        >
+                          {pageNumber !== null && (
+                            <span
+                              aria-hidden="true"
+                              data-testid={`sheet-page-badge-${pageNumber}`}
+                              className="pointer-events-none select-none absolute top-0.5 right-1 z-10 font-mono text-[9px] font-semibold text-blue-500/80 dark:text-blue-400/80 leading-none"
+                            >
+                              {lang === 'id' ? `Hal ${pageNumber}` : `Pg ${pageNumber}`}
+                            </span>
+                          )}
+                          {isColPrintBreak && (
+                            <span
+                              aria-hidden="true"
+                              className="pointer-events-none absolute inset-y-0 right-0 w-0 border-r-2 border-dashed border-blue-500/85 z-20"
+                            />
+                          )}
+                          {isRowPrintBreak && (
+                            <span
+                              aria-hidden="true"
+                              className="pointer-events-none absolute inset-x-0 bottom-0 h-0 border-b-2 border-dashed border-blue-500/85 z-20"
+                            />
+                          )}
+
+                          {isEditingThis || (isPrimaryCell && !isMultiRange) ? (
+                            <input
+                              type="text"
+                              aria-label={`Cell ${ref}`}
+                              value={sheet.cells[ref] ?? ''}
+                              onFocus={() => setEditingCellRef(ref)}
+                              onBlur={(e) => {
+                                const nextFocus = e.relatedTarget as HTMLElement | null;
+                                if (nextFocus?.closest('[data-testid="visual-desktop-floating-bar"]')) {
+                                  return;
+                                }
+                                setCellSelectionAnchor(null);
+                                setEditingCellRef((prev) => (prev === ref ? null : prev));
+                              }}
+                              onSelect={(e) => syncCellInputSelectionAnchor(e.currentTarget)}
+                              onMouseUp={(e) => syncCellInputSelectionAnchor(e.currentTarget)}
+                              onKeyUp={(e) => syncCellInputSelectionAnchor(e.currentTarget)}
+                              onChange={(e) => {
+                                updateCell(ref, e.target.value);
+                                syncCellInputSelectionAnchor(e.currentTarget);
+                              }}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                  e.preventDefault();
+                                  setCellSelectionAnchor(null);
+                                  if (rIdx + 1 < sheet.rows) {
+                                    const nextRef = formatCellRef(cIdx, rIdx + 1);
+                                    selectCell(nextRef);
+                                    setEditingCellRef(nextRef);
+                                  }
+                                } else if (e.key === 'Tab') {
+                                  e.preventDefault();
+                                  setCellSelectionAnchor(null);
+                                  if (cIdx + 1 < sheet.columns) {
+                                    const nextRef = formatCellRef(cIdx + 1, rIdx);
+                                    selectCell(nextRef);
+                                    setEditingCellRef(nextRef);
+                                  }
+                                } else if (e.key === 'Escape') {
+                                  setCellSelectionAnchor(null);
+                                }
+                              }}
+                              style={{
+                                ...(cellStyle?.fontFamily ? { fontFamily: resolveFontFamilyCss(cellStyle.fontFamily) } : {}),
+                                ...(cellStyle?.fontSize ? { fontSize: `${cellStyle.fontSize}pt` } : {}),
+                                ...(cellStyle?.textColor ? { color: cellStyle.textColor } : {}),
+                                ...(cellStyle?.bold ? { fontWeight: 700 } : {}),
+                                ...(cellStyle?.italic ? { fontStyle: 'italic' } : {}),
+                                ...(cellStyle?.align ? { textAlign: cellStyle.align } : {}),
+                                ...(cellStyle?.underline || cellStyle?.strikethrough || cellStyle?.doubleStrikethrough
+                                  ? {
+                                      textDecorationLine: [
+                                        cellStyle.underline ? 'underline' : '',
+                                        cellStyle.strikethrough || cellStyle.doubleStrikethrough ? 'line-through' : '',
+                                      ]
+                                        .filter(Boolean)
+                                        .join(' '),
+                                      ...(cellStyle.doubleStrikethrough ? { textDecorationStyle: 'double' } : {}),
+                                    }
+                                  : {}),
+                              }}
+                              className="w-full h-9 px-2.5 bg-transparent text-xs sm:text-sm font-mono text-slate-900 dark:text-white focus:outline-none select-text"
+                            />
+                          ) : (
+                            <div
+                              data-cell={ref}
+                              style={{
+                                ...(cellStyle?.fontFamily ? { fontFamily: resolveFontFamilyCss(cellStyle.fontFamily) } : {}),
+                                ...(cellStyle?.fontSize ? { fontSize: `${cellStyle.fontSize}pt` } : {}),
+                                ...(cellStyle?.textColor && !ev?.error ? { color: cellStyle.textColor } : {}),
+                                ...(cellStyle?.bold ? { fontWeight: 700 } : {}),
+                                ...(cellStyle?.italic ? { fontStyle: 'italic' } : {}),
+                                ...(cellStyle?.underline || cellStyle?.strikethrough || cellStyle?.doubleStrikethrough
+                                  ? {
+                                      textDecorationLine: [
+                                        cellStyle.underline ? 'underline' : '',
+                                        cellStyle.strikethrough || cellStyle.doubleStrikethrough ? 'line-through' : '',
+                                      ]
+                                        .filter(Boolean)
+                                        .join(' '),
+                                      ...(cellStyle.doubleStrikethrough ? { textDecorationStyle: 'double' } : {}),
+                                    }
+                                  : {}),
+                              }}
+                              className={`w-full h-9 px-2.5 flex items-center text-xs sm:text-sm truncate cursor-cell ${
+                                cellStyle?.align === 'center'
+                                  ? 'justify-center'
+                                  : cellStyle?.align === 'right'
+                                  ? 'justify-end'
+                                  : cellStyle?.align === 'left'
+                                  ? 'justify-start'
+                                  : isNumeric
+                                  ? 'justify-end font-mono tabular-nums'
+                                  : 'justify-start'
+                              } ${
+                                ev?.error
+                                  ? 'text-rose-600 font-mono font-semibold'
+                                  : isHeaderRow
+                                  ? 'font-semibold text-slate-900 dark:text-white'
+                                  : ev?.isFormula
+                                  ? 'font-semibold text-blue-700 dark:text-blue-300'
+                                  : 'text-slate-700 dark:text-slate-200'
+                              }`}
+                            >
+                              {formatEvaluatedCellDisplay(ev)}
+                            </div>
+                          )}
+                        </td>
+                      );
+                    })}
+                  </tr>
                 );
               })}
-            </tr>
-          </thead>
-          <tbody>
-            {Array.from({ length: sheet.rows }).map((_, rIdx) => {
-              const isRowHighlighted =
-                rIdx >= normalizedRange.minRow && rIdx <= normalizedRange.maxRow;
-              const isFullRowSelected =
-                selectionRange.mode === 'all' ||
-                (selectionRange.mode === 'row' && isRowHighlighted);
-              return (
-                <tr
-                  key={rIdx}
-                  className={`h-9 ${
-                    rIdx === 0 && sheet.freezeHeader
-                      ? 'sticky top-[30px] z-10 shadow-xs'
-                      : ''
-                  }`}
-                >
-                  <td
-                    data-testid={`sheets-row-header-${rIdx + 1}`}
-                    onPointerDown={(e) => {
-                      e.preventDefault();
-                      handleRowHeaderPointerDown(rIdx, e.shiftKey);
-                    }}
-                    onPointerEnter={() => {
-                      if (dragState?.kind === 'row') {
-                        setSelectionRange(selectRowRange(dragState.anchorRow, rIdx, sheet.columns));
-                      }
-                    }}
-                    title={
-                      lang === 'id'
-                        ? `Pilih Baris ${rIdx + 1} (Shift+Klik atau seret untuk multi-baris)`
-                        : `Select Row ${rIdx + 1} (Shift+Click or drag for multiple)`
-                    }
-                    className={`sticky left-0 z-1 border-b border-r border-slate-200 dark:border-[#232732] text-center font-mono text-[11px] tabular-nums select-none cursor-pointer transition-colors ${
-                      isFullRowSelected
-                        ? 'bg-blue-600 text-white font-bold'
-                        : isRowHighlighted
-                        ? 'bg-blue-50 dark:bg-blue-500/20 text-blue-700 dark:text-blue-300 font-semibold'
-                        : 'bg-slate-50/90 dark:bg-[#161A23] text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-[#232A38]'
-                    }`}
-                  >
-                    {rIdx + 1}
-                  </td>
-                  {Array.from({ length: sheet.columns }).map((__, cIdx) => {
-                    const ref = formatCellRef(cIdx, rIdx);
-                    const isPrimaryCell = selectedRef === ref;
-                    const inRange = isCellInSelection(
-                      selectionRange,
-                      rIdx,
-                      cIdx,
-                      sheet.rows,
-                      sheet.columns
-                    );
-                    const isMultiRange = selectedCellRefs.length > 1;
-                    const isEditingThis = isPrimaryCell && !isMultiRange && editingCellRef === ref;
-                    const ev = evaluated[ref];
-                    const peer = peerCellMap.get(ref);
-                    const isHeaderRow = rIdx === 0;
-                    const isNumeric = ev?.numeric !== null && !ev?.error;
-                    const cellStyle = sheet.cellStyles?.[ref];
-
-                    return (
-                      <td
-                        key={ref}
-                        data-testid={`sheet-cell-${ref}`}
-                        data-in-selection={inRange ? 'true' : 'false'}
-                        onPointerDown={(e) => {
-                          if ((e.target as HTMLElement).tagName === 'INPUT') return;
-                          handleCellPointerDown(rIdx, cIdx, e.shiftKey);
-                        }}
-                        onPointerEnter={() => handleCellPointerEnter(rIdx, cIdx)}
-                        onClick={() => {
-                          if (selectedCellRefs.length === 1 && selectedRef === ref) {
-                            setEditingCellRef(ref);
-                          }
-                        }}
-                        onDoubleClick={() => {
-                          setSelectedRef(ref);
-                          setSelectionRange(selectCellRange(rIdx, cIdx));
-                          setEditingCellRef(ref);
-                        }}
-                        style={{
-                          ...(peer ? { boxShadow: `inset 0 0 0 2px ${peer.color}` } : {}),
-                          ...(cellStyle?.bgColor ? { backgroundColor: cellStyle.bgColor } : {}),
-                          ...(cellStyle?.borders?.top ? { borderTop: cellStyle.borders.top } : {}),
-                          ...(cellStyle?.borders?.right ? { borderRight: cellStyle.borders.right } : {}),
-                          ...(cellStyle?.borders?.bottom ? { borderBottom: cellStyle.borders.bottom } : {}),
-                          ...(cellStyle?.borders?.left ? { borderLeft: cellStyle.borders.left } : {}),
-                        }}
-                        className={`relative border-b border-r border-slate-200 dark:border-[#232732] p-0 transition-colors select-none ${
-                          isPrimaryCell
-                            ? 'ring-2 ring-inset ring-blue-600 bg-blue-50/40 dark:bg-blue-500/15 z-1'
-                            : inRange
-                            ? 'bg-blue-50/55 dark:bg-blue-500/15'
-                            : isHeaderRow
-                            ? 'bg-slate-50 dark:bg-[#161A23]'
-                            : 'hover:bg-slate-50/60 dark:hover:bg-[#181C25]'
-                        }`}
-                      >
-                        {isEditingThis || (isPrimaryCell && !isMultiRange) ? (
-                          <input
-                            type="text"
-                            aria-label={`Cell ${ref}`}
-                            value={sheet.cells[ref] ?? ''}
-                            onFocus={() => setEditingCellRef(ref)}
-                            onBlur={() => setEditingCellRef((prev) => (prev === ref ? null : prev))}
-                            onChange={(e) => updateCell(ref, e.target.value)}
-                            onKeyDown={(e) => {
-                              if (e.key === 'Enter') {
-                                e.preventDefault();
-                                if (rIdx + 1 < sheet.rows) {
-                                  const nextRef = formatCellRef(cIdx, rIdx + 1);
-                                  selectCell(nextRef);
-                                  setEditingCellRef(nextRef);
-                                }
-                              } else if (e.key === 'Tab') {
-                                e.preventDefault();
-                                if (cIdx + 1 < sheet.columns) {
-                                  const nextRef = formatCellRef(cIdx + 1, rIdx);
-                                  selectCell(nextRef);
-                                  setEditingCellRef(nextRef);
-                                }
-                              }
-                            }}
-                            style={{
-                              ...(cellStyle?.fontFamily ? { fontFamily: resolveFontFamilyCss(cellStyle.fontFamily) } : {}),
-                              ...(cellStyle?.fontSize ? { fontSize: `${cellStyle.fontSize}pt` } : {}),
-                              ...(cellStyle?.textColor ? { color: cellStyle.textColor } : {}),
-                              ...(cellStyle?.bold ? { fontWeight: 700 } : {}),
-                              ...(cellStyle?.italic ? { fontStyle: 'italic' } : {}),
-                              ...(cellStyle?.align ? { textAlign: cellStyle.align } : {}),
-                              ...(cellStyle?.underline || cellStyle?.strikethrough || cellStyle?.doubleStrikethrough
-                                ? {
-                                    textDecorationLine: [
-                                      cellStyle.underline ? 'underline' : '',
-                                      cellStyle.strikethrough || cellStyle.doubleStrikethrough ? 'line-through' : '',
-                                    ]
-                                      .filter(Boolean)
-                                      .join(' '),
-                                    ...(cellStyle.doubleStrikethrough ? { textDecorationStyle: 'double' } : {}),
-                                  }
-                                : {}),
-                            }}
-                            className="w-full h-9 px-2.5 bg-transparent text-xs sm:text-sm font-mono text-slate-900 dark:text-white focus:outline-none select-text"
-                          />
-                        ) : (
-                          <div
-                            data-cell={ref}
-                            style={{
-                              ...(cellStyle?.fontFamily ? { fontFamily: resolveFontFamilyCss(cellStyle.fontFamily) } : {}),
-                              ...(cellStyle?.fontSize ? { fontSize: `${cellStyle.fontSize}pt` } : {}),
-                              ...(cellStyle?.textColor && !ev?.error ? { color: cellStyle.textColor } : {}),
-                              ...(cellStyle?.bold ? { fontWeight: 700 } : {}),
-                              ...(cellStyle?.italic ? { fontStyle: 'italic' } : {}),
-                              ...(cellStyle?.underline || cellStyle?.strikethrough || cellStyle?.doubleStrikethrough
-                                ? {
-                                    textDecorationLine: [
-                                      cellStyle.underline ? 'underline' : '',
-                                      cellStyle.strikethrough || cellStyle.doubleStrikethrough ? 'line-through' : '',
-                                    ]
-                                      .filter(Boolean)
-                                      .join(' '),
-                                    ...(cellStyle.doubleStrikethrough ? { textDecorationStyle: 'double' } : {}),
-                                  }
-                                : {}),
-                            }}
-                            className={`w-full h-9 px-2.5 flex items-center text-xs sm:text-sm truncate cursor-cell ${
-                              cellStyle?.align === 'center'
-                                ? 'justify-center'
-                                : cellStyle?.align === 'right'
-                                ? 'justify-end'
-                                : cellStyle?.align === 'left'
-                                ? 'justify-start'
-                                : isNumeric
-                                ? 'justify-end font-mono tabular-nums'
-                                : 'justify-start'
-                            } ${
-                              ev?.error
-                                ? 'text-rose-600 font-mono font-semibold'
-                                : isHeaderRow
-                                ? 'font-semibold text-slate-900 dark:text-white'
-                                : ev?.isFormula
-                                ? 'font-semibold text-blue-700 dark:text-blue-300'
-                                : 'text-slate-700 dark:text-slate-200'
-                            }`}
-                          >
-                            {formatEvaluatedCellDisplay(ev)}
-                          </div>
-                        )}
-                      </td>
-                    );
-                  })}
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
+            </tbody>
+          </table>
+        </div>
       </div>
 
       {/* Bottom Live Spreadsheet Status Bar */}
@@ -1571,11 +2296,15 @@ export function SheetsEditor({
         </div>
         <button
           type="button"
-          onClick={() => setPrintLandscape((v) => !v)}
+          onClick={() =>
+            updateSheetPageLayout({
+              orientation: sheetPageLayout.orientation === 'landscape' ? 'portrait' : 'landscape',
+            })
+          }
           className="hover:text-blue-600 cursor-pointer whitespace-nowrap shrink-0"
         >
           <span className="hidden sm:inline">{lang === 'id' ? 'Tata Letak Cetak: ' : 'Print Layout: '}</span>
-          {printLandscape ? 'Landscape A4' : 'Portrait A4'}
+          {sheetPageLayout.paperSize.toUpperCase()} {sheetPageLayout.orientation === 'landscape' ? 'Landscape' : 'Portrait'} · {printMetrics.totalPages} {lang === 'id' ? 'hal' : 'pg'}
         </button>
       </div>
 

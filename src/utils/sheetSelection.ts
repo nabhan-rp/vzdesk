@@ -1,4 +1,11 @@
-import type { SheetCellBorders, SheetCellStyle } from '../types/desk';
+import type {
+  DocMarginPreset,
+  DocPageLayoutConfig,
+  SheetCellBorders,
+  SheetCellStyle,
+  SheetData,
+} from '../types/desk';
+import { PAPER_DIMENSIONS_MM, resolvePaperDimensionsMm } from './pdfPrintEngine';
 import { colIndexToLetter, formatCellRef } from './sheetEngine';
 
 export type SheetSelectionMode = 'cell' | 'range' | 'row' | 'col' | 'all';
@@ -261,4 +268,252 @@ export function applyBorderPresetToRange(
   }
 
   return nextStyles;
+}
+
+/* ============================================================================
+ * SHEET STRUCTURE MUTATIONS: DELETE ROWS, DELETE COLUMNS, CLEAR & RESET TABLE
+ * ============================================================================ */
+
+export function deleteSelectedRowsFromSheet(
+  sheet: SheetData,
+  range: SheetSelectionRange
+): SheetData {
+  const norm = normalizeSelectionRange(range, sheet.rows, sheet.columns);
+  const removeCount = norm.maxRow - norm.minRow + 1;
+  // If deleting all rows, clear table contents while keeping at least 1 row
+  if (removeCount >= sheet.rows) {
+    return {
+      ...sheet,
+      rows: 1,
+      cells: {},
+      cellStyles: {},
+    };
+  }
+
+  const nextCells: Record<string, string> = {};
+  const nextStyles: Record<string, SheetCellStyle> = {};
+
+  for (const [ref, val] of Object.entries(sheet.cells)) {
+    const { row, col } = parseCellRefToCoords(ref);
+    if (row >= norm.minRow && row <= norm.maxRow) continue;
+    const nextRow = row > norm.maxRow ? row - removeCount : row;
+    nextCells[formatCellRef(col, nextRow)] = val;
+  }
+
+  if (sheet.cellStyles) {
+    for (const [ref, style] of Object.entries(sheet.cellStyles)) {
+      const { row, col } = parseCellRefToCoords(ref);
+      if (row >= norm.minRow && row <= norm.maxRow) continue;
+      const nextRow = row > norm.maxRow ? row - removeCount : row;
+      nextStyles[formatCellRef(col, nextRow)] = style;
+    }
+  }
+
+  return {
+    ...sheet,
+    rows: Math.max(1, sheet.rows - removeCount),
+    cells: nextCells,
+    cellStyles: nextStyles,
+  };
+}
+
+export function deleteSelectedColsFromSheet(
+  sheet: SheetData,
+  range: SheetSelectionRange
+): SheetData {
+  const norm = normalizeSelectionRange(range, sheet.rows, sheet.columns);
+  const removeCount = norm.maxCol - norm.minCol + 1;
+  if (removeCount >= sheet.columns) {
+    return {
+      ...sheet,
+      columns: 1,
+      cells: {},
+      cellStyles: {},
+    };
+  }
+
+  const nextCells: Record<string, string> = {};
+  const nextStyles: Record<string, SheetCellStyle> = {};
+
+  for (const [ref, val] of Object.entries(sheet.cells)) {
+    const { row, col } = parseCellRefToCoords(ref);
+    if (col >= norm.minCol && col <= norm.maxCol) continue;
+    const nextCol = col > norm.maxCol ? col - removeCount : col;
+    nextCells[formatCellRef(nextCol, row)] = val;
+  }
+
+  if (sheet.cellStyles) {
+    for (const [ref, style] of Object.entries(sheet.cellStyles)) {
+      const { row, col } = parseCellRefToCoords(ref);
+      if (col >= norm.minCol && col <= norm.maxCol) continue;
+      const nextCol = col > norm.maxCol ? col - removeCount : col;
+      nextStyles[formatCellRef(nextCol, row)] = style;
+    }
+  }
+
+  return {
+    ...sheet,
+    columns: Math.max(1, sheet.columns - removeCount),
+    cells: nextCells,
+    cellStyles: nextStyles,
+  };
+}
+
+export function clearRangeFromSheet(
+  sheet: SheetData,
+  range: SheetSelectionRange,
+  mode: 'content' | 'format' | 'both' = 'content'
+): SheetData {
+  const refs = getSelectedCellRefs(range, sheet.rows, sheet.columns);
+  const nextCells = mode === 'format' ? sheet.cells : { ...sheet.cells };
+  const nextStyles =
+    mode === 'content' ? sheet.cellStyles : { ...(sheet.cellStyles || {}) };
+
+  for (const ref of refs) {
+    if (mode === 'content' || mode === 'both') {
+      delete nextCells[ref];
+    }
+    if ((mode === 'format' || mode === 'both') && nextStyles) {
+      delete nextStyles[ref];
+    }
+  }
+
+  return {
+    ...sheet,
+    cells: nextCells,
+    ...(nextStyles !== undefined ? { cellStyles: nextStyles } : {}),
+  };
+}
+
+export function resetSheetTable(
+  sheet: SheetData,
+  defaultRows = 12,
+  defaultCols = 6
+): SheetData {
+  return {
+    ...sheet,
+    rows: Math.max(1, defaultRows),
+    columns: Math.max(1, defaultCols),
+    cells: {},
+    cellStyles: {},
+  };
+}
+
+/* ============================================================================
+ * SHEET PRINT PAGE BREAKS (INHERITED FROM VZ DOCS PAGE LAYOUT)
+ * ============================================================================ */
+
+export interface SheetPrintLayoutMetrics {
+  paperWidthMm: number;
+  paperHeightMm: number;
+  printableWidthMm: number;
+  printableHeightMm: number;
+  marginTopMm: number;
+  marginBottomMm: number;
+  marginLeftMm: number;
+  marginRightMm: number;
+  colsPerPage: number;
+  rowsPerPage: number;
+  horizontalPages: number;
+  verticalPages: number;
+  totalPages: number;
+  /** 0-based column indices where a right-edge dashed print page break should be drawn */
+  colBreakIndices: number[];
+  /** 0-based row indices where a bottom-edge dashed print page break should be drawn */
+  rowBreakIndices: number[];
+}
+
+function resolvePresetMarginMm(preset: DocMarginPreset | undefined): number {
+  if (preset === 'narrow') return 12.7;
+  if (preset === 'wide') return 31.8;
+  return 25.4;
+}
+
+export function resolveSheetEffectiveMarginsMm(
+  pageLayout?: Partial<DocPageLayoutConfig>
+): { top: number; bottom: number; left: number; right: number } {
+  const preset = pageLayout?.margins || 'normal';
+  if (preset === 'custom' && pageLayout?.customMarginsMm) {
+    const cm = pageLayout.customMarginsMm;
+    const unit = cm.unit || 'mm';
+    const scale = unit === 'cm' ? 10 : unit === 'px' ? 25.4 / 96 : 1;
+    return {
+      top: Math.max(4, Math.min(80, (Number(cm.top) || 25.4) * scale)),
+      bottom: Math.max(4, Math.min(80, (Number(cm.bottom) || 25.4) * scale)),
+      left: Math.max(4, Math.min(80, (Number(cm.left) || 25.4) * scale)),
+      right: Math.max(4, Math.min(80, (Number(cm.right) || 25.4) * scale)),
+    };
+  }
+  const base = resolvePresetMarginMm(preset);
+  return { top: base, bottom: base, left: base, right: base };
+}
+
+/**
+ * Computes exact print page boundary indices for VZ Sheets directly from
+ * VZ Docs' shared `DocPageLayoutConfig` (paperSize, orientation, margins).
+ * Standard spreadsheet column width ≈ 32 mm (~120 px) and row height ≈ 9.5 mm (~36 px).
+ */
+export function computeSheetPrintPageBreaks(
+  rows: number,
+  columns: number,
+  pageLayout?: Partial<DocPageLayoutConfig>,
+  options?: { approxColWidthMm?: number; approxRowHeightMm?: number }
+): SheetPrintLayoutMetrics {
+  const paperSize = pageLayout?.paperSize || 'a4';
+  const orientation = pageLayout?.orientation || 'landscape';
+  const rawDim =
+    paperSize === 'custom'
+      ? resolvePaperDimensionsMm({
+          paperSize: 'custom',
+          customWidthMm: pageLayout?.customWidthMm,
+          customHeightMm: pageLayout?.customHeightMm,
+        })
+      : PAPER_DIMENSIONS_MM[paperSize] || PAPER_DIMENSIONS_MM.a4;
+
+  const paperWidthMm = orientation === 'landscape' ? Math.max(rawDim.w, rawDim.h) : Math.min(rawDim.w, rawDim.h);
+  const paperHeightMm = orientation === 'landscape' ? Math.min(rawDim.w, rawDim.h) : Math.max(rawDim.w, rawDim.h);
+
+  const margins = resolveSheetEffectiveMarginsMm(pageLayout);
+  const printableWidthMm = Math.max(40, paperWidthMm - margins.left - margins.right);
+  const printableHeightMm = Math.max(40, paperHeightMm - margins.top - margins.bottom);
+
+  const approxColWidthMm = options?.approxColWidthMm ?? 32;
+  const approxRowHeightMm = options?.approxRowHeightMm ?? 9.5;
+
+  const colsPerPage = Math.max(1, Math.floor(printableWidthMm / approxColWidthMm));
+  const rowsPerPage = Math.max(1, Math.floor(printableHeightMm / approxRowHeightMm));
+
+  const safeCols = Math.max(1, columns);
+  const safeRows = Math.max(1, rows);
+
+  const colBreakIndices: number[] = [];
+  for (let c = colsPerPage - 1; c < safeCols - 1; c += colsPerPage) {
+    colBreakIndices.push(c);
+  }
+
+  const rowBreakIndices: number[] = [];
+  for (let r = rowsPerPage - 1; r < safeRows - 1; r += rowsPerPage) {
+    rowBreakIndices.push(r);
+  }
+
+  const horizontalPages = Math.max(1, Math.ceil(safeCols / colsPerPage));
+  const verticalPages = Math.max(1, Math.ceil(safeRows / rowsPerPage));
+
+  return {
+    paperWidthMm,
+    paperHeightMm,
+    printableWidthMm,
+    printableHeightMm,
+    marginTopMm: margins.top,
+    marginBottomMm: margins.bottom,
+    marginLeftMm: margins.left,
+    marginRightMm: margins.right,
+    colsPerPage,
+    rowsPerPage,
+    horizontalPages,
+    verticalPages,
+    totalPages: horizontalPages * verticalPages,
+    colBreakIndices,
+    rowBreakIndices,
+  };
 }

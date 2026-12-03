@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlignCenter,
   AlignJustify,
@@ -1431,8 +1432,12 @@ export interface VisualTextStyleBarProps {
   showInlineBar?: boolean;
   /** When true, renders floating bar on desktop or keyboard-pinned dock on mobile (< 640px) */
   showContextualPopup?: boolean;
-  /** When true, suppresses the dark floating bar on desktop (>= 640px) because desktop already has a top ribbon (e.g. VZ Sheets) */
+  /** When true, suppresses the dark floating bar on desktop (>= 640px) unless desktopAnchorRect is provided */
   mobileOnlyContextualDock?: boolean;
+  /** Optional viewport coordinates for desktop floating WYSIWYG popup (e.g. above/below selected text in a VZ Sheets cell) */
+  desktopAnchorRect?: { top: number; left: number; placement: 'above' | 'below' } | null;
+  /** Optional callback when user dismisses the contextual popup/dock */
+  onDismissContextual?: () => void;
   /** Optional viewport-relative anchor label */
   anchorLabel?: string;
   className?: string;
@@ -1448,6 +1453,8 @@ export function VisualTextStyleBar({
   showInlineBar = true,
   showContextualPopup = false,
   mobileOnlyContextualDock = true,
+  desktopAnchorRect = null,
+  onDismissContextual,
   anchorLabel,
   className = '',
 }: VisualTextStyleBarProps) {
@@ -1483,10 +1490,10 @@ export function VisualTextStyleBar({
   }, []);
 
   useEffect(() => {
-    if (showContextualPopup) {
+    if (showContextualPopup || desktopAnchorRect) {
       setMobileDockDismissed(false);
     }
-  }, [showContextualPopup, anchorLabel]);
+  }, [showContextualPopup, desktopAnchorRect, anchorLabel]);
 
   const currentFont = styleValue.fontFamily || 'sans';
   const currentSize = Math.round(styleValue.fontSize || 14);
@@ -1498,7 +1505,7 @@ export function VisualTextStyleBar({
     `p-1 rounded-md transition-colors cursor-pointer ${
       active
         ? 'bg-blue-600 text-white'
-        : 'hover:bg-[var(--vz-surface-2)] text-[var(--vz-text)]'
+        : 'hover:bg-slate-100 dark:hover:bg-[#1C202B] text-slate-700 dark:text-slate-200'
     }`;
 
   const darkActiveBtn = (active?: boolean) =>
@@ -1526,8 +1533,10 @@ export function VisualTextStyleBar({
   );
 
   const isMobile = viewportWidth < MOBILE_SELECTION_DOCK_BREAKPOINT;
+  const shouldRenderDesktopAnchoredPopup = !isMobile && Boolean(desktopAnchorRect) && !mobileDockDismissed;
   const shouldRenderContextualBar =
-    showContextualPopup && !mobileDockDismissed && (!mobileOnlyContextualDock || isMobile);
+    shouldRenderDesktopAnchoredPopup ||
+    (showContextualPopup && !mobileDockDismissed && (!mobileOnlyContextualDock || isMobile));
 
   return (
     <>
@@ -1717,19 +1726,33 @@ export function VisualTextStyleBar({
         </div>
       )}
 
-      {/* Contextual Floating Bar (Desktop, unless mobileOnlyContextualDock) / Keyboard-Pinned Dock (Mobile < 640px) */}
-      {shouldRenderContextualBar && (
+      {/* Contextual Floating Bar (Desktop anchored near selection / centered) OR Keyboard-Pinned Dock (Mobile < 640px) */}
+      {shouldRenderContextualBar &&
+        typeof document !== 'undefined' &&
+        createPortal(
         <div
           data-testid={isMobile ? 'visual-mobile-selection-dock' : 'visual-desktop-floating-bar'}
+          onMouseDown={(e) => {
+            const tag = (e.target as HTMLElement)?.tagName;
+            if (tag !== 'SELECT' && tag !== 'OPTION') {
+              e.preventDefault();
+            }
+          }}
           style={
             isMobile
               ? { bottom: `${bottomOffsetPx}px` }
+              : desktopAnchorRect
+              ? {
+                  top: `${desktopAnchorRect.top}px`,
+                  left: `${desktopAnchorRect.left}px`,
+                  transform: 'translateX(-50%)',
+                }
               : { bottom: '16px', left: '50%', transform: 'translateX(-50%)' }
           }
           className={
             isMobile
-              ? 'fixed left-0 right-0 z-50 w-full bg-slate-900/95 text-white border-t border-slate-700/90 px-2 py-1.5 shadow-2xl no-print backdrop-blur-xs flex items-center gap-1.5'
-              : 'fixed z-40 max-w-[94vw] px-2.5 py-1.5 rounded-xl bg-slate-900/95 text-white border border-slate-700 shadow-2xl no-print backdrop-blur-xs flex items-center gap-1.5'
+              ? 'fixed left-0 right-0 z-[120] w-full bg-slate-900/95 text-white border-t border-slate-700/90 px-2 py-1.5 shadow-2xl no-print backdrop-blur-xs flex items-center gap-1.5'
+              : 'fixed z-[120] max-w-[min(92vw,700px)] px-2.5 py-1.5 rounded-xl bg-slate-900/95 text-white border border-slate-700 shadow-2xl no-print backdrop-blur-xs flex items-center gap-1.5'
           }
         >
           <div className="flex-1 flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5 text-[11px]">
@@ -1866,13 +1889,17 @@ export function VisualTextStyleBar({
 
           <button
             type="button"
-            onClick={() => setMobileDockDismissed(true)}
+            onClick={() => {
+              setMobileDockDismissed(true);
+              onDismissContextual?.();
+            }}
             className="p-1 rounded-md bg-slate-800/90 hover:bg-slate-700 text-slate-300 shrink-0 cursor-pointer"
             title={lang === 'id' ? 'Tutup' : 'Close'}
           >
             <X className="w-3.5 h-3.5" />
           </button>
-        </div>
+        </div>,
+        document.body
       )}
     </>
   );
