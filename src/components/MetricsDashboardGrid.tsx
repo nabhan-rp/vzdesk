@@ -164,7 +164,14 @@ export function MetricsDashboardGrid({
   }, [mode, doc, realBundle, lang]);
 
   const effectiveWidgets = useMemo(() => {
-    if (widgets && widgets.length > 0) return widgets;
+    if (widgets && widgets.length > 0) {
+      return widgets.map((w) => ({
+        ...w,
+        title: w.title
+          .replace(/Telemetri Ruang Kerja Nyata/gi, 'Telemetri Ruang Kerja')
+          .replace(/Real Workspace Telemetry/gi, 'Workspace Telemetry'),
+      }));
+    }
     if (mode === 'workspace') {
       const liveTitle = realBundle.liveDataset.title;
       const base = createDefaultDashboardWidgets(liveTitle, WORKSPACE_LIVE_SOURCE_ID);
@@ -337,20 +344,12 @@ export function MetricsDashboardGrid({
             <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white truncate">
               {mode === 'workspace'
                 ? lang === 'id'
-                  ? 'Dasbor Analitik Ruang Kerja (Data Nyata)'
-                  : 'Real Workspace Analytics Dashboard'
+                  ? 'Dasbor Analitik Ruang Kerja'
+                  : 'Workspace Analytics Dashboard'
                 : lang === 'id'
                 ? 'Dasbor Grid Interaktif (Drag, Resize & Live Data)'
                 : 'Interactive Grid Dashboard (Drag, Resize & Live Data)'}
             </h3>
-            {mode === 'workspace' && (
-              <span
-                data-testid="dashboard-real-data-badge"
-                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300 font-mono text-[10px] font-semibold"
-              >
-                {lang === 'id' ? 'TELEMETRI NYATA' : 'LIVE TELEMETRY'}
-              </span>
-            )}
             {liveStreaming && (
               <span
                 data-testid="dashboard-live-badge"
@@ -432,8 +431,8 @@ export function MetricsDashboardGrid({
             title={
               mode === 'workspace'
                 ? lang === 'id'
-                  ? 'Muat ulang telemetri ruang kerja nyata sekarang'
-                  : 'Refresh live workspace telemetry now'
+                  ? 'Muat ulang telemetri ruang kerja sekarang'
+                  : 'Refresh workspace telemetry now'
                 : lang === 'id'
                 ? 'Perbarui data live sekarang (+1 tick)'
                 : 'Refresh live data tick now'
@@ -529,7 +528,7 @@ export function MetricsDashboardGrid({
             </div>
             <div className="p-3.5 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732]">
               <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                {lang === 'id' ? 'Widget & Sumber Data Nyata' : 'Widgets & Real Data Sources'}
+                {lang === 'id' ? 'Widget & Sumber Data' : 'Widgets & Data Sources'}
               </div>
               <div
                 data-testid="dashboard-kpi-widget-count"

@@ -301,7 +301,16 @@ export default function App() {
     try {
       const raw = window.localStorage.getItem(workspaceDashboardStorageKey);
       const parsed = raw ? (JSON.parse(raw) as unknown) : [];
-      return Array.isArray(parsed) ? (parsed as MetricsDashboardWidget[]) : [];
+      if (!Array.isArray(parsed)) return [];
+      return (parsed as MetricsDashboardWidget[]).map((w) => ({
+        ...w,
+        title:
+          typeof w.title === 'string'
+            ? w.title
+                .replace(/Telemetri Ruang Kerja Nyata/gi, 'Telemetri Ruang Kerja')
+                .replace(/Real Workspace Telemetry/gi, 'Workspace Telemetry')
+            : w.title,
+      }));
     } catch {
       return [];
     }
@@ -4103,8 +4112,8 @@ export default function App() {
                     ? workspaceDashboardWidgets
                     : createDefaultDashboardWidgets(
                         lang === 'id'
-                          ? 'Telemetri Ruang Kerja Nyata (7 Hari)'
-                          : 'Real Workspace Telemetry (7 Days)',
+                          ? 'Telemetri Ruang Kerja (7 Hari)'
+                          : 'Workspace Telemetry (7 Days)',
                         WORKSPACE_LIVE_SOURCE_ID
                       )
                 }

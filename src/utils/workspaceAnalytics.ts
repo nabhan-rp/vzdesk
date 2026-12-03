@@ -257,8 +257,8 @@ export function buildRealWorkspaceAnalytics(
     kind: 'workspace',
     title:
       lang === 'id'
-        ? 'Telemetri Ruang Kerja Nyata (7 Hari)'
-        : 'Real Workspace Telemetry (7 Days)',
+        ? 'Telemetri Ruang Kerja (7 Hari)'
+        : 'Workspace Telemetry (7 Days)',
     series: liveSeries,
     seriesLabels: {
       views: lang === 'id' ? 'Tayangan Publik' : 'Public Views',
