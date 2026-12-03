@@ -1,9 +1,10 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Archive,
   ArrowUpRight,
   Building2,
   Calendar,
+  ChevronRight,
   Copy,
   Download,
   Edit3,
@@ -14,7 +15,9 @@ import {
   FolderArchive,
   Globe,
   Hash,
+  LayoutGrid,
   LayoutTemplate,
+  List,
   Lock,
   Mail,
   MapPin,
@@ -23,6 +26,7 @@ import {
   Plus,
   Search,
   Send,
+  Settings2,
   Share2,
   ShieldBan,
   ShieldCheck,
@@ -56,6 +60,7 @@ import {
   buildAllGroupsZipArchive,
   buildSingleGroupVzPackage,
   parseBulkGroupEmails,
+  summarizeGroupDirectory,
 } from '../../utils/commChannelAccess';
 import { isEmailBlocked } from '../../utils/safetyPolicy';
 import { EditorRibbon } from '../EditorRibbon';
@@ -771,16 +776,67 @@ export function GroupsEditor({
   const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'archived'>('all');
   const [deptFilter, setDeptFilter] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState('');
+  const [viewMode, setViewMode] = useState<'cards' | 'list'>('cards');
+
+  const [activeGroupId, setActiveGroupId] = useState<string | null>(null);
+  const [drawerTab, setDrawerTab] = useState<'members' | 'docs' | 'settings'>('members');
 
   const [memberEmailByGroup, setMemberEmailByGroup] = useState<Record<string, string>>({});
   const [memberTitleByGroup, setMemberTitleByGroup] = useState<Record<string, string>>({});
   const [bulkOpenGroupId, setBulkOpenGroupId] = useState<string | null>(null);
   const [bulkTextByGroup, setBulkTextByGroup] = useState<Record<string, string>>({});
-  const [editingMetaGroupId, setEditingMetaGroupId] = useState<string | null>(null);
 
   const [error, setError] = useState<string | null>(null);
   const [busyExportKey, setBusyExportKey] = useState<string | null>(null);
   const [templatesModalOpen, setTemplatesModalOpen] = useState(false);
+
+  const createGroupNameInputRef = useRef<HTMLInputElement | null>(null);
+
+  const dirSummary = useMemo(() => summarizeGroupDirectory({ groupsData: data }, 3), [data]);
+
+  const linkedDocsByGroupId = useMemo(() => {
+    const map = new Map<string, DeskDocument[]>();
+    const activeWorkspaceDocs = workspaceDocs.filter((d) => !d.deletedAt);
+    for (const grp of data.groups) {
+      map.set(
+        grp.id,
+        activeWorkspaceDocs.filter((d) => d.sharing?.allowedGroupIds?.includes(grp.id))
+      );
+    }
+    return map;
+  }, [data.groups, workspaceDocs]);
+
+  const totalUniqueLinkedDocs = useMemo(() => {
+    const docIds = new Set<string>();
+    for (const list of linkedDocsByGroupId.values()) {
+      for (const d of list) docIds.add(d.id);
+    }
+    return docIds.size;
+  }, [linkedDocsByGroupId]);
+
+  const activeGroup = useMemo(
+    () => data.groups.find((g) => g.id === activeGroupId) || null,
+    [data.groups, activeGroupId]
+  );
+
+  // Close drawer cleanly on Escape key
+  useEffect(() => {
+    if (!activeGroupId) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setActiveGroupId(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [activeGroupId]);
+
+  // Clear activeGroupId if deleted
+  useEffect(() => {
+    if (activeGroupId && !data.groups.some((g) => g.id === activeGroupId)) {
+      setActiveGroupId(null);
+    }
+  }, [activeGroupId, data.groups]);
 
   const departments = useMemo(() => {
     const set = new Set<string>();
@@ -811,6 +867,12 @@ export function GroupsEditor({
     });
   }, [data.groups, statusFilter, deptFilter, searchQuery]);
 
+  const openManageDrawer = (groupId: string, tab: 'members' | 'docs' | 'settings' = 'members') => {
+    setError(null);
+    setActiveGroupId(groupId);
+    setDrawerTab(tab);
+  };
+
   const createGroup = (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
@@ -820,7 +882,7 @@ export function GroupsEditor({
       parsedMax && Number.isFinite(parsedMax) && parsedMax > 0 ? Math.floor(parsedMax) : null;
 
     const g: TeamGroup = {
-      id: `grp-${Date.now().toString(36)}`,
+      id: `grp-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
       name: groupName.trim(),
       handle: groupName.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-'),
       description: isId
@@ -839,6 +901,11 @@ export function GroupsEditor({
     setGroupName('');
     setGroupDept('');
     setGroupMaxMembers('');
+    onNotify?.(
+      isId
+        ? `Grup "${g.name}" ditambahkan ke direktori "${doc.title}".`
+        : `Added group "${g.name}" to directory "${doc.title}".`
+    );
   };
 
   const addMember = (groupId: string) => {
@@ -951,7 +1018,7 @@ export function GroupsEditor({
   const duplicateGroup = (grp: TeamGroup) => {
     const copy: TeamGroup = {
       ...grp,
-      id: `grp-${Date.now().toString(36)}`,
+      id: `grp-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
       name: `${grp.name} (${isId ? 'Salinan' : 'Copy'})`,
       handle: `${grp.handle}-copy`,
       status: 'active',
@@ -961,6 +1028,20 @@ export function GroupsEditor({
     onNotify?.(
       isId ? `Grup "${grp.name}" berhasil diduplikasi.` : `Duplicated group "${grp.name}".`
     );
+  };
+
+  const toggleArchiveGroup = (grp: TeamGroup) => {
+    const isArchived = (grp.status || 'active') === 'archived';
+    onChangeGroups({
+      groups: data.groups.map((g) =>
+        g.id === grp.id ? { ...g, status: isArchived ? 'active' : 'archived' } : g
+      ),
+    });
+  };
+
+  const deleteGroup = (grp: TeamGroup) => {
+    if (activeGroupId === grp.id) setActiveGroupId(null);
+    onChangeGroups({ groups: data.groups.filter((g) => g.id !== grp.id) });
   };
 
   const handleExportSingleGroupVz = async (grp: TeamGroup) => {
@@ -1038,36 +1119,40 @@ export function GroupsEditor({
     }
   };
 
+  const activeGroupLinkedDocs = activeGroup ? linkedDocsByGroupId.get(activeGroup.id) || [] : [];
+  const activeGroupAtCapacity = Boolean(
+    activeGroup?.maxMembers && activeGroup.members.length >= activeGroup.maxMembers
+  );
+  const activeGroupQuotaRatio = activeGroup?.maxMembers
+    ? Math.min(100, Math.round((activeGroup.members.length / activeGroup.maxMembers) * 100))
+    : null;
+
   return (
     <div className="max-w-6xl mx-auto px-4 sm:px-6 py-6 space-y-5">
       {/* Non-Chat Guidance Banner pointing clearly to VZ Chat */}
       <div
         data-testid="groups-vzchat-guidance-banner"
-        className="rounded-xl border border-blue-200 dark:border-blue-500/30 bg-blue-50/60 dark:bg-blue-500/10 px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 no-print"
+        className="rounded-xl border border-blue-200 dark:border-blue-500/30 bg-blue-50/60 dark:bg-blue-500/10 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 no-print"
       >
-        <div className="flex items-start gap-3 min-w-0">
-          <div className="w-8 h-8 rounded-lg bg-blue-600 text-white flex items-center justify-center shrink-0 mt-0.5">
-            <MessageSquare className="w-4 h-4" />
+        <div className="flex items-center gap-3 min-w-0">
+          <div className="w-7 h-7 rounded-lg bg-blue-600 text-white flex items-center justify-center shrink-0">
+            <MessageSquare className="w-3.5 h-3.5" />
           </div>
-          <div className="min-w-0">
-            <div className="text-xs font-semibold text-slate-900 dark:text-white">
-              {isId
-                ? 'Mencari komunikasi kolaboratif beberapa pengguna secara real-time?'
-                : 'Looking for real-time collaborative group messaging?'}
-            </div>
-            <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5 leading-relaxed">
-              {isId
-                ? 'VZ Groups dikhususkan untuk direktori tim dan izin berbagi dokumen. Untuk obrolan tim real-time, buka VZ Chat, buat Chat Room, lalu bagikan tautan ke teman dekat atau tambahkan anggota.'
-                : 'VZ Groups manages team directories and document sharing ACLs. For live multi-user discussions, open VZ Chat, create a Chat Room, and invite teammates or share a channel link.'}
-            </p>
-          </div>
+          <p className="text-xs text-slate-700 dark:text-slate-200 leading-snug min-w-0">
+            <span className="font-semibold text-slate-900 dark:text-white">
+              {isId ? 'Butuh obrolan tim real-time?' : 'Need real-time team chat?'}
+            </span>{' '}
+            {isId
+              ? 'VZ Groups khusus direktori & izin dokumen. Gunakan VZ Chat untuk ruang obrolan langsung.'
+              : 'VZ Groups is for team directories & document ACLs. Use VZ Chat for live rooms.'}
+          </p>
         </div>
         {onNavigateToChat && (
           <button
             type="button"
             data-testid="groups-open-vzchat-btn"
             onClick={onNavigateToChat}
-            className="px-3.5 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 shrink-0 cursor-pointer whitespace-nowrap"
+            className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 shrink-0 cursor-pointer whitespace-nowrap"
           >
             <span>{isId ? 'Buka VZ Chat' : 'Open VZ Chat'}</span>
             <ArrowUpRight className="w-3.5 h-3.5" />
@@ -1075,13 +1160,16 @@ export function GroupsEditor({
         )}
       </div>
 
-      {/* Header & Top Action Bar */}
-      <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
-        <div>
+      {/* Distinct Project Directory Header (File Container vs Groups Inside) */}
+      <div
+        data-testid="groups-directory-header"
+        className="rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4"
+      >
+        <div className="min-w-0 space-y-1">
           <div className="flex flex-wrap items-center gap-2 text-xs font-mono text-slate-500 dark:text-slate-400">
             <span className="text-blue-600 dark:text-blue-400 font-semibold">groups.vz.gay</span>
             <span aria-hidden="true">·</span>
-            <span>{isId ? 'Direktori Tim & Kebijakan Akses SSO' : 'Team Directory & SSO ACLs'}</span>
+            <span>{isId ? 'Berkas Direktori Proyek (.vzgroup)' : 'Project Directory File (.vzgroup)'}</span>
             <span aria-hidden="true">·</span>
             <span
               data-testid="comm-editor-encryption-badge"
@@ -1091,11 +1179,43 @@ export function GroupsEditor({
               AES-256-GCM
             </span>
           </div>
-          <h2 className="font-display text-xl font-bold text-slate-900 dark:text-white mt-1">
-            {isId ? 'Manajemen Grup Tim & Akses Dokumen' : 'Team Groups & Document Access'}
+          <h2 className="font-display text-lg sm:text-xl font-bold text-slate-900 dark:text-white truncate">
+            {doc.title}
           </h2>
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            {isId
+              ? '1 berkas direktori menampung banyak grup & akses tim (seperti direktori Google Workspace / Cloud).'
+              : '1 directory file holds multiple team groups & ACLs (like a Google Workspace / Cloud directory).'}
+          </p>
         </div>
 
+        {/* Clean Tabular Directory Metrics (Zero-Pill) */}
+        <div className="flex items-center divide-x divide-slate-200 dark:divide-[#232732] shrink-0 pt-2 lg:pt-0 border-t lg:border-t-0 border-slate-100 dark:border-[#1E232D]">
+          <div className="pr-4">
+            <div className="text-[11px] text-slate-500 dark:text-slate-400">
+              {isId ? 'Grup di Direktori' : 'Groups'}
+            </div>
+            <div className="font-mono tabular-nums text-base font-bold text-slate-900 dark:text-white">
+              {dirSummary.groupCount}
+            </div>
+          </div>
+          <div className="px-4">
+            <div className="text-[11px] text-slate-500 dark:text-slate-400">
+              {isId ? 'Anggota Unik' : 'Unique Members'}
+            </div>
+            <div className="font-mono tabular-nums text-base font-bold text-blue-600 dark:text-blue-400">
+              {dirSummary.uniqueMemberCount}
+            </div>
+          </div>
+          <div className="pl-4">
+            <div className="text-[11px] text-slate-500 dark:text-slate-400">
+              {isId ? 'Dokumen Tertaut' : 'Linked Docs'}
+            </div>
+            <div className="font-mono tabular-nums text-base font-bold text-slate-900 dark:text-white">
+              {totalUniqueLinkedDocs}
+            </div>
+          </div>
+        </div>
       </div>
 
       {/* Grouped Tabbed Ribbon (VZ Groups) */}
@@ -1105,8 +1225,9 @@ export function GroupsEditor({
           testIdPrefix="groups-ribbon"
           defaultTabId="home"
           rightSlot={
-            <span className="font-mono text-[11px] text-blue-600 dark:text-blue-400">
-              groups.vz.gay · {data.groups.length} {isId ? 'grup' : 'groups'}
+            <span className="font-mono text-[11px] text-blue-600 dark:text-blue-400 tabular-nums">
+              {data.groups.length} {isId ? 'grup' : 'groups'} · {dirSummary.activeGroupCount}{' '}
+              {isId ? 'aktif' : 'active'}
             </span>
           }
           tabs={[
@@ -1162,551 +1283,1106 @@ export function GroupsEditor({
         />
       </div>
 
-      {/* Create Group Form (Spacious Grid) */}
-      <form
-        onSubmit={createGroup}
-        className="p-4 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-[1.5fr_1fr_0.8fr_auto] gap-2.5 no-print"
-      >
-        <input
-          type="text"
-          value={groupName}
-          onChange={(e) => setGroupName(e.target.value)}
-          placeholder={isId ? 'Nama grup baru (mis. Tim Redaksi)...' : 'New group name...'}
-          className="px-3 py-2 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] text-xs"
-        />
-        <input
-          type="text"
-          value={groupDept}
-          onChange={(e) => setGroupDept(e.target.value)}
-          placeholder={isId ? 'Departemen / Divisi (opsional)' : 'Department / Division (optional)'}
-          className="px-3 py-2 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] text-xs"
-        />
-        <input
-          type="number"
-          min={1}
-          max={5000}
-          value={groupMaxMembers}
-          onChange={(e) => setGroupMaxMembers(e.target.value)}
-          placeholder={isId ? 'Batas anggota (opsional)' : 'Max members (optional)'}
-          className="px-3 py-2 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] text-xs font-mono tabular-nums"
-        />
-        <button
-          type="submit"
-          className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
-        >
-          <Plus className="w-3.5 h-3.5" />
-          <span>{isId ? 'Buat Grup' : 'Create Group'}</span>
-        </button>
-      </form>
-
-      {/* Filter & Search Bar */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 no-print">
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex items-center gap-1 p-1 rounded-lg bg-slate-100 dark:bg-[#13161C] border border-slate-200 dark:border-[#232732]">
-            {(
-              [
-                { id: 'all' as const, label: isId ? 'Semua' : 'All' },
-                { id: 'active' as const, label: isId ? 'Aktif' : 'Active' },
-                { id: 'archived' as const, label: isId ? 'Arsip' : 'Archived' },
-              ]
-            ).map((opt) => (
-              <button
-                key={opt.id}
-                type="button"
-                onClick={() => setStatusFilter(opt.id)}
-                className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer ${
-                  statusFilter === opt.id
-                    ? 'bg-white dark:bg-[#1C202B] text-slate-900 dark:text-white shadow-xs'
-                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                }`}
-              >
-                {opt.label}
-              </button>
-            ))}
-          </div>
-
-          {departments.length > 0 && (
-            <select
-              aria-label="Filter by department"
-              value={deptFilter}
-              onChange={(e) => setDeptFilter(e.target.value)}
-              className="px-2.5 py-1.5 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] text-xs text-slate-700 dark:text-slate-200"
-            >
-              <option value="all">{isId ? 'Semua Departemen' : 'All Departments'}</option>
-              {departments.map((d) => (
-                <option key={d} value={d}>
-                  {d}
-                </option>
-              ))}
-            </select>
-          )}
+      {/* Section Heading: Team Groups Inside This Directory */}
+      <div className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="font-display text-sm font-semibold text-slate-900 dark:text-white">
+            {isId ? 'Daftar Grup di Dalam Direktori Ini' : 'Team Groups in This Directory'}
+          </h3>
+          <span className="text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
+            {filteredGroups.length}/{data.groups.length} {isId ? 'tampil' : 'shown'}
+          </span>
         </div>
 
-        <div className="relative w-full sm:w-64">
-          <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-400" />
+        {/* Create Group Form */}
+        <form
+          onSubmit={createGroup}
+          className="p-3.5 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-[1.5fr_1fr_0.8fr_auto] gap-2.5 no-print"
+        >
+          <input
+            ref={createGroupNameInputRef}
+            type="text"
+            data-testid="groups-new-name-input"
+            value={groupName}
+            onChange={(e) => setGroupName(e.target.value)}
+            placeholder={isId ? 'Nama grup baru (mis. Tim Redaksi)...' : 'New group name...'}
+            className="px-3 py-2 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] text-xs"
+          />
           <input
             type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder={isId ? 'Cari grup, departemen, anggota...' : 'Search groups, dept, members...'}
-            className="w-full pl-8 pr-3 py-1.5 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] text-xs"
+            value={groupDept}
+            onChange={(e) => setGroupDept(e.target.value)}
+            placeholder={isId ? 'Departemen / Divisi (opsional)' : 'Department / Division (optional)'}
+            className="px-3 py-2 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] text-xs"
           />
-        </div>
+          <input
+            type="number"
+            min={1}
+            max={5000}
+            value={groupMaxMembers}
+            onChange={(e) => setGroupMaxMembers(e.target.value)}
+            placeholder={isId ? 'Batas anggota (opsional)' : 'Max members (optional)'}
+            className="px-3 py-2 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] text-xs font-mono tabular-nums"
+          />
+          <button
+            type="submit"
+            data-testid="groups-create-submit-btn"
+            className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>{isId ? 'Tambah Grup' : 'Add Group'}</span>
+          </button>
+        </form>
+
+        {/* Filter, Search & View Mode Switcher Bar */}
+        {data.groups.length > 0 && (
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-2.5 no-print">
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="inline-flex items-center gap-1 p-1 rounded-lg bg-slate-100 dark:bg-[#13161C] border border-slate-200 dark:border-[#232732]">
+                {(
+                  [
+                    { id: 'all' as const, label: isId ? 'Semua' : 'All' },
+                    { id: 'active' as const, label: isId ? 'Aktif' : 'Active' },
+                    { id: 'archived' as const, label: isId ? 'Arsip' : 'Archived' },
+                  ]
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setStatusFilter(opt.id)}
+                    className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                      statusFilter === opt.id
+                        ? 'bg-white dark:bg-[#1C202B] text-slate-900 dark:text-white shadow-xs'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+
+              {departments.length > 0 && (
+                <select
+                  aria-label="Filter by department"
+                  value={deptFilter}
+                  onChange={(e) => setDeptFilter(e.target.value)}
+                  className="px-2.5 py-1.5 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] text-xs text-slate-700 dark:text-slate-200"
+                >
+                  <option value="all">{isId ? 'Semua Departemen' : 'All Departments'}</option>
+                  {departments.map((d) => (
+                    <option key={d} value={d}>
+                      {d}
+                    </option>
+                  ))}
+                </select>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2">
+              <div className="relative flex-1 md:w-60">
+                <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-400" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder={isId ? 'Cari grup, departemen, anggota...' : 'Search groups, dept, members...'}
+                  className="w-full pl-8 pr-3 py-1.5 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] text-xs"
+                />
+              </div>
+
+              {/* Card vs Compact List View Switcher */}
+              <div
+                className="inline-flex items-center p-1 rounded-lg bg-slate-100 dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] shrink-0"
+                role="group"
+                aria-label={isId ? 'Mode tampilan grup' : 'Group view mode'}
+              >
+                <button
+                  type="button"
+                  data-testid="groups-view-cards-btn"
+                  onClick={() => setViewMode('cards')}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                    viewMode === 'cards'
+                      ? 'bg-white dark:bg-[#1C202B] text-slate-900 dark:text-white shadow-xs'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  <LayoutGrid className="w-3.5 h-3.5" />
+                  <span>{isId ? 'Kartu' : 'Cards'}</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="groups-view-list-btn"
+                  onClick={() => setViewMode('list')}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                    viewMode === 'list'
+                      ? 'bg-white dark:bg-[#1C202B] text-slate-900 dark:text-white shadow-xs'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  <List className="w-3.5 h-3.5" />
+                  <span>{isId ? 'Daftar' : 'List'}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {error && !activeGroup && (
+          <div className="p-3 rounded-lg bg-rose-50 dark:bg-rose-500/15 border border-rose-200 dark:border-rose-500/30 text-xs text-rose-700 dark:text-rose-300">
+            {error}
+          </div>
+        )}
+
+        {/* Empty Directory State (0 groups) */}
+        {data.groups.length === 0 ? (
+          <div
+            data-testid="groups-empty-directory-state"
+            className="rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] p-8 sm:p-10 text-center space-y-3"
+          >
+            <div className="w-10 h-10 rounded-xl bg-slate-100 dark:bg-[#1C202B] text-blue-600 dark:text-blue-400 mx-auto flex items-center justify-center">
+              <Users className="w-5 h-5" />
+            </div>
+            <div className="space-y-1 max-w-md mx-auto">
+              <h4 className="font-display text-base font-semibold text-slate-900 dark:text-white">
+                {isId ? 'Direktori ini masih kosong' : 'This directory is empty'}
+              </h4>
+              <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                {isId
+                  ? 'Tambahkan satu atau beberapa grup tim di formulir atas untuk mulai mengatur anggota SSO dan izin berbagi dokumen.'
+                  : 'Add one or more team groups using the form above to manage SSO members and document sharing permissions.'}
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => createGroupNameInputRef.current?.focus()}
+                className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>{isId ? 'Buat Grup Pertama' : 'Create First Group'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setTemplatesModalOpen(true)}
+                className="px-4 py-2 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#1C202B] text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <LayoutTemplate className="w-3.5 h-3.5" />
+                <span>{isId ? 'Isi dari Template' : 'Use Template'}</span>
+              </button>
+            </div>
+          </div>
+        ) : filteredGroups.length === 0 ? (
+          <div className="rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] p-6 text-center space-y-2">
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              {isId
+                ? 'Tidak ada grup yang cocok dengan filter atau kata kunci pencarian.'
+                : 'No groups match the current filter or search query.'}
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                setStatusFilter('all');
+                setDeptFilter('all');
+                setSearchQuery('');
+              }}
+              className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#1C202B] cursor-pointer"
+            >
+              {isId ? 'Reset Filter' : 'Reset Filters'}
+            </button>
+          </div>
+        ) : viewMode === 'list' ? (
+          /* Compact High-Density List View */
+          <div
+            data-testid="groups-list-view"
+            className="rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] overflow-x-auto"
+          >
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="border-b border-slate-200 dark:border-[#232732] bg-slate-50/70 dark:bg-[#161A23] text-slate-500 dark:text-slate-400 font-medium">
+                  <th className="py-2.5 pl-4 pr-3">{isId ? 'Nama Grup & Departemen' : 'Group & Department'}</th>
+                  <th className="py-2.5 px-3">{isId ? 'Status' : 'Status'}</th>
+                  <th className="py-2.5 px-3 text-right">{isId ? 'Anggota' : 'Members'}</th>
+                  <th className="py-2.5 px-3 text-right hidden sm:table-cell">{isId ? 'Dokumen' : 'Docs'}</th>
+                  <th className="py-2.5 pl-3 pr-4 text-right no-print">{isId ? 'Aksi' : 'Actions'}</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-[#1E232D]">
+                {filteredGroups.map((grp) => {
+                  const isArchived = (grp.status || 'active') === 'archived';
+                  const linkedDocs = linkedDocsByGroupId.get(grp.id) || [];
+                  const atCapacity = Boolean(grp.maxMembers && grp.members.length >= grp.maxMembers);
+                  return (
+                    <tr
+                      key={grp.id}
+                      data-testid={`group-row-${grp.id}`}
+                      className={`hover:bg-slate-50/80 dark:hover:bg-[#181C25] transition-colors ${
+                        isArchived ? 'opacity-75' : ''
+                      }`}
+                    >
+                      <td className="py-2.5 pl-4 pr-3 min-w-[200px]">
+                        <button
+                          type="button"
+                          onClick={() => openManageDrawer(grp.id, 'members')}
+                          className="text-left group cursor-pointer block max-w-md"
+                        >
+                          <div className="font-semibold text-sm text-slate-900 dark:text-white group-hover:text-blue-600 dark:group-hover:text-blue-400 truncate">
+                            {grp.name}
+                          </div>
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1.5 truncate">
+                            <span>{grp.department || (isId ? 'Umum' : 'General')}</span>
+                            <span aria-hidden="true">·</span>
+                            <span className="font-mono">Default: {grp.defaultRole}</span>
+                          </div>
+                        </button>
+                      </td>
+                      <td className="py-2.5 px-3 whitespace-nowrap">
+                        <span
+                          className={
+                            isArchived
+                              ? 'text-amber-600 dark:text-amber-400 font-medium'
+                              : 'text-emerald-600 dark:text-emerald-400 font-medium'
+                          }
+                        >
+                          {isArchived ? (isId ? 'Diarsipkan' : 'Archived') : isId ? 'Aktif' : 'Active'}
+                        </span>
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap">
+                        <span className={atCapacity ? 'text-rose-600 dark:text-rose-400 font-semibold' : 'text-slate-700 dark:text-slate-200'}>
+                          {grp.maxMembers ? `${grp.members.length}/${grp.maxMembers}` : grp.members.length}
+                        </span>
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-600 dark:text-slate-300 hidden sm:table-cell whitespace-nowrap">
+                        {linkedDocs.length}
+                      </td>
+                      <td className="py-2.5 pl-3 pr-4 text-right whitespace-nowrap no-print">
+                        <div className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            data-testid={`manage-group-btn-${grp.id}`}
+                            onClick={() => openManageDrawer(grp.id, 'members')}
+                            className="px-2.5 py-1 rounded-md bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-semibold cursor-pointer"
+                          >
+                            {isId ? 'Kelola' : 'Manage'}
+                          </button>
+                          <button
+                            type="button"
+                            data-testid={`export-single-vzgroup-${grp.id}`}
+                            disabled={busyExportKey === `vz-${grp.id}`}
+                            onClick={() => void handleExportSingleGroupVz(grp)}
+                            title={isId ? 'Unduh .vzgroup satuan' : 'Export single .vzgroup'}
+                            className="p-1.5 rounded-md text-slate-400 hover:text-sky-600 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer"
+                          >
+                            <FileArchive className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openManageDrawer(grp.id, 'settings')}
+                            title={isId ? 'Pengaturan grup' : 'Group settings'}
+                            className="p-1.5 rounded-md text-slate-400 hover:text-blue-600 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer"
+                          >
+                            <Settings2 className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => toggleArchiveGroup(grp)}
+                            title={isArchived ? (isId ? 'Aktifkan kembali' : 'Restore') : isId ? 'Arsipkan' : 'Archive'}
+                            className="p-1.5 rounded-md text-slate-400 hover:text-amber-600 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer"
+                          >
+                            <Archive className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => deleteGroup(grp)}
+                            aria-label={`Delete group ${grp.name}`}
+                            className="p-1.5 rounded-md text-slate-400 hover:text-rose-600 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          /* Compact Cards View (Single-Elevation, Clean Metadata, Focused Drawer Trigger) */
+          <div data-testid="groups-cards-view" className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            {filteredGroups.map((grp) => {
+              const isArchived = (grp.status || 'active') === 'archived';
+              const linkedDocs = linkedDocsByGroupId.get(grp.id) || [];
+              const quotaRatio = grp.maxMembers
+                ? Math.min(100, Math.round((grp.members.length / grp.maxMembers) * 100))
+                : null;
+              const atCapacity = Boolean(grp.maxMembers && grp.members.length >= grp.maxMembers);
+              const memberPreview = grp.members.slice(0, 3).map((m) => m.name || m.email);
+              const extraMembers = Math.max(0, grp.members.length - memberPreview.length);
+
+              return (
+                <div
+                  key={grp.id}
+                  data-testid={`group-card-${grp.id}`}
+                  className={`p-4 sm:p-5 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] flex flex-col justify-between gap-3.5 transition-colors hover:border-slate-300 dark:hover:border-[#323847] ${
+                    isArchived ? 'opacity-80' : ''
+                  }`}
+                >
+                  <div className="space-y-2.5">
+                    {/* Top Metadata & Quick Actions */}
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                          <span>{grp.department || (isId ? 'Umum' : 'General')}</span>
+                          <span aria-hidden="true">·</span>
+                          <span
+                            className={
+                              isArchived
+                                ? 'text-amber-600 dark:text-amber-400'
+                                : 'text-emerald-600 dark:text-emerald-400'
+                            }
+                          >
+                            {isArchived ? (isId ? 'Diarsipkan' : 'Archived') : isId ? 'Aktif' : 'Active'}
+                          </span>
+                          <span aria-hidden="true">·</span>
+                          <span className={`tabular-nums ${atCapacity ? 'text-rose-600 dark:text-rose-400 font-semibold' : ''}`}>
+                            {grp.maxMembers
+                              ? `${grp.members.length}/${grp.maxMembers} ${isId ? 'anggota' : 'members'}`
+                              : `${grp.members.length} ${isId ? 'anggota' : 'members'}`}
+                          </span>
+                        </div>
+                        <h4 className="font-display font-semibold text-base text-slate-900 dark:text-white mt-0.5 truncate">
+                          {grp.name}
+                        </h4>
+                      </div>
+
+                      <div className="flex items-center gap-0.5 shrink-0 no-print">
+                        <button
+                          type="button"
+                          onClick={() => openManageDrawer(grp.id, 'settings')}
+                          title={isId ? 'Ubah info, departemen & kuota grup' : 'Edit group settings'}
+                          className="p-1.5 rounded-lg text-slate-400 hover:text-blue-600 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer"
+                        >
+                          <Edit3 className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => toggleArchiveGroup(grp)}
+                          title={isArchived ? (isId ? 'Aktifkan kembali' : 'Restore active') : isId ? 'Arsipkan grup' : 'Archive group'}
+                          className="p-1.5 rounded-lg text-slate-400 hover:text-amber-600 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer"
+                        >
+                          <Archive className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => duplicateGroup(grp)}
+                          title={isId ? 'Duplikat grup' : 'Duplicate group'}
+                          className="p-1.5 rounded-lg text-slate-400 hover:text-indigo-600 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer"
+                        >
+                          <Copy className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => deleteGroup(grp)}
+                          aria-label={`Delete group ${grp.name}`}
+                          className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+
+                    {grp.description && (
+                      <div className="text-xs text-slate-500 dark:text-slate-400 line-clamp-2">
+                        <MarkdownRenderer markdown={grp.description} compact />
+                      </div>
+                    )}
+
+                    {/* Optional Capacity Bar */}
+                    {quotaRatio !== null && (
+                      <div className="h-1.5 w-full rounded-full bg-slate-100 dark:bg-[#1C202B] overflow-hidden">
+                        <div
+                          className={`h-full rounded-full transition-all ${
+                            atCapacity
+                              ? 'bg-rose-500'
+                              : quotaRatio >= 80
+                              ? 'bg-amber-500'
+                              : 'bg-blue-600'
+                          }`}
+                          style={{ width: `${quotaRatio}%` }}
+                        />
+                      </div>
+                    )}
+
+                    {/* Compact Members & Linked Docs Summary */}
+                    <div className="pt-2 border-t border-slate-100 dark:border-[#1E232D] flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <div className="text-slate-600 dark:text-slate-300 truncate min-w-0 flex-1">
+                        {memberPreview.length > 0 ? (
+                          <span>
+                            {memberPreview.join(', ')}
+                            {extraMembers > 0 && (
+                              <span className="font-mono text-slate-400"> +{extraMembers}</span>
+                            )}
+                          </span>
+                        ) : (
+                          <span className="text-slate-400">
+                            {isId ? 'Belum ada anggota SSO' : 'No SSO members yet'}
+                          </span>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => openManageDrawer(grp.id, 'docs')}
+                        className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 shrink-0 cursor-pointer"
+                      >
+                        {linkedDocs.length} {isId ? 'dokumen' : 'docs'}
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Card Footer: Primary Manage Drawer Trigger + Single-Group Export */}
+                  <div className="pt-2.5 border-t border-slate-100 dark:border-[#1E232D] flex flex-wrap items-center justify-between gap-2 no-print">
+                    <button
+                      type="button"
+                      data-testid={`manage-group-btn-${grp.id}`}
+                      onClick={() => openManageDrawer(grp.id, 'members')}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+                    >
+                      <Users className="w-3.5 h-3.5" />
+                      <span>{isId ? 'Kelola Anggota & Akses' : 'Manage Members & ACL'}</span>
+                      <ChevronRight className="w-3.5 h-3.5" />
+                    </button>
+
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        data-testid={`export-single-vzgroup-${grp.id}`}
+                        disabled={busyExportKey === `vz-${grp.id}`}
+                        onClick={() => void handleExportSingleGroupVz(grp)}
+                        className="px-2 py-1 rounded-md border border-sky-200 dark:border-sky-500/35 bg-sky-50/70 dark:bg-sky-500/10 text-sky-700 dark:text-sky-300 font-mono text-[11px] font-medium inline-flex items-center gap-1 hover:bg-sky-100 dark:hover:bg-sky-500/20 cursor-pointer"
+                      >
+                        <FileArchive className="w-3 h-3" />
+                        <span>.vzgroup</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleExportSingleGroupCsv(grp)}
+                        className="px-2 py-1 rounded-md border border-slate-200 dark:border-[#232732] text-slate-600 dark:text-slate-300 font-mono text-[11px] hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer"
+                      >
+                        .csv
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleExportSingleGroupOds(grp)}
+                        className="px-2 py-1 rounded-md border border-emerald-200 dark:border-emerald-500/35 text-emerald-700 dark:text-emerald-300 font-mono text-[11px] hover:bg-emerald-50 dark:hover:bg-emerald-500/15 cursor-pointer"
+                      >
+                        .ods
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
       </div>
 
-      {error && (
-        <div className="p-3 rounded-lg bg-rose-50 dark:bg-rose-500/15 border border-rose-200 dark:border-rose-500/30 text-xs text-rose-700 dark:text-rose-300">
-          {error}
-        </div>
-      )}
-
-      {/* Groups Grid */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        {filteredGroups.map((grp) => {
-          const isArchived = (grp.status || 'active') === 'archived';
-          const linkedDocs = workspaceDocs.filter(
-            (d) => !d.deletedAt && d.sharing?.allowedGroupIds?.includes(grp.id)
-          );
-          const isEditingMeta = editingMetaGroupId === grp.id;
-          const isBulkOpen = bulkOpenGroupId === grp.id;
-          const quotaRatio = grp.maxMembers
-            ? Math.min(100, Math.round((grp.members.length / grp.maxMembers) * 100))
-            : null;
-          const atCapacity = Boolean(grp.maxMembers && grp.members.length >= grp.maxMembers);
-
-          return (
-            <div
-              key={grp.id}
-              data-testid={`group-card-${grp.id}`}
-              className={`p-5 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] space-y-4 ${
-                isArchived ? 'opacity-80' : ''
-              }`}
-            >
-              {/* Card Top Metadata & Controls */}
-              <div className="flex items-start justify-between gap-2">
+      {/* Focused Slide-Over Management Drawer for Selected Group */}
+      {activeGroup && (
+        <div
+          data-testid="group-manage-drawer-backdrop"
+          className="fixed inset-0 z-50 flex justify-end bg-slate-950/50 backdrop-blur-[1px] no-print"
+          onClick={() => setActiveGroupId(null)}
+        >
+          <aside
+            role="dialog"
+            aria-modal="true"
+            aria-label={activeGroup.name}
+            data-testid="group-manage-drawer"
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-xl h-full bg-white dark:bg-[#13161C] border-l border-slate-200 dark:border-[#232732] shadow-2xl flex flex-col overflow-hidden"
+          >
+            {/* Drawer Header */}
+            <div className="px-5 py-4 border-b border-slate-200 dark:border-[#232732] space-y-3 shrink-0">
+              <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
-                  <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono text-slate-500 dark:text-slate-400">
-                    <span>{grp.department || (isId ? 'Umum' : 'General')}</span>
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                    <span className="truncate max-w-[180px]">{doc.title}</span>
+                    <span aria-hidden="true">·</span>
+                    <span>{activeGroup.department || (isId ? 'Umum' : 'General')}</span>
                     <span aria-hidden="true">·</span>
                     <span
                       className={
-                        isArchived
+                        (activeGroup.status || 'active') === 'archived'
                           ? 'text-amber-600 dark:text-amber-400'
                           : 'text-emerald-600 dark:text-emerald-400'
                       }
                     >
-                      {isArchived ? (isId ? 'Diarsipkan' : 'Archived') : isId ? 'Aktif' : 'Active'}
-                    </span>
-                    <span aria-hidden="true">·</span>
-                    <span className="tabular-nums">
-                      {grp.maxMembers
-                        ? `${grp.members.length}/${grp.maxMembers} ${isId ? 'anggota' : 'members'}`
-                        : `${grp.members.length} ${isId ? 'anggota' : 'members'}`}
+                      {(activeGroup.status || 'active') === 'archived'
+                        ? isId
+                          ? 'Diarsipkan'
+                          : 'Archived'
+                        : isId
+                        ? 'Aktif'
+                        : 'Active'}
                     </span>
                   </div>
-                  <h3 className="font-display font-semibold text-base text-slate-900 dark:text-white mt-0.5 truncate">
-                    {grp.name}
+                  <h3 className="font-display text-lg font-bold text-slate-900 dark:text-white truncate mt-0.5">
+                    {activeGroup.name}
                   </h3>
-                  {grp.description && (
-                    <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                      <MarkdownRenderer markdown={grp.description} compact />
-                    </div>
-                  )}
-                  {grp.rules && (
-                    <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
-                      <span className="font-medium text-slate-700 dark:text-slate-300">
-                        {isId ? 'Aturan: ' : 'Rules: '}
-                      </span>
-                      <MarkdownRenderer markdown={grp.rules} compact />
-                    </div>
-                  )}
                 </div>
-
-                <div className="flex items-center gap-1 shrink-0 no-print">
-                  <button
-                    type="button"
-                    onClick={() => setEditingMetaGroupId(isEditingMeta ? null : grp.id)}
-                    title={isId ? 'Ubah info, departemen & kuota grup' : 'Edit group settings'}
-                    className="p-1.5 rounded-lg text-slate-400 hover:text-blue-600 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer"
-                  >
-                    <Edit3 className="w-3.5 h-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onChangeGroups({
-                        groups: data.groups.map((g) =>
-                          g.id === grp.id
-                            ? { ...g, status: isArchived ? 'active' : 'archived' }
-                            : g
-                        ),
-                      })
-                    }
-                    title={isArchived ? (isId ? 'Aktifkan kembali' : 'Restore active') : isId ? 'Arsipkan grup' : 'Archive group'}
-                    className="p-1.5 rounded-lg text-slate-400 hover:text-amber-600 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer"
-                  >
-                    <Archive className="w-3.5 h-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => duplicateGroup(grp)}
-                    title={isId ? 'Duplikat grup' : 'Duplicate group'}
-                    className="p-1.5 rounded-lg text-slate-400 hover:text-indigo-600 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer"
-                  >
-                    <Copy className="w-3.5 h-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onChangeGroups({ groups: data.groups.filter((g) => g.id !== grp.id) })
-                    }
-                    aria-label={`Delete group ${grp.name}`}
-                    className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
-                </div>
+                <button
+                  type="button"
+                  data-testid="group-manage-drawer-close"
+                  onClick={() => setActiveGroupId(null)}
+                  aria-label={isId ? 'Tutup panel kelola grup' : 'Close group drawer'}
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer shrink-0"
+                >
+                  <X className="w-4 h-4" />
+                </button>
               </div>
 
-              {/* Capacity Progress Bar (if maxMembers configured) */}
-              {quotaRatio !== null && (
-                <div className="space-y-1">
-                  <div className="h-1.5 w-full rounded-full bg-slate-100 dark:bg-[#1C202B] overflow-hidden">
-                    <div
-                      className={`h-full rounded-full transition-all ${
-                        atCapacity
-                          ? 'bg-rose-500'
-                          : quotaRatio >= 80
-                          ? 'bg-amber-500'
-                          : 'bg-blue-600'
-                      }`}
-                      style={{ width: `${quotaRatio}%` }}
-                    />
-                  </div>
+              {/* Drawer Segmented Tabs */}
+              <div className="inline-flex items-center gap-1 p-1 rounded-lg bg-slate-100 dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732]">
+                <button
+                  type="button"
+                  data-testid="group-drawer-tab-members"
+                  onClick={() => setDrawerTab('members')}
+                  className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                    drawerTab === 'members'
+                      ? 'bg-white dark:bg-[#1C202B] text-slate-900 dark:text-white shadow-xs'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  {isId ? 'Anggota' : 'Members'}{' '}
+                  <span className="font-mono tabular-nums">({activeGroup.members.length})</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="group-drawer-tab-docs"
+                  onClick={() => setDrawerTab('docs')}
+                  className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                    drawerTab === 'docs'
+                      ? 'bg-white dark:bg-[#1C202B] text-slate-900 dark:text-white shadow-xs'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  {isId ? 'Dokumen' : 'Docs'}{' '}
+                  <span className="font-mono tabular-nums">({activeGroupLinkedDocs.length})</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="group-drawer-tab-settings"
+                  onClick={() => setDrawerTab('settings')}
+                  className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                    drawerTab === 'settings'
+                      ? 'bg-white dark:bg-[#1C202B] text-slate-900 dark:text-white shadow-xs'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  {isId ? 'Info & Ekspor' : 'Settings & Export'}
+                </button>
+              </div>
+            </div>
+
+            {/* Drawer Body */}
+            <div className="flex-1 overflow-y-auto p-5 space-y-5">
+              {error && (
+                <div className="p-3 rounded-lg bg-rose-50 dark:bg-rose-500/15 border border-rose-200 dark:border-rose-500/30 text-xs text-rose-700 dark:text-rose-300">
+                  {error}
                 </div>
               )}
 
-              {/* Inline Group Metadata Editor */}
-              {isEditingMeta && (
-                <div className="p-3 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] space-y-2.5 text-xs no-print">
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                    <input
-                      type="text"
-                      value={grp.department || ''}
-                      onChange={(e) =>
-                        onChangeGroups({
-                          groups: data.groups.map((g) =>
-                            g.id === grp.id ? { ...g, department: e.target.value } : g
-                          ),
-                        })
-                      }
-                      placeholder={isId ? 'Departemen' : 'Department'}
-                      className="px-2.5 py-1.5 rounded-md bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732]"
-                    />
-                    <select
-                      aria-label="Default ACL role"
-                      value={grp.defaultRole}
-                      onChange={(e) =>
-                        onChangeGroups({
-                          groups: data.groups.map((g) =>
-                            g.id === grp.id ? { ...g, defaultRole: e.target.value as ShareRole } : g
-                          ),
-                        })
-                      }
-                      className="px-2.5 py-1.5 rounded-md bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732]"
-                    >
-                      <option value="viewer">Default: Viewer</option>
-                      <option value="commenter">Default: Commenter</option>
-                      <option value="editor">Default: Editor</option>
-                    </select>
-                    <input
-                      type="number"
-                      min={0}
-                      value={grp.maxMembers ?? ''}
-                      onChange={(e) => {
-                        const val = e.target.value.trim();
-                        const num = val ? Number(val) : null;
-                        onChangeGroups({
-                          groups: data.groups.map((g) =>
-                            g.id === grp.id
-                              ? { ...g, maxMembers: num && num > 0 ? Math.floor(num) : null }
-                              : g
-                          ),
-                        });
-                      }}
-                      placeholder={isId ? 'Maks anggota (kosong=bebas)' : 'Max members'}
-                      className="px-2.5 py-1.5 rounded-md bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] font-mono tabular-nums"
-                    />
-                  </div>
-                  <UniversalRichTextField
-                    lang={lang}
-                    label={isId ? 'Deskripsi Grup' : 'Group Description'}
-                    rows={2}
-                    value={grp.description}
-                    onChange={(nextVal) =>
-                      onChangeGroups({
-                        groups: data.groups.map((g) =>
-                          g.id === grp.id ? { ...g, description: nextVal } : g
-                        ),
-                      })
-                    }
-                    showFormatBar="collapsible"
-                    placeholder={isId ? 'Deskripsi singkat grup...' : 'Short group description...'}
-                    textareaClassName="text-xs px-2.5 py-1.5 bg-white dark:bg-[#13161C]"
-                  />
-                  <UniversalRichTextField
-                    lang={lang}
-                    label={isId ? 'Catatan & Aturan Grup' : 'Group Rules & Notes'}
-                    rows={2}
-                    value={grp.rules || ''}
-                    onChange={(nextVal) =>
-                      onChangeGroups({
-                        groups: data.groups.map((g) =>
-                          g.id === grp.id ? { ...g, rules: nextVal } : g
-                        ),
-                      })
-                    }
-                    showFormatBar="collapsible"
-                    placeholder={isId ? 'Catatan & aturan akses grup...' : 'Group access rules & notes...'}
-                    textareaClassName="text-xs px-2.5 py-1.5 bg-white dark:bg-[#13161C]"
-                  />
-                </div>
-              )}
-
-              {/* Linked Shared Documents */}
-              <div className="pt-2 border-t border-slate-100 dark:border-[#1E232D] space-y-1.5">
-                <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400 flex items-center justify-between">
-                  <span>
-                    {isId ? 'Dokumen Dibagikan ke Grup Ini' : 'Documents Shared with This Group'}
-                  </span>
-                  <span className="font-mono tabular-nums">{linkedDocs.length}</span>
-                </div>
-                {linkedDocs.length === 0 ? (
-                  <p className="text-[11px] text-slate-400">
-                    {isId
-                      ? 'Belum ada dokumen yang terhubung. Pilih grup ini di menu Bagikan dokumen.'
-                      : 'No documents linked yet. Select this group in any document Share modal.'}
-                  </p>
-                ) : (
-                  <div className="flex flex-wrap gap-1.5">
-                    {linkedDocs.slice(0, 6).map((ld) => (
-                      <button
-                        key={ld.id}
-                        type="button"
-                        onClick={() => onOpenDocument?.(ld)}
-                        className="px-2 py-1 rounded-md border border-slate-200 dark:border-[#232732] bg-[#FAFAFA] dark:bg-[#0B0D11] hover:border-blue-500 text-[11px] text-slate-700 dark:text-slate-200 inline-flex items-center gap-1 max-w-[190px] cursor-pointer"
-                      >
-                        <FileText className="w-3 h-3 text-blue-600 dark:text-blue-400 shrink-0" />
-                        <span className="truncate">{ld.title}</span>
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              {/* Members Table/List with Custom Role Title + ACL Role */}
-              <div className="divide-y divide-slate-100 dark:divide-[#1E232D] text-xs border-t border-slate-100 dark:border-[#1E232D]">
-                {grp.members.map((m) => (
-                  <div key={m.email} className="py-2 flex flex-wrap items-center justify-between gap-2">
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-1.5">
-                        <span className="font-medium text-slate-900 dark:text-white truncate">
-                          {m.name}
+              {drawerTab === 'members' && (
+                <div className="space-y-4">
+                  {/* Quota Status if Configured */}
+                  {activeGroupQuotaRatio !== null && (
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="text-slate-500 dark:text-slate-400">
+                          {isId ? 'Kuota Anggota Grup' : 'Group Member Capacity'}
                         </span>
-                        {m.customTitle && (
-                          <span className="text-[11px] text-blue-600 dark:text-blue-400 truncate">
-                            · {m.customTitle}
-                          </span>
-                        )}
+                        <span className="font-mono tabular-nums font-medium text-slate-900 dark:text-white">
+                          {activeGroup.members.length}/{activeGroup.maxMembers}
+                        </span>
                       </div>
-                      <div className="font-mono text-[11px] text-slate-500 truncate">{m.email}</div>
+                      <div className="h-1.5 w-full rounded-full bg-slate-100 dark:bg-[#1C202B] overflow-hidden">
+                        <div
+                          className={`h-full rounded-full transition-all ${
+                            activeGroupAtCapacity
+                              ? 'bg-rose-500'
+                              : activeGroupQuotaRatio >= 80
+                              ? 'bg-amber-500'
+                              : 'bg-blue-600'
+                          }`}
+                          style={{ width: `${activeGroupQuotaRatio}%` }}
+                        />
+                      </div>
                     </div>
-                    <div className="flex items-center gap-1.5 shrink-0">
+                  )}
+
+                  {/* Add Single Member Row */}
+                  <div className="space-y-2">
+                    <div className="grid grid-cols-1 sm:grid-cols-[1.2fr_0.8fr_auto] gap-2">
+                      <input
+                        type="email"
+                        data-testid="drawer-add-member-email"
+                        disabled={activeGroupAtCapacity}
+                        value={memberEmailByGroup[activeGroup.id] || ''}
+                        onChange={(e) =>
+                          setMemberEmailByGroup((prev) => ({
+                            ...prev,
+                            [activeGroup.id]: e.target.value,
+                          }))
+                        }
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            addMember(activeGroup.id);
+                          }
+                        }}
+                        placeholder={
+                          activeGroupAtCapacity
+                            ? isId
+                              ? 'Kuota penuh'
+                              : 'Capacity full'
+                            : 'email.sso@domain.com'
+                        }
+                        className="px-3 py-2 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] text-xs font-mono disabled:opacity-50"
+                      />
                       <input
                         type="text"
-                        aria-label={`Custom title for ${m.email}`}
-                        value={m.customTitle || ''}
+                        disabled={activeGroupAtCapacity}
+                        value={memberTitleByGroup[activeGroup.id] || ''}
                         onChange={(e) =>
-                          onChangeGroups({
-                            groups: data.groups.map((g) =>
-                              g.id === grp.id
-                                ? {
-                                    ...g,
-                                    members: g.members.map((mem) =>
-                                      mem.email === m.email
-                                        ? { ...mem, customTitle: e.target.value }
-                                        : mem
-                                    ),
-                                  }
-                                : g
-                            ),
-                          })
+                          setMemberTitleByGroup((prev) => ({
+                            ...prev,
+                            [activeGroup.id]: e.target.value,
+                          }))
                         }
-                        placeholder={isId ? 'Peran khusus' : 'Custom role'}
-                        className="w-24 px-2 py-1 rounded border border-slate-200 dark:border-[#232732] bg-[#FAFAFA] dark:bg-[#0B0D11] text-[11px]"
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            addMember(activeGroup.id);
+                          }
+                        }}
+                        placeholder={isId ? 'Peran (mis. Ketua)' : 'Title (e.g. Lead)'}
+                        className="px-3 py-2 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] text-xs disabled:opacity-50"
                       />
-                      <select
-                        aria-label={`Role for ${m.email}`}
-                        value={m.role}
+                      <button
+                        type="button"
+                        data-testid="drawer-add-member-btn"
+                        disabled={activeGroupAtCapacity}
+                        onClick={() => addMember(activeGroup.id)}
+                        className="px-3.5 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap disabled:opacity-50"
+                      >
+                        <UserPlus className="w-3.5 h-3.5" />
+                        <span>{isId ? 'Tambah' : 'Add'}</span>
+                      </button>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setBulkOpenGroupId(
+                          bulkOpenGroupId === activeGroup.id ? null : activeGroup.id
+                        )
+                      }
+                      className="text-xs font-medium text-blue-600 dark:text-blue-400 hover:underline inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <Upload className="w-3.5 h-3.5" />
+                      <span>{isId ? 'Impor Massal Email' : 'Bulk Import Emails'}</span>
+                    </button>
+
+                    {bulkOpenGroupId === activeGroup.id && (
+                      <div className="p-3 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] space-y-2">
+                        <div className="text-[11px] font-medium text-slate-700 dark:text-slate-300">
+                          {isId
+                            ? 'Impor Massal Anggota (pisahkan baris baru, koma, atau format: email,Nama,Peran Khusus)'
+                            : 'Bulk Import Members (newline, comma, or: email,Name,Custom Title)'}
+                        </div>
+                        <textarea
+                          rows={3}
+                          value={bulkTextByGroup[activeGroup.id] || ''}
+                          onChange={(e) =>
+                            setBulkTextByGroup((prev) => ({
+                              ...prev,
+                              [activeGroup.id]: e.target.value,
+                            }))
+                          }
+                          placeholder={'ani@vz.gay,Ani Sari,Ketua Tim\nbudi@vz.gay,Budi,Reviewer'}
+                          className="w-full px-2.5 py-2 rounded-md bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] text-xs font-mono"
+                        />
+                        <div className="flex justify-end gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setBulkOpenGroupId(null)}
+                            className="px-2.5 py-1 rounded-md border border-slate-200 dark:border-[#232732] text-xs cursor-pointer"
+                          >
+                            {isId ? 'Batal' : 'Cancel'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleBulkImportMembers(activeGroup.id)}
+                            className="px-3 py-1 rounded-md bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium cursor-pointer"
+                          >
+                            {isId ? 'Impor Anggota' : 'Import Members'}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Members List */}
+                  {activeGroup.members.length === 0 ? (
+                    <div className="p-6 rounded-xl border border-dashed border-slate-200 dark:border-[#232732] text-center text-xs text-slate-500 dark:text-slate-400">
+                      {isId
+                        ? 'Belum ada anggota pada grup ini. Tambahkan email login SSO di atas.'
+                        : 'No members in this group yet. Add an SSO login email above.'}
+                    </div>
+                  ) : (
+                    <div className="divide-y divide-slate-100 dark:divide-[#1E232D] border-t border-slate-100 dark:border-[#1E232D]">
+                      {activeGroup.members.map((m) => (
+                        <div
+                          key={m.email}
+                          className="py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5">
+                              <span className="font-medium text-slate-900 dark:text-white truncate">
+                                {m.name}
+                              </span>
+                              {m.customTitle && (
+                                <span className="text-[11px] text-blue-600 dark:text-blue-400 truncate">
+                                  · {m.customTitle}
+                                </span>
+                              )}
+                            </div>
+                            <div className="font-mono text-[11px] text-slate-500 truncate">
+                              {m.email}
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <input
+                              type="text"
+                              aria-label={`Custom title for ${m.email}`}
+                              value={m.customTitle || ''}
+                              onChange={(e) =>
+                                onChangeGroups({
+                                  groups: data.groups.map((g) =>
+                                    g.id === activeGroup.id
+                                      ? {
+                                          ...g,
+                                          members: g.members.map((mem) =>
+                                            mem.email === m.email
+                                              ? { ...mem, customTitle: e.target.value }
+                                              : mem
+                                          ),
+                                        }
+                                      : g
+                                  ),
+                                })
+                              }
+                              placeholder={isId ? 'Peran khusus' : 'Custom role'}
+                              className="w-24 px-2 py-1 rounded border border-slate-200 dark:border-[#232732] bg-[#FAFAFA] dark:bg-[#0B0D11] text-[11px]"
+                            />
+                            <select
+                              aria-label={`Role for ${m.email}`}
+                              value={m.role}
+                              onChange={(e) =>
+                                onChangeGroups({
+                                  groups: data.groups.map((g) =>
+                                    g.id === activeGroup.id
+                                      ? {
+                                          ...g,
+                                          members: g.members.map((mem) =>
+                                            mem.email === m.email
+                                              ? { ...mem, role: e.target.value as ShareRole }
+                                              : mem
+                                          ),
+                                        }
+                                      : g
+                                  ),
+                                })
+                              }
+                              className="px-2 py-1 rounded border border-slate-200 dark:border-[#232732] bg-[#FAFAFA] dark:bg-[#0B0D11] text-[11px]"
+                            >
+                              <option value="viewer">Viewer</option>
+                              <option value="commenter">Commenter</option>
+                              <option value="editor">Editor</option>
+                            </select>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onChangeGroups({
+                                  groups: data.groups.map((g) =>
+                                    g.id === activeGroup.id
+                                      ? {
+                                          ...g,
+                                          members: g.members.filter((mem) => mem.email !== m.email),
+                                        }
+                                      : g
+                                  ),
+                                })
+                              }
+                              aria-label={`Remove ${m.email}`}
+                              className="p-1 text-slate-400 hover:text-rose-600 cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {drawerTab === 'docs' && (
+                <div className="space-y-3">
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    {isId
+                      ? 'Dokumen di ruang kerja yang dibagikan ke grup ini melalui menu Bagikan.'
+                      : 'Workspace documents shared with this group via any document Share menu.'}
+                  </p>
+                  {activeGroupLinkedDocs.length === 0 ? (
+                    <div className="p-6 rounded-xl border border-dashed border-slate-200 dark:border-[#232732] text-center text-xs text-slate-500 dark:text-slate-400">
+                      {isId
+                        ? 'Belum ada dokumen yang terhubung. Pilih grup ini di menu Bagikan pada dokumen mana pun.'
+                        : 'No documents linked yet. Select this group inside any document Share modal.'}
+                    </div>
+                  ) : (
+                    <div className="divide-y divide-slate-100 dark:divide-[#1E232D] border border-slate-200 dark:border-[#232732] rounded-xl overflow-hidden">
+                      {activeGroupLinkedDocs.map((ld) => (
+                        <button
+                          key={ld.id}
+                          type="button"
+                          onClick={() => {
+                            setActiveGroupId(null);
+                            onOpenDocument?.(ld);
+                          }}
+                          className="w-full px-3.5 py-2.5 flex items-center justify-between gap-3 hover:bg-slate-50 dark:hover:bg-[#1C202B] text-left cursor-pointer"
+                        >
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <FileText className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
+                            <div className="min-w-0">
+                              <div className="text-xs font-medium text-slate-900 dark:text-white truncate">
+                                {ld.title}
+                              </div>
+                              <div className="text-[11px] text-slate-500 truncate">
+                                {ld.folder || (isId ? 'Umum' : 'General')}
+                              </div>
+                            </div>
+                          </div>
+                          <ArrowUpRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {drawerTab === 'settings' && (
+                <div className="space-y-4 text-xs">
+                  <div className="space-y-1.5">
+                    <label className="font-medium text-slate-700 dark:text-slate-300">
+                      {isId ? 'Nama Grup' : 'Group Name'}
+                    </label>
+                    <input
+                      type="text"
+                      value={activeGroup.name}
+                      onChange={(e) =>
+                        onChangeGroups({
+                          groups: data.groups.map((g) =>
+                            g.id === activeGroup.id
+                              ? {
+                                  ...g,
+                                  name: e.target.value,
+                                  handle:
+                                    e.target.value.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-') ||
+                                    g.handle,
+                                }
+                              : g
+                          ),
+                        })
+                      }
+                      className="w-full px-3 py-2 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732]"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                    <div className="space-y-1">
+                      <label className="text-[11px] text-slate-500 dark:text-slate-400">
+                        {isId ? 'Departemen' : 'Department'}
+                      </label>
+                      <input
+                        type="text"
+                        value={activeGroup.department || ''}
                         onChange={(e) =>
                           onChangeGroups({
                             groups: data.groups.map((g) =>
-                              g.id === grp.id
-                                ? {
-                                    ...g,
-                                    members: g.members.map((mem) =>
-                                      mem.email === m.email
-                                        ? { ...mem, role: e.target.value as ShareRole }
-                                        : mem
-                                    ),
-                                  }
+                              g.id === activeGroup.id ? { ...g, department: e.target.value } : g
+                            ),
+                          })
+                        }
+                        placeholder={isId ? 'Departemen' : 'Department'}
+                        className="w-full px-2.5 py-1.5 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732]"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-[11px] text-slate-500 dark:text-slate-400">
+                        {isId ? 'Peran Bawaan' : 'Default ACL Role'}
+                      </label>
+                      <select
+                        aria-label="Default ACL role"
+                        value={activeGroup.defaultRole}
+                        onChange={(e) =>
+                          onChangeGroups({
+                            groups: data.groups.map((g) =>
+                              g.id === activeGroup.id
+                                ? { ...g, defaultRole: e.target.value as ShareRole }
                                 : g
                             ),
                           })
                         }
-                        className="px-2 py-1 rounded border border-slate-200 dark:border-[#232732] bg-[#FAFAFA] dark:bg-[#0B0D11] text-[11px]"
+                        className="w-full px-2.5 py-1.5 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732]"
                       >
                         <option value="viewer">Viewer</option>
                         <option value="commenter">Commenter</option>
                         <option value="editor">Editor</option>
                       </select>
-                      <button
-                        type="button"
-                        onClick={() =>
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-[11px] text-slate-500 dark:text-slate-400">
+                        {isId ? 'Batas Anggota' : 'Max Members'}
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        value={activeGroup.maxMembers ?? ''}
+                        onChange={(e) => {
+                          const val = e.target.value.trim();
+                          const num = val ? Number(val) : null;
                           onChangeGroups({
                             groups: data.groups.map((g) =>
-                              g.id === grp.id
-                                ? { ...g, members: g.members.filter((mem) => mem.email !== m.email) }
+                              g.id === activeGroup.id
+                                ? { ...g, maxMembers: num && num > 0 ? Math.floor(num) : null }
                                 : g
                             ),
-                          })
-                        }
-                        aria-label={`Remove ${m.email}`}
-                        className="p-1 text-slate-400 hover:text-rose-600 cursor-pointer"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
+                          });
+                        }}
+                        placeholder={isId ? 'Kosong = bebas' : 'Empty = unlimited'}
+                        className="w-full px-2.5 py-1.5 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] font-mono tabular-nums"
+                      />
                     </div>
                   </div>
-                ))}
-              </div>
 
-              {/* Add Member Row + Bulk Import Toggle */}
-              <div className="space-y-2 no-print">
-                <div className="grid grid-cols-1 sm:grid-cols-[1.2fr_0.8fr_auto] gap-2">
-                  <input
-                    type="email"
-                    disabled={atCapacity}
-                    value={memberEmailByGroup[grp.id] || ''}
-                    onChange={(e) =>
-                      setMemberEmailByGroup((prev) => ({ ...prev, [grp.id]: e.target.value }))
+                  <UniversalRichTextField
+                    lang={lang}
+                    label={isId ? 'Deskripsi Grup' : 'Group Description'}
+                    rows={2}
+                    value={activeGroup.description}
+                    onChange={(nextVal) =>
+                      onChangeGroups({
+                        groups: data.groups.map((g) =>
+                          g.id === activeGroup.id ? { ...g, description: nextVal } : g
+                        ),
+                      })
                     }
-                    placeholder={atCapacity ? (isId ? 'Kuota penuh' : 'Capacity full') : 'email.sso@domain.com'}
-                    className="px-2.5 py-1.5 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] text-xs font-mono disabled:opacity-50"
+                    showFormatBar="collapsible"
+                    placeholder={isId ? 'Deskripsi singkat grup...' : 'Short group description...'}
+                    textareaClassName="text-xs px-2.5 py-1.5 bg-[#FAFAFA] dark:bg-[#0B0D11]"
                   />
-                  <input
-                    type="text"
-                    disabled={atCapacity}
-                    value={memberTitleByGroup[grp.id] || ''}
-                    onChange={(e) =>
-                      setMemberTitleByGroup((prev) => ({ ...prev, [grp.id]: e.target.value }))
-                    }
-                    placeholder={isId ? 'Peran (mis. Ketua)' : 'Title (e.g. Lead)'}
-                    className="px-2.5 py-1.5 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] text-xs disabled:opacity-50"
-                  />
-                  <button
-                    type="button"
-                    disabled={atCapacity}
-                    onClick={() => addMember(grp.id)}
-                    className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium hover:border-blue-500 inline-flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap disabled:opacity-50"
-                  >
-                    <UserPlus className="w-3.5 h-3.5" />
-                    <span>{isId ? 'Tambah' : 'Add'}</span>
-                  </button>
-                </div>
 
-                {/* Bulk Email Import Panel */}
-                {isBulkOpen && (
-                  <div className="p-3 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] space-y-2">
-                    <div className="text-[11px] font-medium text-slate-700 dark:text-slate-300">
-                      {isId
-                        ? 'Impor Massal Anggota (pisahkan baris baru, koma, atau format: email,Nama,Peran Khusus)'
-                        : 'Bulk Import Members (newline, comma, or: email,Name,Custom Title)'}
+                  <UniversalRichTextField
+                    lang={lang}
+                    label={isId ? 'Catatan & Aturan Grup' : 'Group Rules & Notes'}
+                    rows={2}
+                    value={activeGroup.rules || ''}
+                    onChange={(nextVal) =>
+                      onChangeGroups({
+                        groups: data.groups.map((g) =>
+                          g.id === activeGroup.id ? { ...g, rules: nextVal } : g
+                        ),
+                      })
+                    }
+                    showFormatBar="collapsible"
+                    placeholder={isId ? 'Catatan & aturan akses grup...' : 'Group access rules & notes...'}
+                    textareaClassName="text-xs px-2.5 py-1.5 bg-[#FAFAFA] dark:bg-[#0B0D11]"
+                  />
+
+                  {/* Export Single Group */}
+                  <div className="pt-3 border-t border-slate-200 dark:border-[#232732] space-y-2">
+                    <div className="font-medium text-slate-700 dark:text-slate-300">
+                      {isId ? 'Ekspor Grup Ini Saja' : 'Export This Group Only'}
                     </div>
-                    <textarea
-                      rows={3}
-                      value={bulkTextByGroup[grp.id] || ''}
-                      onChange={(e) =>
-                        setBulkTextByGroup((prev) => ({ ...prev, [grp.id]: e.target.value }))
-                      }
-                      placeholder={'ani@vz.gay,Ani Sari,Ketua Tim\nbudi@vz.gay,Budi,Reviewer'}
-                      className="w-full px-2.5 py-2 rounded-md bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] text-xs font-mono"
-                    />
-                    <div className="flex justify-end gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <button
                         type="button"
-                        onClick={() => setBulkOpenGroupId(null)}
-                        className="px-2.5 py-1 rounded-md border border-slate-200 dark:border-[#232732] text-xs cursor-pointer"
+                        disabled={busyExportKey === `vz-${activeGroup.id}`}
+                        onClick={() => void handleExportSingleGroupVz(activeGroup)}
+                        className="px-3 py-1.5 rounded-lg border border-sky-200 dark:border-sky-500/35 bg-sky-50/70 dark:bg-sky-500/10 text-sky-700 dark:text-sky-300 font-mono text-xs font-medium inline-flex items-center gap-1.5 hover:bg-sky-100 dark:hover:bg-sky-500/20 cursor-pointer"
                       >
-                        {isId ? 'Batal' : 'Cancel'}
+                        <FileArchive className="w-3.5 h-3.5" />
+                        <span>.vzgroup</span>
                       </button>
                       <button
                         type="button"
-                        onClick={() => handleBulkImportMembers(grp.id)}
-                        className="px-3 py-1 rounded-md bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium cursor-pointer"
+                        onClick={() => handleExportSingleGroupCsv(activeGroup)}
+                        className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-slate-700 dark:text-slate-200 font-mono text-xs hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer"
                       >
-                        {isId ? 'Impor Anggota' : 'Import Members'}
+                        .csv
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleExportSingleGroupOds(activeGroup)}
+                        className="px-3 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-500/35 text-emerald-700 dark:text-emerald-300 font-mono text-xs hover:bg-emerald-50 dark:hover:bg-emerald-500/15 cursor-pointer"
+                      >
+                        .ods
                       </button>
                     </div>
                   </div>
-                )}
 
-                {/* Per-Group Export & Bulk Action Footer */}
-                <div className="pt-2 border-t border-slate-100 dark:border-[#1E232D] flex flex-wrap items-center justify-between gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setBulkOpenGroupId(isBulkOpen ? null : grp.id)}
-                    className="text-[11px] font-medium text-blue-600 dark:text-blue-400 hover:underline inline-flex items-center gap-1 cursor-pointer"
-                  >
-                    <Upload className="w-3 h-3" />
-                    <span>{isId ? 'Impor Massal Email' : 'Bulk Import Emails'}</span>
-                  </button>
-
-                  <div className="flex items-center gap-1.5 flex-wrap">
-                    <span className="text-[11px] text-slate-400">
-                      {isId ? 'Unduh grup ini:' : 'Export group:'}
-                    </span>
+                  {/* Lifecycle Actions */}
+                  <div className="pt-3 border-t border-slate-200 dark:border-[#232732] flex flex-wrap items-center gap-2">
                     <button
                       type="button"
-                      data-testid={`export-single-vzgroup-${grp.id}`}
-                      disabled={busyExportKey === `vz-${grp.id}`}
-                      onClick={() => void handleExportSingleGroupVz(grp)}
-                      className="px-2 py-1 rounded-md border border-sky-200 dark:border-sky-500/35 bg-sky-50/70 dark:bg-sky-500/10 text-sky-700 dark:text-sky-300 font-mono text-[11px] font-medium inline-flex items-center gap-1 hover:bg-sky-100 dark:hover:bg-sky-500/20 cursor-pointer"
+                      onClick={() => toggleArchiveGroup(activeGroup)}
+                      className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] inline-flex items-center gap-1.5 cursor-pointer"
                     >
-                      <FileArchive className="w-3 h-3" />
-                      <span>.vzgroup</span>
+                      <Archive className="w-3.5 h-3.5" />
+                      <span>
+                        {(activeGroup.status || 'active') === 'archived'
+                          ? isId
+                            ? 'Aktifkan Kembali'
+                            : 'Restore Active'
+                          : isId
+                          ? 'Arsipkan Grup'
+                          : 'Archive Group'}
+                      </span>
                     </button>
                     <button
                       type="button"
-                      onClick={() => handleExportSingleGroupCsv(grp)}
-                      className="px-2 py-1 rounded-md border border-slate-200 dark:border-[#232732] text-slate-600 dark:text-slate-300 font-mono text-[11px] hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer"
+                      onClick={() => duplicateGroup(activeGroup)}
+                      className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] inline-flex items-center gap-1.5 cursor-pointer"
                     >
-                      .csv
+                      <Copy className="w-3.5 h-3.5" />
+                      <span>{isId ? 'Duplikat Grup' : 'Duplicate Group'}</span>
                     </button>
                     <button
                       type="button"
-                      onClick={() => handleExportSingleGroupOds(grp)}
-                      className="px-2 py-1 rounded-md border border-emerald-200 dark:border-emerald-500/35 text-emerald-700 dark:text-emerald-300 font-mono text-[11px] hover:bg-emerald-50 dark:hover:bg-emerald-500/15 cursor-pointer"
+                      onClick={() => deleteGroup(activeGroup)}
+                      className="px-3 py-1.5 rounded-lg border border-rose-200 dark:border-rose-500/35 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/10 inline-flex items-center gap-1.5 cursor-pointer ml-auto"
                     >
-                      .ods
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>{isId ? 'Hapus Grup' : 'Delete Group'}</span>
                     </button>
                   </div>
                 </div>
-              </div>
+              )}
             </div>
-          );
-        })}
-      </div>
+          </aside>
+        </div>
+      )}
 
       <TemplatesModal
         isOpen={templatesModalOpen}

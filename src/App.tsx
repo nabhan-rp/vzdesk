@@ -1870,6 +1870,10 @@ export default function App() {
           ? lang === 'id'
             ? 'Chat Room Baru'
             : 'New Chat Room'
+          : type === 'groups'
+          ? lang === 'id'
+            ? 'Direktori Grup Baru'
+            : 'New Group Directory'
           : lang === 'id'
           ? `Berkas Baru ${label}`
           : `Untitled ${label}`;
@@ -3530,10 +3534,20 @@ export default function App() {
     [documents]
   );
 
-  const allGroups: TeamGroup[] = useMemo(
-    () => documents.flatMap((d) => d.groupsData?.groups ?? []),
-    [documents]
-  );
+  const allGroups: TeamGroup[] = useMemo(() => {
+    const seen = new Map<string, TeamGroup>();
+    for (const d of documents) {
+      if (d.deletedAt || !d.groupsData?.groups) continue;
+      for (const grp of d.groupsData.groups) {
+        if (!grp?.id) continue;
+        const prev = seen.get(grp.id);
+        if (!prev || grp.members.length > prev.members.length) {
+          seen.set(grp.id, grp);
+        }
+      }
+    }
+    return Array.from(seen.values());
+  }, [documents]);
 
   // Close editor-scoped right panels when leaving editor view
   useEffect(() => {

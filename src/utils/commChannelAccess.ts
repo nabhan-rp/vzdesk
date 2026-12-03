@@ -434,3 +434,60 @@ export async function buildAllGroupsZipArchive(
     groupFileNames,
   };
 }
+
+export interface GroupDirectorySummary {
+  groupCount: number;
+  activeGroupCount: number;
+  archivedGroupCount: number;
+  totalMemberSlots: number;
+  uniqueMemberCount: number;
+  previewNames: string[];
+  extraGroupCount: number;
+}
+
+/**
+ * Summarizes the groups contained inside a `.vzgroup` project directory document
+ * for compact display in the Workspace file list and directory header.
+ */
+export function summarizeGroupDirectory(
+  doc: Pick<DeskDocument, 'groupsData'>,
+  maxPreviewNames = 2
+): GroupDirectorySummary {
+  const groups = doc.groupsData?.groups ?? [];
+  let activeGroupCount = 0;
+  let archivedGroupCount = 0;
+  let totalMemberSlots = 0;
+  const uniqueEmails = new Set<string>();
+
+  for (const grp of groups) {
+    if ((grp.status || 'active') === 'archived') {
+      archivedGroupCount += 1;
+    } else {
+      activeGroupCount += 1;
+    }
+    const members = grp.members ?? [];
+    totalMemberSlots += members.length;
+    for (const m of members) {
+      const normalized = normalizeSsoEmail(m.email || '');
+      if (normalized) uniqueEmails.add(normalized);
+    }
+  }
+
+  const limit = Math.max(1, maxPreviewNames);
+  const previewNames = groups
+    .slice(0, limit)
+    .map((g) => g.name.trim())
+    .filter(Boolean);
+  const extraGroupCount = Math.max(0, groups.length - previewNames.length);
+
+  return {
+    groupCount: groups.length,
+    activeGroupCount,
+    archivedGroupCount,
+    totalMemberSlots,
+    uniqueMemberCount: uniqueEmails.size,
+    previewNames,
+    extraGroupCount,
+  };
+}
+

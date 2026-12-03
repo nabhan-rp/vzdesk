@@ -13,7 +13,9 @@ import {
   parseBulkGroupEmails,
   resolveChatAccessForCaller,
   resolveUnlistedRole,
+  summarizeGroupDirectory,
 } from './commChannelAccess';
+import { createDefaultPayloadForType, createSeedDocuments } from '../data/seedDocuments';
 import { exportContactsToVcf, parseVcfContacts } from './quantEngine';
 import {
   protectCommDocumentForStorage,
@@ -420,3 +422,78 @@ test('VZ Groups bulk email parser and single-group .vzgroup + all-groups .zip pa
     assert.equal(inner.restoredDoc.patch.groupsData?.groups[0].id, groups[i].id);
   }
 });
+
+test('New VZ Groups directory starts empty while Tim VZ Desk seed retains starter groups and summarizeGroupDirectory computes counts accurately', () => {
+  // 1. Newly created VZ Groups file must start completely empty (0 demo groups)
+  const freshPayload = createDefaultPayloadForType('groups', 'Direktori Grup Baru');
+  assert.ok(freshPayload.groupsData);
+  assert.equal(freshPayload.groupsData.groups.length, 0);
+
+  const emptySummary = summarizeGroupDirectory(freshPayload, 2);
+  assert.equal(emptySummary.groupCount, 0);
+  assert.equal(emptySummary.uniqueMemberCount, 0);
+  assert.deepEqual(emptySummary.previewNames, []);
+  assert.equal(emptySummary.extraGroupCount, 0);
+
+  // 2. Seed document authored by Tim VZ Desk keeps the 2 starter demo groups
+  const seeds = createSeedDocuments();
+  const seedGroupsDoc = seeds.find((d) => d.id === 'groups-sso-acl');
+  assert.ok(seedGroupsDoc);
+  assert.equal(seedGroupsDoc.ownerName, 'Tim VZ Desk');
+  assert.equal(seedGroupsDoc.groupsData?.groups.length, 2);
+
+  // 3. summarizeGroupDirectory deduplicates unique member emails across groups & caps preview names
+  const populatedSummary = summarizeGroupDirectory(
+    {
+      groupsData: {
+        groups: [
+          {
+            id: 'g-1',
+            name: 'Konservasi Lahan',
+            handle: 'konservasi-lahan',
+            description: '',
+            department: 'Kehutanan',
+            status: 'active',
+            defaultRole: 'editor',
+            members: [
+              { email: 'ani@vz.gay', name: 'Ani', role: 'editor' },
+              { email: 'budi@vz.gay', name: 'Budi', role: 'viewer' },
+            ],
+          },
+          {
+            id: 'g-2',
+            name: 'Pecinta Kucing',
+            handle: 'pecinta-kucing',
+            description: '',
+            department: 'Umum',
+            status: 'active',
+            defaultRole: 'viewer',
+            members: [
+              { email: 'ANI@vz.gay', name: 'Ani', role: 'viewer' }, // duplicate across groups
+              { email: 'citra@vz.gay', name: 'Citra', role: 'commenter' },
+            ],
+          },
+          {
+            id: 'g-3',
+            name: 'Arsip 2025',
+            handle: 'arsip-2025',
+            description: '',
+            department: 'Umum',
+            status: 'archived',
+            defaultRole: 'viewer',
+            members: [],
+          },
+        ],
+      },
+    },
+    2
+  );
+  assert.equal(populatedSummary.groupCount, 3);
+  assert.equal(populatedSummary.activeGroupCount, 2);
+  assert.equal(populatedSummary.archivedGroupCount, 1);
+  assert.equal(populatedSummary.totalMemberSlots, 4);
+  assert.equal(populatedSummary.uniqueMemberCount, 3);
+  assert.deepEqual(populatedSummary.previewNames, ['Konservasi Lahan', 'Pecinta Kucing']);
+  assert.equal(populatedSummary.extraGroupCount, 1);
+});
+

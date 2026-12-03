@@ -56,6 +56,7 @@ import {
   convertOfficeOrLibreFileToVzDesk,
   OFFICE_AUTO_CONVERT_ACCEPT,
 } from '../utils/officeConverter';
+import { summarizeGroupDirectory } from '../utils/commChannelAccess';
 import { isEmailBlocked } from '../utils/safetyPolicy';
 import {
   addTagToList,
@@ -491,6 +492,43 @@ export function WorkspaceHome({
                   </>
                 )}
               </div>
+              {doc.type === 'groups' &&
+                (() => {
+                  const summary = summarizeGroupDirectory(doc, 2);
+                  return (
+                    <div
+                      data-testid={`group-dir-summary-${doc.id}`}
+                      className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1.5 truncate"
+                    >
+                      {summary.groupCount === 0 ? (
+                        <span className="text-slate-400 dark:text-slate-500">
+                          {lang === 'id'
+                            ? 'Direktori kosong · Belum ada grup'
+                            : 'Empty directory · No groups yet'}
+                        </span>
+                      ) : (
+                        <>
+                          <span className="font-mono tabular-nums text-blue-600 dark:text-blue-400 shrink-0">
+                            {summary.groupCount} {lang === 'id' ? 'grup' : 'groups'}
+                          </span>
+                          <span aria-hidden="true">·</span>
+                          <span className="font-mono tabular-nums shrink-0">
+                            {summary.uniqueMemberCount} {lang === 'id' ? 'anggota' : 'members'}
+                          </span>
+                          {summary.previewNames.length > 0 && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="truncate">
+                                {summary.previewNames.join(', ')}
+                                {summary.extraGroupCount > 0 ? ` +${summary.extraGroupCount}` : ''}
+                              </span>
+                            </>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  );
+                })()}
             </button>
           </div>
           {(() => {
@@ -1618,6 +1656,38 @@ export function WorkspaceHome({
                 <span>{lang === 'id' ? 'Reset Filter' : 'Clear Filter'}</span>
               </button>
             )}
+          </div>
+        )}
+
+        {/* Concise Project Directory Explainer when viewing VZ Groups */}
+        {(effectiveFilter === 'groups' || dedicatedType === 'groups') && (
+          <div
+            data-testid="groups-directory-context-bar"
+            className="px-3.5 py-2.5 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] flex flex-wrap items-center justify-between gap-2.5"
+          >
+            <div className="flex items-center gap-2 min-w-0 text-xs text-slate-600 dark:text-slate-300">
+              <Users className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
+              <span className="font-semibold text-slate-900 dark:text-white shrink-0">
+                {lang === 'id' ? 'Direktori Proyek (.vzgroup)' : 'Project Directory (.vzgroup)'}
+              </span>
+              <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">
+                ·
+              </span>
+              <span className="truncate sm:whitespace-normal">
+                {lang === 'id'
+                  ? '1 berkas menampung banyak grup & akses tim (seperti direktori Google Workspace / Cloud), bukan 1 berkas = 1 grup.'
+                  : '1 file holds multiple team groups & ACLs (like a Google Workspace / Cloud directory), not 1 file = 1 group.'}
+              </span>
+            </div>
+            <button
+              type="button"
+              data-testid="groups-quick-new-directory-btn"
+              onClick={() => onCreateDocument('groups')}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>{lang === 'id' ? 'Direktori Baru' : 'New Directory'}</span>
+            </button>
           </div>
         )}
 

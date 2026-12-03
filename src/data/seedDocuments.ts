@@ -309,31 +309,7 @@ export function createDefaultPayloadForType(
     case 'groups':
       return {
         groupsData: {
-          groups: [
-            {
-              id: 'grp-workspace-core',
-              name: 'Tim Produk & Kolaborasi',
-              handle: 'tim-produk',
-              description: 'Grup akses berbasis email SSO untuk berbagi dokumen proyek dan lembar kerja.',
-              defaultRole: 'editor',
-              members: [
-                { email: 'tim@vz.gay', name: 'Tim VZ Desk', role: 'editor' },
-                { email: 'raka@vz.gay', name: 'Raka Pratama', role: 'editor' },
-                { email: 'nadia@vz.gay', name: 'Nadia Putri', role: 'commenter' },
-              ],
-            },
-            {
-              id: 'grp-editorial',
-              name: 'Redaksi Publikasi view.vz.gay',
-              handle: 'editorial',
-              description: 'Tim peninjau konten sebelum dipublikasikan secara terbuka di view.vz.gay.',
-              defaultRole: 'commenter',
-              members: [
-                { email: 'nadia@vz.gay', name: 'Nadia Putri', role: 'editor' },
-                { email: 'dimas@vz.gay', name: 'Dimas Santoso', role: 'viewer' },
-              ],
-            },
-          ],
+          groups: [],
         },
       };
     case 'contacts':
@@ -371,6 +347,40 @@ export function createDefaultPayloadForType(
         },
       };
   }
+}
+
+export function createSeedGroupsStarterData(): NonNullable<DeskDocument['groupsData']> {
+  return {
+    groups: [
+      {
+        id: 'grp-workspace-core',
+        name: 'Tim Produk & Kolaborasi',
+        handle: 'tim-produk',
+        department: 'Produk',
+        status: 'active',
+        description: 'Grup akses berbasis email SSO untuk berbagi dokumen proyek dan lembar kerja.',
+        defaultRole: 'editor',
+        members: [
+          { email: 'tim@vz.gay', name: 'Tim VZ Desk', role: 'editor' },
+          { email: 'raka@vz.gay', name: 'Raka Pratama', role: 'editor' },
+          { email: 'nadia@vz.gay', name: 'Nadia Putri', role: 'commenter' },
+        ],
+      },
+      {
+        id: 'grp-editorial',
+        name: 'Redaksi Publikasi view.vz.gay',
+        handle: 'editorial',
+        department: 'Redaksi',
+        status: 'active',
+        description: 'Tim peninjau konten sebelum dipublikasikan secara terbuka di view.vz.gay.',
+        defaultRole: 'commenter',
+        members: [
+          { email: 'nadia@vz.gay', name: 'Nadia Putri', role: 'editor' },
+          { email: 'dimas@vz.gay', name: 'Dimas Santoso', role: 'viewer' },
+        ],
+      },
+    ],
+  };
 }
 
 export function createSeedDocuments(): DeskDocument[] {
@@ -823,7 +833,7 @@ Ruang kerja kolaboratif **17 aplikasi** dalam ekosistem **vz.gay** dengan satu a
       createdAt: NOW,
       updatedAt: '2026-11-25T07:40:00.000Z',
       sharing: createDefaultSharePolicy('tok_groups_26'),
-      ...createDefaultPayloadForType('groups', 'Direktori Grup & Kebijakan Akses Email SSO'),
+      groupsData: createSeedGroupsStarterData(),
     },
     {
       id: 'contacts-team-directory',
