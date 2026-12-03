@@ -13,6 +13,7 @@ import {
   parseBulkGroupEmails,
   resolveChatAccessForCaller,
   resolveUnlistedRole,
+  summarizeContactBook,
   summarizeGroupDirectory,
 } from './commChannelAccess';
 import { createDefaultPayloadForType, createSeedDocuments } from '../data/seedDocuments';
@@ -496,4 +497,70 @@ test('New VZ Groups directory starts empty while Tim VZ Desk seed retains starte
   assert.deepEqual(populatedSummary.previewNames, ['Konservasi Lahan', 'Pecinta Kucing']);
   assert.equal(populatedSummary.extraGroupCount, 1);
 });
+
+test('New VZ Contacts address book starts empty while Tim VZ Desk seed retains starter contacts and summarizeContactBook computes counts accurately', () => {
+  // 1. Newly created VZ Contacts file must start completely empty (0 demo contacts)
+  const freshPayload = createDefaultPayloadForType('contacts', 'Buku Alamat Baru');
+  assert.ok(freshPayload.contactsData);
+  assert.equal(freshPayload.contactsData.viewMode, 'compact_vz');
+  assert.equal(freshPayload.contactsData.contacts.length, 0);
+
+  const emptySummary = summarizeContactBook(freshPayload, 2);
+  assert.equal(emptySummary.contactCount, 0);
+  assert.equal(emptySummary.ssoEmailCount, 0);
+  assert.equal(emptySummary.phoneCount, 0);
+  assert.deepEqual(emptySummary.previewNames, []);
+  assert.equal(emptySummary.extraContactCount, 0);
+
+  // 2. Seed document authored by Tim VZ Desk keeps the 3 starter demo contacts
+  const seeds = createSeedDocuments();
+  const seedContactsDoc = seeds.find((d) => d.id === 'contacts-team-directory');
+  assert.ok(seedContactsDoc);
+  assert.equal(seedContactsDoc.ownerName, 'Tim VZ Desk');
+  assert.equal(seedContactsDoc.contactsData?.contacts.length, 3);
+
+  // 3. summarizeContactBook computes contact count, SSO emails, phone numbers, and capped preview names
+  const populatedSummary = summarizeContactBook(
+    {
+      contactsData: {
+        viewMode: 'full_vcard',
+        contacts: [
+          {
+            id: 'c-1',
+            name: 'Ayu Lestari',
+            ssoEmail: 'ayu@vz.gay',
+            phone: '+62 812-0001-0002',
+            org: 'VZ Editorial',
+            role: 'Editor',
+            groupTag: 'SSO Verified',
+          },
+          {
+            id: 'c-2',
+            name: 'Dimas Saputra',
+            ssoEmail: '',
+            workPhone: '+62 21-555-0188',
+            org: 'Partner Studio',
+            role: 'Vendor',
+            groupTag: 'vCard',
+          },
+          {
+            id: 'c-3',
+            name: 'Sinta Wijaya',
+            ssoEmail: 'sinta@vz.gay',
+            org: 'VZ Research',
+            role: 'Analyst',
+            groupTag: 'SSO Verified',
+          },
+        ],
+      },
+    },
+    2
+  );
+  assert.equal(populatedSummary.contactCount, 3);
+  assert.equal(populatedSummary.ssoEmailCount, 2);
+  assert.equal(populatedSummary.phoneCount, 2);
+  assert.deepEqual(populatedSummary.previewNames, ['Ayu Lestari', 'Dimas Saputra']);
+  assert.equal(populatedSummary.extraContactCount, 1);
+});
+
 

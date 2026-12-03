@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Archive,
   ArrowUpRight,
+  BookMarked,
   Building2,
   Calendar,
   ChevronRight,
@@ -60,6 +61,7 @@ import {
   buildAllGroupsZipArchive,
   buildSingleGroupVzPackage,
   parseBulkGroupEmails,
+  summarizeContactBook,
   summarizeGroupDirectory,
 } from '../../utils/commChannelAccess';
 import { isEmailBlocked } from '../../utils/safetyPolicy';
@@ -2461,11 +2463,32 @@ export function ContactsEditor({
   const [error, setError] = useState<string | null>(null);
   const [templatesModalOpen, setTemplatesModalOpen] = useState(false);
 
+  const contactNameInputRef = useRef<HTMLInputElement | null>(null);
+  const vcfImportInputRef = useRef<HTMLInputElement | null>(null);
+
+  const bookSummary = useMemo(
+    () => summarizeContactBook({ contactsData: data }, 3),
+    [data]
+  );
+
   const switchViewMode = (nextMode: ContactsViewMode) => {
     onChangeContacts({
       ...data,
       viewMode: nextMode,
     });
+  };
+
+  const handleExportSingleVcf = (c: ContactEntry) => {
+    downloadTextFile(
+      slugifyFilename(c.name || c.ssoEmail || 'contact', 'vcf'),
+      exportContactsToVcf([c]),
+      'text/vcard;charset=utf-8'
+    );
+    onNotify?.(
+      isId
+        ? `Kartu kontak "${c.name}" diunduh sebagai berkas .vcf.`
+        : `Downloaded "${c.name}" as a single .vcf file.`
+    );
   };
 
   const filteredContacts = useMemo(() => {
@@ -2524,7 +2547,7 @@ export function ContactsEditor({
     }
 
     const sanitizedEntry: ContactEntry = {
-      id: editingId || `ct-${Date.now().toString(36)}`,
+      id: editingId || `ct-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
       name: draft.name.trim(),
       ssoEmail: draft.ssoEmail.trim() ? normalizeSsoEmail(draft.ssoEmail) : '',
       imyMail: draft.imyMail?.trim() || undefined,
@@ -2559,6 +2582,11 @@ export function ContactsEditor({
         ...data,
         contacts: [sanitizedEntry, ...data.contacts],
       });
+      onNotify?.(
+        isId
+          ? `Kontak "${sanitizedEntry.name}" ditambahkan ke buku alamat.`
+          : `Added "${sanitizedEntry.name}" to this address book.`
+      );
     }
     setDraft({ ...EMPTY_CONTACT_DRAFT });
   };
@@ -2687,11 +2715,16 @@ export function ContactsEditor({
 
   return (
     <div className="max-w-6xl mx-auto px-4 sm:px-6 py-6 space-y-5">
-      {/* Header & Mode Switch */}
-      <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
-        <div>
+      {/* Address Book Header Card (File Title + Metrics + Mode Switch) */}
+      <div
+        data-testid="contacts-book-header"
+        className="rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] p-4 sm:p-5 flex flex-col xl:flex-row xl:items-center justify-between gap-4"
+      >
+        <div className="min-w-0 space-y-1">
           <div className="flex flex-wrap items-center gap-2 text-xs font-mono text-slate-500 dark:text-slate-400">
             <span className="text-blue-600 dark:text-blue-400 font-semibold">contacts.vz.gay</span>
+            <span aria-hidden="true">·</span>
+            <span>{isId ? 'Buku Alamat (.vzcontact)' : 'Address Book (.vzcontact)'}</span>
             <span aria-hidden="true">·</span>
             <span>vCard 3.0 / 4.0 (.vcf)</span>
             <span aria-hidden="true">·</span>
@@ -2703,51 +2736,75 @@ export function ContactsEditor({
               AES-256-GCM
             </span>
           </div>
-          <h2 className="font-display text-xl font-bold text-slate-900 dark:text-white mt-1">
-            {viewMode === 'compact_vz'
-              ? isId
-                ? 'Direktori Kontak Ringkas Ekosistem VZ'
-                : 'Compact VZ Ecosystem Contact Directory'
-              : isId
-              ? 'Buku Alamat Lengkap Standar vCard (.vcf)'
-              : 'Full Standard vCard (.vcf) Address Book'}
+          <h2 className="font-display text-xl sm:text-2xl font-bold text-slate-900 dark:text-white truncate">
+            {doc.title}
           </h2>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+          <p className="text-xs text-slate-500 dark:text-slate-400">
             {isId
-              ? 'Seluruh identitas kontak, nomor telepon, alamat, tanggal lahir, dan catatan dienkripsi otomatis dengan AES-256-GCM sebelum disimpan.'
-              : 'All contact records including phone numbers, addresses, birthdates, and notes are automatically encrypted with AES-256-GCM at rest.'}
+              ? '1 berkas Buku Alamat menampung banyak kontak & entri vCard (.vcf) terenkripsi AES-256-GCM.'
+              : '1 Address Book file holds multiple AES-256-GCM encrypted contacts & vCard (.vcf) entries.'}
           </p>
         </div>
 
-        {/* Mode Segmented Toggle: Compact VZ vs Full vCard */}
-        <div
-          data-testid="contacts-mode-toggle"
-          className="inline-flex items-center gap-1 p-1 rounded-lg bg-slate-100 dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] self-start lg:self-end no-print"
-        >
-          <button
-            type="button"
-            data-testid="contacts-mode-compact"
-            onClick={() => switchViewMode('compact_vz')}
-            className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
-              viewMode === 'compact_vz'
-                ? 'bg-white dark:bg-[#1C202B] text-slate-900 dark:text-white shadow-xs'
-                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-            }`}
+        <div className="flex flex-col sm:flex-row sm:items-center gap-4 shrink-0 pt-2 xl:pt-0 border-t xl:border-t-0 border-slate-100 dark:border-[#1E232D]">
+          {/* Clean Tabular Address Book Metrics (Zero-Pill) */}
+          <div className="flex items-center divide-x divide-slate-200 dark:divide-[#232732] shrink-0">
+            <div className="pr-4">
+              <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                {isId ? 'Total Kontak' : 'Contacts'}
+              </div>
+              <div className="font-mono tabular-nums text-base font-bold text-slate-900 dark:text-white">
+                {bookSummary.contactCount}
+              </div>
+            </div>
+            <div className="px-4">
+              <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                {isId ? 'Email SSO' : 'SSO Emails'}
+              </div>
+              <div className="font-mono tabular-nums text-base font-bold text-blue-600 dark:text-blue-400">
+                {bookSummary.ssoEmailCount}
+              </div>
+            </div>
+            <div className="pl-4">
+              <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                {isId ? 'Telepon' : 'Phones'}
+              </div>
+              <div className="font-mono tabular-nums text-base font-bold text-slate-900 dark:text-white">
+                {bookSummary.phoneCount}
+              </div>
+            </div>
+          </div>
+
+          {/* Mode Segmented Toggle: Compact VZ vs Full vCard */}
+          <div
+            data-testid="contacts-mode-toggle"
+            className="inline-flex items-center gap-1 p-1 rounded-lg bg-slate-100 dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] self-start sm:self-center no-print"
           >
-            {isId ? 'Ringkas Ekosistem VZ' : 'Compact VZ'}
-          </button>
-          <button
-            type="button"
-            data-testid="contacts-mode-full-vcard"
-            onClick={() => switchViewMode('full_vcard')}
-            className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
-              viewMode === 'full_vcard'
-                ? 'bg-white dark:bg-[#1C202B] text-slate-900 dark:text-white shadow-xs'
-                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-            }`}
-          >
-            {isId ? 'Lengkap Standar vCard (.vcf)' : 'Full Standard vCard (.vcf)'}
-          </button>
+            <button
+              type="button"
+              data-testid="contacts-mode-compact"
+              onClick={() => switchViewMode('compact_vz')}
+              className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                viewMode === 'compact_vz'
+                  ? 'bg-white dark:bg-[#1C202B] text-slate-900 dark:text-white shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              {isId ? 'Ringkas Ekosistem VZ' : 'Compact VZ'}
+            </button>
+            <button
+              type="button"
+              data-testid="contacts-mode-full-vcard"
+              onClick={() => switchViewMode('full_vcard')}
+              className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                viewMode === 'full_vcard'
+                  ? 'bg-white dark:bg-[#1C202B] text-slate-900 dark:text-white shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              {isId ? 'Lengkap Standar vCard (.vcf)' : 'Full Standard vCard (.vcf)'}
+            </button>
+          </div>
         </div>
       </div>
 
@@ -2758,7 +2815,7 @@ export function ContactsEditor({
           testIdPrefix="contacts-ribbon"
           defaultTabId="home"
           rightSlot={
-            <span className="font-mono text-[11px] text-blue-600 dark:text-blue-400">
+            <span className="font-mono text-[11px] text-blue-600 dark:text-blue-400 tabular-nums">
               contacts.vz.gay · {data.contacts.length} {isId ? 'kontak' : 'contacts'}
             </span>
           }
@@ -2780,10 +2837,17 @@ export function ContactsEditor({
                   <label className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer hover:bg-slate-100 dark:hover:bg-[#1C202B] whitespace-nowrap">
                     <Upload className="w-3.5 h-3.5" />
                     <span>{isId ? 'Impor .vcf' : 'Import .vcf'}</span>
-                    <input type="file" accept=".vcf,text/vcard" onChange={handleImportVcf} className="hidden" />
+                    <input
+                      ref={vcfImportInputRef}
+                      type="file"
+                      accept=".vcf,text/vcard"
+                      onChange={handleImportVcf}
+                      className="hidden"
+                    />
                   </label>
                   <button
                     type="button"
+                    disabled={data.contacts.length === 0}
                     onClick={() =>
                       downloadTextFile(
                         slugifyFilename(doc.title, 'vcf'),
@@ -2791,7 +2855,7 @@ export function ContactsEditor({
                         'text/vcard;charset=utf-8'
                       )
                     }
-                    className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer hover:bg-slate-100 dark:hover:bg-[#1C202B] whitespace-nowrap"
+                    className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer hover:bg-slate-100 dark:hover:bg-[#1C202B] whitespace-nowrap disabled:opacity-50"
                   >
                     <Download className="w-3.5 h-3.5" />
                     <span>{isId ? 'Ekspor .vcf' : 'Export .vcf'}</span>
@@ -2807,15 +2871,17 @@ export function ContactsEditor({
                 <>
                   <button
                     type="button"
+                    disabled={data.contacts.length === 0}
                     onClick={handleExportContactsCsv}
-                    className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-xs font-mono cursor-pointer hover:bg-slate-100 dark:hover:bg-[#1C202B]"
+                    className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-xs font-mono cursor-pointer hover:bg-slate-100 dark:hover:bg-[#1C202B] disabled:opacity-50"
                   >
                     .csv
                   </button>
                   <button
                     type="button"
+                    disabled={data.contacts.length === 0}
                     onClick={handleExportContactsOds}
-                    className="px-2.5 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50/70 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-xs font-mono cursor-pointer"
+                    className="px-2.5 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50/70 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-xs font-mono cursor-pointer disabled:opacity-50"
                   >
                     .ods
                   </button>
@@ -2832,19 +2898,26 @@ export function ContactsEditor({
         />
       </div>
 
-      {/* Persistent Search Bar */}
-      <div className="flex justify-end no-print">
-        <div className="relative w-full sm:w-72">
-          <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-400" />
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder={isId ? 'Cari nama, email, telepon, kota...' : 'Search name, email, phone, city...'}
-            className="w-full pl-8 pr-3 py-1.5 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] text-xs"
-          />
+      {/* Persistent Search Bar (shown when contacts exist) */}
+      {data.contacts.length > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-2 no-print">
+          <div className="text-xs font-mono text-slate-500 dark:text-slate-400 tabular-nums">
+            {isId
+              ? `Menampilkan ${filteredContacts.length} dari ${data.contacts.length} kontak`
+              : `Showing ${filteredContacts.length} of ${data.contacts.length} contacts`}
+          </div>
+          <div className="relative w-full sm:w-72">
+            <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-400" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder={isId ? 'Cari nama, email, telepon, kota...' : 'Search name, email, phone, city...'}
+              className="w-full pl-8 pr-3 py-1.5 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] text-xs"
+            />
+          </div>
         </div>
-      </div>
+      )}
 
       {/* Add / Edit Contact Form (Spacious layout — zero clipped placeholders!) */}
       <form
@@ -2887,6 +2960,7 @@ export function ContactsEditor({
         {viewMode === 'compact_vz' ? (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
             <input
+              ref={contactNameInputRef}
               type="text"
               value={draft.name}
               onChange={(e) => setDraft((p) => ({ ...p, name: e.target.value }))}
@@ -2944,6 +3018,7 @@ export function ContactsEditor({
               <label className="space-y-1 text-[11px] text-slate-600 dark:text-slate-400">
                 <span>{isId ? 'Nama Lengkap *' : 'Full Name *'}</span>
                 <input
+                  ref={contactNameInputRef}
                   type="text"
                   value={draft.name}
                   onChange={(e) => setDraft((p) => ({ ...p, name: e.target.value }))}
@@ -3153,8 +3228,68 @@ export function ContactsEditor({
         </div>
       )}
 
-      {/* Contacts Display: Compact Table OR Full vCard Rich Cards */}
-      {viewMode === 'compact_vz' ? (
+      {/* Contacts Display: Empty State, No-Match State, Compact Table, OR Full vCard Rich Cards */}
+      {data.contacts.length === 0 ? (
+        <div
+          data-testid="contacts-empty-book-state"
+          className="rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] p-8 sm:p-10 text-center space-y-3"
+        >
+          <div className="w-10 h-10 rounded-xl bg-slate-100 dark:bg-[#1C202B] text-blue-600 dark:text-blue-400 mx-auto flex items-center justify-center">
+            <BookMarked className="w-5 h-5" />
+          </div>
+          <div className="space-y-1 max-w-md mx-auto">
+            <h4 className="font-display text-base font-semibold text-slate-900 dark:text-white">
+              {isId ? 'Buku alamat ini masih kosong' : 'This address book is empty'}
+            </h4>
+            <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+              {isId
+                ? 'Tambahkan kontak melalui formulir di atas, impor berkas vCard (.vcf), atau isi contoh dari galeri template.'
+                : 'Add contacts using the form above, import a vCard (.vcf) file, or populate from the template gallery.'}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center justify-center gap-2 pt-1 no-print">
+            <button
+              type="button"
+              onClick={() => contactNameInputRef.current?.focus()}
+              className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>{isId ? 'Tambah Kontak Pertama' : 'Add First Contact'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => vcfImportInputRef.current?.click()}
+              className="px-4 py-2 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#1C202B] text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              <span>{isId ? 'Impor .vcf' : 'Import .vcf'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setTemplatesModalOpen(true)}
+              className="px-4 py-2 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#1C202B] text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <LayoutTemplate className="w-3.5 h-3.5" />
+              <span>{isId ? 'Isi dari Template' : 'Use Template'}</span>
+            </button>
+          </div>
+        </div>
+      ) : filteredContacts.length === 0 ? (
+        <div className="rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] p-6 text-center space-y-2">
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            {isId
+              ? 'Tidak ada kontak yang cocok dengan kata kunci pencarian.'
+              : 'No contacts match your search query.'}
+          </p>
+          <button
+            type="button"
+            onClick={() => setSearchQuery('')}
+            className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#1C202B] cursor-pointer"
+          >
+            {isId ? 'Reset Pencarian' : 'Reset Search'}
+          </button>
+        </div>
+      ) : viewMode === 'compact_vz' ? (
         <div className="rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] overflow-x-auto">
           <table className="w-full text-left text-xs border-collapse">
             <thead>
@@ -3163,7 +3298,7 @@ export function ContactsEditor({
                 <th className="py-2.5 px-3">{isId ? 'Email Akun (Berbagi)' : 'SSO Email'}</th>
                 <th className="py-2.5 px-3">VZ Mail (@imy.li)</th>
                 <th className="py-2.5 px-3">{isId ? 'Organisasi' : 'Organization'}</th>
-                <th className="py-2.5 px-3 text-right">{isId ? 'Aksi' : 'Actions'}</th>
+                <th className="py-2.5 px-3 text-right no-print">{isId ? 'Aksi' : 'Actions'}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-[#1E232D]">
@@ -3187,7 +3322,17 @@ export function ContactsEditor({
                     </td>
                     <td className="py-2.5 px-3 font-mono text-slate-500">{c.imyMail || '—'}</td>
                     <td className="py-2.5 px-3 text-slate-600 dark:text-slate-300">{c.org}</td>
-                    <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                    <td className="py-2.5 px-3 text-right whitespace-nowrap no-print">
+                      <button
+                        type="button"
+                        data-testid={`export-single-vcf-${c.id}`}
+                        onClick={() => handleExportSingleVcf(c)}
+                        aria-label={isId ? `Unduh .vcf ${c.name}` : `Download ${c.name} .vcf`}
+                        title={isId ? 'Unduh .vcf satuan' : 'Download single .vcf'}
+                        className="p-1 text-slate-400 hover:text-emerald-600 dark:hover:text-emerald-400 cursor-pointer mr-1"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                      </button>
                       {onBlockUser && isValidEmailFormat(c.ssoEmail) && !contactBlocked && (
                         <button
                           type="button"
@@ -3268,6 +3413,16 @@ export function ContactsEditor({
                     </div>
                   </div>
                   <div className="flex items-center gap-1 shrink-0 no-print">
+                    <button
+                      type="button"
+                      data-testid={`export-single-vcf-${c.id}`}
+                      onClick={() => handleExportSingleVcf(c)}
+                      aria-label={isId ? `Unduh .vcf ${c.name}` : `Download ${c.name} .vcf`}
+                      title={isId ? 'Unduh .vcf satuan' : 'Download single .vcf'}
+                      className="p-1.5 rounded-lg text-slate-400 hover:text-emerald-600 dark:hover:text-emerald-400 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                    </button>
                     {isEmailBlocked(c.ssoEmail, blockedEmailSet) ? (
                       <span className="font-mono text-[10px] text-rose-600 dark:text-rose-400 mr-1">
                         {isId ? 'Diblokir' : 'Blocked'}

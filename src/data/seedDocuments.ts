@@ -315,35 +315,8 @@ export function createDefaultPayloadForType(
     case 'contacts':
       return {
         contactsData: {
-          contacts: [
-            {
-              id: 'ct-1',
-              name: 'Tim VZ Desk',
-              ssoEmail: 'tim@vz.gay',
-              imyMail: 'tim@imy.li',
-              org: 'Ekosistem vz.gay',
-              role: 'Koordinator Ruang Kerja',
-              groupTag: 'Tim Produk',
-            },
-            {
-              id: 'ct-2',
-              name: 'Nadia Putri',
-              ssoEmail: 'nadia@vz.gay',
-              imyMail: 'nadia@imy.li',
-              org: 'Redaksi Produk',
-              role: 'Product Manager',
-              groupTag: 'Editorial',
-            },
-            {
-              id: 'ct-3',
-              name: 'Raka Pratama',
-              ssoEmail: 'raka@vz.gay',
-              imyMail: 'raka@imy.li',
-              org: 'Desain & Riset',
-              role: 'Data Analyst',
-              groupTag: 'Tim Produk',
-            },
-          ],
+          viewMode: 'compact_vz',
+          contacts: [],
         },
       };
   }
@@ -378,6 +351,41 @@ export function createSeedGroupsStarterData(): NonNullable<DeskDocument['groupsD
           { email: 'nadia@vz.gay', name: 'Nadia Putri', role: 'editor' },
           { email: 'dimas@vz.gay', name: 'Dimas Santoso', role: 'viewer' },
         ],
+      },
+    ],
+  };
+}
+
+export function createSeedContactsStarterData(): NonNullable<DeskDocument['contactsData']> {
+  return {
+    viewMode: 'compact_vz',
+    contacts: [
+      {
+        id: 'ct-1',
+        name: 'Tim VZ Desk',
+        ssoEmail: 'tim@vz.gay',
+        imyMail: 'tim@imy.li',
+        org: 'Ekosistem vz.gay',
+        role: 'Koordinator Ruang Kerja',
+        groupTag: 'Tim Produk',
+      },
+      {
+        id: 'ct-2',
+        name: 'Nadia Putri',
+        ssoEmail: 'nadia@vz.gay',
+        imyMail: 'nadia@imy.li',
+        org: 'Redaksi Produk',
+        role: 'Product Manager',
+        groupTag: 'Editorial',
+      },
+      {
+        id: 'ct-3',
+        name: 'Raka Pratama',
+        ssoEmail: 'raka@vz.gay',
+        imyMail: 'raka@imy.li',
+        org: 'Desain & Riset',
+        role: 'Data Analyst',
+        groupTag: 'Tim Produk',
       },
     ],
   };
@@ -848,7 +856,7 @@ Ruang kerja kolaboratif **17 aplikasi** dalam ekosistem **vz.gay** dengan satu a
       createdAt: NOW,
       updatedAt: '2026-11-25T07:35:00.000Z',
       sharing: createDefaultSharePolicy('tok_contacts_26'),
-      ...createDefaultPayloadForType('contacts', 'Buku Alamat & Kontak Tim'),
+      contactsData: createSeedContactsStarterData(),
     },
   ];
 }

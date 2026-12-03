@@ -1874,6 +1874,10 @@ export default function App() {
           ? lang === 'id'
             ? 'Direktori Grup Baru'
             : 'New Group Directory'
+          : type === 'contacts'
+          ? lang === 'id'
+            ? 'Buku Alamat Baru'
+            : 'New Address Book'
           : lang === 'id'
           ? `Berkas Baru ${label}`
           : `Untitled ${label}`;
@@ -1916,11 +1920,11 @@ export default function App() {
           customTitle ||
           (contactsMode === 'full_vcard'
             ? lang === 'id'
-              ? 'Buku Kontak Lengkap (vCard)'
-              : 'Full Contact Directory (vCard)'
+              ? 'Buku Alamat Lengkap (vCard)'
+              : 'Full Address Book (vCard)'
             : lang === 'id'
-            ? 'Kontak Ekosistem VZ'
-            : 'VZ Ecosystem Contacts');
+            ? 'Buku Alamat Baru (VZ)'
+            : 'New Address Book (VZ)');
         const baseDefaults = createDefaultPayloadForType('contacts', contactTitle);
         await handleCreateDocument('contacts', contactTitle, {
           ...extraPayload,
@@ -3529,10 +3533,20 @@ export default function App() {
   }, [documents, user?.email, user?.sub]);
 
   // Aggregate VZ Contacts & VZ Groups for the SharePublishModal SSO email picker
-  const allContacts: ContactEntry[] = useMemo(
-    () => documents.flatMap((d) => d.contactsData?.contacts ?? []),
-    [documents]
-  );
+  const allContacts: ContactEntry[] = useMemo(() => {
+    const seen = new Map<string, ContactEntry>();
+    for (const d of documents) {
+      if (d.deletedAt || !d.contactsData?.contacts) continue;
+      for (const ct of d.contactsData.contacts) {
+        const key = (ct.ssoEmail || '').trim().toLowerCase() || ct.id;
+        if (!key) continue;
+        if (!seen.has(key)) {
+          seen.set(key, ct);
+        }
+      }
+    }
+    return Array.from(seen.values());
+  }, [documents]);
 
   const allGroups: TeamGroup[] = useMemo(() => {
     const seen = new Map<string, TeamGroup>();

@@ -56,7 +56,7 @@ import {
   convertOfficeOrLibreFileToVzDesk,
   OFFICE_AUTO_CONVERT_ACCEPT,
 } from '../utils/officeConverter';
-import { summarizeGroupDirectory } from '../utils/commChannelAccess';
+import { summarizeContactBook, summarizeGroupDirectory } from '../utils/commChannelAccess';
 import { isEmailBlocked } from '../utils/safetyPolicy';
 import {
   addTagToList,
@@ -521,6 +521,39 @@ export function WorkspaceHome({
                               <span className="truncate">
                                 {summary.previewNames.join(', ')}
                                 {summary.extraGroupCount > 0 ? ` +${summary.extraGroupCount}` : ''}
+                              </span>
+                            </>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  );
+                })()}
+              {doc.type === 'contacts' &&
+                (() => {
+                  const summary = summarizeContactBook(doc, 2);
+                  return (
+                    <div
+                      data-testid={`contact-book-summary-${doc.id}`}
+                      className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1.5 truncate"
+                    >
+                      {summary.contactCount === 0 ? (
+                        <span className="text-slate-400 dark:text-slate-500">
+                          {lang === 'id'
+                            ? 'Buku alamat kosong · Belum ada kontak'
+                            : 'Empty address book · No contacts yet'}
+                        </span>
+                      ) : (
+                        <>
+                          <span className="font-mono tabular-nums text-blue-600 dark:text-blue-400 shrink-0">
+                            {summary.contactCount} {lang === 'id' ? 'kontak' : 'contacts'}
+                          </span>
+                          {summary.previewNames.length > 0 && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="truncate">
+                                {summary.previewNames.join(', ')}
+                                {summary.extraContactCount > 0 ? ` +${summary.extraContactCount}` : ''}
                               </span>
                             </>
                           )}
@@ -1687,6 +1720,38 @@ export function WorkspaceHome({
             >
               <Plus className="w-3.5 h-3.5" />
               <span>{lang === 'id' ? 'Direktori Baru' : 'New Directory'}</span>
+            </button>
+          </div>
+        )}
+
+        {/* Concise Address Book Explainer when viewing VZ Contacts */}
+        {(effectiveFilter === 'contacts' || dedicatedType === 'contacts') && (
+          <div
+            data-testid="contacts-book-context-bar"
+            className="px-3.5 py-2.5 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] flex flex-wrap items-center justify-between gap-2.5"
+          >
+            <div className="flex items-center gap-2 min-w-0 text-xs text-slate-600 dark:text-slate-300">
+              <BookMarked className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
+              <span className="font-semibold text-slate-900 dark:text-white shrink-0">
+                {lang === 'id' ? 'Buku Alamat (.vzcontact)' : 'Address Book (.vzcontact)'}
+              </span>
+              <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">
+                ·
+              </span>
+              <span className="truncate sm:whitespace-normal">
+                {lang === 'id'
+                  ? '1 berkas menampung banyak kontak & entri vCard (.vcf) dalam satu wadah terenkripsi.'
+                  : '1 file holds multiple contacts & vCard (.vcf) entries in one encrypted address book.'}
+              </span>
+            </div>
+            <button
+              type="button"
+              data-testid="contacts-quick-new-book-btn"
+              onClick={() => onCreateDocument('contacts')}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>{lang === 'id' ? 'Buku Alamat Baru' : 'New Address Book'}</span>
             </button>
           </div>
         )}

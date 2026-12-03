@@ -491,3 +491,45 @@ export function summarizeGroupDirectory(
   };
 }
 
+export interface ContactBookSummary {
+  contactCount: number;
+  ssoEmailCount: number;
+  phoneCount: number;
+  previewNames: string[];
+  extraContactCount: number;
+}
+
+/**
+ * Summarizes the contacts contained inside a `.vzcontact` address book document
+ * for compact display in the Workspace file list and address book header.
+ */
+export function summarizeContactBook(
+  doc: Pick<DeskDocument, 'contactsData'>,
+  maxPreviewNames = 2
+): ContactBookSummary {
+  const contacts = doc.contactsData?.contacts ?? [];
+  let ssoEmailCount = 0;
+  let phoneCount = 0;
+
+  for (const c of contacts) {
+    if ((c.ssoEmail || '').trim()) ssoEmailCount += 1;
+    if ((c.phone || '').trim() || (c.workPhone || '').trim()) phoneCount += 1;
+  }
+
+  const limit = Math.max(1, maxPreviewNames);
+  const previewNames = contacts
+    .slice(0, limit)
+    .map((c) => (c.name || c.ssoEmail || '').trim())
+    .filter(Boolean);
+  const extraContactCount = Math.max(0, contacts.length - previewNames.length);
+
+  return {
+    contactCount: contacts.length,
+    ssoEmailCount,
+    phoneCount,
+    previewNames,
+    extraContactCount,
+  };
+}
+
+
