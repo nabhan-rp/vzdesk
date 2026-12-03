@@ -71,6 +71,7 @@ import type {
   EcosystemTab,
   ExportHistoryEntry,
   UnifiedAuditLogEvent,
+  UnifiedLogDomain,
   UnifiedLogStorageStats,
   HostContext,
   LegalTab,
@@ -3384,7 +3385,8 @@ export default function App() {
   );
 
   const handleRemoveExportHistoryEntry = useCallback(
-    (id: string) => {
+    async (id: string, options?: { deleteCowDelta?: boolean }) => {
+      const deleteCowDelta = Boolean(options?.deleteCowDelta);
       setExportHistory((prev) => {
         const next = removeExportHistoryEntry(prev, id);
         saveExportHistory(activeUserScope, next);
@@ -3394,21 +3396,107 @@ export default function App() {
       const nextQueue = loadPendingLogQueue(activeUserScope).filter((e) => e.id !== id);
       savePendingLogQueue(activeUserScope, nextQueue);
       setPendingLogQueue(nextQueue);
-      void resolveUnifiedLogAuthHeaders().then((headers) =>
-        deleteUnifiedLogEventOnServer(id, headers).catch(() => {})
-      );
+
+      try {
+        const headers = await resolveUnifiedLogAuthHeaders();
+        const result = await deleteUnifiedLogEventOnServer(id, headers, { deleteCowDelta });
+        if (result?.stats) {
+          setUnifiedLogStats(result.stats);
+        }
+        if (result?.deletedCowRevId) {
+          setUnifiedLogs((prev) =>
+            prev.map((e) =>
+              e.cowRevId === result.deletedCowRevId ? { ...e, cowRevId: undefined } : e
+            )
+          );
+          showActionToast(
+            lang === 'id'
+              ? 'Catatan log & delta revisi CoW di DB dihapus dan disinkronkan ke riwayat versi berkas.'
+              : 'Log entry & CoW revision delta deleted from DB and synced to file version history.'
+          );
+        } else {
+          showActionToast(
+            lang === 'id'
+              ? 'Catatan log dihapus. Delta revisi CoW di dalam berkas tetap utuh.'
+              : 'Log entry removed. Per-file CoW revision deltas remain intact.'
+          );
+        }
+      } catch {
+        showActionToast(
+          lang === 'id'
+            ? 'Catatan dihapus dari tampilan lokal.'
+            : 'Record removed from local view.'
+        );
+      }
     },
-    [activeUserScope, resolveUnifiedLogAuthHeaders]
+    [activeUserScope, lang, resolveUnifiedLogAuthHeaders, showActionToast]
   );
 
-  const handleClearExportHistory = useCallback(() => {
-    setExportHistory([]);
-    saveExportHistory(activeUserScope, []);
-    setUnifiedLogs((prev) => prev.filter((e) => e.domain !== 'export'));
-    void resolveUnifiedLogAuthHeaders().then((headers) =>
-      clearExportLogsOnServer(headers, 'export').catch(() => {})
-    );
-  }, [activeUserScope, resolveUnifiedLogAuthHeaders]);
+  const handleClearExportHistory = useCallback(
+    async (options?: { domain?: UnifiedLogDomain | 'all'; pruneCowDeltas?: boolean }) => {
+      const domain: UnifiedLogDomain | 'all' = options?.domain ?? 'export';
+      const pruneCowDeltas = Boolean(options?.pruneCowDeltas);
+
+      if (domain === 'export' || domain === 'all') {
+        setExportHistory([]);
+        saveExportHistory(activeUserScope, []);
+      }
+      setUnifiedLogs((prev) =>
+        prev.filter((e) => {
+          if (e.domain === 'moderation') return true;
+          if (domain === 'all') return false;
+          return e.domain !== domain;
+        })
+      );
+      const nextQueue = loadPendingLogQueue(activeUserScope).filter((e) => {
+        if (e.domain === 'moderation') return true;
+        if (domain === 'all') return false;
+        return e.domain !== domain;
+      });
+      savePendingLogQueue(activeUserScope, nextQueue);
+      setPendingLogQueue(nextQueue);
+
+      try {
+        const headers = await resolveUnifiedLogAuthHeaders();
+        const result = await clearExportLogsOnServer(headers, domain, { pruneCowDeltas });
+        if (result?.stats) {
+          setUnifiedLogStats(result.stats);
+        }
+        if (pruneCowDeltas) {
+          await refreshUnifiedLogsFromServer();
+          const prunedCount = result?.prunedRevisions ?? 0;
+          showActionToast(
+            lang === 'id'
+              ? prunedCount > 0
+                ? `Log dibersihkan & ${prunedCount} delta revisi CoW lama di DB dipangkas (versi aktif terbaru setiap berkas tetap aman).`
+                : 'Log dibersihkan. Tidak ada delta CoW lama tambahan untuk dipangkas (versi terbaru setiap berkas tetap aman).'
+              : prunedCount > 0
+              ? `Logs cleared & ${prunedCount} older CoW revision deltas pruned from DB (latest active version per file preserved).`
+              : 'Logs cleared. No older CoW deltas needed pruning (latest version per file preserved).'
+          );
+        } else {
+          showActionToast(
+            lang === 'id'
+              ? 'Catatan log tampilan berhasil dibersihkan. Riwayat versi CoW di dalam berkas tetap utuh.'
+              : 'Audit log entries cleared. Per-file CoW version histories remain intact.'
+          );
+        }
+      } catch {
+        showActionToast(
+          lang === 'id'
+            ? 'Catatan log lokal dibersihkan.'
+            : 'Local log entries cleared.'
+        );
+      }
+    },
+    [
+      activeUserScope,
+      lang,
+      refreshUnifiedLogsFromServer,
+      resolveUnifiedLogAuthHeaders,
+      showActionToast,
+    ]
+  );
 
   const handleShortenViaLinks = async (targetUrl: string, title: string): Promise<string> => {
     const token = bearerToken || (await getAuth0AccessToken());

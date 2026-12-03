@@ -4871,17 +4871,40 @@ async function startServer() {
   });
 
   app.delete('/api/logs/events/:id', authGuard, async (req, res) => {
+    const eventId = req.params.id;
+    if (!ID_PATTERN.test(eventId)) {
+      res.status(400).json({ error: 'Invalid log event ID.' });
+      return;
+    }
     const caller = await resolveCallerFromRequest(req);
     if (caller.provider !== 'auth0' || !caller.sub) {
       res.status(401).json({ error: 'Auth0 SSO sign-in required.' });
       return;
     }
-    const deleted = unifiedLogStore.deleteEvent(req.params.id, caller.sub);
-    if (!deleted) {
+    const deleteCowDelta = req.query.deleteCowDelta === 'true';
+    const result = unifiedLogStore.deleteEvent(eventId, caller.sub, { deleteCowDelta });
+    if (!result.deleted) {
       res.status(404).json({ error: 'Log event not found or protected.' });
       return;
     }
-    res.json({ deleted: true, id: req.params.id });
+    const trustedEmail = getTrustedCallerEmail(caller);
+    const isOwner = isOwnerSsoEmail(trustedEmail, process.env.ADMIN_OWNER_EMAIL);
+    const accessibleDocIds = new Set<string>();
+    for (const doc of documentsStore.values()) {
+      if (canCallerReadDoc(doc, caller)) accessibleDocIds.add(doc.id);
+    }
+    const stats = unifiedLogStore.computeStatsForCaller({
+      callerSub: caller.sub,
+      isOwner,
+      accessibleDocIds,
+    });
+    res.json({
+      deleted: true,
+      id: eventId,
+      deletedCowRevId: result.deletedCowRevId ?? null,
+      affectedDocId: result.affectedDocId ?? null,
+      stats,
+    });
   });
 
   app.delete('/api/logs/events', authGuard, async (req, res) => {
@@ -4890,13 +4913,34 @@ async function startServer() {
       res.status(401).json({ error: 'Auth0 SSO sign-in required.' });
       return;
     }
-    const domain = (typeof req.query.domain === 'string' ? req.query.domain : 'export') as UnifiedLogDomain;
-    if (!VALID_LOG_DOMAINS.has(domain) || domain === 'moderation') {
+    const rawDomain = typeof req.query.domain === 'string' ? req.query.domain : 'export';
+    if (rawDomain === 'moderation' || (rawDomain !== 'all' && !VALID_LOG_DOMAINS.has(rawDomain as UnifiedLogDomain))) {
       res.status(400).json({ error: 'Invalid or protected log domain.' });
       return;
     }
-    const removed = unifiedLogStore.clearDomainEvents(domain, caller.sub);
-    res.json({ cleared: true, domain, removed });
+    const domain = rawDomain as UnifiedLogDomain | 'all';
+    const pruneCowDeltas = req.query.pruneCowDeltas === 'true';
+    const result = unifiedLogStore.clearDomainEvents(domain, caller.sub, { pruneCowDeltas });
+    const trustedEmail = getTrustedCallerEmail(caller);
+    const isOwner = isOwnerSsoEmail(trustedEmail, process.env.ADMIN_OWNER_EMAIL);
+    const accessibleDocIds = new Set<string>();
+    for (const doc of documentsStore.values()) {
+      if (canCallerReadDoc(doc, caller)) accessibleDocIds.add(doc.id);
+    }
+    const stats = unifiedLogStore.computeStatsForCaller({
+      callerSub: caller.sub,
+      isOwner,
+      accessibleDocIds,
+    });
+    res.json({
+      cleared: true,
+      domain,
+      removed: result.removedEvents,
+      prunedRevisions: result.prunedRevisions,
+      prunedBlobs: result.prunedBlobs,
+      affectedDocIds: result.affectedDocIds,
+      stats,
+    });
   });
 
   app.get('/api/documents/:id/revisions', authGuard, async (req, res) => {

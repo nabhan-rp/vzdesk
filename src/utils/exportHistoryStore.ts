@@ -250,26 +250,59 @@ export async function pushUnifiedLogEventsToServer(params: {
   };
 }
 
+export interface DeleteUnifiedLogResult {
+  deleted: boolean;
+  deletedCowRevId?: string | null;
+  affectedDocId?: string | null;
+  stats?: UnifiedLogStorageStats;
+}
+
+export interface ClearUnifiedLogsResult {
+  cleared: boolean;
+  domain: UnifiedLogDomain | 'all';
+  removed?: number;
+  prunedRevisions?: number;
+  prunedBlobs?: number;
+  affectedDocIds?: string[];
+  stats?: UnifiedLogStorageStats;
+}
+
 export async function deleteUnifiedLogEventOnServer(
   id: string,
-  authHeaders: Record<string, string>
-): Promise<boolean> {
-  const res = await fetch(`/api/logs/events/${encodeURIComponent(id)}`, {
+  authHeaders: Record<string, string>,
+  options?: { deleteCowDelta?: boolean }
+): Promise<DeleteUnifiedLogResult | null> {
+  const qs = options?.deleteCowDelta ? '?deleteCowDelta=true' : '';
+  const res = await fetch(`/api/logs/events/${encodeURIComponent(id)}${qs}`, {
     method: 'DELETE',
     headers: authHeaders,
   });
-  return res.ok;
+  if (!res.ok) return null;
+  try {
+    return (await res.json()) as DeleteUnifiedLogResult;
+  } catch {
+    return { deleted: true };
+  }
 }
 
 export async function clearExportLogsOnServer(
   authHeaders: Record<string, string>,
-  domain: UnifiedLogDomain = 'export'
-): Promise<boolean> {
-  const res = await fetch(`/api/logs/events?domain=${encodeURIComponent(domain)}`, {
+  domain: UnifiedLogDomain | 'all' = 'export',
+  options?: { pruneCowDeltas?: boolean }
+): Promise<ClearUnifiedLogsResult | null> {
+  const qs = new URLSearchParams();
+  qs.set('domain', domain);
+  if (options?.pruneCowDeltas) qs.set('pruneCowDeltas', 'true');
+  const res = await fetch(`/api/logs/events?${qs.toString()}`, {
     method: 'DELETE',
     headers: authHeaders,
   });
-  return res.ok;
+  if (!res.ok) return null;
+  try {
+    return (await res.json()) as ClearUnifiedLogsResult;
+  } catch {
+    return { cleared: true, domain };
+  }
 }
 
 export interface DocumentCowRevisionsResponse {

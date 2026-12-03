@@ -21,6 +21,7 @@ import {
   isAppendOnlyDocType,
   planCowRevisionCommit,
   reconstructCowPayload,
+  sha256HexSync,
   shouldCoalesceCowRevision,
   utf8ByteLength,
 } from './cowDeltaEngine';
@@ -737,24 +738,318 @@ export class LocalUnifiedLogStore {
       .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
   }
 
-  public deleteEvent(id: string, callerSub: string): boolean {
-    const idx = this.events.findIndex(
-      (e) => e.id === id && e.ownerSub === callerSub && e.domain !== 'moderation'
-    );
+  private deleteArchiveFileIfPresent(docId: string, revId: string): void {
+    const targetPath = this.resolveSafeArchiveFilePath(docId, revId);
+    if (!targetPath) return;
+    try {
+      if (fs.existsSync(targetPath)) {
+        fs.unlinkSync(targetPath);
+      }
+    } catch {
+      // Ignore cleanup errors for archived gzip files
+    }
+  }
+
+  /**
+   * Reconstruct a CoW delta revision into a self-contained keyframe blob and re-root
+   * any direct/indirect child delta revisions so the delta chain stays intact when an
+   * ancestor revision is deleted or pruned.
+   */
+  private promoteRevisionToKeyframe(docId: string, revId: string): boolean {
+    const idx = this.revisions.findIndex((r) => r.docId === docId && r.revId === revId);
     if (idx < 0) return false;
-    this.events.splice(idx, 1);
-    this.schedulePersist();
+    const rev = this.revisions[idx];
+    const reconstructed = this.reconstructDocumentRevision(docId, revId);
+    if (!reconstructed) return false;
+
+    const payloadText = JSON.stringify(reconstructed.payload);
+    const byteSize = utf8ByteLength(payloadText);
+    const blobHash = sha256HexSync(payloadText);
+
+    const existingBlob = this.blobs.get(blobHash);
+    if (!existingBlob) {
+      this.blobs.set(blobHash, {
+        blobHash,
+        ownerSub: rev.actorSub,
+        encoding: 'json',
+        payloadText,
+        byteSize,
+        refCount: 1,
+        storageTier: 'd1_hot',
+        createdAt: rev.createdAt,
+      });
+    }
+
+    if (rev.storageTier === 'r2_gzip') {
+      this.deleteArchiveFileIfPresent(docId, revId);
+    }
+
+    const promoted: CowRevisionDeltaRecord = {
+      ...rev,
+      baseBlobHash: blobHash,
+      parentRevId: null,
+      chainDepth: 0,
+      strategy: 'cow_keyframe',
+      deltaJson: '[]',
+      deltaBytes: 0,
+      logicalFullBytes: byteSize,
+      storageTier: 'd1_hot',
+      archiveKey: undefined,
+      compressedBytes: undefined,
+    };
+    this.revisions[idx] = promoted;
+
+    // Re-root descendant delta chain depth & baseBlobHash from the newly promoted keyframe
+    const queue: Array<{ id: string; depth: number }> = [{ id: promoted.revId, depth: 0 }];
+    const visited = new Set<string>([promoted.revId]);
+    while (queue.length > 0) {
+      const current = queue.shift()!;
+      for (let i = 0; i < this.revisions.length; i += 1) {
+        const candidate = this.revisions[i];
+        if (
+          candidate.docId === docId &&
+          candidate.parentRevId === current.id &&
+          candidate.chainDepth > 0 &&
+          !visited.has(candidate.revId)
+        ) {
+          visited.add(candidate.revId);
+          const nextDepth = current.depth + 1;
+          this.revisions[i] = {
+            ...candidate,
+            baseBlobHash: blobHash,
+            chainDepth: nextDepth,
+          };
+          queue.push({ id: candidate.revId, depth: nextDepth });
+        }
+      }
+    }
+
     return true;
   }
 
-  public clearDomainEvents(domain: UnifiedLogDomain, callerSub: string): number {
-    if (domain === 'moderation') return 0;
-    const before = this.events.length;
-    this.events = this.events.filter(
-      (e) => !(e.ownerSub === callerSub && e.domain === domain)
-    );
-    const removed = before - this.events.length;
-    if (removed > 0) this.schedulePersist();
+  private garbageCollectOrphanedBlobs(): number {
+    const refCounts = new Map<string, number>();
+    for (const rev of this.revisions) {
+      refCounts.set(rev.baseBlobHash, (refCounts.get(rev.baseBlobHash) || 0) + 1);
+    }
+    let removed = 0;
+    for (const [hash, blob] of this.blobs.entries()) {
+      const count = refCounts.get(hash) || 0;
+      if (count === 0) {
+        this.blobs.delete(hash);
+        removed += 1;
+      } else {
+        blob.refCount = count;
+      }
+    }
     return removed;
+  }
+
+  private deleteCowRevisionSafe(docId: string, revId: string, callerSub: string): boolean {
+    const targetIdx = this.revisions.findIndex((r) => r.docId === docId && r.revId === revId);
+    if (targetIdx < 0) return false;
+    const target = this.revisions[targetIdx];
+    const master = this.masters.get(target.masterId);
+    if (master && master.ownerSub !== callerSub && target.actorSub !== callerSub) {
+      return false;
+    }
+
+    // Heal any child delta revisions depending on target BEFORE deleting target
+    const directChildren = this.revisions.filter(
+      (r) => r.docId === docId && r.parentRevId === revId
+    );
+    for (const child of directChildren) {
+      if (child.chainDepth > 0) {
+        this.promoteRevisionToKeyframe(docId, child.revId);
+      } else {
+        const childIdx = this.revisions.findIndex(
+          (r) => r.docId === docId && r.revId === child.revId
+        );
+        if (childIdx >= 0) {
+          this.revisions[childIdx] = {
+            ...this.revisions[childIdx],
+            parentRevId: target.parentRevId ?? null,
+          };
+        }
+      }
+    }
+
+    // Re-locate target index after child healing
+    const removeIdx = this.revisions.findIndex((r) => r.docId === docId && r.revId === revId);
+    if (removeIdx >= 0) {
+      this.revisions.splice(removeIdx, 1);
+    }
+    this.deleteArchiveFileIfPresent(docId, revId);
+
+    // Clear stale cowRevId pointers on any remaining log entries referencing this deleted revision
+    for (let i = 0; i < this.events.length; i += 1) {
+      if (this.events[i].cowRevId === revId) {
+        this.events[i] = { ...this.events[i], cowRevId: undefined };
+      }
+    }
+
+    if (master) {
+      const newestRemaining = this.getLatestRevisionForDoc(docId);
+      master.latestRevId = newestRemaining?.revId;
+      this.masters.set(master.masterId, master);
+    }
+
+    this.garbageCollectOrphanedBlobs();
+    return true;
+  }
+
+  public computeStatsForCaller(params: {
+    callerSub: string;
+    isOwner: boolean;
+    accessibleDocIds: Set<string>;
+  }): UnifiedLogStorageStats {
+    const visibleAll = this.events.filter((evt) => {
+      if (evt.domain === 'moderation') return params.isOwner;
+      if (evt.ownerSub === params.callerSub || evt.actorSub === params.callerSub) return true;
+      if (evt.entityId && params.accessibleDocIds.has(evt.entityId)) return true;
+      return false;
+    });
+    const visibleRevs = this.revisions.filter(
+      (r) =>
+        r.actorSub === params.callerSub ||
+        params.accessibleDocIds.has(r.docId) ||
+        this.masters.get(r.masterId)?.ownerSub === params.callerSub
+    );
+    const referencedHashes = new Set(visibleRevs.map((r) => r.baseBlobHash));
+    const visibleBlobs = Array.from(this.blobs.values()).filter((b) =>
+      referencedHashes.has(b.blobHash)
+    );
+    const appendOnlyCount = visibleAll.filter((e) => e.storageStrategy === 'append_only').length;
+    return computeCowStorageStats({
+      totalEvents: visibleAll.length,
+      totalAppendOnlyEvents: appendOnlyCount,
+      revisions: visibleRevs,
+      blobs: visibleBlobs,
+    });
+  }
+
+  public deleteEvent(
+    id: string,
+    callerSub: string,
+    options?: { deleteCowDelta?: boolean }
+  ): { deleted: boolean; deletedCowRevId?: string; affectedDocId?: string } {
+    const idx = this.events.findIndex(
+      (e) => e.id === id && e.ownerSub === callerSub && e.domain !== 'moderation'
+    );
+    if (idx < 0) return { deleted: false };
+    const targetEvent = this.events[idx];
+    this.events.splice(idx, 1);
+
+    let deletedCowRevId: string | undefined;
+    let affectedDocId: string | undefined;
+    if (options?.deleteCowDelta && targetEvent.cowRevId && targetEvent.entityId) {
+      const removedRev = this.deleteCowRevisionSafe(
+        targetEvent.entityId,
+        targetEvent.cowRevId,
+        callerSub
+      );
+      if (removedRev) {
+        deletedCowRevId = targetEvent.cowRevId;
+        affectedDocId = targetEvent.entityId;
+      }
+    }
+
+    this.schedulePersist();
+    return { deleted: true, deletedCowRevId, affectedDocId };
+  }
+
+  public clearDomainEvents(
+    domain: UnifiedLogDomain | 'all',
+    callerSub: string,
+    options?: { pruneCowDeltas?: boolean }
+  ): {
+    removedEvents: number;
+    prunedRevisions: number;
+    prunedBlobs: number;
+    affectedDocIds: string[];
+  } {
+    if (domain === 'moderation') {
+      return { removedEvents: 0, prunedRevisions: 0, prunedBlobs: 0, affectedDocIds: [] };
+    }
+    const before = this.events.length;
+    this.events = this.events.filter((e) => {
+      if (e.ownerSub !== callerSub) return true;
+      if (e.domain === 'moderation') return true;
+      if (domain === 'all') return false;
+      return e.domain !== domain;
+    });
+    const removedEvents = before - this.events.length;
+
+    let prunedRevisions = 0;
+    let prunedBlobs = 0;
+    const affectedDocIds: string[] = [];
+
+    if (options?.pruneCowDeltas) {
+      const ownedDocIds = new Set<string>();
+      for (const master of this.masters.values()) {
+        if (master.ownerSub === callerSub && master.entityType === 'document') {
+          ownedDocIds.add(master.entityId);
+        }
+      }
+      for (const rev of this.revisions) {
+        const master = this.masters.get(rev.masterId);
+        if (master?.ownerSub === callerSub || (!master && rev.actorSub === callerSub)) {
+          ownedDocIds.add(rev.docId);
+        }
+      }
+
+      const prunedRevIds = new Set<string>();
+      for (const docId of ownedDocIds) {
+        const docRevs = this.revisions
+          .filter((r) => r.docId === docId)
+          .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+        if (docRevs.length <= 1) continue;
+
+        const newest = docRevs[0];
+        // Ensure the latest active snapshot per document is a self-contained keyframe before pruning older deltas
+        if (newest.chainDepth > 0 || newest.strategy === 'cow_delta') {
+          this.promoteRevisionToKeyframe(docId, newest.revId);
+        } else {
+          const newestIdx = this.revisions.findIndex(
+            (r) => r.docId === docId && r.revId === newest.revId
+          );
+          if (newestIdx >= 0) {
+            this.revisions[newestIdx] = {
+              ...this.revisions[newestIdx],
+              parentRevId: null,
+            };
+          }
+        }
+
+        const olderRevs = docRevs.slice(1);
+        for (const oldRev of olderRevs) {
+          prunedRevIds.add(oldRev.revId);
+          this.deleteArchiveFileIfPresent(docId, oldRev.revId);
+        }
+        prunedRevisions += olderRevs.length;
+        affectedDocIds.push(docId);
+
+        const master = this.masters.get(newest.masterId);
+        if (master) {
+          master.latestRevId = newest.revId;
+          this.masters.set(master.masterId, master);
+        }
+      }
+
+      if (prunedRevIds.size > 0) {
+        this.revisions = this.revisions.filter((r) => !prunedRevIds.has(r.revId));
+        for (let i = 0; i < this.events.length; i += 1) {
+          if (this.events[i].cowRevId && prunedRevIds.has(this.events[i].cowRevId!)) {
+            this.events[i] = { ...this.events[i], cowRevId: undefined };
+          }
+        }
+        prunedBlobs = this.garbageCollectOrphanedBlobs();
+      }
+    }
+
+    if (removedEvents > 0 || prunedRevisions > 0) {
+      this.schedulePersist();
+    }
+    return { removedEvents, prunedRevisions, prunedBlobs, affectedDocIds };
   }
 }

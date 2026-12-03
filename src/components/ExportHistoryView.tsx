@@ -1,8 +1,10 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   Clock,
   Cloud,
   CloudOff,
+  Database,
   Download,
   ExternalLink,
   FileCode2,
@@ -14,7 +16,9 @@ import {
   RefreshCw,
   RotateCcw,
   Search,
+  ShieldCheck,
   Trash2,
+  X,
 } from 'lucide-react';
 import { VZ_DESK_SUITE_APPS } from '../data/suiteApps';
 import type {
@@ -50,8 +54,11 @@ interface ExportHistoryViewProps {
   onRedownloadEntry: (entry: ExportHistoryEntry) => Promise<void>;
   onOpenInPrintPreview: (entry: ExportHistoryEntry) => void;
   onRestoreCowRevision?: (docId: string, revId: string) => Promise<void>;
-  onRemoveEntry: (id: string) => void;
-  onClearAll: () => void;
+  onRemoveEntry: (id: string, options?: { deleteCowDelta?: boolean }) => Promise<void> | void;
+  onClearAll: (options?: {
+    domain?: UnifiedLogDomain | 'all';
+    pruneCowDeltas?: boolean;
+  }) => Promise<void> | void;
   onOpenDocument?: (doc: DeskDocument) => void;
 }
 
@@ -150,7 +157,27 @@ export function ExportHistoryView({
   const [domainTab, setDomainTab] = useState<DomainTabId>('all');
   const [categoryFilter, setCategoryFilter] = useState<'all' | ExportCategory>('all');
   const [busyId, setBusyId] = useState<string | null>(null);
-  const [confirmClearAll, setConfirmClearAll] = useState(false);
+  const [confirmModal, setConfirmModal] = useState<
+    | null
+    | { kind: 'restore_cow'; event: UnifiedAuditLogEvent }
+    | { kind: 'delete_one'; event: UnifiedAuditLogEvent }
+    | { kind: 'clear' }
+  >(null);
+  const [deleteCowMode, setDeleteCowMode] = useState<'log_only' | 'log_and_cow'>('log_only');
+  const [clearScope, setClearScope] = useState<UnifiedLogDomain | 'all'>('export');
+  const [clearCowMode, setClearCowMode] = useState<'log_only' | 'log_and_prune'>('log_only');
+  const [modalSubmitting, setModalSubmitting] = useState(false);
+
+  useEffect(() => {
+    if (!confirmModal) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !modalSubmitting) {
+        setConfirmModal(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [confirmModal, modalSubmitting]);
 
   const docMap = useMemo(() => {
     const map = new Map<string, DeskDocument>();
@@ -314,13 +341,59 @@ export function ExportHistoryView({
     }
   };
 
-  const handleRestoreCow = async (evt: UnifiedAuditLogEvent) => {
+  const openRestoreConfirm = (evt: UnifiedAuditLogEvent) => {
     if (!evt.entityId || !evt.cowRevId || !onRestoreCowRevision) return;
-    setBusyId(evt.id);
+    setConfirmModal({ kind: 'restore_cow', event: evt });
+  };
+
+  const openDeleteConfirm = (evt: UnifiedAuditLogEvent) => {
+    setDeleteCowMode('log_only');
+    setConfirmModal({ kind: 'delete_one', event: evt });
+  };
+
+  const openClearConfirm = () => {
+    const defaultScope: UnifiedLogDomain | 'all' =
+      domainTab === 'export'
+        ? 'export'
+        : domainTab === 'document_activity'
+        ? 'document_activity'
+        : domainTab === 'vault_anf'
+        ? 'vault_anf'
+        : 'all';
+    setClearScope(defaultScope);
+    setClearCowMode('log_only');
+    setConfirmModal({ kind: 'clear' });
+  };
+
+  const executeConfirmedAction = async () => {
+    if (!confirmModal || modalSubmitting) return;
+    setModalSubmitting(true);
     try {
-      await onRestoreCowRevision(evt.entityId, evt.cowRevId);
+      if (confirmModal.kind === 'restore_cow') {
+        const evt = confirmModal.event;
+        if (evt.entityId && evt.cowRevId && onRestoreCowRevision) {
+          setBusyId(evt.id);
+          try {
+            await onRestoreCowRevision(evt.entityId, evt.cowRevId);
+          } finally {
+            setBusyId(null);
+          }
+        }
+      } else if (confirmModal.kind === 'delete_one') {
+        const evt = confirmModal.event;
+        const hasCowRev = Boolean(evt.cowRevId && evt.entityId && evt.docType !== 'chat');
+        await onRemoveEntry(evt.id, {
+          deleteCowDelta: hasCowRev && deleteCowMode === 'log_and_cow',
+        });
+      } else if (confirmModal.kind === 'clear') {
+        await onClearAll({
+          domain: clearScope,
+          pruneCowDeltas: clearCowMode === 'log_and_prune',
+        });
+      }
+      setConfirmModal(null);
     } finally {
-      setBusyId(null);
+      setModalSubmitting(false);
     }
   };
 
@@ -419,38 +492,15 @@ export function ExportHistoryView({
           </button>
 
           {combinedEvents.length > 0 && (
-            confirmClearAll ? (
-              <div className="inline-flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => setConfirmClearAll(false)}
-                  className="px-2.5 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-[#232732] text-slate-600 dark:text-slate-300 cursor-pointer"
-                >
-                  {isId ? 'Batal' : 'Cancel'}
-                </button>
-                <button
-                  type="button"
-                  data-testid="export-history-confirm-clear-btn"
-                  onClick={() => {
-                    onClearAll();
-                    setConfirmClearAll(false);
-                  }}
-                  className="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-rose-600 hover:bg-rose-700 text-white cursor-pointer"
-                >
-                  {isId ? 'Ya, Bersihkan Ekspor' : 'Yes, Clear Exports'}
-                </button>
-              </div>
-            ) : (
-              <button
-                type="button"
-                data-testid="export-history-clear-btn"
-                onClick={() => setConfirmClearAll(true)}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-[#232732] text-slate-600 dark:text-slate-300 hover:text-rose-600 dark:hover:text-rose-400 hover:border-rose-300 dark:hover:border-rose-900 cursor-pointer whitespace-nowrap"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-                <span>{isId ? 'Bersihkan Ekspor' : 'Clear Exports'}</span>
-              </button>
-            )
+            <button
+              type="button"
+              data-testid="export-history-clear-btn"
+              onClick={openClearConfirm}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-[#232732] text-slate-600 dark:text-slate-300 hover:text-rose-600 dark:hover:text-rose-400 hover:border-rose-300 dark:hover:border-rose-900 cursor-pointer whitespace-nowrap"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>{isId ? 'Bersihkan Riwayat...' : 'Clear History...'}</span>
+            </button>
           )}
         </div>
       </div>
@@ -665,6 +715,27 @@ export function ExportHistoryView({
                       <span className="text-blue-600 dark:text-blue-400">
                         {formatStrategyLabel(evt.storageStrategy, evt.deltaBytes, isId)}
                       </span>
+                      {evt.cowRevId && evt.docType !== 'chat' && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span
+                            data-testid={`cow-sync-indicator-${evt.id}`}
+                            className="inline-flex items-center gap-1 font-sans font-medium text-emerald-600 dark:text-emerald-400"
+                            title={
+                              isId
+                                ? `Terhubung ke delta CoW ${evt.cowRevId} di Riwayat Versi berkas`
+                                : `Synced to CoW delta ${evt.cowRevId} in file Version History`
+                            }
+                          >
+                            <Database className="w-3 h-3 shrink-0" />
+                            <span>
+                              {isId
+                                ? 'Tersinkron ke Riwayat Versi Berkas'
+                                : 'Synced to File Version History'}
+                            </span>
+                          </span>
+                        </>
+                      )}
                       {typeof evt.sizeBytes === 'number' && evt.sizeBytes > 0 && (
                         <>
                           <span aria-hidden="true">·</span>
@@ -720,8 +791,9 @@ export function ExportHistoryView({
                   {canRestoreCow && (
                     <button
                       type="button"
+                      data-testid={`export-history-restore-${evt.id}`}
                       disabled={isBusy}
-                      onClick={() => void handleRestoreCow(evt)}
+                      onClick={() => openRestoreConfirm(evt)}
                       className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-[#232732] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1E232E] disabled:opacity-50 cursor-pointer whitespace-nowrap"
                       title={
                         isId
@@ -753,7 +825,8 @@ export function ExportHistoryView({
                   {evt.domain !== 'moderation' && (
                     <button
                       type="button"
-                      onClick={() => onRemoveEntry(evt.id)}
+                      data-testid={`export-history-delete-${evt.id}`}
+                      onClick={() => openDeleteConfirm(evt)}
                       className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 cursor-pointer"
                       title={isId ? 'Hapus catatan' : 'Remove record'}
                       aria-label={isId ? `Hapus ${evt.title}` : `Remove ${evt.title}`}
@@ -765,6 +838,407 @@ export function ExportHistoryView({
               </div>
             );
           })}
+        </div>
+      )}
+
+      {/* Explicit Confirmation Modal (Pulihkan CoW / Hapus Catatan / Bersihkan Riwayat) */}
+      {confirmModal && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          data-testid="export-history-confirm-modal"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-[2px]"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !modalSubmitting) {
+              setConfirmModal(null);
+            }
+          }}
+        >
+          <div className="w-full max-w-lg rounded-2xl border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] shadow-2xl overflow-hidden">
+            {/* Modal Header */}
+            <div className="px-5 py-4 border-b border-slate-200 dark:border-[#1E222B] flex items-start justify-between gap-3">
+              <div className="flex items-start gap-3 min-w-0">
+                <div
+                  className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+                    confirmModal.kind === 'restore_cow'
+                      ? 'bg-blue-50 dark:bg-blue-500/10 text-blue-600 dark:text-blue-400'
+                      : 'bg-rose-50 dark:bg-rose-500/10 text-rose-600 dark:text-rose-400'
+                  }`}
+                >
+                  {confirmModal.kind === 'restore_cow' ? (
+                    <RotateCcw className="w-4 h-4" />
+                  ) : (
+                    <AlertTriangle className="w-4 h-4" />
+                  )}
+                </div>
+                <div className="min-w-0">
+                  <h2 className="text-base font-semibold text-slate-900 dark:text-white leading-snug">
+                    {confirmModal.kind === 'restore_cow'
+                      ? isId
+                        ? 'Konfirmasi Pulihkan Versi CoW'
+                        : 'Confirm CoW Version Restore'
+                      : confirmModal.kind === 'delete_one'
+                      ? isId
+                        ? 'Konfirmasi Hapus Catatan Riwayat'
+                        : 'Confirm Delete History Record'
+                      : isId
+                      ? 'Bersihkan Riwayat & Opsi Delta CoW'
+                      : 'Clear History & CoW Delta Options'}
+                  </h2>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    {confirmModal.kind === 'restore_cow'
+                      ? isId
+                        ? 'Rekonstruksi isi dokumen dari rantai delta Copy-on-Write di database.'
+                        : 'Reconstruct document content from its Copy-on-Write delta chain.'
+                      : confirmModal.kind === 'delete_one'
+                      ? isId
+                        ? 'Pilih apakah penghapusan hanya membersihkan log atau juga delta CoW di berkas.'
+                        : 'Choose whether to remove only the log row or also the linked CoW delta.'
+                      : isId
+                      ? 'Tentukan cakupan log serta perlakuan terhadap delta revisi CoW di database.'
+                      : 'Choose log scope and how historical CoW deltas in the database are handled.'}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={modalSubmitting}
+                onClick={() => setConfirmModal(null)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                aria-label={isId ? 'Tutup dialog' : 'Close dialog'}
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Modal Body */}
+            <div className="px-5 py-4 space-y-4">
+              {confirmModal.kind === 'restore_cow' && (
+                <>
+                  <div className="rounded-xl border border-slate-200 dark:border-[#232732] bg-slate-50/70 dark:bg-[#0F1218] p-3.5 space-y-1.5">
+                    <div className="text-sm font-semibold text-slate-900 dark:text-white truncate">
+                      {confirmModal.event.title}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                      <span>{confirmModal.event.cowRevId}</span>
+                      <span aria-hidden="true">·</span>
+                      <span className="text-blue-600 dark:text-blue-400">
+                        {formatStrategyLabel(
+                          confirmModal.event.storageStrategy,
+                          confirmModal.event.deltaBytes,
+                          isId
+                        )}
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span>
+                        {new Date(confirmModal.event.createdAt).toLocaleString(
+                          isId ? 'id-ID' : 'en-US',
+                          {
+                            day: '2-digit',
+                            month: 'short',
+                            year: 'numeric',
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          }
+                        )}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="rounded-xl border border-blue-200/80 dark:border-blue-500/25 bg-blue-50/60 dark:bg-blue-500/5 p-3.5 flex items-start gap-2.5 text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
+                    <ShieldCheck className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0 mt-0.5" />
+                    <div>
+                      {isId ? (
+                        <>
+                          <strong className="font-semibold text-slate-900 dark:text-white">
+                            Dampak ke berkas:{' '}
+                          </strong>
+                          Editor akan dibuka dan isi berkas dipulihkan ke versi ini. Kondisi berkas
+                          sebelum pemulihan <strong>tetap tersimpan aman</strong> sebagai titik
+                          revisi CoW sebelumnya di <em>Riwayat Versi</em> berkas.
+                        </>
+                      ) : (
+                        <>
+                          <strong className="font-semibold text-slate-900 dark:text-white">
+                            Impact on file:{' '}
+                          </strong>
+                          The editor will open and restore the document content to this revision.
+                          Your current state remains safely preserved in the file&apos;s{' '}
+                          <em>Version History</em>.
+                        </>
+                      )}
+                    </div>
+                  </div>
+                </>
+              )}
+
+              {confirmModal.kind === 'delete_one' && (
+                <>
+                  <div className="rounded-xl border border-slate-200 dark:border-[#232732] bg-slate-50/70 dark:bg-[#0F1218] p-3.5 space-y-1">
+                    <div className="text-sm font-semibold text-slate-900 dark:text-white truncate">
+                      {confirmModal.event.title}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-x-2 text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                      <span className="font-sans font-medium text-slate-700 dark:text-slate-300">
+                        {domainLabel(confirmModal.event.domain, isId)}
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span>{confirmModal.event.actionCode}</span>
+                      {confirmModal.event.cowRevId && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="text-emerald-600 dark:text-emerald-400">
+                            {confirmModal.event.cowRevId}
+                          </span>
+                        </>
+                      )}
+                    </div>
+                  </div>
+
+                  {confirmModal.event.cowRevId &&
+                  confirmModal.event.entityId &&
+                  confirmModal.event.docType !== 'chat' ? (
+                    <div className="space-y-2">
+                      <label
+                        data-testid="delete-mode-log-only"
+                        className={`flex items-start gap-3 p-3 rounded-xl border cursor-pointer transition-colors ${
+                          deleteCowMode === 'log_only'
+                            ? 'border-blue-500 bg-blue-50/50 dark:bg-blue-500/10'
+                            : 'border-slate-200 dark:border-[#232732] hover:bg-slate-50 dark:hover:bg-[#181C24]'
+                        }`}
+                      >
+                        <input
+                          type="radio"
+                          name="deleteCowMode"
+                          checked={deleteCowMode === 'log_only'}
+                          onChange={() => setDeleteCowMode('log_only')}
+                          className="mt-0.5 accent-blue-600"
+                        />
+                        <div className="space-y-0.5 text-xs">
+                          <div className="font-semibold text-slate-900 dark:text-white">
+                            {isId
+                              ? 'Hapus Catatan Log Tampilan Saja (Aman)'
+                              : 'Delete Log Entry Only (Safe)'}
+                          </div>
+                          <p className="text-slate-600 dark:text-slate-400 leading-relaxed">
+                            {isId
+                              ? 'Hanya menghilangkan baris ini dari Riwayat Ekspor & Log. Delta revisi CoW di database dan riwayat versi di dalam berkas tetap utuh.'
+                              : 'Removes only this row from Audit History. The CoW delta in the database and the file Version History remain intact.'}
+                          </p>
+                        </div>
+                      </label>
+
+                      <label
+                        data-testid="delete-mode-log-and-cow"
+                        className={`flex items-start gap-3 p-3 rounded-xl border cursor-pointer transition-colors ${
+                          deleteCowMode === 'log_and_cow'
+                            ? 'border-rose-500 bg-rose-50/50 dark:bg-rose-500/10'
+                            : 'border-slate-200 dark:border-[#232732] hover:bg-slate-50 dark:hover:bg-[#181C24]'
+                        }`}
+                      >
+                        <input
+                          type="radio"
+                          name="deleteCowMode"
+                          checked={deleteCowMode === 'log_and_cow'}
+                          onChange={() => setDeleteCowMode('log_and_cow')}
+                          className="mt-0.5 accent-rose-600"
+                        />
+                        <div className="space-y-0.5 text-xs">
+                          <div className="font-semibold text-rose-700 dark:text-rose-400">
+                            {isId
+                              ? 'Hapus Log + Delta Revisi CoW di DB (Sinkron ke Berkas)'
+                              : 'Delete Log + CoW Revision Delta in DB (Sync to File)'}
+                          </div>
+                          <p className="text-slate-600 dark:text-slate-400 leading-relaxed">
+                            {isId
+                              ? 'Menghapus catatan log sekaligus menghapus titik revisi CoW ini dari database & menu Riwayat Versi di dalam berkas. Rantai delta versi sesudahnya disembuhkan otomatis agar tidak rusak.'
+                              : 'Deletes both this log row and its CoW delta from the database & per-file Version History. Newer versions are automatically chain-healed.'}
+                          </p>
+                        </div>
+                      </label>
+                    </div>
+                  ) : (
+                    <div className="rounded-xl border border-slate-200 dark:border-[#232732] bg-slate-50/60 dark:bg-[#0F1218] p-3.5 text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                      {isId
+                        ? 'Catatan ini tidak memiliki delta CoW tertaut. Menghapusnya hanya membersihkan catatan dari daftar Riwayat & Log tanpa memengaruhi berkas sumber maupun riwayat versi di dalam berkas.'
+                        : 'This entry has no linked CoW delta. Deleting it only removes this log row and does not modify the source document or its version history.'}
+                    </div>
+                  )}
+                </>
+              )}
+
+              {confirmModal.kind === 'clear' && (
+                <>
+                  {/* Scope Selector */}
+                  <div className="space-y-1.5">
+                    <div className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                      {isId ? '1. Cakupan Catatan Log yang Dibersihkan' : '1. Log Scope to Clear'}
+                    </div>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {(
+                        [
+                          { id: 'export', label: isId ? 'Ekspor File' : 'File Exports' },
+                          {
+                            id: 'document_activity',
+                            label: isId ? 'Aktivitas 17 App' : '17-App Activity',
+                          },
+                          { id: 'all', label: isId ? 'Semua Log' : 'All Logs' },
+                        ] as const
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          data-testid={`clear-scope-${opt.id}`}
+                          onClick={() => setClearScope(opt.id)}
+                          className={`px-2.5 py-2 rounded-lg text-xs font-medium border transition-colors cursor-pointer ${
+                            clearScope === opt.id
+                              ? 'border-blue-500 bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300'
+                              : 'border-slate-200 dark:border-[#232732] text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-[#181C24]'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* CoW Delta Handling Selector */}
+                  <div className="space-y-2">
+                    <div className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                      {isId
+                        ? '2. Sinkronisasi Delta Revisi CoW di Database'
+                        : '2. Database CoW Revision Delta Handling'}
+                    </div>
+
+                    <label
+                      data-testid="clear-mode-log-only"
+                      className={`flex items-start gap-3 p-3 rounded-xl border cursor-pointer transition-colors ${
+                        clearCowMode === 'log_only'
+                          ? 'border-blue-500 bg-blue-50/50 dark:bg-blue-500/10'
+                          : 'border-slate-200 dark:border-[#232732] hover:bg-slate-50 dark:hover:bg-[#181C24]'
+                      }`}
+                    >
+                      <input
+                        type="radio"
+                        name="clearCowMode"
+                        checked={clearCowMode === 'log_only'}
+                        onChange={() => setClearCowMode('log_only')}
+                        className="mt-0.5 accent-blue-600"
+                      />
+                      <div className="space-y-0.5 text-xs">
+                        <div className="font-semibold text-slate-900 dark:text-white">
+                          {isId
+                            ? 'Bersihkan Catatan Log Tampilan Saja'
+                            : 'Clear Display Logs Only'}
+                        </div>
+                        <p className="text-slate-600 dark:text-slate-400 leading-relaxed">
+                          {isId
+                            ? 'Hanya membersihkan daftar log pada halaman ini. Seluruh riwayat versi CoW saat membuka berkas langsung tetap tersimpan utuh di database.'
+                            : 'Clears only the audit log entries on this page. All per-file CoW version histories remain intact in the database.'}
+                        </p>
+                      </div>
+                    </label>
+
+                    <label
+                      data-testid="clear-mode-log-and-prune"
+                      className={`flex items-start gap-3 p-3 rounded-xl border cursor-pointer transition-colors ${
+                        clearCowMode === 'log_and_prune'
+                          ? 'border-rose-500 bg-rose-50/50 dark:bg-rose-500/10'
+                          : 'border-slate-200 dark:border-[#232732] hover:bg-slate-50 dark:hover:bg-[#181C24]'
+                      }`}
+                    >
+                      <input
+                        type="radio"
+                        name="clearCowMode"
+                        checked={clearCowMode === 'log_and_prune'}
+                        onChange={() => setClearCowMode('log_and_prune')}
+                        className="mt-0.5 accent-rose-600"
+                      />
+                      <div className="space-y-0.5 text-xs">
+                        <div className="font-semibold text-rose-700 dark:text-rose-400">
+                          {isId
+                            ? 'Bersihkan Log + Pangkas Delta CoW Lama di DB (Sinkron ke Berkas)'
+                            : 'Clear Logs + Prune Historical CoW Deltas in DB (Sync to Files)'}
+                        </div>
+                        <p className="text-slate-600 dark:text-slate-400 leading-relaxed">
+                          {isId ? (
+                            <>
+                              Menghapus log sekaligus memangkas delta revisi CoW lama di database (
+                              <span className="font-mono tabular-nums">
+                                {storageStats.totalCowRevisions}
+                              </span>{' '}
+                              revisi aktif) sehingga riwayat versi lama di dalam setiap berkas ikut
+                              dibersihkan. <strong>Versi aktif terbaru tiap berkas tetap aman</strong>{' '}
+                              sebagai snapshot mandiri.
+                            </>
+                          ) : (
+                            <>
+                              Clears logs and prunes older historical CoW deltas in the database (
+                              <span className="font-mono tabular-nums">
+                                {storageStats.totalCowRevisions}
+                              </span>{' '}
+                              revisions currently stored), syncing to each file&apos;s Version
+                              History. <strong>Each file&apos;s latest active version stays safe</strong>.
+                            </>
+                          )}
+                        </p>
+                      </div>
+                    </label>
+                  </div>
+                </>
+              )}
+            </div>
+
+            {/* Modal Footer */}
+            <div className="px-5 py-3.5 border-t border-slate-200 dark:border-[#1E222B] bg-slate-50/70 dark:bg-[#0F1218] flex items-center justify-end gap-2">
+              <button
+                type="button"
+                data-testid="export-history-modal-cancel-btn"
+                disabled={modalSubmitting}
+                onClick={() => setConfirmModal(null)}
+                className="px-3.5 py-2 rounded-lg text-xs font-medium border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1A1F29] disabled:opacity-50 cursor-pointer"
+              >
+                {isId ? 'Batal / Tidak' : 'Cancel / No'}
+              </button>
+              <button
+                type="button"
+                data-testid="export-history-modal-confirm-btn"
+                disabled={modalSubmitting}
+                onClick={() => void executeConfirmedAction()}
+                className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold text-white disabled:opacity-50 cursor-pointer ${
+                  confirmModal.kind === 'restore_cow'
+                    ? 'bg-blue-600 hover:bg-blue-700'
+                    : 'bg-rose-600 hover:bg-rose-700'
+                }`}
+              >
+                {modalSubmitting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                <span>
+                  {confirmModal.kind === 'restore_cow'
+                    ? isId
+                      ? 'Ya, Pulihkan Versi Ini'
+                      : 'Yes, Restore Version'
+                    : confirmModal.kind === 'delete_one'
+                    ? confirmModal.event.cowRevId &&
+                      confirmModal.event.entityId &&
+                      confirmModal.event.docType !== 'chat' &&
+                      deleteCowMode === 'log_and_cow'
+                      ? isId
+                        ? 'Ya, Hapus Log & Delta CoW'
+                        : 'Yes, Delete Log & CoW Delta'
+                      : isId
+                      ? 'Ya, Hapus Catatan'
+                      : 'Yes, Delete Record'
+                    : clearCowMode === 'log_and_prune'
+                    ? isId
+                      ? 'Ya, Bersihkan & Pangkas CoW'
+                      : 'Yes, Clear & Prune CoW'
+                    : isId
+                    ? 'Ya, Bersihkan Log'
+                    : 'Yes, Clear Logs'}
+                </span>
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

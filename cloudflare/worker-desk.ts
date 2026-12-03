@@ -150,6 +150,7 @@ import {
   isAppendOnlyDocType,
   planCowRevisionCommit,
   reconstructCowPayload,
+  sha256HexSync,
   shouldCoalesceCowRevision,
   utf8ByteLength,
 } from '../src/utils/cowDeltaEngine';
@@ -176,6 +177,7 @@ import type {
   ShareVisibility,
   UnifiedAuditLogEvent,
   UnifiedLogDomain,
+  UnifiedLogStorageStats,
   UserBlockRecord,
   UserCustomFont,
   WorkspaceAssetItem,
@@ -894,6 +896,265 @@ async function d1ReconstructRevisionPayload(
 
   const payload = reconstructCowPayload(basePayloadText, inflatedChain);
   return { revision: target, payload };
+}
+
+async function d1PromoteRevisionToKeyframe(
+  env: DeskWorkerEnv,
+  docId: string,
+  revId: string
+): Promise<boolean> {
+  if (!env.DESK_DB) return false;
+  const reconstructed = await d1ReconstructRevisionPayload(env, docId, revId);
+  if (!reconstructed) return false;
+
+  const payloadText = JSON.stringify(reconstructed.payload);
+  const byteSize = utf8ByteLength(payloadText);
+  const blobHash = sha256HexSync(payloadText);
+
+  await env.DESK_DB.prepare(
+    `INSERT OR IGNORE INTO cow_master_blobs
+     (blob_hash, owner_sub, encoding, payload_text, byte_size, ref_count, storage_tier, created_at)
+     VALUES (?, ?, 'json', ?, ?, 1, 'd1_hot', ?)`
+  )
+    .bind(
+      blobHash,
+      reconstructed.revision.actorSub,
+      payloadText,
+      byteSize,
+      reconstructed.revision.createdAt
+    )
+    .run();
+
+  if (reconstructed.revision.storageTier === 'r2_gzip' && reconstructed.revision.archiveKey && env.DESK_R2) {
+    await env.DESK_R2.delete(reconstructed.revision.archiveKey).catch(() => {});
+  }
+
+  await env.DESK_DB.prepare(
+    `UPDATE cow_revision_deltas
+     SET base_blob_hash = ?, parent_rev_id = NULL, chain_depth = 0, strategy = 'cow_keyframe',
+         delta_json = '[]', delta_bytes = 0, logical_full_bytes = ?,
+         storage_tier = 'd1_hot', archive_key = NULL, compressed_bytes = NULL
+     WHERE doc_id = ? AND rev_id = ?`
+  )
+    .bind(blobHash, byteSize, docId, revId)
+    .run();
+
+  // Re-root any child delta revisions so chain_depth and base_blob_hash stay accurate
+  const allDocRevsRes = await env.DESK_DB.prepare(
+    `SELECT rev_id, parent_rev_id, chain_depth FROM cow_revision_deltas WHERE doc_id = ?`
+  )
+    .bind(docId)
+    .all<{ rev_id: string; parent_rev_id: string | null; chain_depth: number }>();
+  const rows = allDocRevsRes.results || [];
+  const queue: Array<{ id: string; depth: number }> = [{ id: revId, depth: 0 }];
+  const visited = new Set<string>([revId]);
+  while (queue.length > 0) {
+    const cur = queue.shift()!;
+    for (const row of rows) {
+      if (row.parent_rev_id === cur.id && Number(row.chain_depth) > 0 && !visited.has(row.rev_id)) {
+        visited.add(row.rev_id);
+        const nextDepth = cur.depth + 1;
+        await env.DESK_DB.prepare(
+          `UPDATE cow_revision_deltas SET base_blob_hash = ?, chain_depth = ? WHERE doc_id = ? AND rev_id = ?`
+        )
+          .bind(blobHash, nextDepth, docId, row.rev_id)
+          .run();
+        queue.push({ id: row.rev_id, depth: nextDepth });
+      }
+    }
+  }
+  return true;
+}
+
+async function d1GarbageCollectBlobs(env: DeskWorkerEnv, ownerSub: string): Promise<number> {
+  if (!env.DESK_DB) return 0;
+  const orphanRows = await env.DESK_DB.prepare(
+    `SELECT blob_hash, archive_key FROM cow_master_blobs
+     WHERE owner_sub = ?
+       AND blob_hash NOT IN (SELECT DISTINCT base_blob_hash FROM cow_revision_deltas)`
+  )
+    .bind(ownerSub)
+    .all<{ blob_hash: string; archive_key?: string | null }>();
+  const list = orphanRows.results || [];
+  for (const row of list) {
+    if (row.archive_key && env.DESK_R2) {
+      await env.DESK_R2.delete(row.archive_key).catch(() => {});
+    }
+    await env.DESK_DB.prepare(`DELETE FROM cow_master_blobs WHERE blob_hash = ? AND owner_sub = ?`)
+      .bind(row.blob_hash, ownerSub)
+      .run();
+  }
+  return list.length;
+}
+
+async function d1DeleteCowRevisionSafe(
+  env: DeskWorkerEnv,
+  docId: string,
+  revId: string,
+  callerSub: string
+): Promise<boolean> {
+  if (!env.DESK_DB) return false;
+  const targetRow = await env.DESK_DB.prepare(
+    `SELECT * FROM cow_revision_deltas WHERE doc_id = ? AND rev_id = ?`
+  )
+    .bind(docId, revId)
+    .first<Record<string, unknown>>();
+  if (!targetRow) return false;
+  const target = mapD1CowRevisionRow(targetRow);
+
+  const masterRow = await env.DESK_DB.prepare(
+    `SELECT owner_sub FROM log_masters WHERE master_id = ?`
+  )
+    .bind(target.masterId)
+    .first<{ owner_sub: string }>();
+  if (masterRow && masterRow.owner_sub !== callerSub && target.actorSub !== callerSub) {
+    return false;
+  }
+
+  const childRows = await env.DESK_DB.prepare(
+    `SELECT rev_id, chain_depth FROM cow_revision_deltas WHERE doc_id = ? AND parent_rev_id = ?`
+  )
+    .bind(docId, revId)
+    .all<{ rev_id: string; chain_depth: number }>();
+
+  for (const child of childRows.results || []) {
+    if (Number(child.chain_depth) > 0) {
+      await d1PromoteRevisionToKeyframe(env, docId, child.rev_id);
+    } else {
+      await env.DESK_DB.prepare(
+        `UPDATE cow_revision_deltas SET parent_rev_id = ? WHERE doc_id = ? AND rev_id = ?`
+      )
+        .bind(target.parentRevId ?? null, docId, child.rev_id)
+        .run();
+    }
+  }
+
+  if (target.archiveKey && env.DESK_R2) {
+    await env.DESK_R2.delete(target.archiveKey).catch(() => {});
+  }
+  await env.DESK_DB.prepare(`DELETE FROM cow_revision_deltas WHERE doc_id = ? AND rev_id = ?`)
+    .bind(docId, revId)
+    .run();
+  await env.DESK_DB.prepare(
+    `UPDATE unified_audit_logs SET cow_rev_id = NULL WHERE cow_rev_id = ? AND owner_sub = ?`
+  )
+    .bind(revId, callerSub)
+    .run();
+  await d1GarbageCollectBlobs(env, callerSub);
+  return true;
+}
+
+async function d1PruneOlderCowRevisions(
+  env: DeskWorkerEnv,
+  callerSub: string
+): Promise<{ prunedRevisions: number; prunedBlobs: number; affectedDocIds: string[] }> {
+  if (!env.DESK_DB) return { prunedRevisions: 0, prunedBlobs: 0, affectedDocIds: [] };
+  const docsRes = await env.DESK_DB.prepare(
+    `SELECT DISTINCT d.doc_id
+     FROM cow_revision_deltas d
+     LEFT JOIN log_masters m ON m.master_id = d.master_id
+     WHERE m.owner_sub = ? OR (m.owner_sub IS NULL AND d.actor_sub = ?)`
+  )
+    .bind(callerSub, callerSub)
+    .all<{ doc_id: string }>();
+
+  let prunedRevisions = 0;
+  const affectedDocIds: string[] = [];
+
+  for (const row of docsRes.results || []) {
+    const docId = row.doc_id;
+    const revsRes = await env.DESK_DB.prepare(
+      `SELECT rev_id, chain_depth, strategy, archive_key FROM cow_revision_deltas
+       WHERE doc_id = ? ORDER BY created_at DESC`
+    )
+      .bind(docId)
+      .all<{ rev_id: string; chain_depth: number; strategy: string; archive_key?: string | null }>();
+    const revs = revsRes.results || [];
+    if (revs.length <= 1) continue;
+
+    const newest = revs[0];
+    if (Number(newest.chain_depth) > 0 || newest.strategy === 'cow_delta') {
+      await d1PromoteRevisionToKeyframe(env, docId, newest.rev_id);
+    } else {
+      await env.DESK_DB.prepare(
+        `UPDATE cow_revision_deltas SET parent_rev_id = NULL WHERE doc_id = ? AND rev_id = ?`
+      )
+        .bind(docId, newest.rev_id)
+        .run();
+    }
+
+    const older = revs.slice(1);
+    for (const oldRev of older) {
+      if (oldRev.archive_key && env.DESK_R2) {
+        await env.DESK_R2.delete(oldRev.archive_key).catch(() => {});
+      }
+      await env.DESK_DB.prepare(`DELETE FROM cow_revision_deltas WHERE doc_id = ? AND rev_id = ?`)
+        .bind(docId, oldRev.rev_id)
+        .run();
+      await env.DESK_DB.prepare(
+        `UPDATE unified_audit_logs SET cow_rev_id = NULL WHERE cow_rev_id = ? AND owner_sub = ?`
+      )
+        .bind(oldRev.rev_id, callerSub)
+        .run();
+      prunedRevisions += 1;
+    }
+    affectedDocIds.push(docId);
+  }
+
+  const prunedBlobs = await d1GarbageCollectBlobs(env, callerSub);
+  return { prunedRevisions, prunedBlobs, affectedDocIds };
+}
+
+async function d1ComputeUnifiedLogStats(
+  env: DeskWorkerEnv,
+  userSub: string,
+  isOwner: boolean
+): Promise<UnifiedLogStorageStats> {
+  if (!env.DESK_DB) {
+    return {
+      totalEvents: 0,
+      totalCowRevisions: 0,
+      totalAppendOnlyEvents: 0,
+      uniqueMasterBlobs: 0,
+      cowStoredBytes: 0,
+      cowLogicalBytes: 0,
+      savedBytes: 0,
+      savedPercent: 0,
+    };
+  }
+  const eventCountRow = await env.DESK_DB.prepare(
+    `SELECT COUNT(*) AS total_cnt,
+            SUM(CASE WHEN storage_strategy = 'append_only' THEN 1 ELSE 0 END) AS append_cnt
+     FROM unified_audit_logs
+     WHERE (owner_sub = ? OR actor_sub = ? OR (? = 1 AND domain = 'moderation'))`
+  )
+    .bind(userSub, userSub, isOwner ? 1 : 0)
+    .first<{ total_cnt: number; append_cnt: number }>();
+
+  const revRows = await env.DESK_DB.prepare(
+    `SELECT base_blob_hash, delta_bytes, logical_full_bytes FROM cow_revision_deltas WHERE actor_sub = ? LIMIT 1000`
+  )
+    .bind(userSub)
+    .all<Record<string, unknown>>();
+  const blobRows = await env.DESK_DB.prepare(
+    `SELECT blob_hash, byte_size FROM cow_master_blobs WHERE owner_sub = ? LIMIT 1000`
+  )
+    .bind(userSub)
+    .all<Record<string, unknown>>();
+
+  return computeCowStorageStats({
+    totalEvents: Number(eventCountRow?.total_cnt || 0),
+    totalAppendOnlyEvents: Number(eventCountRow?.append_cnt || 0),
+    revisions: (revRows.results || []).map((r) => ({
+      baseBlobHash: String(r.base_blob_hash),
+      deltaBytes: Number(r.delta_bytes || 0),
+      logicalFullBytes: Number(r.logical_full_bytes || 0),
+    })),
+    blobs: (blobRows.results || []).map((b) => ({
+      blobHash: String(b.blob_hash),
+      byteSize: Number(b.byte_size || 0),
+    })),
+  });
 }
 
 async function d1RecordDocumentCowChange(
@@ -7200,15 +7461,57 @@ export default {
         return buildWorkerUnauthorizedResponse(auth, 'Auth0 SSO sign-in required.');
       }
       const domain = url.searchParams.get('domain') || 'export';
-      if (domain === 'moderation') return jsonRes({ error: 'Protected domain.' }, 400);
-      if (env.DESK_DB && (await ensureUnifiedLogTables(env))) {
-        await env.DESK_DB.prepare(
-          `DELETE FROM unified_audit_logs WHERE owner_sub = ? AND domain = ?`
-        )
-          .bind(user.sub, domain)
-          .run();
+      const pruneCowDeltas = url.searchParams.get('pruneCowDeltas') === 'true';
+      const allowedDomains = new Set([
+        'all',
+        'export',
+        'document_activity',
+        'forms',
+        'chat',
+        'vault_anf',
+        'citation',
+        'workspace_assets',
+        'ecosystem',
+      ]);
+      if (domain === 'moderation' || !allowedDomains.has(domain)) {
+        return jsonRes({ error: 'Invalid or protected domain.' }, 400);
       }
-      return jsonRes({ cleared: true, domain });
+      const isOwner = isOwnerSsoEmail(getTrustedAuthEmail(user), env.ADMIN_OWNER_EMAIL);
+      let prunedRevisions = 0;
+      let prunedBlobs = 0;
+      let affectedDocIds: string[] = [];
+      let stats: UnifiedLogStorageStats | undefined;
+
+      if (env.DESK_DB && (await ensureUnifiedLogTables(env))) {
+        if (domain === 'all') {
+          await env.DESK_DB.prepare(
+            `DELETE FROM unified_audit_logs WHERE owner_sub = ? AND domain != 'moderation'`
+          )
+            .bind(user.sub)
+            .run();
+        } else {
+          await env.DESK_DB.prepare(
+            `DELETE FROM unified_audit_logs WHERE owner_sub = ? AND domain = ?`
+          )
+            .bind(user.sub, domain)
+            .run();
+        }
+        if (pruneCowDeltas) {
+          const pruneResult = await d1PruneOlderCowRevisions(env, user.sub);
+          prunedRevisions = pruneResult.prunedRevisions;
+          prunedBlobs = pruneResult.prunedBlobs;
+          affectedDocIds = pruneResult.affectedDocIds;
+        }
+        stats = await d1ComputeUnifiedLogStats(env, user.sub, isOwner);
+      }
+      return jsonRes({
+        cleared: true,
+        domain,
+        prunedRevisions,
+        prunedBlobs,
+        affectedDocIds,
+        stats,
+      });
     }
 
     const delLogMatch = pathname.match(/^\/api\/logs\/events\/([A-Za-z0-9_-]{1,64})$/);
@@ -7218,14 +7521,47 @@ export default {
       if (!auth.authenticated || !user) {
         return buildWorkerUnauthorizedResponse(auth, 'Auth0 SSO sign-in required.');
       }
+      const deleteCowDelta = url.searchParams.get('deleteCowDelta') === 'true';
+      const isOwner = isOwnerSsoEmail(getTrustedAuthEmail(user), env.ADMIN_OWNER_EMAIL);
+      let deletedCowRevId: string | null = null;
+      let affectedDocId: string | null = null;
+      let stats: UnifiedLogStorageStats | undefined;
+
       if (env.DESK_DB && (await ensureUnifiedLogTables(env))) {
+        const existingEvent = await env.DESK_DB.prepare(
+          `SELECT id, entity_id, cow_rev_id FROM unified_audit_logs
+           WHERE id = ? AND owner_sub = ? AND domain != 'moderation'`
+        )
+          .bind(delLogMatch[1], user.sub)
+          .first<{ id: string; entity_id?: string | null; cow_rev_id?: string | null }>();
+
         await env.DESK_DB.prepare(
           `DELETE FROM unified_audit_logs WHERE id = ? AND owner_sub = ? AND domain != 'moderation'`
         )
           .bind(delLogMatch[1], user.sub)
           .run();
+
+        if (deleteCowDelta && existingEvent?.cow_rev_id && existingEvent?.entity_id) {
+          const ok = await d1DeleteCowRevisionSafe(
+            env,
+            existingEvent.entity_id,
+            existingEvent.cow_rev_id,
+            user.sub
+          );
+          if (ok) {
+            deletedCowRevId = existingEvent.cow_rev_id;
+            affectedDocId = existingEvent.entity_id;
+          }
+        }
+        stats = await d1ComputeUnifiedLogStats(env, user.sub, isOwner);
       }
-      return jsonRes({ deleted: true, id: delLogMatch[1] });
+      return jsonRes({
+        deleted: true,
+        id: delLogMatch[1],
+        deletedCowRevId,
+        affectedDocId,
+        stats,
+      });
     }
 
     const docRevsMatch = pathname.match(/^\/api\/documents\/([A-Za-z0-9_-]{1,64})\/revisions$/);
