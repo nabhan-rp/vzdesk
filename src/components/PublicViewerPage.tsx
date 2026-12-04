@@ -62,6 +62,7 @@ import { setWorkspaceAssetTargetDocContext } from '../utils/workspaceAssets';
 import { BrandFooter } from './BrandFooter';
 import type { ReportContentTarget } from './ReportContentModal';
 import { UniversalDocumentEditor } from './UniversalDocumentEditor';
+import { FormRespondentView, type FormSubmitPayload, type FormSubmitResult } from './editors/FormRespondentView';
 import { MarkdownRenderer } from './editors/MarkdownRenderer';
 
 const GUEST_NAME_SESSION_KEY = 'vz_unlisted_collab_guest_name_v1';
@@ -119,12 +120,12 @@ export function PublicViewerPage({
   const [publicChatSending, setPublicChatSending] = useState(false);
   const [publicChatError, setPublicChatError] = useState<string | null>(null);
 
-  // Interactive VZ Forms respondent state on forms.vz.gay/s/<token> or view.vz.gay/<slug>
-  const [formValues, setFormValues] = useState<Record<string, string>>({});
-  const [formRespondent, setFormRespondent] = useState('');
-  const [formSubmitting, setFormSubmitting] = useState(false);
-  const [formSubmitted, setFormSubmitted] = useState(false);
-  const [formError, setFormError] = useState<string | null>(null);
+  // Personal link one-time key from URL query (?key=pk_...)
+  const personalFormKey = useMemo(() => {
+    if (typeof window === 'undefined') return null;
+    const params = new URLSearchParams(window.location.search);
+    return params.get('key')?.trim() || null;
+  }, []);
 
   // Fullscreen & F5 Presentation Mode for unlisted / public VZ Presentations links
   const [presentingPublicSlides, setPresentingPublicSlides] = useState(false);
@@ -225,16 +226,16 @@ export function PublicViewerPage({
     setDoc(null);
     setUnlistedRole('viewer');
     setChannelScoped(false);
-    setFormValues({});
-    setFormSubmitted(false);
-    setFormError(null);
     setCommentError(null);
     setPublicChatError(null);
 
     const load = async () => {
       try {
         if (hostContext.mode === 'unlisted' && hostContext.shareToken) {
-          const res = await fetch(`/api/public/unlisted/${encodeURIComponent(hostContext.shareToken)}`);
+          const keyQuery = personalFormKey ? `?key=${encodeURIComponent(personalFormKey)}` : '';
+          const res = await fetch(
+            `/api/public/unlisted/${encodeURIComponent(hostContext.shareToken)}${keyQuery}`
+          );
           const data = (await res.json()) as {
             document?: DeskDocument;
             unlistedRole?: ShareRole;
@@ -657,57 +658,58 @@ export function PublicViewerPage({
     }
   };
 
-  const handlePublicFormSubmit = async (e: React.FormEvent, item: DeskDocument) => {
-    e.preventDefault();
-    if (!item.formData) return;
-    setFormError(null);
-    const formCheck = validateFormResponseFields(item.formData.fields, formValues);
-    if (!formCheck.ok) {
-      setFormError(formCheck.error);
-      return;
+  const submitPublicFormPayload = async (
+    item: DeskDocument,
+    payload: FormSubmitPayload
+  ): Promise<FormSubmitResult> => {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    const token = bearerToken || (getAuth0AccessToken ? await getAuth0AccessToken(false) : null);
+    if (token) headers.Authorization = `Bearer ${token}`;
+    const res = await fetch(`/api/documents/${encodeURIComponent(item.id)}/responses`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(payload),
+    });
+    const data = (await res.json().catch(() => ({}))) as FormSubmitResult & { error?: string };
+    if (!res.ok) {
+      throw new Error(
+        data.error ||
+          (lang === 'id' ? 'Gagal mengirim respons formulir.' : 'Failed to submit form response.')
+      );
     }
-    setFormSubmitting(true);
-    try {
-      const res = await fetch(`/api/documents/${encodeURIComponent(item.id)}/responses`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          respondent: formRespondent.trim() || 'Responden forms.vz.gay',
-          values: formValues,
-        }),
-      });
-      const data = (await res.json().catch(() => ({}))) as { error?: string };
-      if (!res.ok) {
-        throw new Error(
-          data.error ||
-            (lang === 'id' ? 'Gagal mengirim respons formulir.' : 'Failed to submit form response.')
-        );
-      }
-      setFormSubmitted(true);
-      setFormValues({});
-    } catch (err) {
-      setFormError(err instanceof Error ? err.message : 'Error');
-    } finally {
-      setFormSubmitting(false);
-    }
+    return {
+      response: data.response,
+      editToken: data.editToken,
+      quizSummary: data.quizSummary,
+    };
   };
 
-  const handlePublicFormFileSelect = async (fieldId: string, maxFileMb: number, file: File) => {
-    setFormError(null);
-    const check = validateFormFileUpload({
-      fileName: file.name,
-      mimeType: file.type,
-      sizeBytes: file.size,
-      maxSizeMb: maxFileMb || 5,
-    });
-    if (!check.ok) {
-      setFormError(check.error || 'File ditolak demi keamanan.');
-      return;
+  const updatePublicFormPayload = async (
+    item: DeskDocument,
+    responseId: string,
+    editToken: string,
+    payload: FormSubmitPayload
+  ): Promise<FormSubmitResult> => {
+    const res = await fetch(
+      `/api/documents/${encodeURIComponent(item.id)}/responses/${encodeURIComponent(responseId)}`,
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...payload, editToken }),
+      }
+    );
+    const data = (await res.json().catch(() => ({}))) as FormSubmitResult & { error?: string };
+    if (!res.ok) {
+      throw new Error(
+        data.error ||
+          (lang === 'id' ? 'Gagal memperbarui respons formulir.' : 'Failed to update form response.')
+      );
     }
-    setFormValues((prev) => ({
-      ...prev,
-      [fieldId]: `${file.name} (${(file.size / 1024).toFixed(1)} KB · ${file.type || 'file'})`,
-    }));
+    return {
+      response: data.response,
+      editToken: data.editToken || editToken,
+      quizSummary: data.quizSummary,
+    };
   };
 
   const handlePublicCommentSubmit = async (e: React.FormEvent) => {
@@ -1493,241 +1495,30 @@ export function PublicViewerPage({
       );
     }
     if (item.type === 'forms' && item.formData) {
-      const fTheme = item.formData.theme;
-      const accent = fTheme?.accentColor || '#2563EB';
-      const cardBg = fTheme?.cardColor || undefined;
-      const textCol = fTheme?.textColor || undefined;
+      const formUrl =
+        typeof window !== 'undefined'
+          ? window.location.href
+          : buildUnlistedShareUrl('forms', item.sharing.unlistedToken || `tok_${item.id}`);
       return (
         <div
           data-testid="public-form-card"
-          className="rounded-2xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] overflow-hidden shadow-xs"
-          style={{
-            backgroundColor: cardBg,
-            color: textCol,
-            fontFamily: fTheme?.fontFamily ? resolveFontFamilyCss(fTheme.fontFamily) : undefined,
-          }}
+          className="rounded-2xl overflow-hidden border border-slate-200 dark:border-[#232732] shadow-xs"
         >
-          <div className="h-2.5 w-full" style={{ backgroundColor: accent }} />
-          {fTheme?.bannerImageUrl && isSafeDesignImageHref(fTheme.bannerImageUrl) && (
-            <img
-              src={fTheme.bannerImageUrl}
-              alt={item.title}
-              className="w-full max-h-56 object-cover border-b border-slate-200 dark:border-[#232732]"
-            />
-          )}
-          <div className="p-6 sm:p-8 space-y-5">
-            <div className="space-y-1.5 border-b border-slate-200 dark:border-[#232732] pb-4">
-              <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight">
-                {item.sharing.publish?.seoTitle || item.title}
-              </h1>
-              {item.formData.description && (
-                <p className="text-sm opacity-80 leading-relaxed">{item.formData.description}</p>
-              )}
-            </div>
-
-            {formSubmitted ? (
-              <div className="p-6 rounded-xl bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-200 dark:border-emerald-500/30 text-center space-y-3">
-                <CheckCircle2 className="w-8 h-8 text-emerald-600 dark:text-emerald-400 mx-auto" />
-                <div className="font-display text-base font-bold text-emerald-900 dark:text-emerald-200">
-                  {lang === 'id'
-                    ? 'Terima kasih! Respons Anda telah berhasil dikirim.'
-                    : 'Thank you! Your response has been recorded.'}
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setFormSubmitted(false)}
-                  className="px-4 py-2 rounded-lg text-white text-xs font-medium cursor-pointer"
-                  style={{ backgroundColor: accent }}
-                >
-                  {lang === 'id' ? 'Kirim Respons Lain' : 'Submit Another Response'}
-                </button>
-              </div>
-            ) : (
-              <form onSubmit={(e) => handlePublicFormSubmit(e, item)} className="space-y-4">
-                {formError && (
-                  <div className="p-3 rounded-lg bg-rose-50 dark:bg-rose-500/15 border border-rose-200 dark:border-rose-500/30 text-xs text-rose-700 dark:text-rose-300">
-                    {formError}
-                  </div>
-                )}
-
-                <div>
-                  <label className="block text-xs font-medium opacity-75 mb-1">
-                    {lang === 'id'
-                      ? 'Identitas / Email Responden (Opsional)'
-                      : 'Respondent Name / Email (Optional)'}
-                  </label>
-                  <input
-                    type="text"
-                    value={formRespondent}
-                    onChange={(e) => setFormRespondent(e.target.value)}
-                    placeholder="nama@domain.com"
-                    className="w-full px-3.5 py-2 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600/40"
-                  />
-                </div>
-
-                {item.formData.fields.map((f) => (
-                  <div key={f.id}>
-                    <label className="block text-xs font-semibold mb-1.5">
-                      <span>{f.label}</span>
-                      {f.required && <span className="text-rose-500 ml-1">*</span>}
-                    </label>
-
-                    {f.type === 'image' ? (
-                      f.imageUrl && isSafeDesignImageHref(f.imageUrl) ? (
-                        <img
-                          src={f.imageUrl}
-                          alt={f.label}
-                          className="rounded-xl max-h-72 object-contain border border-slate-200 dark:border-[#232732]"
-                        />
-                      ) : null
-                    ) : f.type === 'textarea' ? (
-                      <textarea
-                        required={f.required}
-                        rows={3}
-                        value={formValues[f.id] ?? ''}
-                        onChange={(e) =>
-                          setFormValues((prev) => ({ ...prev, [f.id]: e.target.value }))
-                        }
-                        placeholder={f.placeholder}
-                        className="w-full px-3.5 py-2 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600/40"
-                      />
-                    ) : f.type === 'select' ? (
-                      <select
-                        required={f.required}
-                        value={formValues[f.id] ?? ''}
-                        onChange={(e) =>
-                          setFormValues((prev) => ({ ...prev, [f.id]: e.target.value }))
-                        }
-                        className="w-full px-3.5 py-2 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600/40"
-                      >
-                        <option value="">-- {lang === 'id' ? 'Pilih' : 'Select'} --</option>
-                        {(f.options ?? []).map((opt) => (
-                          <option key={opt} value={opt}>
-                            {opt}
-                          </option>
-                        ))}
-                      </select>
-                    ) : f.type === 'checkbox' ? (
-                      <div className="space-y-1.5">
-                        {(f.options && f.options.length > 0 ? f.options : ['Ya']).map((opt) => {
-                          const selected = (formValues[f.id] || '')
-                            .split(', ')
-                            .filter(Boolean);
-                          const isChecked = selected.includes(opt);
-                          return (
-                            <label
-                              key={opt}
-                              className="flex items-center gap-2 text-sm cursor-pointer"
-                            >
-                              <input
-                                type="checkbox"
-                                checked={isChecked}
-                                onChange={(e) => {
-                                  const next = e.target.checked
-                                    ? [...selected, opt]
-                                    : selected.filter((x) => x !== opt);
-                                  setFormValues((prev) => ({
-                                    ...prev,
-                                    [f.id]: next.join(', '),
-                                  }));
-                                }}
-                              />
-                              <span>{opt}</span>
-                            </label>
-                          );
-                        })}
-                      </div>
-                    ) : f.type === 'file' ? (
-                      <label className="flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-lg border border-dashed border-slate-300 dark:border-[#2B3140] bg-[#FAFAFA] dark:bg-[#0B0D11] text-xs cursor-pointer">
-                        <span className="inline-flex items-center gap-2 truncate text-slate-600 dark:text-slate-300">
-                          <Upload className="w-4 h-4 shrink-0" />
-                          <span className="truncate">
-                            {formValues[f.id] ||
-                              (lang === 'id'
-                                ? `Unggah berkas aman (maks ${f.maxFileSizeMb ?? f.maxFileMb ?? 5} MB)`
-                                : `Upload safe file (max ${f.maxFileSizeMb ?? f.maxFileMb ?? 5} MB)`)}
-                          </span>
-                        </span>
-                        <input
-                          type="file"
-                          className="hidden"
-                          onChange={(e) => {
-                            const file = e.target.files?.[0];
-                            if (file) {
-                              void handlePublicFormFileSelect(f.id, f.maxFileSizeMb ?? f.maxFileMb ?? 5, file);
-                            }
-                            e.target.value = '';
-                          }}
-                        />
-                      </label>
-                    ) : f.type === 'rating' ? (
-                      <div className="flex items-center gap-2">
-                        {[1, 2, 3, 4, 5].map((n) => {
-                          const active = formValues[f.id] === String(n);
-                          return (
-                            <button
-                              key={n}
-                              type="button"
-                              onClick={() =>
-                                setFormValues((prev) => ({ ...prev, [f.id]: String(n) }))
-                              }
-                              style={active ? { backgroundColor: accent, borderColor: accent } : undefined}
-                              className={`w-10 h-10 rounded-lg border font-mono text-sm font-semibold cursor-pointer ${
-                                active
-                                  ? 'text-white'
-                                  : 'bg-[#FAFAFA] dark:bg-[#0B0D11] border-slate-200 dark:border-[#232732] text-slate-700 dark:text-slate-300'
-                              }`}
-                            >
-                              {n}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    ) : (
-                      <input
-                        type={
-                          f.type === 'email'
-                            ? 'email'
-                            : f.type === 'number'
-                            ? 'number'
-                            : f.type === 'date'
-                            ? 'date'
-                            : f.type === 'time'
-                            ? 'time'
-                            : f.type === 'url'
-                            ? 'url'
-                            : f.type === 'phone'
-                            ? 'tel'
-                            : 'text'
-                        }
-                        required={f.required}
-                        pattern={resolveFormFieldRegex(f).pattern || undefined}
-                        title={resolveFormFieldRegex(f).message || undefined}
-                        value={formValues[f.id] ?? ''}
-                        onChange={(e) =>
-                          setFormValues((prev) => ({ ...prev, [f.id]: e.target.value }))
-                        }
-                        placeholder={f.placeholder}
-                        className="w-full px-3.5 py-2 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600/40"
-                      />
-                    )}
-                  </div>
-                ))}
-
-                <button
-                  type="submit"
-                  disabled={formSubmitting}
-                  style={{ backgroundColor: accent }}
-                  className="px-5 py-2.5 rounded-lg hover:opacity-90 disabled:opacity-60 text-white text-sm font-medium inline-flex items-center gap-2 cursor-pointer"
-                >
-                  <Send className="w-4 h-4" />
-                  <span>
-                    {item.formData.submitLabel || (lang === 'id' ? 'Kirim Respons' : 'Submit')}
-                  </span>
-                </button>
-              </form>
-            )}
-          </div>
+          <FormRespondentView
+            title={item.sharing.publish?.seoTitle || item.title}
+            form={item.formData}
+            lang={lang}
+            publicUrl={formUrl}
+            personalKey={personalFormKey}
+            isAuthenticated={Boolean(authUser)}
+            isPubliclyPublished={
+              item.sharing.visibility === 'unlisted' || item.sharing.visibility === 'published'
+            }
+            onSubmit={(payload) => submitPublicFormPayload(item, payload)}
+            onUpdateResponse={(responseId, editToken, payload) =>
+              updatePublicFormPayload(item, responseId, editToken, payload)
+            }
+          />
         </div>
       );
     }

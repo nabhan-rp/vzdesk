@@ -72,7 +72,15 @@ export interface UniversalDocumentEditorProps {
     cursorLine?: number;
   }) => void;
   onOpenPrintPreview?: (docToPrint: DeskDocument, overrides?: Partial<PrintExportOptions>) => void;
-  onSubmitFormResponse?: (respondent: string, values: Record<string, string>) => Promise<void>;
+  onSubmitFormResponse?: (
+    respondent: string,
+    values: Record<string, string>,
+    extra?: {
+      attachments?: Record<string, import('../types/desk').FormAttachedFilePayload>;
+      respondentEmail?: string;
+      personalKey?: string;
+    }
+  ) => Promise<import('./editors/FormRespondentView').FormSubmitResult | void>;
   onOpenFormResponsesInSheets?: () => void;
   onEnablePublicFormLink?: () => Promise<string>;
   onOpenAnfExport?: () => void;
@@ -243,19 +251,30 @@ export function UniversalDocumentEditor({
           onChangeForm={(formData: FormDataModel) => onPatchDocument({ formData })}
           onSubmitResponse={
             onSubmitFormResponse ??
-            (async (respondent, values) => {
+            (async (respondent, values, extra) => {
               const res = await fetch(`/api/documents/${encodeURIComponent(doc.id)}/responses`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ respondent, values }),
+                body: JSON.stringify({
+                  respondent,
+                  values,
+                  attachments: extra?.attachments,
+                  respondentEmail: extra?.respondentEmail,
+                  personalKey: extra?.personalKey,
+                }),
               });
+              const data = (await res.json().catch(() => ({}))) as {
+                error?: string;
+                response?: import('../types/desk').FormResponseRecord;
+                editToken?: string;
+              };
               if (!res.ok) {
-                const err = (await res.json().catch(() => ({}))) as { error?: string };
-                throw new Error(err.error || 'Gagal mengirim respons formulir.');
+                throw new Error(data.error || 'Gagal mengirim respons formulir.');
               }
               onNotify?.(
                 lang === 'id' ? 'Respons formulir berhasil dikirim.' : 'Form response submitted.'
               );
+              return { response: data.response, editToken: data.editToken };
             })
           }
           onOpenResponsesInSheets={

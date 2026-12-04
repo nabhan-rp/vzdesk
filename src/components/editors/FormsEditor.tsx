@@ -1,19 +1,27 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Award,
+  BarChart3,
   Check,
-  CheckCircle2,
   ChevronDown,
   ChevronUp,
   Copy,
   Download,
+  Eye,
   FileSpreadsheet,
   FolderOpen,
   GripVertical,
   Image as ImageIcon,
   LayoutTemplate,
   Link2,
+  ListChecks,
+  MessageSquareText,
+  MonitorPlay,
   Palette,
+  Paperclip,
   Plus,
+  Settings2,
+  Sliders,
   SpellCheck,
   Table2,
   Trash2,
@@ -21,10 +29,13 @@ import {
 import { DESK_COPY } from '../../data/i18n';
 import type {
   DeskDocument,
+  FormAttachedFilePayload,
   FormDataModel,
   FormField,
   FormFieldType,
+  FormPreferencesConfig,
   FormRegexPreset,
+  FormSettingsConfig,
   FormThemeConfig,
   Language,
   UserCustomFont,
@@ -34,30 +45,32 @@ import { copyTextToClipboard } from '../../utils/browserCompat';
 import {
   BUILTIN_DESK_FONTS,
   loadUserCustomFonts,
-  resolveFontFamilyCss,
 } from '../../utils/customFonts';
 import { downloadTextFile, slugifyFilename } from '../../utils/download';
 import { downloadRowsOds, sanitizeCsvCell } from '../../utils/exportFormats';
-import { buildUnlistedShareUrl } from '../../utils/hybridRouter';
+import {
+  computeFormResponseAnalytics,
+  createDefaultFormField,
+  FORM_FIELD_CATALOG,
+  isAnswerableFormField,
+  normalizeFormPreferences,
+  normalizeFormSettings,
+  normalizeFormTheme,
+} from '../../utils/formEngine';
+import {
+  moveFormFieldByOffset,
+  reorderFormFieldsByInsertion,
+} from '../../utils/formFieldOrder';
 import {
   checkMultilingualSpelling,
   transformTextCase,
   type SpellCheckLangCode,
   type TextCaseMode,
 } from '../../utils/hunspellEngine';
+import { buildUnlistedShareUrl } from '../../utils/hybridRouter';
 import type { PrintExportOptions } from '../../utils/pdfPrintEngine';
-import {
-  moveFormFieldByOffset,
-  reorderFormFieldsById,
-} from '../../utils/formFieldOrder';
 import { isSafeDesignImageHref } from '../../utils/quantEngine';
-import {
-  resolveFormFieldRegex,
-  validateFormFileUpload,
-  validateFormResponseFields,
-} from '../../utils/securityPolicy';
 import { getWorkspaceAssetUrl } from '../../utils/workspaceAssets';
-import { ColorPickerPopover } from '../ColorPickerPopover';
 import { CustomFontManagerModal } from '../CustomFontManagerModal';
 import { EditorRibbon } from '../EditorRibbon';
 import { EditorTextStatusBar } from '../EditorTextStatusBar';
@@ -67,7 +80,17 @@ import {
   HunspellSpellCheckModal,
   InlineSpellErrorBar,
 } from './DocsAdvancedDrawers';
-import { MarkdownRenderer } from './MarkdownRenderer';
+import { FormPresentModal } from './FormPresentModal';
+import {
+  FormRespondentView,
+  type FormSubmitPayload,
+  type FormSubmitResult,
+} from './FormRespondentView';
+import {
+  FormPreferencesPanel,
+  FormSettingsPanel,
+} from './FormSettingsPanels';
+import { FormStylePanel } from './FormStylePanel';
 import { UniversalRichTextField } from './UniversalRichTextField';
 
 function isSafeFormMediaHref(url?: string): boolean {
@@ -75,7 +98,7 @@ function isSafeFormMediaHref(url?: string): boolean {
   const trimmed = url.trim();
   return (
     isSafeDesignImageHref(trimmed) ||
-    /^data:image\/(png|jpeg|jpg|webp|gif|avif|svg\+xml);base64,/i.test(trimmed)
+    /^data:image\/(png|jpeg|jpg|webp|gif|avif|svg\+xml);(?:base64|charset=utf-8),/i.test(trimmed)
   );
 }
 
@@ -89,13 +112,46 @@ interface FormsEditorProps {
   doc: DeskDocument;
   lang: Language;
   onChangeForm: (form: FormDataModel) => void;
-  onSubmitResponse: (respondent: string, values: Record<string, string>) => Promise<void>;
+  onSubmitResponse: (
+    respondent: string,
+    values: Record<string, string>,
+    extra?: {
+      attachments?: Record<string, FormAttachedFilePayload>;
+      respondentEmail?: string;
+      personalKey?: string;
+    }
+  ) => Promise<FormSubmitResult | void>;
   onOpenResponsesInSheets: () => void;
   onEnablePublicFormLink?: () => Promise<string>;
   onOpenPrintPreview?: (doc: DeskDocument, overrides?: Partial<PrintExportOptions>) => void;
 }
 
-type FormTab = 'builder' | 'preview' | 'responses';
+type FormTab = 'builder' | 'style' | 'settings' | 'preferences' | 'preview' | 'responses';
+
+const QUICK_ADD_TYPES: Array<{ type: FormFieldType; labelId: string; labelEn: string }> = [
+  { type: 'radio', labelId: 'Pilihan Ganda', labelEn: 'Multiple Choice' },
+  { type: 'text', labelId: 'Jawaban Singkat', labelEn: 'Short Text' },
+  { type: 'checkbox', labelId: 'Kotak Centang', labelEn: 'Checkboxes' },
+  { type: 'linear_scale', labelId: 'Skala Linier', labelEn: 'Linear Scale' },
+  { type: 'rating', labelId: 'Rating Bintang', labelEn: 'Star Rating' },
+  { type: 'mc_grid', labelId: 'Kisi Likert', labelEn: 'Likert Grid' },
+  { type: 'file', labelId: 'Upload File', labelEn: 'File Upload' },
+  { type: 'page_break', labelId: 'Pemisah Halaman', labelEn: 'Page Break' },
+];
+
+const FIELD_GROUPS: Array<{
+  category: 'choice' | 'text' | 'scale' | 'grid' | 'datetime' | 'media' | 'layout';
+  labelId: string;
+  labelEn: string;
+}> = [
+  { category: 'choice', labelId: 'Pilihan & Keputusan', labelEn: 'Choices & Decisions' },
+  { category: 'text', labelId: 'Teks, Email & Angka', labelEn: 'Text, Email & Numbers' },
+  { category: 'scale', labelId: 'Skala & Penilaian', labelEn: 'Scales & Ratings' },
+  { category: 'grid', labelId: 'Kisi & Urutan', labelEn: 'Grids & Ranking' },
+  { category: 'datetime', labelId: 'Tanggal & Waktu', labelEn: 'Date & Time' },
+  { category: 'media', labelId: 'Berkas & Gambar', labelEn: 'File & Media' },
+  { category: 'layout', labelId: 'Bagian & Halaman', labelEn: 'Section & Page Break' },
+];
 
 export function FormsEditor({
   doc,
@@ -109,28 +165,34 @@ export function FormsEditor({
   const t = DESK_COPY[lang].editors.forms;
   const form: FormDataModel = doc.formData ?? {
     description: '',
-    submitLabel: 'Submit',
+    submitLabel: lang === 'id' ? 'Kirim Formulir' : 'Submit',
     fields: [],
     responses: [],
   };
 
+  const settings = useMemo(() => normalizeFormSettings(form), [form]);
+  const preferences = useMemo(() => normalizeFormPreferences(form), [form]);
+  const formTheme = useMemo(() => normalizeFormTheme(form), [form]);
+
+  const scrollContainerRef = useRef<HTMLDivElement>(null);
   const [tab, setTab] = useState<FormTab>('builder');
-  const [respondent, setRespondent] = useState('');
-  const [draftValues, setDraftValues] = useState<Record<string, string>>({});
-  const [submitMessage, setSubmitMessage] = useState<string | null>(null);
-  const [submitError, setSubmitError] = useState<string | null>(null);
-  const [submitting, setSubmitting] = useState(false);
+  const [responsesViewMode, setResponsesViewMode] = useState<'table' | 'summary'>('table');
   const [copiedFormLink, setCopiedFormLink] = useState(false);
   const [activatingLink, setActivatingLink] = useState(false);
   const [templatesModalOpen, setTemplatesModalOpen] = useState(false);
-  const [themeDrawerOpen, setThemeDrawerOpen] = useState(false);
+  const [presentModalOpen, setPresentModalOpen] = useState(false);
   const [assetPickerTarget, setAssetPickerTarget] = useState<FormAssetPickerTarget>(null);
   const [customFonts, setCustomFonts] = useState<UserCustomFont[]>(() => loadUserCustomFonts());
   const [spellCheckEnabled, setSpellCheckEnabled] = useState(true);
   const [spellCheckLang, setSpellCheckLang] = useState<SpellCheckLangCode>(lang === 'id' ? 'id' : 'en');
   const [spellModalOpen, setSpellModalOpen] = useState(false);
+
+  // Smooth drag-and-drop state with gap insertion line (`__________________`)
   const [draggingFieldId, setDraggingFieldId] = useState<string | null>(null);
-  const [dragOverFieldId, setDragOverFieldId] = useState<string | null>(null);
+  const [dropIndicator, setDropIndicator] = useState<{
+    targetId: string;
+    position: 'before' | 'after';
+  } | null>(null);
 
   useEffect(() => {
     const sync = () => setCustomFonts(loadUserCustomFonts());
@@ -138,26 +200,45 @@ export function FormsEditor({
     return () => window.removeEventListener('vz:custom-fonts-updated', sync);
   }, []);
 
-  const formTheme: FormThemeConfig = form.theme || {
-    accentColor: '#2563eb',
-    bgColor: '',
-    cardColor: '',
-    textColor: '',
-    fontFamily: 'sans',
-  };
-
   const updateTheme = (patch: Partial<FormThemeConfig>) => {
     onChangeForm({ ...form, theme: { ...formTheme, ...patch } });
   };
 
+  const updateSettings = (patch: Partial<FormSettingsConfig>) => {
+    onChangeForm({ ...form, settings: { ...settings, ...patch } });
+  };
+
+  const updatePreferences = (patch: Partial<FormPreferencesConfig>) => {
+    onChangeForm({ ...form, preferences: { ...preferences, ...patch } });
+  };
+
+  const applyPreferencesToCurrentForm = () => {
+    onChangeForm({
+      ...form,
+      settings: {
+        ...settings,
+        collectEmail: preferences.defaultCollectEmail,
+        visualizationMode: preferences.defaultVisualizationMode,
+      },
+    });
+  };
+
   const formFullText = useMemo(
-    () => [form.description, ...form.fields.map((f) => f.label)].join('\n'),
+    () =>
+      [
+        form.description,
+        ...form.fields.map((f) => `${f.label} ${f.description || ''}`),
+      ].join('\n'),
     [form.description, form.fields]
   );
 
+  // Pause synchronous Hunspell checks while dragging a card so upward drag never lags or sticks!
   const formSpellIssues = useMemo(
-    () => (spellCheckEnabled ? checkMultilingualSpelling(formFullText, spellCheckLang) : []),
-    [spellCheckEnabled, formFullText, spellCheckLang]
+    () =>
+      spellCheckEnabled && !draggingFieldId
+        ? checkMultilingualSpelling(formFullText, spellCheckLang)
+        : [],
+    [spellCheckEnabled, draggingFieldId, formFullText, spellCheckLang]
   );
 
   const handleReplaceFormSpellWord = (wrongWord: string, suggestion: string) => {
@@ -169,6 +250,7 @@ export function FormsEditor({
       fields: form.fields.map((f) => ({
         ...f,
         label: f.label.replace(regex, suggestion),
+        description: f.description ? f.description.replace(regex, suggestion) : f.description,
       })),
     });
   };
@@ -213,29 +295,19 @@ export function FormsEditor({
     window.setTimeout(() => setCopiedFormLink(false), 1800);
   };
 
-  const addField = () => {
-    const next: FormField = {
-      id: `f-${Date.now().toString(36).slice(-5)}`,
-      label: lang === 'id' ? `Pertanyaan ${form.fields.length + 1}` : `Question ${form.fields.length + 1}`,
-      type: 'text',
-      required: false,
-      placeholder: '',
-    };
+  const addFieldOfType = (type: FormFieldType = 'radio') => {
+    const next = createDefaultFormField(type, preferences, lang, settings.quizMode);
     onChangeForm({ ...form, fields: [...form.fields, next] });
   };
 
   const addImageBlockField = (initialUrl = '', initialLabel?: string) => {
-    const next: FormField = {
-      id: `f-${Date.now().toString(36).slice(-5)}`,
-      label:
-        initialLabel ||
-        (lang === 'id'
-          ? `Ilustrasi / Gambar ${form.fields.length + 1}`
-          : `Image Block ${form.fields.length + 1}`),
-      type: 'image',
-      required: false,
-      imageUrl: initialUrl,
-    };
+    const next = createDefaultFormField('image', preferences, lang, settings.quizMode);
+    next.label =
+      initialLabel ||
+      (lang === 'id'
+        ? `Ilustrasi / Gambar ${form.fields.length + 1}`
+        : `Image Block ${form.fields.length + 1}`);
+    next.imageUrl = initialUrl;
     onChangeForm({ ...form, fields: [...form.fields, next] });
   };
 
@@ -245,11 +317,9 @@ export function FormsEditor({
     if (assetPickerTarget.kind === 'new_image_block') {
       addImageBlockField(assetUrl, `${asset.fileName} (${asset.virtualPath})`);
     } else if (assetPickerTarget.kind === 'field_image') {
-      updateField(assetPickerTarget.fieldId, {
-        imageUrl: assetUrl,
-      });
+      updateField(assetPickerTarget.fieldId, { imageUrl: assetUrl });
     } else if (assetPickerTarget.kind === 'header_banner') {
-      updateTheme({ bannerImageUrl: assetUrl });
+      updateTheme({ headerMode: 'image', bannerImageUrl: assetUrl });
     }
     setAssetPickerTarget(null);
   };
@@ -275,43 +345,69 @@ export function FormsEditor({
     }
   };
 
-  const handleReorderFieldDrop = (sourceId: string, targetId: string) => {
-    const nextFields = reorderFormFieldsById(form.fields, sourceId, targetId);
+  const handleReorderFieldDrop = (
+    sourceId: string,
+    targetId: string,
+    position: 'before' | 'after'
+  ) => {
+    const nextFields = reorderFormFieldsByInsertion(form.fields, sourceId, targetId, position);
     if (nextFields !== form.fields) {
       onChangeForm({ ...form, fields: nextFields });
     }
     setDraggingFieldId(null);
-    setDragOverFieldId(null);
+    setDropIndicator(null);
   };
 
-  const handlePreviewSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setSubmitError(null);
-    setSubmitMessage(null);
-    const check = validateFormResponseFields(form.fields, draftValues);
-    if (!check.ok) {
-      setSubmitError(check.error);
-      return;
-    }
-    setSubmitting(true);
-    try {
-      await onSubmitResponse(respondent, draftValues);
-      setDraftValues({});
-      setRespondent('');
-      setSubmitMessage(t.submitSuccess);
-    } catch (err) {
-      setSubmitError(err instanceof Error ? err.message : 'Failed to submit form');
-    } finally {
-      setSubmitting(false);
-    }
+  const handlePreviewSubmitPayload = async (
+    payload: FormSubmitPayload
+  ): Promise<FormSubmitResult | void> => {
+    return onSubmitResponse(payload.respondent, payload.values, {
+      attachments: payload.attachments,
+      respondentEmail: payload.respondentEmail,
+      personalKey: payload.personalKey,
+    });
   };
+
+  const downloadEmbeddedAttachment = (att: FormAttachedFilePayload) => {
+    const a = document.createElement('a');
+    a.href = att.dataUrl;
+    a.download = att.fileName || 'lampiran-formulir';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+  };
+
+  const answerableFields = useMemo(
+    () => form.fields.filter((f) => isAnswerableFormField(f)),
+    [form.fields]
+  );
+
+  const responseAnalytics = useMemo(
+    () => computeFormResponseAnalytics(form.fields, form.responses),
+    [form.fields, form.responses]
+  );
 
   const exportResponsesCsv = () => {
-    const headers = ['Submitted At', 'Respondent', ...form.fields.map((f) => f.label)];
+    const headers = [
+      'Submitted At',
+      'Respondent',
+      ...(settings.quizMode ? ['Quiz Score', 'Result Segment'] : []),
+      ...answerableFields.map((f) => f.label),
+    ];
     const lines = [
       headers.map(sanitizeCsvCell).join(','),
       ...form.responses.map((r) =>
-        [r.submittedAt, r.respondent, ...form.fields.map((f) => r.values[f.id] ?? '')]
+        [
+          r.submittedAt,
+          r.respondentEmail || r.respondent,
+          ...(settings.quizMode
+            ? [
+                r.quizScore !== undefined ? `${r.quizScore}/${r.quizMaxScore ?? 0}` : '',
+                r.resultSegmentName || '',
+              ]
+            : []),
+          ...answerableFields.map((f) => r.values[f.id] ?? ''),
+        ]
           .map(sanitizeCsvCell)
           .join(',')
       ),
@@ -334,7 +430,7 @@ export function FormsEditor({
 
   const exportResponsesJson = () => {
     const payload = {
-      schema: 'vz-forms-response-log/v2',
+      schema: 'vz-forms-response-log/v3',
       exportedAt: new Date().toISOString(),
       documentId: doc.id,
       formTitle: doc.title,
@@ -361,14 +457,49 @@ export function FormsEditor({
   };
 
   const exportResponsesOds = () => {
-    const headers = ['Submitted At', 'Respondent', ...form.fields.map((f) => f.label)];
+    const headers = [
+      'Submitted At',
+      'Respondent',
+      ...(settings.quizMode ? ['Quiz Score', 'Result Segment'] : []),
+      ...answerableFields.map((f) => f.label),
+    ];
     const rows = form.responses.map((r) => [
       r.submittedAt,
-      r.respondent,
-      ...form.fields.map((f) => r.values[f.id] ?? ''),
+      r.respondentEmail || r.respondent,
+      ...(settings.quizMode
+        ? [
+            r.quizScore !== undefined ? `${r.quizScore}/${r.quizMaxScore ?? 0}` : '',
+            r.resultSegmentName || '',
+          ]
+        : []),
+      ...answerableFields.map((f) => r.values[f.id] ?? ''),
     ]);
     downloadRowsOds(`${doc.title}-responses`, headers, rows);
   };
+
+  const topTabs: Array<{ id: FormTab; label: string }> = [
+    { id: 'builder', label: t.builderTab },
+    { id: 'style', label: lang === 'id' ? 'Gaya' : 'Style' },
+    { id: 'settings', label: lang === 'id' ? 'Setelan' : 'Settings' },
+    { id: 'preferences', label: lang === 'id' ? 'Preferensi' : 'Preferences' },
+    { id: 'preview', label: t.previewTab },
+    { id: 'responses', label: `${t.responsesTab} (${form.responses.length})` },
+  ];
+
+  const renderDropLine = (labelText: string) => (
+    <div
+      data-testid="form-drag-insertion-line"
+      className="flex items-center gap-2 py-1.5 pointer-events-none select-none"
+    >
+      <span className="w-2.5 h-2.5 rounded-full bg-blue-600 shrink-0" />
+      <div className="flex-1 h-0.5 bg-blue-600 rounded-full" />
+      <span className="text-[10px] font-bold uppercase tracking-wider text-blue-600 dark:text-blue-400 px-1.5">
+        {labelText}
+      </span>
+      <div className="flex-1 h-0.5 bg-blue-600 rounded-full" />
+      <span className="w-2.5 h-2.5 rounded-full bg-blue-600 shrink-0" />
+    </div>
+  );
 
   return (
     <div className="flex flex-col h-[calc(100dvh-3.5rem)] max-w-full overflow-x-hidden bg-[#FAFAFA] dark:bg-[#0B0D11]">
@@ -378,27 +509,33 @@ export function FormsEditor({
         testIdPrefix="forms-ribbon"
         defaultTabId="home"
         rightSlot={
-          <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-[#1C202B]">
-            {(
-              [
-                { id: 'builder', label: t.builderTab },
-                { id: 'preview', label: t.previewTab },
-                { id: 'responses', label: `${t.responsesTab} (${form.responses.length})` },
-              ] as const
-            ).map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => setTab(item.id)}
-                className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
-                  tab === item.id
-                    ? 'bg-white dark:bg-[#262C3B] text-slate-900 dark:text-white shadow-xs'
-                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                }`}
-              >
-                {item.label}
-              </button>
-            ))}
+          <div className="flex items-center gap-1.5">
+            <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-[#1C202B] overflow-x-auto max-w-[60vw]">
+              {topTabs.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  data-testid={`forms-tab-${item.id}`}
+                  onClick={() => setTab(item.id)}
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                    tab === item.id
+                      ? 'bg-white dark:bg-[#262C3B] text-slate-900 dark:text-white shadow-xs'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              data-testid="forms-present-btn"
+              onClick={() => setPresentModalOpen(true)}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-900 dark:bg-sky-600 text-white text-[11px] font-semibold hover:opacity-90 cursor-pointer whitespace-nowrap"
+            >
+              <MonitorPlay className="w-3.5 h-3.5" />
+              <span>{lang === 'id' ? 'Presentasi' : 'Present'}</span>
+            </button>
           </div>
         }
         tabs={[
@@ -408,19 +545,13 @@ export function FormsEditor({
             labelEn: 'Home',
             content: (
               <>
-                <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-[#1C202B] sm:hidden">
-                  {(
-                    [
-                      { id: 'builder', label: t.builderTab },
-                      { id: 'preview', label: t.previewTab },
-                      { id: 'responses', label: `${t.responsesTab} (${form.responses.length})` },
-                    ] as const
-                  ).map((item) => (
+                <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-[#1C202B] sm:hidden overflow-x-auto">
+                  {topTabs.map((item) => (
                     <button
                       key={item.id}
                       type="button"
                       onClick={() => setTab(item.id)}
-                      className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                      className={`px-2 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
                         tab === item.id
                           ? 'bg-white dark:bg-[#262C3B] text-slate-900 dark:text-white shadow-xs'
                           : 'text-slate-600 dark:text-slate-400'
@@ -433,27 +564,59 @@ export function FormsEditor({
 
                 <button
                   type="button"
+                  data-testid="forms-add-question-btn"
                   onClick={() => {
                     setTab('builder');
-                    addField();
+                    addFieldOfType('radio');
                   }}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium cursor-pointer whitespace-nowrap"
                 >
                   <Plus className="w-3.5 h-3.5" />
-                  <span>{t.addField.replace(/^\+\s*/, '')}</span>
+                  <span>{lang === 'id' ? 'Tambah Pertanyaan' : 'Add Question'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setTab('style')}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer whitespace-nowrap"
+                >
+                  <Palette className="w-3.5 h-3.5" />
+                  <span>{lang === 'id' ? 'Gaya & Tema' : 'Style'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setTab('settings')}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer whitespace-nowrap"
+                >
+                  <Settings2 className="w-3.5 h-3.5" />
+                  <span>{lang === 'id' ? 'Setelan' : 'Settings'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setTab('preferences')}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer whitespace-nowrap"
+                >
+                  <Sliders className="w-3.5 h-3.5" />
+                  <span>{lang === 'id' ? 'Preferensi' : 'Preferences'}</span>
                 </button>
 
                 <select
                   aria-label="Form font family"
-                  value={formTheme.fontFamily || 'sans'}
+                  value={formTheme.fontFamily || 'Inter, system-ui, sans-serif'}
                   onChange={(e) => updateTheme({ fontFamily: e.target.value })}
                   className="px-2 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#0B0D11] text-xs max-w-[140px]"
                 >
                   {BUILTIN_DESK_FONTS.map((f) => (
-                    <option key={f.id} value={f.id}>{f.label}</option>
+                    <option key={f.id} value={f.id}>
+                      {f.label}
+                    </option>
                   ))}
                   {customFonts.map((f) => (
-                    <option key={f.id} value={f.familyName}>{f.familyName}</option>
+                    <option key={f.id} value={f.familyName}>
+                      {f.familyName}
+                    </option>
                   ))}
                 </select>
 
@@ -467,7 +630,9 @@ export function FormsEditor({
                   }}
                   className="px-2 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#0B0D11] text-xs font-semibold"
                 >
-                  <option value="" disabled>Aa</option>
+                  <option value="" disabled>
+                    Aa
+                  </option>
                   <option value="uppercase">UPPERCASE</option>
                   <option value="lowercase">lowercase</option>
                   <option value="titlecase">Title Case</option>
@@ -493,18 +658,11 @@ export function FormsEditor({
               <>
                 <button
                   type="button"
-                  onClick={() => {
-                    setTab('builder');
-                    setThemeDrawerOpen((v) => !v);
-                  }}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium cursor-pointer whitespace-nowrap ${
-                    themeDrawerOpen
-                      ? 'border-blue-500 bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300'
-                      : 'border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B]'
-                  }`}
+                  onClick={() => setTab('style')}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-slate-700 dark:text-slate-200 text-xs font-medium hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer whitespace-nowrap"
                 >
                   <Palette className="w-3.5 h-3.5" />
-                  <span>{lang === 'id' ? 'Tema Formulir' : 'Form Theme'}</span>
+                  <span>{lang === 'id' ? 'Gaya Header/Footer/Latar' : 'Header/Footer/Bg Style'}</span>
                 </button>
                 <button
                   type="button"
@@ -540,7 +698,9 @@ export function FormsEditor({
                   onClick={() => setTab('responses')}
                   className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer whitespace-nowrap"
                 >
-                  <span>{t.responsesTab} ({form.responses.length})</span>
+                  <span>
+                    {t.responsesTab} ({form.responses.length})
+                  </span>
                 </button>
                 <button
                   type="button"
@@ -589,17 +749,11 @@ export function FormsEditor({
                   type="button"
                   disabled={activatingLink}
                   onClick={() => void copyFormSubdomainUrl()}
-                  title={
-                    isPublicFormActive
-                      ? formSubdomainShareUrl
-                      : lang === 'id'
-                      ? 'Formulir masih privat — klik untuk mengaktifkan tautan responden forms.vz.gay/s/...'
-                      : 'Form is private — click to enable respondent link forms.vz.gay/s/...'
-                  }
+                  title={formSubdomainShareUrl}
                   className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-mono font-medium cursor-pointer whitespace-nowrap disabled:opacity-60 ${
                     isPublicFormActive
-                      ? 'border-blue-200 dark:border-blue-500/30 bg-blue-50/70 dark:bg-blue-500/10 text-blue-700 dark:text-blue-300 hover:bg-blue-100/70 dark:hover:bg-blue-500/20'
-                      : 'border-amber-300 dark:border-amber-500/40 bg-amber-50/80 dark:bg-amber-500/10 text-amber-800 dark:text-amber-300 hover:bg-amber-100/80 dark:hover:bg-amber-500/20'
+                      ? 'border-blue-200 dark:border-blue-500/30 bg-blue-50/70 dark:bg-blue-500/10 text-blue-700 dark:text-blue-300'
+                      : 'border-amber-300 dark:border-amber-500/40 bg-amber-50/80 dark:bg-amber-500/10 text-amber-800 dark:text-amber-300'
                   }`}
                 >
                   {copiedFormLink ? (
@@ -613,15 +767,23 @@ export function FormsEditor({
                         ? 'Mengaktifkan tautan...'
                         : 'Activating link...'
                       : copiedFormLink
-                      ? lang === 'id'
-                        ? 'Tautan forms.vz.gay Disalin!'
-                        : 'forms.vz.gay Link Copied!'
-                      : isPublicFormActive
-                      ? 'forms.vz.gay/s/...'
-                      : lang === 'id'
-                      ? 'Aktifkan & Salin forms.vz.gay'
-                      : 'Enable & Copy forms.vz.gay'}
+                        ? lang === 'id'
+                          ? 'Tautan Disalin!'
+                          : 'Link Copied!'
+                        : isPublicFormActive
+                          ? 'forms.vz.gay/s/...'
+                          : lang === 'id'
+                            ? 'Aktifkan & Salin forms.vz.gay'
+                            : 'Enable & Copy forms.vz.gay'}
                   </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPresentModalOpen(true)}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] cursor-pointer whitespace-nowrap"
+                >
+                  <MonitorPlay className="w-3.5 h-3.5" />
+                  <span>{lang === 'id' ? 'Presentasi QR & Live' : 'QR Live Present'}</span>
                 </button>
                 <PrintExportButtons
                   doc={doc}
@@ -636,7 +798,7 @@ export function FormsEditor({
 
       {/* Red Wavy Auto-Spell Inline Error Bar */}
       <InlineSpellErrorBar
-        enabled={spellCheckEnabled}
+        enabled={spellCheckEnabled && !draggingFieldId}
         langCode={spellCheckLang}
         issues={formSpellIssues}
         uiLang={lang}
@@ -645,10 +807,14 @@ export function FormsEditor({
         onOpenSpellModal={() => setSpellModalOpen(true)}
       />
 
-      {/* Main Content */}
-      <div className="flex-1 overflow-y-auto touch-pan-y p-4 sm:p-8 pb-24 sm:pb-8">
+      {/* Main Content Workspace */}
+      <div
+        ref={scrollContainerRef}
+        className="flex-1 overflow-y-auto touch-pan-y pb-24 sm:pb-8"
+      >
         {tab === 'builder' && (
-          <div className="max-w-3xl mx-auto space-y-4">
+          <div className="max-w-3xl mx-auto p-4 sm:p-8 space-y-4">
+            {/* Public Link Bar */}
             <div className="p-4 rounded-xl bg-blue-50/70 dark:bg-blue-500/10 border border-blue-200 dark:border-blue-500/30 flex flex-wrap items-center justify-between gap-2 text-xs">
               <div className="space-y-0.5 min-w-0">
                 <div className="font-semibold text-blue-900 dark:text-blue-200">
@@ -660,59 +826,76 @@ export function FormsEditor({
                   {formSubdomainShareUrl}
                 </div>
               </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setTab('preview')}
+                  className="px-3 py-1.5 rounded-lg border border-blue-200 dark:border-blue-500/40 bg-white dark:bg-[#13161C] text-blue-700 dark:text-blue-300 font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Eye className="w-3.5 h-3.5" />
+                  <span>{lang === 'id' ? 'Pratinjau' : 'Preview'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={copyFormSubdomainUrl}
+                  className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                  <span>{lang === 'id' ? 'Salin Tautan' : 'Copy Link'}</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Active Mode Quick Status Line (Zero-Pill Clean Typography) */}
+            <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-xs text-slate-500 dark:text-slate-400">
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                <span>
+                  {lang === 'id' ? 'Tampilan:' : 'Layout:'}{' '}
+                  <strong className="text-slate-700 dark:text-slate-200">
+                    {settings.visualizationMode === 'one_by_one'
+                      ? '1:1 Typeform'
+                      : settings.visualizationMode === 'paged'
+                        ? lang === 'id'
+                          ? 'Multi-Halaman'
+                          : 'Multi-Page'
+                        : lang === 'id'
+                          ? 'Satu Halaman'
+                          : 'One Page'}
+                  </strong>
+                </span>
+                <span>·</span>
+                <span>
+                  {lang === 'id' ? 'Email:' : 'Email:'}{' '}
+                  <strong className="text-slate-700 dark:text-slate-200">
+                    {settings.collectEmail
+                      ? lang === 'id'
+                        ? 'Dikumpulkan'
+                        : 'Collected'
+                      : lang === 'id'
+                        ? 'Anonim (Tersembunyi)'
+                        : 'Hidden'}
+                  </strong>
+                </span>
+                {settings.quizMode && (
+                  <>
+                    <span>·</span>
+                    <span className="text-amber-700 dark:text-amber-400 font-semibold inline-flex items-center gap-1">
+                      <Award className="w-3.5 h-3.5" />
+                      {lang === 'id' ? 'Mode Kuis Aktif' : 'Quiz Mode ON'}
+                    </span>
+                  </>
+                )}
+              </div>
               <button
                 type="button"
-                onClick={copyFormSubdomainUrl}
-                className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-medium inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+                onClick={() => setTab('settings')}
+                className="text-blue-600 dark:text-blue-400 font-semibold hover:underline cursor-pointer"
               >
-                <Copy className="w-3.5 h-3.5" />
-                <span>{lang === 'id' ? 'Salin Tautan forms.vz.gay' : 'Copy forms.vz.gay Link'}</span>
+                {lang === 'id' ? 'Ubah Setelan' : 'Edit Settings'}
               </button>
             </div>
 
-            {themeDrawerOpen && (
-              <div className="p-4 rounded-xl bg-white dark:bg-[#13161C] border border-blue-200 dark:border-blue-500/30 space-y-3">
-                <div className="text-xs font-semibold text-slate-900 dark:text-white">
-                  {lang === 'id' ? 'Kustomisasi Tema, Warna & Font Formulir' : 'Form Theme, Color & Font Customizer'}
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <ColorPickerPopover label="Aksen" value={formTheme.accentColor || '#2563eb'} onChange={(accentColor) => updateTheme({ accentColor })} compact />
-                  <ColorPickerPopover label="Latar" value={formTheme.bgColor || '#f8fafc'} onChange={(bgColor) => updateTheme({ bgColor })} compact />
-                  <ColorPickerPopover label="Kartu" value={formTheme.cardColor || '#ffffff'} onChange={(cardColor) => updateTheme({ cardColor })} compact />
-                  <ColorPickerPopover label="Teks" value={formTheme.textColor || '#0f172a'} onChange={(textColor) => updateTheme({ textColor })} compact />
-                  <select
-                    value={formTheme.fontFamily || 'sans'}
-                    onChange={(e) => updateTheme({ fontFamily: e.target.value })}
-                    className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-[#232732] bg-[#FAFAFA] dark:bg-[#0B0D11] text-xs"
-                  >
-                    {BUILTIN_DESK_FONTS.map((f) => (
-                      <option key={f.id} value={f.id}>{f.label}</option>
-                    ))}
-                    {customFonts.map((f) => (
-                      <option key={f.id} value={f.familyName}>{f.familyName}</option>
-                    ))}
-                  </select>
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <input
-                    type="url"
-                    value={formTheme.bannerImageUrl || ''}
-                    onChange={(e) => updateTheme({ bannerImageUrl: e.target.value })}
-                    placeholder={lang === 'id' ? 'URL Gambar Banner Header (opsional, https://...)' : 'Header Banner Image URL (optional)'}
-                    className="flex-1 min-w-[200px] px-3 py-1.5 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] text-xs"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setAssetPickerTarget({ kind: 'header_banner' })}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-indigo-200 dark:border-indigo-500/30 bg-indigo-50/80 dark:bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 text-xs font-semibold hover:bg-indigo-100 cursor-pointer whitespace-nowrap"
-                  >
-                    <FolderOpen className="w-3.5 h-3.5" />
-                    <span>{lang === 'id' ? 'Pilih dari Galeri Aset' : 'Pick from Asset Gallery'}</span>
-                  </button>
-                </div>
-              </div>
-            )}
-
+            {/* Form Description Card */}
             <div className="p-5 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] space-y-3">
               <UniversalRichTextField
                 lang={lang}
@@ -726,504 +909,848 @@ export function FormsEditor({
               />
             </div>
 
-            {form.fields.map((field, index) => {
-              const isDragging = draggingFieldId === field.id;
-              const isDragTarget = dragOverFieldId === field.id && draggingFieldId !== field.id;
-              return (
-              <div
-                key={field.id}
-                data-testid={`form-field-card-${index}`}
-                data-field-id={field.id}
-                draggable
-                onDragStart={(e) => {
-                  setDraggingFieldId(field.id);
-                  e.dataTransfer.effectAllowed = 'move';
-                  e.dataTransfer.setData('text/plain', field.id);
-                }}
-                onDragOver={(e) => {
-                  e.preventDefault();
-                  e.dataTransfer.dropEffect = 'move';
-                  if (dragOverFieldId !== field.id) setDragOverFieldId(field.id);
-                }}
-                onDragLeave={() => {
-                  if (dragOverFieldId === field.id) setDragOverFieldId(null);
-                }}
-                onDrop={(e) => {
-                  e.preventDefault();
-                  const sourceId = e.dataTransfer.getData('text/plain') || draggingFieldId || '';
-                  if (sourceId && sourceId !== field.id) {
-                    handleReorderFieldDrop(sourceId, field.id);
-                  } else {
-                    setDraggingFieldId(null);
-                    setDragOverFieldId(null);
-                  }
-                }}
-                onDragEnd={() => {
-                  setDraggingFieldId(null);
-                  setDragOverFieldId(null);
-                }}
-                className={`p-5 rounded-xl bg-white dark:bg-[#13161C] border space-y-3 transition-all ${
-                  isDragTarget
-                    ? 'border-blue-500 ring-2 ring-blue-500/35 bg-blue-50/20 dark:bg-blue-500/10'
-                    : 'border-slate-200 dark:border-[#232732]'
-                } ${isDragging ? 'opacity-55 scale-[0.99]' : ''}`}
-              >
-                <div className="flex flex-wrap items-center gap-2 sm:gap-3">
-                  <span
-                    title={lang === 'id' ? 'Seret untuk mengubah urutan pertanyaan' : 'Drag to reorder question'}
-                    aria-label={lang === 'id' ? `Seret pertanyaan ${index + 1}` : `Drag question ${index + 1}`}
-                    className="p-1 -ml-1 rounded text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-grab active:cursor-grabbing shrink-0"
-                  >
-                    <GripVertical className="w-4 h-4" />
-                  </span>
-                  <div className="inline-flex items-center rounded-lg border border-slate-200 dark:border-[#232732] bg-[#FAFAFA] dark:bg-[#0B0D11] overflow-hidden shrink-0">
-                    <button
-                      type="button"
-                      data-testid={`form-field-move-up-${index}`}
-                      disabled={index === 0}
-                      onClick={() => handleMoveField(index, -1)}
-                      aria-label={lang === 'id' ? `Geser pertanyaan ${index + 1} ke atas` : `Move question ${index + 1} up`}
-                      title={lang === 'id' ? 'Geser ke atas (^)' : 'Move up (^)'}
-                      className="px-1.5 py-1 text-slate-600 dark:text-slate-300 hover:bg-blue-50 dark:hover:bg-blue-500/20 hover:text-blue-600 disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
-                    >
-                      <ChevronUp className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      data-testid={`form-field-move-down-${index}`}
-                      disabled={index === form.fields.length - 1}
-                      onClick={() => handleMoveField(index, 1)}
-                      aria-label={lang === 'id' ? `Geser pertanyaan ${index + 1} ke bawah` : `Move question ${index + 1} down`}
-                      title={lang === 'id' ? 'Geser ke bawah (v)' : 'Move down (v)'}
-                      className="px-1.5 py-1 border-l border-slate-200 dark:border-[#232732] text-slate-600 dark:text-slate-300 hover:bg-blue-50 dark:hover:bg-blue-500/20 hover:text-blue-600 disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
-                    >
-                      <ChevronDown className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                  <span className="font-mono text-xs text-slate-400 tabular-nums">
-                    {String(index + 1).padStart(2, '0')}
-                  </span>
-                  <input
-                    type="text"
-                    aria-label={`Field ${index + 1} label`}
-                    value={field.label}
-                    onChange={(e) => updateField(field.id, { label: e.target.value })}
-                    className="flex-1 min-w-[180px] px-3 py-1.5 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] text-sm font-medium text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600/40"
-                  />
-                  <select
-                    aria-label={`Field ${index + 1} type`}
-                    value={field.type}
-                    onChange={(e) =>
-                      updateField(field.id, {
-                        type: e.target.value as FormFieldType,
-                        options:
-                          (e.target.value === 'select' || e.target.value === 'checkbox') && !field.options?.length
-                            ? ['Option A', 'Option B']
-                            : field.options,
-                      })
-                    }
-                    className="px-3 py-1.5 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] text-xs font-medium text-slate-800 dark:text-slate-200"
-                  >
-                    <option value="text">Teks Singkat (Short Text)</option>
-                    <option value="textarea">Paragraf (Long Text)</option>
-                    <option value="email">Email</option>
-                    <option value="number">Angka (Number)</option>
-                    <option value="date">Tanggal (Date)</option>
-                    <option value="time">Waktu (Time)</option>
-                    <option value="url">Tautan (URL)</option>
-                    <option value="phone">Telepon (Phone)</option>
-                    <option value="select">Pilihan Dropdown</option>
-                    <option value="checkbox">Kotak Centang (Checkbox)</option>
-                    <option value="rating">Skala Rating (1-5)</option>
-                    <option value="file">Unggah Berkas Aman (≤5 MB)</option>
-                    <option value="image">Blok Gambar (Image)</option>
-                  </select>
+            {/* Question Cards List with Smooth Gap Insertion Line (`__________________`) */}
+            {form.fields.length === 0 ? (
+              <div className="p-6 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] space-y-4">
+                <div className="space-y-1">
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                    {lang === 'id' ? 'Mulai cepat dengan jenis pertanyaan' : 'Quick start with a question type'}
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    {lang === 'id'
+                      ? 'Pilih salah satu tipe pertanyaan di bawah untuk mulai menyusun formulir kosong Anda.'
+                      : 'Choose a question type below to start building your blank form.'}
+                  </p>
                 </div>
-
-                {(field.type === 'select' || field.type === 'checkbox') && (
-                  <div>
-                    <label className="block text-xs text-slate-500 dark:text-slate-400 mb-1">
-                      Options (comma-separated)
-                    </label>
-                    <input
-                      type="text"
-                      value={(field.options ?? []).join(', ')}
-                      onChange={(e) =>
-                        updateField(field.id, {
-                          options: e.target.value
-                            .split(',')
-                            .map((s) => s.trim())
-                            .filter(Boolean),
-                        })
-                      }
-                      className="w-full px-3 py-1.5 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] text-xs text-slate-800 dark:text-slate-200"
-                    />
-                  </div>
-                )}
-
-                {field.type === 'image' && (
-                  <div className="space-y-2.5 rounded-xl border border-slate-200 dark:border-[#232732] bg-slate-50/70 dark:bg-[#0F131A] p-3">
-                    {/* Media Picker Bar ABOVE the URL input */}
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 inline-flex items-center gap-1.5">
-                        <ImageIcon className="w-3.5 h-3.5 text-blue-600" />
-                        <span>
-                          {lang === 'id'
-                            ? 'Sumber Gambar Blok Formulir (Tautan HTTPS atau Galeri Aset /assets)'
-                            : 'Form Block Image Source (HTTPS URL or /assets Gallery)'}
-                        </span>
-                      </span>
-                      <button
-                        type="button"
-                        data-testid={`form-field-pick-asset-above-${index}`}
-                        onClick={() => setAssetPickerTarget({ kind: 'field_image', fieldId: field.id })}
-                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold cursor-pointer"
-                      >
-                        <FolderOpen className="w-3.5 h-3.5" />
-                        <span>{lang === 'id' ? 'Pilih Media dari Galeri Aset (/assets)' : 'Pick Media from Asset Gallery'}</span>
-                      </button>
-                    </div>
-
-                    {/* URL Input with Media Picker Button BESIDE it */}
-                    <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
-                      <input
-                        type="url"
-                        value={field.imageUrl || ''}
-                        onChange={(e) => updateField(field.id, { imageUrl: e.target.value })}
-                        placeholder={
-                          lang === 'id'
-                            ? 'URL Gambar untuk ditampilkan di formulir (https://... atau pilih dari Galeri Aset)'
-                            : 'Image URL to display in form (https://... or pick from Asset Gallery)'
-                        }
-                        className="flex-1 min-w-[200px] px-3 py-1.5 rounded-lg bg-white dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] text-xs"
-                      />
-                      <button
-                        type="button"
-                        data-testid={`form-field-pick-asset-beside-${index}`}
-                        onClick={() => setAssetPickerTarget({ kind: 'field_image', fieldId: field.id })}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-indigo-200 dark:border-indigo-500/30 bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 text-xs font-semibold hover:bg-indigo-100 cursor-pointer whitespace-nowrap shrink-0"
-                      >
-                        <FolderOpen className="w-3.5 h-3.5" />
-                        <span>{lang === 'id' ? 'Galeri Aset' : 'Asset Gallery'}</span>
-                      </button>
-                    </div>
-
-                    {/* Live Preview inside Builder Card */}
-                    {field.imageUrl && isSafeFormMediaHref(field.imageUrl) && (
-                      <div className="pt-1 flex items-center justify-between gap-3">
-                        <img
-                          src={field.imageUrl}
-                          alt={field.label}
-                          className="max-h-40 rounded-lg border border-slate-200 dark:border-[#232732] object-contain bg-white dark:bg-[#13161C] p-1"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => updateField(field.id, { imageUrl: '' })}
-                          className="text-xs text-rose-600 hover:underline cursor-pointer"
-                        >
-                          {lang === 'id' ? 'Hapus Gambar' : 'Clear Image'}
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {field.type === 'file' && (
-                  <div className="grid grid-cols-2 gap-2 text-xs">
-                    <input
-                      type="text"
-                      value={(field.allowedFileExts || ['.pdf', '.png', '.jpg', '.docx']).join(', ')}
-                      onChange={(e) =>
-                        updateField(field.id, {
-                          allowedFileExts: e.target.value.split(',').map((s) => s.trim()).filter(Boolean),
-                        })
-                      }
-                      placeholder="Ekstensi diizinkan: .pdf, .png, .jpg"
-                      className="px-2.5 py-1.5 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] font-mono"
-                    />
-                    <input
-                      type="number"
-                      min={1}
-                      max={5}
-                      value={field.maxFileSizeMb || 5}
-                      onChange={(e) => updateField(field.id, { maxFileSizeMb: Math.min(5, Math.max(1, Number(e.target.value) || 5)) })}
-                      placeholder="Maks MB (≤5)"
-                      className="px-2.5 py-1.5 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] font-mono"
-                    />
-                  </div>
-                )}
-
-                {['text', 'textarea', 'email', 'phone', 'url', 'number'].includes(field.type) && (
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
-                    <select
-                      value={field.regexPreset || 'none'}
-                      onChange={(e) => updateField(field.id, { regexPreset: e.target.value as FormRegexPreset })}
-                      className="px-2.5 py-1.5 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732]"
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                  {QUICK_ADD_TYPES.map((q) => (
+                    <button
+                      key={q.type}
+                      type="button"
+                      onClick={() => addFieldOfType(q.type)}
+                      className="flex items-center gap-2 px-3 py-2.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-[#FAFAFA] dark:bg-[#0B0D11] hover:border-blue-500 hover:bg-blue-50/50 dark:hover:bg-blue-950/30 text-xs font-semibold text-slate-800 dark:text-slate-200 cursor-pointer text-left transition-colors"
                     >
-                      <option value="none">Validasi Regex: Tanpa</option>
-                      <option value="email">Preset: Email Valid</option>
-                      <option value="phone_id">Preset: Nomor HP Indonesia (+62/08)</option>
-                      <option value="url">Preset: URL (https://)</option>
-                      <option value="alphanumeric">Preset: Alfanumerik</option>
-                      <option value="numeric">Preset: Angka Murni</option>
-                      <option value="custom">Regex Kustom...</option>
-                    </select>
-                    {field.regexPreset === 'custom' && (
-                      <input
-                        type="text"
-                        value={field.regexPattern || ''}
-                        onChange={(e) => updateField(field.id, { regexPattern: e.target.value })}
-                        placeholder="Pola Regex, mis. ^[A-Z]{2}\\d{4}$"
-                        className="px-2.5 py-1.5 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] font-mono"
-                      />
-                    )}
-                    {field.regexPreset && field.regexPreset !== 'none' && (
-                      <input
-                        type="text"
-                        value={field.regexErrorMessage || ''}
-                        onChange={(e) => updateField(field.id, { regexErrorMessage: e.target.value })}
-                        placeholder="Pesan galat kustom..."
-                        className="px-2.5 py-1.5 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732]"
-                      />
-                    )}
-                  </div>
-                )}
-
-                <div className="flex items-center justify-between pt-2 border-t border-slate-100 dark:border-[#1E232D]">
-                  <label className="inline-flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={field.required}
-                      onChange={(e) => updateField(field.id, { required: e.target.checked })}
-                      className="rounded border-slate-300 text-blue-600 focus:ring-blue-600"
-                    />
-                    <span>{t.requiredLabel}</span>
-                  </label>
-                  <button
-                    type="button"
-                    onClick={() => removeField(field.id)}
-                    aria-label={`Remove ${field.label}`}
-                    className="p-1.5 rounded-md text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-500/10 cursor-pointer"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
+                      <Plus className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                      <span className="truncate">{lang === 'id' ? q.labelId : q.labelEn}</span>
+                    </button>
+                  ))}
                 </div>
               </div>
-            );
-            })}
+            ) : (
+              <div className="space-y-2.5">
+                {form.fields.map((field, index) => {
+                  const isDragging = draggingFieldId === field.id;
+                  const showBeforeLine =
+                    dropIndicator?.targetId === field.id &&
+                    dropIndicator.position === 'before' &&
+                    draggingFieldId !== field.id;
+                  const showAfterLine =
+                    dropIndicator?.targetId === field.id &&
+                    dropIndicator.position === 'after' &&
+                    draggingFieldId !== field.id;
+                  const answerable = isAnswerableFormField(field);
+                  const hasOptions = ['radio', 'select', 'checkbox', 'ranking', 'yesno'].includes(
+                    field.type
+                  );
+                  const hasScale = ['linear_scale', 'rating', 'nps'].includes(field.type);
+                  const hasGrid = ['mc_grid', 'checkbox_grid'].includes(field.type);
+                  const supportsRegex = [
+                    'text',
+                    'textarea',
+                    'email',
+                    'phone',
+                    'url',
+                    'number',
+                    'integer',
+                  ].includes(field.type);
+
+                  return (
+                    <div key={field.id} className="relative">
+                      {showBeforeLine &&
+                        renderDropLine(
+                          lang === 'id' ? 'Sisipkan di atas' : 'Insert above'
+                        )}
+
+                      <div
+                        data-testid={`form-field-card-${index}`}
+                        data-field-id={field.id}
+                        draggable
+                        onDragStart={(e) => {
+                          const targetEl = e.target as HTMLElement | null;
+                          if (
+                            targetEl &&
+                            targetEl.closest('input, textarea, select, button, [contenteditable="true"]')
+                          ) {
+                            e.preventDefault();
+                            return;
+                          }
+                          setDraggingFieldId(field.id);
+                          e.dataTransfer.effectAllowed = 'move';
+                          e.dataTransfer.setData('text/plain', field.id);
+                        }}
+                        onDragOver={(e) => {
+                          e.preventDefault();
+                          e.dataTransfer.dropEffect = 'move';
+
+                          // Gentle auto-scroll when dragging near top or bottom of scroll viewport
+                          const scroller = scrollContainerRef.current;
+                          if (scroller) {
+                            const sRect = scroller.getBoundingClientRect();
+                            if (e.clientY - sRect.top < 72) {
+                              scroller.scrollTop -= 14;
+                            } else if (sRect.bottom - e.clientY < 72) {
+                              scroller.scrollTop += 14;
+                            }
+                          }
+
+                          if (draggingFieldId === field.id) {
+                            if (dropIndicator) setDropIndicator(null);
+                            return;
+                          }
+                          const rect = e.currentTarget.getBoundingClientRect();
+                          const pos: 'before' | 'after' =
+                            e.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
+                          if (
+                            dropIndicator?.targetId !== field.id ||
+                            dropIndicator?.position !== pos
+                          ) {
+                            setDropIndicator({ targetId: field.id, position: pos });
+                          }
+                        }}
+                        onDrop={(e) => {
+                          e.preventDefault();
+                          const sourceId =
+                            e.dataTransfer.getData('text/plain') || draggingFieldId || '';
+                          const rect = e.currentTarget.getBoundingClientRect();
+                          const pos: 'before' | 'after' =
+                            dropIndicator?.targetId === field.id
+                              ? dropIndicator.position
+                              : e.clientY < rect.top + rect.height / 2
+                                ? 'before'
+                                : 'after';
+                          if (sourceId && sourceId !== field.id) {
+                            handleReorderFieldDrop(sourceId, field.id, pos);
+                          } else {
+                            setDraggingFieldId(null);
+                            setDropIndicator(null);
+                          }
+                        }}
+                        onDragEnd={() => {
+                          setDraggingFieldId(null);
+                          setDropIndicator(null);
+                        }}
+                        className={`p-5 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] space-y-3 transition-opacity ${
+                          isDragging ? 'opacity-45 border-dashed border-blue-500' : ''
+                        } ${field.type === 'page_break' ? 'bg-slate-50/90 dark:bg-[#10141D]' : ''}`}
+                      >
+                        {/* Card Top Controls */}
+                        <div className="flex flex-wrap items-center gap-2 sm:gap-2.5">
+                          <span
+                            data-testid={`form-field-drag-handle-${index}`}
+                            title={
+                              lang === 'id'
+                                ? 'Seret untuk memindahkan ke sela atas/bawah'
+                                : 'Drag to reorder between questions'
+                            }
+                            aria-label={
+                              lang === 'id'
+                                ? `Seret pertanyaan ${index + 1}`
+                                : `Drag question ${index + 1}`
+                            }
+                            className="p-1 -ml-1 rounded text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-grab active:cursor-grabbing shrink-0"
+                          >
+                            <GripVertical className="w-4 h-4" />
+                          </span>
+
+                          <div className="inline-flex items-center rounded-lg border border-slate-200 dark:border-[#232732] bg-[#FAFAFA] dark:bg-[#0B0D11] overflow-hidden shrink-0">
+                            <button
+                              type="button"
+                              data-testid={`form-field-move-up-${index}`}
+                              disabled={index === 0}
+                              onClick={() => handleMoveField(index, -1)}
+                              aria-label={`Move question ${index + 1} up`}
+                              className="px-1.5 py-1 text-slate-600 dark:text-slate-300 hover:bg-blue-50 dark:hover:bg-blue-500/20 hover:text-blue-600 disabled:opacity-30 cursor-pointer"
+                            >
+                              <ChevronUp className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              data-testid={`form-field-move-down-${index}`}
+                              disabled={index === form.fields.length - 1}
+                              onClick={() => handleMoveField(index, 1)}
+                              aria-label={`Move question ${index + 1} down`}
+                              className="px-1.5 py-1 border-l border-slate-200 dark:border-[#232732] text-slate-600 dark:text-slate-300 hover:bg-blue-50 dark:hover:bg-blue-500/20 hover:text-blue-600 disabled:opacity-30 cursor-pointer"
+                            >
+                              <ChevronDown className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+
+                          <span className="font-mono text-xs text-slate-400 tabular-nums">
+                            {String(index + 1).padStart(2, '0')}
+                          </span>
+
+                          <input
+                            type="text"
+                            aria-label={`Field ${index + 1} label`}
+                            value={field.label}
+                            onChange={(e) => updateField(field.id, { label: e.target.value })}
+                            className="flex-1 min-w-[180px] px-3 py-1.5 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] text-sm font-medium text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600/40"
+                          />
+
+                          <select
+                            aria-label={`Field ${index + 1} type`}
+                            value={field.type}
+                            onChange={(e) => {
+                              const nextType = e.target.value as FormFieldType;
+                              const patch: Partial<FormField> = { type: nextType };
+                              if (
+                                ['radio', 'select', 'checkbox', 'ranking'].includes(nextType) &&
+                                !field.options?.length
+                              ) {
+                                patch.options =
+                                  lang === 'id' ? ['Opsi 1', 'Opsi 2'] : ['Option 1', 'Option 2'];
+                              } else if (nextType === 'yesno') {
+                                patch.options = lang === 'id' ? ['Ya', 'Tidak'] : ['Yes', 'No'];
+                              } else if (nextType === 'linear_scale') {
+                                patch.scaleMin = field.scaleMin ?? 1;
+                                patch.scaleMax = field.scaleMax ?? 5;
+                              } else if (nextType === 'nps') {
+                                patch.scaleMin = 0;
+                                patch.scaleMax = 10;
+                              } else if (
+                                (nextType === 'mc_grid' || nextType === 'checkbox_grid') &&
+                                !field.gridRows?.length
+                              ) {
+                                patch.gridRows = ['Baris 1', 'Baris 2'];
+                                patch.gridCols = ['Kurang', 'Cukup', 'Baik'];
+                              }
+                              updateField(field.id, patch);
+                            }}
+                            className="px-2.5 py-1.5 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] text-xs font-medium text-slate-800 dark:text-slate-200 max-w-[210px]"
+                          >
+                            {FIELD_GROUPS.map((grp) => (
+                              <optgroup
+                                key={grp.category}
+                                label={lang === 'id' ? grp.labelId : grp.labelEn}
+                              >
+                                {FORM_FIELD_CATALOG.filter((c) => c.category === grp.category).map(
+                                  (c) => (
+                                    <option key={c.type} value={c.type}>
+                                      {lang === 'id' ? c.labelId : c.labelEn}
+                                    </option>
+                                  )
+                                )}
+                              </optgroup>
+                            ))}
+                          </select>
+                        </div>
+
+                        {/* Optional Per-Question Description */}
+                        {(field.showDescription || field.type === 'section_text') && (
+                          <input
+                            type="text"
+                            value={field.description || ''}
+                            onChange={(e) => updateField(field.id, { description: e.target.value })}
+                            placeholder={
+                              lang === 'id'
+                                ? 'Tambahkan keterangan atau petunjuk singkat untuk pertanyaan ini...'
+                                : 'Add optional helper description or instructions...'
+                            }
+                            className="w-full px-3 py-1.5 rounded-lg bg-slate-50 dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] text-xs text-slate-600 dark:text-slate-300"
+                          />
+                        )}
+
+                        {/* Options Editor (radio, select, checkbox, ranking, yesno) */}
+                        {hasOptions && (
+                          <div className="space-y-2">
+                            <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                              {lang === 'id'
+                                ? 'Daftar Opsi (pisahkan dengan koma)'
+                                : 'Options (comma-separated)'}
+                            </label>
+                            <input
+                              type="text"
+                              value={(field.options ?? []).join(', ')}
+                              onChange={(e) =>
+                                updateField(field.id, {
+                                  options: e.target.value
+                                    .split(',')
+                                    .map((s) => s.trim())
+                                    .filter(Boolean),
+                                })
+                              }
+                              className="w-full px-3 py-1.5 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] text-xs text-slate-800 dark:text-slate-200"
+                            />
+                            {(field.type === 'radio' || field.type === 'checkbox') && (
+                              <label className="inline-flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300 cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={Boolean(field.allowOtherOption)}
+                                  onChange={(e) =>
+                                    updateField(field.id, { allowOtherOption: e.target.checked })
+                                  }
+                                  className="rounded border-slate-300 text-blue-600"
+                                />
+                                <span>
+                                  {lang === 'id'
+                                    ? 'Tambahkan opsi "Lainnya..." (input bebas)'
+                                    : 'Add "Other..." free-text option'}
+                                </span>
+                              </label>
+                            )}
+                          </div>
+                        )}
+
+                        {/* Scale Settings (linear_scale, rating, nps) */}
+                        {hasScale && (
+                          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+                            <input
+                              type="number"
+                              min={0}
+                              max={5}
+                              value={field.scaleMin ?? (field.type === 'nps' ? 0 : 1)}
+                              onChange={(e) =>
+                                updateField(field.id, { scaleMin: Number(e.target.value) })
+                              }
+                              placeholder="Min"
+                              className="px-2.5 py-1.5 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] tabular-nums"
+                            />
+                            <input
+                              type="number"
+                              min={2}
+                              max={10}
+                              value={field.scaleMax ?? (field.type === 'nps' ? 10 : 5)}
+                              onChange={(e) =>
+                                updateField(field.id, {
+                                  scaleMax: Math.max(2, Math.min(10, Number(e.target.value) || 5)),
+                                })
+                              }
+                              placeholder="Max"
+                              className="px-2.5 py-1.5 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] tabular-nums"
+                            />
+                            <input
+                              type="text"
+                              value={field.scaleMinLabel || ''}
+                              onChange={(e) =>
+                                updateField(field.id, { scaleMinLabel: e.target.value })
+                              }
+                              placeholder={lang === 'id' ? 'Label kiri (opsional)' : 'Left label'}
+                              className="px-2.5 py-1.5 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732]"
+                            />
+                            <input
+                              type="text"
+                              value={field.scaleMaxLabel || ''}
+                              onChange={(e) =>
+                                updateField(field.id, { scaleMaxLabel: e.target.value })
+                              }
+                              placeholder={lang === 'id' ? 'Label kanan (opsional)' : 'Right label'}
+                              className="px-2.5 py-1.5 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732]"
+                            />
+                          </div>
+                        )}
+
+                        {/* Grid / Likert Rows & Columns */}
+                        {hasGrid && (
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+                            <div className="space-y-1">
+                              <label className="text-[11px] font-medium text-slate-500">
+                                {lang === 'id'
+                                  ? 'Baris Pernyataan (pisahkan koma)'
+                                  : 'Rows (comma-separated)'}
+                              </label>
+                              <input
+                                type="text"
+                                value={(field.gridRows ?? []).join(', ')}
+                                onChange={(e) =>
+                                  updateField(field.id, {
+                                    gridRows: e.target.value
+                                      .split(',')
+                                      .map((s) => s.trim())
+                                      .filter(Boolean),
+                                  })
+                                }
+                                className="w-full px-2.5 py-1.5 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732]"
+                              />
+                            </div>
+                            <div className="space-y-1">
+                              <label className="text-[11px] font-medium text-slate-500">
+                                {lang === 'id'
+                                  ? 'Kolom Pilihan (pisahkan koma)'
+                                  : 'Columns (comma-separated)'}
+                              </label>
+                              <input
+                                type="text"
+                                value={(field.gridCols ?? []).join(', ')}
+                                onChange={(e) =>
+                                  updateField(field.id, {
+                                    gridCols: e.target.value
+                                      .split(',')
+                                      .map((s) => s.trim())
+                                      .filter(Boolean),
+                                  })
+                                }
+                                className="w-full px-2.5 py-1.5 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732]"
+                              />
+                            </div>
+                          </div>
+                        )}
+
+                        {/* Image Block Editor */}
+                        {field.type === 'image' && (
+                          <div className="space-y-2.5 rounded-xl border border-slate-200 dark:border-[#232732] bg-slate-50/70 dark:bg-[#0F131A] p-3">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 inline-flex items-center gap-1.5">
+                                <ImageIcon className="w-3.5 h-3.5 text-blue-600" />
+                                <span>
+                                  {lang === 'id'
+                                    ? 'Sumber Gambar Blok Formulir'
+                                    : 'Form Block Image Source'}
+                                </span>
+                              </span>
+                              <button
+                                type="button"
+                                data-testid={`form-field-pick-asset-above-${index}`}
+                                onClick={() =>
+                                  setAssetPickerTarget({ kind: 'field_image', fieldId: field.id })
+                                }
+                                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold cursor-pointer"
+                              >
+                                <FolderOpen className="w-3.5 h-3.5" />
+                                <span>{lang === 'id' ? 'Pilih dari /assets' : 'Pick from /assets'}</span>
+                              </button>
+                            </div>
+                            <input
+                              type="url"
+                              value={field.imageUrl || ''}
+                              onChange={(e) => updateField(field.id, { imageUrl: e.target.value })}
+                              placeholder="https://..."
+                              className="w-full px-3 py-1.5 rounded-lg bg-white dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] text-xs"
+                            />
+                            {field.imageUrl && isSafeFormMediaHref(field.imageUrl) && (
+                              <div className="pt-1 flex items-center justify-between gap-3">
+                                <img
+                                  src={field.imageUrl}
+                                  alt={field.label}
+                                  className="max-h-36 rounded-lg border border-slate-200 dark:border-[#232732] object-contain bg-white p-1"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => updateField(field.id, { imageUrl: '' })}
+                                  className="text-xs text-rose-600 hover:underline cursor-pointer"
+                                >
+                                  {lang === 'id' ? 'Hapus Gambar' : 'Clear'}
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        )}
+
+                        {/* Anonymous File Upload Config */}
+                        {field.type === 'file' && (
+                          <div className="space-y-2 text-xs">
+                            <div className="grid grid-cols-2 gap-2">
+                              <input
+                                type="text"
+                                value={(
+                                  field.allowedFileExts || ['.pdf', '.png', '.jpg', '.docx']
+                                ).join(', ')}
+                                onChange={(e) =>
+                                  updateField(field.id, {
+                                    allowedFileExts: e.target.value
+                                      .split(',')
+                                      .map((s) => s.trim())
+                                      .filter(Boolean),
+                                  })
+                                }
+                                placeholder="Ekstensi: .pdf, .png, .jpg"
+                                className="px-2.5 py-1.5 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] font-mono"
+                              />
+                              <input
+                                type="number"
+                                min={1}
+                                max={5}
+                                value={field.maxFileSizeMb || 5}
+                                onChange={(e) =>
+                                  updateField(field.id, {
+                                    maxFileSizeMb: Math.min(5, Math.max(1, Number(e.target.value) || 5)),
+                                  })
+                                }
+                                placeholder="Maks MB (≤5)"
+                                className="px-2.5 py-1.5 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] font-mono"
+                              />
+                            </div>
+                            <p className="text-[11px] text-slate-500">
+                              {lang === 'id'
+                                ? 'Responden anonim dapat mengunggah berkas tanpa login; file tersemat langsung di respons dan dapat diunduh di tab Respons (tidak masuk ke /assets).'
+                                : 'Anonymous respondents can upload files without login; files stay embedded in responses (never added to /assets).'}
+                            </p>
+                          </div>
+                        )}
+
+                        {/* Regex Validation */}
+                        {supportsRegex && (
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
+                            <select
+                              value={field.regexPreset || 'none'}
+                              onChange={(e) =>
+                                updateField(field.id, {
+                                  regexPreset: e.target.value as FormRegexPreset,
+                                })
+                              }
+                              className="px-2.5 py-1.5 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732]"
+                            >
+                              <option value="none">Validasi Regex: Tanpa</option>
+                              <option value="email">Preset: Email Valid</option>
+                              <option value="phone_id">Preset: Nomor HP (+62/08)</option>
+                              <option value="url">Preset: URL (https://)</option>
+                              <option value="alphanumeric">Preset: Alfanumerik</option>
+                              <option value="numeric">Preset: Angka Murni</option>
+                              <option value="custom">Regex Kustom...</option>
+                            </select>
+                            {field.regexPreset === 'custom' && (
+                              <input
+                                type="text"
+                                value={field.regexPattern || ''}
+                                onChange={(e) =>
+                                  updateField(field.id, { regexPattern: e.target.value })
+                                }
+                                placeholder="Pola Regex..."
+                                className="px-2.5 py-1.5 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] font-mono"
+                              />
+                            )}
+                            {field.regexPreset && field.regexPreset !== 'none' && (
+                              <input
+                                type="text"
+                                value={field.regexErrorMessage || ''}
+                                onChange={(e) =>
+                                  updateField(field.id, { regexErrorMessage: e.target.value })
+                                }
+                                placeholder="Pesan galat kustom..."
+                                className="px-2.5 py-1.5 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732]"
+                              />
+                            )}
+                          </div>
+                        )}
+
+                        {/* Quiz Mode Answer Key & Points Editor */}
+                        {settings.quizMode && answerable && (
+                          <div className="rounded-lg bg-amber-50/70 dark:bg-amber-950/20 border border-amber-200/80 dark:border-amber-800/50 p-3 space-y-2 text-xs">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-bold text-amber-900 dark:text-amber-300 inline-flex items-center gap-1.5">
+                                <Award className="w-3.5 h-3.5" />
+                                {lang === 'id' ? 'Kunci Jawaban & Poin Kuis' : 'Quiz Answer Key & Points'}
+                              </span>
+                              <div className="flex items-center gap-1.5">
+                                <span className="text-[11px] text-amber-800 dark:text-amber-300">
+                                  {lang === 'id' ? 'Poin:' : 'Pts:'}
+                                </span>
+                                <input
+                                  type="number"
+                                  min={0}
+                                  max={1000}
+                                  value={field.points ?? preferences.defaultQuizPoints}
+                                  onChange={(e) =>
+                                    updateField(field.id, {
+                                      points: Math.max(0, Number(e.target.value) || 0),
+                                    })
+                                  }
+                                  className="w-16 px-2 py-1 rounded border border-amber-300 dark:border-amber-700 bg-white dark:bg-[#0B0D11] tabular-nums font-semibold"
+                                />
+                              </div>
+                            </div>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                              {['radio', 'select', 'yesno'].includes(field.type) &&
+                              (field.options?.length || 0) > 0 ? (
+                                <select
+                                  value={field.correctAnswer || ''}
+                                  onChange={(e) =>
+                                    updateField(field.id, { correctAnswer: e.target.value })
+                                  }
+                                  className="px-2.5 py-1.5 rounded-lg border border-amber-200 dark:border-amber-800 bg-white dark:bg-[#0B0D11]"
+                                >
+                                  <option value="">
+                                    {lang === 'id'
+                                      ? '-- Pilih kunci jawaban benar --'
+                                      : '-- Select correct answer --'}
+                                  </option>
+                                  {(field.options || []).map((opt) => (
+                                    <option key={opt} value={opt}>
+                                      {opt}
+                                    </option>
+                                  ))}
+                                </select>
+                              ) : (
+                                <input
+                                  type="text"
+                                  value={field.correctAnswer || ''}
+                                  onChange={(e) =>
+                                    updateField(field.id, { correctAnswer: e.target.value })
+                                  }
+                                  placeholder={
+                                    field.type === 'checkbox'
+                                      ? lang === 'id'
+                                        ? 'Kunci jawaban (pisahkan koma)'
+                                        : 'Correct answers (comma-separated)'
+                                      : lang === 'id'
+                                        ? 'Kunci jawaban benar...'
+                                        : 'Correct answer...'
+                                  }
+                                  className="px-2.5 py-1.5 rounded-lg border border-amber-200 dark:border-amber-800 bg-white dark:bg-[#0B0D11]"
+                                />
+                              )}
+                              <input
+                                type="text"
+                                value={field.answerFeedback || ''}
+                                onChange={(e) =>
+                                  updateField(field.id, { answerFeedback: e.target.value })
+                                }
+                                placeholder={
+                                  lang === 'id'
+                                    ? 'Penjelasan / umpan balik otomatis (opsional)'
+                                    : 'Auto answer feedback (optional)'
+                                }
+                                className="px-2.5 py-1.5 rounded-lg border border-amber-200 dark:border-amber-800 bg-white dark:bg-[#0B0D11]"
+                              />
+                            </div>
+                          </div>
+                        )}
+
+                        {/* Card Footer Actions */}
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-[#1E232D]">
+                          <div className="flex items-center gap-4">
+                            {answerable && (
+                              <label className="inline-flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300 cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={field.required}
+                                  onChange={(e) =>
+                                    updateField(field.id, { required: e.target.checked })
+                                  }
+                                  className="rounded border-slate-300 text-blue-600 focus:ring-blue-600"
+                                />
+                                <span>{t.requiredLabel}</span>
+                              </label>
+                            )}
+
+                            {field.type !== 'section_text' && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  updateField(field.id, {
+                                    showDescription: !field.showDescription,
+                                  })
+                                }
+                                className={`inline-flex items-center gap-1 text-xs font-medium cursor-pointer ${
+                                  field.showDescription
+                                    ? 'text-blue-600 dark:text-blue-400'
+                                    : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+                                }`}
+                              >
+                                <MessageSquareText className="w-3.5 h-3.5" />
+                                <span>
+                                  {field.showDescription
+                                    ? lang === 'id'
+                                      ? 'Sembunyikan Deskripsi'
+                                      : 'Hide Description'
+                                    : lang === 'id'
+                                      ? '+ Deskripsi'
+                                      : '+ Description'}
+                                </span>
+                              </button>
+                            )}
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={() => removeField(field.id)}
+                            aria-label={`Remove ${field.label}`}
+                            className="p-1.5 rounded-md text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-500/10 cursor-pointer"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </div>
+
+                      {showAfterLine &&
+                        renderDropLine(
+                          lang === 'id' ? 'Sisipkan di bawah' : 'Insert below'
+                        )}
+                    </div>
+                  );
+                })}
+
+                {/* Quick Add Strip below questions */}
+                <div className="pt-2 flex flex-wrap items-center gap-2">
+                  {QUICK_ADD_TYPES.map((q) => (
+                    <button
+                      key={q.type}
+                      type="button"
+                      onClick={() => addFieldOfType(q.type)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] hover:border-blue-500 text-xs font-medium text-slate-700 dark:text-slate-300 cursor-pointer"
+                    >
+                      <Plus className="w-3 h-3 text-blue-600" />
+                      <span>{lang === 'id' ? q.labelId : q.labelEn}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
+        )}
+
+        {tab === 'style' && (
+          <FormStylePanel
+            form={form}
+            lang={lang}
+            onUpdateTheme={updateTheme}
+            onUpdateSettings={updateSettings}
+          />
+        )}
+
+        {tab === 'settings' && (
+          <FormSettingsPanel
+            form={form}
+            publicUrl={formSubdomainShareUrl}
+            lang={lang}
+            onUpdateSettings={updateSettings}
+            onUpdateSubmitLabel={(submitLabel) => onChangeForm({ ...form, submitLabel })}
+          />
+        )}
+
+        {tab === 'preferences' && (
+          <FormPreferencesPanel
+            form={form}
+            lang={lang}
+            onUpdatePreferences={updatePreferences}
+            onApplyDefaultsToCurrentForm={applyPreferencesToCurrentForm}
+          />
         )}
 
         {tab === 'preview' && (
-          <div
-            style={{
-              backgroundColor: formTheme.bgColor || undefined,
-              fontFamily: resolveFontFamilyCss(formTheme.fontFamily || 'sans'),
-            }}
-            className="rounded-2xl p-2 sm:p-4"
-          >
-            <form
-              onSubmit={handlePreviewSubmit}
-              style={{
-                backgroundColor: formTheme.cardColor || undefined,
-                color: formTheme.textColor || undefined,
-              }}
-              className="max-w-2xl mx-auto p-6 sm:p-8 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] space-y-5"
-            >
-              {formTheme.bannerImageUrl && isSafeFormMediaHref(formTheme.bannerImageUrl) && (
-                <img
-                  src={formTheme.bannerImageUrl}
-                  alt={doc.title}
-                  className="w-full h-40 object-cover rounded-lg border border-slate-200 dark:border-[#232732]"
-                />
-              )}
-              <div className="border-b border-slate-200 dark:border-[#232732] pb-4">
-                <p className="font-mono text-xs" style={{ color: formTheme.accentColor || '#2563eb' }}>
-                  forms.vz.gay
-                </p>
-                <h2 className="mt-1 font-display text-xl font-bold">{doc.title}</h2>
-                {form.description && (
-                  <div className="mt-1.5 text-sm opacity-90">
-                    <MarkdownRenderer markdown={form.description} compact />
-                  </div>
-                )}
-              </div>
-
-              {submitMessage && (
-                <div className="p-3 rounded-lg bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-200 dark:border-emerald-500/30 text-xs text-emerald-700 dark:text-emerald-300 flex items-center gap-2">
-                  <CheckCircle2 className="w-4 h-4 shrink-0" />
-                  <span>{submitMessage}</span>
-                </div>
-              )}
-
-              {submitError && (
-                <div className="p-3 rounded-lg bg-rose-50 dark:bg-rose-500/15 border border-rose-200 dark:border-rose-500/30 text-xs text-rose-700 dark:text-rose-300">
-                  {submitError}
-                </div>
-              )}
-
-              <div>
-                <label htmlFor="form-respondent" className="block text-xs font-medium mb-1.5">
-                  Respondent
-                </label>
-                <input
-                  id="form-respondent"
-                  type="text"
-                  value={respondent}
-                  onChange={(e) => setRespondent(e.target.value)}
-                  placeholder={t.respondentPlaceholder}
-                  className="w-full px-3 py-2 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600/40"
-                />
-              </div>
-
-              {form.fields.map((field) => (
-                <div key={field.id}>
-                  <label htmlFor={`preview-${field.id}`} className="block text-xs font-medium mb-1.5">
-                    {field.label}
-                    {field.required && <span className="text-rose-600 ml-1">*</span>}
-                  </label>
-
-                  {field.type === 'image' ? (
-                    field.imageUrl && isSafeFormMediaHref(field.imageUrl) ? (
-                      <img src={field.imageUrl} alt={field.label} className="max-h-64 rounded-lg border border-slate-200" />
-                    ) : (
-                      <p className="text-xs text-slate-400 italic">Tambahkan URL gambar (https://) atau pilih dari Galeri Aset pada tab Builder.</p>
-                    )
-                  ) : field.type === 'textarea' ? (
-                    <UniversalRichTextField
-                      lang={lang}
-                      value={draftValues[field.id] ?? ''}
-                      onChange={(nextVal) => setDraftValues((prev) => ({ ...prev, [field.id]: nextVal }))}
-                      placeholder={field.placeholder}
-                      rows={3}
-                      showFormatBar="collapsible"
-                      enablePreviewToggle
-                      compactPreview
-                    />
-                  ) : field.type === 'select' ? (
-                    <select
-                      id={`preview-${field.id}`}
-                      required={field.required}
-                      value={draftValues[field.id] ?? ''}
-                      onChange={(e) => setDraftValues((prev) => ({ ...prev, [field.id]: e.target.value }))}
-                      className="w-full px-3 py-2 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] text-sm text-slate-900 dark:text-white"
-                    >
-                      <option value="">-- Select --</option>
-                      {(field.options ?? []).map((opt) => (
-                        <option key={opt} value={opt}>{opt}</option>
-                      ))}
-                    </select>
-                  ) : field.type === 'checkbox' ? (
-                    <div className="space-y-1.5">
-                      {(field.options || ['Ya']).map((opt) => {
-                        const selectedList = (draftValues[field.id] || '').split(',').map((s) => s.trim()).filter(Boolean);
-                        const checked = selectedList.includes(opt);
-                        return (
-                          <label key={opt} className="flex items-center gap-2 text-xs cursor-pointer">
-                            <input
-                              type="checkbox"
-                              checked={checked}
-                              onChange={(e) => {
-                                const next = e.target.checked
-                                  ? [...selectedList, opt]
-                                  : selectedList.filter((x) => x !== opt);
-                                setDraftValues((prev) => ({ ...prev, [field.id]: next.join(', ') }));
-                              }}
-                              className="rounded border-slate-300 text-blue-600"
-                            />
-                            <span>{opt}</span>
-                          </label>
-                        );
-                      })}
-                    </div>
-                  ) : field.type === 'file' ? (
-                    <input
-                      id={`preview-${field.id}`}
-                      type="file"
-                      onChange={(e) => {
-                        const f = e.target.files?.[0];
-                        if (!f) return;
-                        const check = validateFormFileUpload({
-                          fileName: f.name,
-                          sizeBytes: f.size,
-                          mimeType: f.type,
-                          maxSizeMb: field.maxFileSizeMb ?? field.maxFileMb ?? 5,
-                        });
-                        if (!check.allowed) {
-                          setSubmitError(check.reason || 'Berkas ditolak.');
-                          e.target.value = '';
-                          return;
-                        }
-                        setSubmitError(null);
-                        setDraftValues((prev) => ({ ...prev, [field.id]: `${f.name} (${Math.round(f.size / 1024)} KB)` }));
-                      }}
-                      className="w-full text-xs text-slate-600 file:mr-2 file:px-3 file:py-1.5 file:rounded-lg file:border-0 file:bg-blue-600 file:text-white"
-                    />
-                  ) : field.type === 'rating' ? (
-                    <div className="flex items-center gap-2">
-                      {['1', '2', '3', '4', '5'].map((num) => (
-                        <button
-                          key={num}
-                          type="button"
-                          onClick={() => setDraftValues((prev) => ({ ...prev, [field.id]: num }))}
-                          style={draftValues[field.id] === num ? { backgroundColor: formTheme.accentColor || '#2563eb', borderColor: formTheme.accentColor || '#2563eb' } : undefined}
-                          className={`w-10 h-10 rounded-lg border font-mono text-sm font-semibold cursor-pointer transition-colors ${
-                            draftValues[field.id] === num
-                              ? 'text-white'
-                              : 'bg-[#FAFAFA] dark:bg-[#0B0D11] border-slate-200 dark:border-[#232732] text-slate-700 dark:text-slate-300'
-                          }`}
-                        >
-                          {num}
-                        </button>
-                      ))}
-                    </div>
-                  ) : (
-                    <input
-                      id={`preview-${field.id}`}
-                      type={
-                        field.type === 'email'
-                          ? 'email'
-                          : field.type === 'number'
-                          ? 'number'
-                          : field.type === 'date'
-                          ? 'date'
-                          : field.type === 'time'
-                          ? 'time'
-                          : field.type === 'url'
-                          ? 'url'
-                          : field.type === 'phone'
-                          ? 'tel'
-                          : 'text'
-                      }
-                      required={field.required}
-                      pattern={resolveFormFieldRegex(field).pattern || undefined}
-                      title={resolveFormFieldRegex(field).message || undefined}
-                      value={draftValues[field.id] ?? ''}
-                      onChange={(e) => setDraftValues((prev) => ({ ...prev, [field.id]: e.target.value }))}
-                      placeholder={field.placeholder}
-                      className="w-full px-3 py-2 rounded-lg bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] text-sm text-slate-900 dark:text-white"
-                    />
-                  )}
-                </div>
-              ))}
-
-              <button
-                type="submit"
-                disabled={submitting}
-                style={{ backgroundColor: formTheme.accentColor || '#2563eb' }}
-                className="px-5 py-2.5 rounded-lg disabled:opacity-50 text-white text-sm font-medium transition-opacity hover:opacity-90 cursor-pointer"
-              >
-                {submitting ? '...' : form.submitLabel}
-              </button>
-            </form>
-          </div>
+          <FormRespondentView
+            title={doc.title}
+            form={form}
+            lang={lang}
+            publicUrl={formSubdomainShareUrl}
+            isPreview
+            isAuthenticated
+            isPubliclyPublished={isPublicFormActive}
+            onSubmit={handlePreviewSubmitPayload}
+          />
         )}
 
         {tab === 'responses' && (
-          <div className="max-w-6xl mx-auto">
+          <div className="max-w-6xl mx-auto p-4 sm:p-8 space-y-4">
+            {/* Responses Header Bar */}
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-[#1C202B]">
+                <button
+                  type="button"
+                  onClick={() => setResponsesViewMode('table')}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold cursor-pointer ${
+                    responsesViewMode === 'table'
+                      ? 'bg-white dark:bg-[#262C3B] text-slate-900 dark:text-white shadow-xs'
+                      : 'text-slate-600 dark:text-slate-400'
+                  }`}
+                >
+                  <ListChecks className="w-3.5 h-3.5" />
+                  <span>{lang === 'id' ? 'Tabel Respons' : 'Responses Table'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setResponsesViewMode('summary')}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold cursor-pointer ${
+                    responsesViewMode === 'summary'
+                      ? 'bg-white dark:bg-[#262C3B] text-slate-900 dark:text-white shadow-xs'
+                      : 'text-slate-600 dark:text-slate-400'
+                  }`}
+                >
+                  <BarChart3 className="w-3.5 h-3.5" />
+                  <span>{lang === 'id' ? 'Ringkasan Grafik' : 'Summary Charts'}</span>
+                </button>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={exportResponsesCsv}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-xs font-medium"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>.csv</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={onOpenResponsesInSheets}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 dark:bg-blue-600 text-white text-xs font-medium"
+                >
+                  <Table2 className="w-3.5 h-3.5" />
+                  <span>{t.openInSheets}</span>
+                </button>
+              </div>
+            </div>
+
             {form.responses.length === 0 ? (
               <div className="p-8 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] text-center text-sm text-slate-500 dark:text-slate-400">
                 {t.noResponses}
+              </div>
+            ) : responsesViewMode === 'summary' ? (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {responseAnalytics.map((stat) => (
+                  <div
+                    key={stat.fieldId}
+                    className="p-5 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] space-y-3"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <h4 className="text-sm font-bold text-slate-900 dark:text-white">
+                        {stat.label}
+                      </h4>
+                      <span className="text-xs text-slate-500 tabular-nums shrink-0">
+                        {stat.answeredCount} {lang === 'id' ? 'jawaban' : 'answers'}
+                      </span>
+                    </div>
+                    {stat.averageNumeric !== undefined && (
+                      <div className="text-xs font-semibold text-blue-600 dark:text-blue-400 tabular-nums">
+                        {lang === 'id' ? 'Rata-rata:' : 'Average:'} {stat.averageNumeric}
+                      </div>
+                    )}
+                    {stat.optionCounts.length > 0 ? (
+                      <div className="space-y-2">
+                        {stat.optionCounts.map((o) => (
+                          <div key={o.label} className="space-y-1">
+                            <div className="flex items-center justify-between text-xs">
+                              <span className="text-slate-700 dark:text-slate-300 truncate pr-2">
+                                {o.label}
+                              </span>
+                              <span className="font-semibold tabular-nums text-slate-500 shrink-0">
+                                {o.count} ({o.percent}%)
+                              </span>
+                            </div>
+                            <div className="h-2 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                              <div
+                                className="h-full rounded-full"
+                                style={{
+                                  width: `${o.percent}%`,
+                                  backgroundColor: formTheme.accentColor,
+                                }}
+                              />
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <div className="space-y-1.5">
+                        {stat.recentTexts.map((txt, idx) => (
+                          <div
+                            key={`${idx}_${txt.slice(0, 10)}`}
+                            className="text-xs px-2.5 py-1.5 rounded bg-slate-50 dark:bg-slate-900 text-slate-700 dark:text-slate-300"
+                          >
+                            {txt}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                ))}
               </div>
             ) : (
               <div className="overflow-x-auto rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732]">
@@ -1231,12 +1758,17 @@ export function FormsEditor({
                   <thead>
                     <tr className="bg-slate-50 dark:bg-[#191E28] border-b border-slate-200 dark:border-[#232732]">
                       <th className="px-4 py-3 font-semibold text-slate-700 dark:text-slate-200 whitespace-nowrap">
-                        Time
+                        {lang === 'id' ? 'Waktu' : 'Time'}
                       </th>
                       <th className="px-4 py-3 font-semibold text-slate-700 dark:text-slate-200 whitespace-nowrap">
-                        Respondent
+                        {lang === 'id' ? 'Responden' : 'Respondent'}
                       </th>
-                      {form.fields.map((f) => (
+                      {settings.quizMode && (
+                        <th className="px-4 py-3 font-semibold text-slate-700 dark:text-slate-200 whitespace-nowrap">
+                          {lang === 'id' ? 'Skor Kuis' : 'Quiz Score'}
+                        </th>
+                      )}
+                      {answerableFields.map((f) => (
                         <th
                           key={f.id}
                           className="px-4 py-3 font-semibold text-slate-700 dark:text-slate-200 whitespace-nowrap"
@@ -1256,16 +1788,50 @@ export function FormsEditor({
                           {new Date(resp.submittedAt).toLocaleString()}
                         </td>
                         <td className="px-4 py-3 font-medium text-slate-900 dark:text-white whitespace-nowrap">
-                          {resp.respondent}
+                          {resp.respondentEmail || resp.respondent}
                         </td>
-                        {form.fields.map((f) => (
-                          <td
-                            key={f.id}
-                            className="px-4 py-3 text-slate-700 dark:text-slate-300 max-w-xs truncate"
-                          >
-                            {resp.values[f.id] || '—'}
+                        {settings.quizMode && (
+                          <td className="px-4 py-3 whitespace-nowrap">
+                            {resp.quizScore !== undefined ? (
+                              <div className="space-y-0.5">
+                                <div className="font-bold tabular-nums text-slate-900 dark:text-white">
+                                  {resp.quizScore} / {resp.quizMaxScore ?? 0}
+                                </div>
+                                {resp.resultSegmentName && (
+                                  <div className="text-[11px] text-amber-700 dark:text-amber-400 font-medium">
+                                    {resp.resultSegmentName}
+                                  </div>
+                                )}
+                              </div>
+                            ) : (
+                              '—'
+                            )}
                           </td>
-                        ))}
+                        )}
+                        {answerableFields.map((f) => {
+                          const att = resp.attachments?.[f.id];
+                          return (
+                            <td
+                              key={f.id}
+                              className="px-4 py-3 text-slate-700 dark:text-slate-300 max-w-xs"
+                            >
+                              {att ? (
+                                <button
+                                  type="button"
+                                  data-testid={`download-response-attachment-${resp.id}-${f.id}`}
+                                  onClick={() => downloadEmbeddedAttachment(att)}
+                                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 text-blue-700 dark:text-blue-300 text-xs font-semibold hover:bg-blue-100 cursor-pointer"
+                                >
+                                  <Paperclip className="w-3.5 h-3.5 shrink-0" />
+                                  <span className="truncate max-w-[160px]">{att.fileName}</span>
+                                  <Download className="w-3 h-3 shrink-0" />
+                                </button>
+                              ) : (
+                                <span className="block truncate">{resp.values[f.id] || '—'}</span>
+                              )}
+                            </td>
+                          );
+                        })}
                       </tr>
                     ))}
                   </tbody>
@@ -1326,6 +1892,16 @@ export function FormsEditor({
           setAssetPickerTarget(null);
         }}
       />
+
+      {presentModalOpen && (
+        <FormPresentModal
+          title={doc.title}
+          form={form}
+          publicUrl={formSubdomainShareUrl}
+          lang={lang}
+          onClose={() => setPresentModalOpen(false)}
+        />
+      )}
     </div>
   );
 }

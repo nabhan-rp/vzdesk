@@ -440,16 +440,27 @@ export type FormFieldType =
   | 'text'
   | 'email'
   | 'textarea'
+  | 'radio'
   | 'select'
+  | 'checkbox'
+  | 'yesno'
   | 'number'
+  | 'integer'
+  | 'linear_scale'
   | 'rating'
+  | 'nps'
+  | 'ranking'
+  | 'mc_grid'
+  | 'checkbox_grid'
   | 'date'
   | 'time'
+  | 'datetime'
   | 'url'
   | 'phone'
-  | 'checkbox'
   | 'file'
-  | 'image';
+  | 'image'
+  | 'section_text'
+  | 'page_break';
 
 export type FormRegexPreset =
   | 'none'
@@ -466,8 +477,17 @@ export interface FormField {
   label: string;
   type: FormFieldType;
   required: boolean;
+  description?: string;
+  showDescription?: boolean;
   placeholder?: string;
   options?: string[];
+  allowOtherOption?: boolean;
+  scaleMin?: number;
+  scaleMax?: number;
+  scaleMinLabel?: string;
+  scaleMaxLabel?: string;
+  gridRows?: string[];
+  gridCols?: string[];
   regexPreset?: FormRegexPreset;
   regexPattern?: string;
   regexErrorMessage?: string;
@@ -476,14 +496,37 @@ export interface FormField {
   maxFileSizeMb?: number;
   allowedFileExts?: string[];
   imageUrl?: string;
+  // Quiz mode fields
+  points?: number;
+  correctAnswer?: string;
+  correctAnswers?: string[];
+  answerFeedback?: string;
+}
+
+export interface FormAttachedFilePayload {
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+  dataUrl: string;
 }
 
 export interface FormResponseRecord {
   id: string;
   submittedAt: string;
+  updatedAt?: string;
   respondent: string;
+  respondentEmail?: string;
   values: Record<string, string>;
+  attachments?: Record<string, FormAttachedFilePayload>;
+  quizScore?: number;
+  quizMaxScore?: number;
+  resultSegmentName?: string;
+  resultSegmentDescription?: string;
+  personalKeyUsed?: string;
+  editToken?: string;
 }
+
+export type FormSurfaceMode = 'none' | 'color' | 'art' | 'texture' | 'image';
 
 export interface FormThemeConfig {
   accentColor: string;
@@ -493,6 +536,91 @@ export interface FormThemeConfig {
   textColor?: string;
   fontFamily?: string;
   bannerImageUrl?: string;
+  cardLayout?: 'classic' | 'modern' | 'split';
+  // Header surface customization
+  headerMode?: Exclude<FormSurfaceMode, 'none'>;
+  headerColor?: string;
+  headerArtId?: string;
+  headerTextureId?: string;
+  headerTitleAlign?: 'left' | 'center';
+  // Footer surface customization
+  footerMode?: FormSurfaceMode;
+  footerText?: string;
+  footerColor?: string;
+  footerArtId?: string;
+  footerTextureId?: string;
+  footerImageUrl?: string;
+  // Background surface customization
+  bgMode?: Exclude<FormSurfaceMode, 'none'>;
+  bgArtId?: string;
+  bgTextureId?: string;
+  bgImageUrl?: string;
+}
+
+export interface FormQuizSegment {
+  id: string;
+  minPoints: number;
+  maxPoints: number;
+  name: string;
+  description: string;
+}
+
+export interface FormPersonalKey {
+  key: string;
+  label?: string;
+  createdAt: string;
+  usedAt?: string;
+  usedByResponseId?: string;
+}
+
+export type FormVisualizationMode = 'single_page' | 'paged' | 'one_by_one';
+export type FormQuizResultFormat = 'points_out_of_max' | 'percentage' | 'segments_only';
+
+export interface FormSettingsConfig {
+  visualizationMode: FormVisualizationMode;
+  collectEmail: boolean;
+  requireLogin: boolean;
+  limitOneResponse: boolean;
+  acceptResponses: boolean;
+  maxTotalResponses?: number;
+  startDate?: string;
+  endDate?: string;
+  timeDurationMinutes?: number;
+  shuffleQuestions: boolean;
+  hideQuestionNumbers: boolean;
+  showProgressBar: boolean;
+  // Quiz & Yandex-style score segments
+  quizMode: boolean;
+  showQuizScoreImmediately: boolean;
+  quizResultFormat: FormQuizResultFormat;
+  quizSegments: FormQuizSegment[];
+  // Navigation & submission buttons (Yandex + MS + Google synthesis)
+  submitButtonLabel?: string;
+  forwardButtonLabel?: string;
+  backButtonLabel?: string;
+  // Post-submit experience
+  thankYouTitle?: string;
+  thankYouMessage?: string;
+  redirectUrl?: string;
+  redirectButtonLabel?: string;
+  hideSubmitAnother: boolean;
+  allowEditAfterSubmit: boolean;
+  allowSaveDraft: boolean;
+  showResultSummaryToRespondents: boolean;
+  showShareSectionAfterSubmit: boolean;
+  emailNotifyOnResponse: boolean;
+  sendCopyToRespondent: boolean;
+  // Yandex-style one-time Personal Links
+  personalKeysEnabled: boolean;
+  personalKeys: FormPersonalKey[];
+}
+
+export interface FormPreferencesConfig {
+  defaultCollectEmail: boolean;
+  defaultQuestionRequired: boolean;
+  defaultQuizPoints: number;
+  defaultShowQuestionDescription: boolean;
+  defaultVisualizationMode: FormVisualizationMode;
 }
 
 export interface FormDataModel {
@@ -501,6 +629,8 @@ export interface FormDataModel {
   fields: FormField[];
   responses: FormResponseRecord[];
   theme?: FormThemeConfig;
+  settings?: Partial<FormSettingsConfig>;
+  preferences?: Partial<FormPreferencesConfig>;
 }
 
 // 5. VZ Diary

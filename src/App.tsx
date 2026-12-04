@@ -3525,7 +3525,12 @@ export default function App() {
 
   const handleSubmitFormResponse = async (
     respondent: string,
-    values: Record<string, string>
+    values: Record<string, string>,
+    extra?: {
+      attachments?: Record<string, import('./types/desk').FormAttachedFilePayload>;
+      respondentEmail?: string;
+      personalKey?: string;
+    }
   ) => {
     if (!activeDoc || activeDoc.type !== 'forms') return;
     const token = bearerToken || (await getAuth0AccessToken());
@@ -3534,30 +3539,62 @@ export default function App() {
     const res = await fetch(`/api/documents/${activeDoc.id}/responses`, {
       method: 'POST',
       headers,
-      body: JSON.stringify({ respondent, values }),
+      body: JSON.stringify({
+        respondent,
+        values,
+        attachments: extra?.attachments,
+        respondentEmail: extra?.respondentEmail,
+        personalKey: extra?.personalKey,
+      }),
     });
-    const data = (await res.json()) as { document?: DeskDocument; error?: string };
+    const data = (await res.json()) as {
+      document?: DeskDocument;
+      response?: import('./types/desk').FormResponseRecord;
+      editToken?: string;
+      quizSummary?: import('./utils/formEngine').QuizGradeSummary;
+      error?: string;
+    };
     if (!res.ok || !data.document) {
       throw new Error(data.error || 'Failed to submit form response');
     }
     setDocuments((prev) =>
       prev.map((d) => (d.id === data.document!.id ? data.document! : d))
     );
+    return {
+      response: data.response,
+      editToken: data.editToken,
+      quizSummary: data.quizSummary,
+    };
   };
 
   const handleOpenFormResponsesInSheets = async () => {
     if (!activeDoc || activeDoc.type !== 'forms' || !activeDoc.formData) return;
-    const { fields, responses } = activeDoc.formData;
+    const { fields, responses, settings } = activeDoc.formData;
+    const answerable = fields.filter(
+      (f) => f.type !== 'image' && f.type !== 'section_text' && f.type !== 'page_break'
+    );
+    const quizOn = Boolean(settings?.quizMode);
     const cells: Record<string, string> = {};
-    const headers = ['Submitted At', 'Respondent', ...fields.map((f) => f.label)];
+    const headers = [
+      'Submitted At',
+      'Respondent',
+      ...(quizOn ? ['Quiz Score', 'Result Segment'] : []),
+      ...answerable.map((f) => f.label),
+    ];
     headers.forEach((h, cIdx) => {
       cells[formatCellRef(cIdx, 0)] = h;
     });
     responses.forEach((r, rIdx) => {
-      cells[formatCellRef(0, rIdx + 1)] = new Date(r.submittedAt).toLocaleString();
-      cells[formatCellRef(1, rIdx + 1)] = r.respondent;
-      fields.forEach((f, fIdx) => {
-        cells[formatCellRef(fIdx + 2, rIdx + 1)] = r.values[f.id] ?? '';
+      let col = 0;
+      cells[formatCellRef(col++, rIdx + 1)] = new Date(r.submittedAt).toLocaleString();
+      cells[formatCellRef(col++, rIdx + 1)] = r.respondentEmail || r.respondent;
+      if (quizOn) {
+        cells[formatCellRef(col++, rIdx + 1)] =
+          r.quizScore !== undefined ? `${r.quizScore}/${r.quizMaxScore ?? 0}` : '';
+        cells[formatCellRef(col++, rIdx + 1)] = r.resultSegmentName || '';
+      }
+      answerable.forEach((f) => {
+        cells[formatCellRef(col++, rIdx + 1)] = r.values[f.id] ?? '';
       });
     });
 

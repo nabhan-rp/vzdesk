@@ -133,6 +133,13 @@ import {
   sanitizeUnlistedEditorPatch,
 } from '../src/utils/unlistedCollabPolicy';
 import {
+  evaluateFormAcceptanceGate,
+  gradeFormSubmission,
+  normalizeFormSettings,
+  sanitizeEmbeddedFormAttachments,
+  sanitizeFormDataForPublic,
+} from '../src/utils/formEngine';
+import {
   buildBlockedEmailSet,
   filterDocumentsForBlocker,
   findActivePlatformBan,
@@ -1996,19 +2003,14 @@ function jsonRes(data: unknown, status = 200, extraHeaders: Record<string, strin
   });
 }
 
-function sanitizeDocumentForPublic(doc: DeskDocument): DeskDocument {
+function sanitizeDocumentForPublic(doc: DeskDocument, activePersonalKey?: string | null): DeskDocument {
   const base = stripPrivateActivityForPublic(doc);
   const unlistedRole = resolveUnlistedRole(base.sharing);
   return {
     ...base,
     ownerSub: 'public',
     ownerEmail: 'published@vz.gay',
-    formData: base.formData
-      ? {
-          ...base.formData,
-          responses: [],
-        }
-      : undefined,
+    formData: base.formData ? sanitizeFormDataForPublic(base.formData, activePersonalKey) : undefined,
     sharing: {
       ...base.sharing,
       allowedEmails: [],
@@ -3602,6 +3604,90 @@ export default {
       return jsonRes({ document: saved }, 201);
     }
 
+    // PUT /api/documents/:id/responses/:responseId (respondent edit-after-submit)
+    const editRespMatch = pathname.match(
+      /^\/api\/documents\/([a-zA-Z0-9_-]{1,64})\/responses\/([a-zA-Z0-9_-]{1,64})$/
+    );
+    if (editRespMatch && request.method === 'PUT') {
+      const docId = editRespMatch[1];
+      const responseId = editRespMatch[2];
+      const existing = await loadDocumentById(env, docId);
+      if (!existing || existing.deletedAt || existing.type !== 'forms' || !existing.formData) {
+        return jsonRes({ error: 'Form document not found.' }, 404);
+      }
+      const fSettings = normalizeFormSettings(existing.formData);
+      if (!fSettings.allowEditAfterSubmit) {
+        return jsonRes({ error: 'Pengeditan respons tidak diaktifkan pada formulir ini.' }, 403);
+      }
+      let body: {
+        editToken?: string;
+        respondentEmail?: string;
+        values?: Record<string, string>;
+        attachments?: Record<string, { fileName: string; mimeType: string; sizeBytes: number; dataUrl: string }>;
+      };
+      try {
+        const rawText = await request.text();
+        if (rawText.length > 8_000_000) {
+          return jsonRes({ error: 'Payload respons terlalu besar (maks 8 MB).' }, 413);
+        }
+        body = JSON.parse(rawText);
+      } catch {
+        return jsonRes({ error: 'Invalid JSON payload.' }, 400);
+      }
+      const idx = existing.formData.responses.findIndex((r) => r.id === responseId);
+      if (idx < 0) return jsonRes({ error: 'Respons tidak ditemukan.' }, 404);
+      const prevRecord = existing.formData.responses[idx];
+      if (!prevRecord.editToken || !body.editToken || prevRecord.editToken !== body.editToken) {
+        return jsonRes({ error: 'Token pengeditan respons tidak valid.' }, 403);
+      }
+      const values = body.values && typeof body.values === 'object' ? body.values : {};
+      const attCheck = sanitizeEmbeddedFormAttachments(body.attachments, existing.formData.fields);
+      if (!attCheck.ok) return jsonRes({ error: attCheck.error }, 400);
+      const formCheck = validateFormResponseFields(
+        existing.formData.fields,
+        values,
+        attCheck.attachments ?? prevRecord.attachments
+      );
+      if (!formCheck.ok) return jsonRes({ error: formCheck.error }, 400);
+
+      const sanitizedValues: Record<string, string> = {};
+      for (const field of existing.formData.fields) {
+        const val = values[field.id];
+        sanitizedValues[field.id] = typeof val === 'string' ? val.trim().slice(0, 2500) : '';
+      }
+      const quizSummary = gradeFormSubmission(existing.formData.fields, sanitizedValues, fSettings);
+      const nowIso = new Date().toISOString();
+      const updatedRecord: FormResponseRecord = {
+        ...prevRecord,
+        updatedAt: nowIso,
+        respondentEmail:
+          typeof body.respondentEmail === 'string' && body.respondentEmail.trim()
+            ? body.respondentEmail.trim().slice(0, 160)
+            : prevRecord.respondentEmail,
+        values: sanitizedValues,
+        attachments: attCheck.attachments ?? prevRecord.attachments,
+        quizScore: fSettings.quizMode ? quizSummary.score : undefined,
+        quizMaxScore: fSettings.quizMode ? quizSummary.maxScore : undefined,
+        resultSegmentName: fSettings.quizMode ? quizSummary.segment?.name : undefined,
+        resultSegmentDescription: fSettings.quizMode ? quizSummary.segment?.description : undefined,
+      };
+      const nextResponses = [...existing.formData.responses];
+      nextResponses[idx] = updatedRecord;
+      const updated: DeskDocument = {
+        ...existing,
+        version: existing.version + 1,
+        updatedAt: nowIso,
+        formData: { ...existing.formData, responses: nextResponses },
+      };
+      const saved = await saveDocument(env, updated);
+      await syncDocumentToRoom(env, saved);
+      return jsonRes({
+        response: updatedRecord,
+        editToken: updatedRecord.editToken,
+        quizSummary: fSettings.quizMode && fSettings.showQuizScoreImmediately ? quizSummary : undefined,
+      });
+    }
+
     // Sub-routes under /api/documents/:id...
     const docMatch = pathname.match(
       /^\/api\/documents\/([a-zA-Z0-9_-]{1,64})(?:\/(snapshot|sharing|responses|restore|copy|shortcut|transfer-ownership))?$/
@@ -3614,7 +3700,7 @@ export default {
         return jsonRes({ error: 'Invalid document ID.' }, 400);
       }
 
-      // POST /api/documents/:id/responses (public for unlisted/published forms; owner/editor for private preview)
+      // POST /api/documents/:id/responses (public for unlisted/published forms or valid personal key; owner/editor for private preview)
       if (subAction === 'responses' && request.method === 'POST') {
         const clientIp =
           request.headers.get('cf-connecting-ip') ||
@@ -3633,16 +3719,52 @@ export default {
           return jsonRes({ error: 'Form document not found.' }, 404);
         }
 
+        let body: {
+          respondent?: string;
+          respondentEmail?: string;
+          values?: Record<string, string>;
+          attachments?: Record<string, { fileName: string; mimeType: string; sizeBytes: number; dataUrl: string }>;
+          personalKey?: string;
+        };
+        try {
+          const rawText = await request.text();
+          if (rawText.length > 8_000_000) {
+            return jsonRes({ error: 'Payload respons terlalu besar (maks 8 MB).' }, 413);
+          }
+          body = JSON.parse(rawText);
+        } catch {
+          return jsonRes({ error: 'Invalid JSON payload.' }, 400);
+        }
+
+        const personalKey = typeof body.personalKey === 'string' ? body.personalKey.trim() : '';
+        const fSettings = normalizeFormSettings(existing.formData);
+        const hasPersonalKeyAccess = Boolean(
+          personalKey &&
+            fSettings.personalKeysEnabled &&
+            fSettings.personalKeys.some((k) => k.key === personalKey && !k.usedAt)
+        );
+
         const isPubliclyAccepting =
           existing.sharing.visibility === 'unlisted' || existing.sharing.visibility === 'published';
-        if (!isPubliclyAccepting) {
-          const { user } = await verifyAuth0Bearer(request, env);
-          const allDocs = await loadAllDocuments(env);
-          if (!user || !canUserReadDoc(existing, user, allDocs, env)) {
-            return jsonRes(
-              { error: 'Formulir ini bersifat privat dan belum menerima respons publik.' },
-              403
-            );
+        const { user } = await verifyAuth0Bearer(request, env);
+        const allDocs = user ? await loadAllDocuments(env) : [];
+        const isAuthenticatedReader = Boolean(user && canUserReadDoc(existing, user, allDocs, env));
+
+        if (!isPubliclyAccepting && !hasPersonalKeyAccess && !isAuthenticatedReader) {
+          return jsonRes(
+            { error: 'Formulir ini bersifat privat dan belum menerima respons publik.' },
+            403
+          );
+        }
+
+        if (!isAuthenticatedReader || personalKey) {
+          const gate = evaluateFormAcceptanceGate(existing.formData, {
+            personalKey: personalKey || undefined,
+            isAuthenticated: Boolean(user),
+            isPubliclyPublished: isPubliclyAccepting,
+          });
+          if (!gate.allowed) {
+            return jsonRes({ error: gate.messageId }, 403);
           }
         }
 
@@ -3650,19 +3772,17 @@ export default {
           return jsonRes({ error: 'Batas maksimum penyimpanan respons formulir (500) telah tercapai.' }, 429);
         }
 
-        let body: { respondent?: string; values?: Record<string, string> };
-        try {
-          const rawText = await request.text();
-          if (rawText.length > 50_000) {
-            return jsonRes({ error: 'Payload respons terlalu besar (maks 50 KB).' }, 413);
-          }
-          body = JSON.parse(rawText) as { respondent?: string; values?: Record<string, string> };
-        } catch {
-          return jsonRes({ error: 'Invalid JSON payload.' }, 400);
+        const values = body.values && typeof body.values === 'object' ? body.values : {};
+        const attCheck = sanitizeEmbeddedFormAttachments(body.attachments, existing.formData.fields);
+        if (!attCheck.ok) {
+          return jsonRes({ error: attCheck.error }, 400);
         }
 
-        const values = body.values && typeof body.values === 'object' ? body.values : {};
-        const formCheck = validateFormResponseFields(existing.formData.fields, values);
+        const formCheck = validateFormResponseFields(
+          existing.formData.fields,
+          values,
+          attCheck.attachments
+        );
         if (!formCheck.ok) {
           return jsonRes({ error: formCheck.error }, 400);
         }
@@ -3670,19 +3790,41 @@ export default {
         const sanitizedValues: Record<string, string> = {};
         for (const field of existing.formData.fields) {
           const val = values[field.id];
-          sanitizedValues[field.id] = typeof val === 'string' ? val.trim().slice(0, 1500) : '';
+          sanitizedValues[field.id] = typeof val === 'string' ? val.trim().slice(0, 2500) : '';
         }
 
+        const quizSummary = gradeFormSubmission(existing.formData.fields, sanitizedValues, fSettings);
         const nowIso = new Date().toISOString();
+        const editToken = fSettings.allowEditAfterSubmit ? `edt_${randomHex(8)}` : undefined;
+        const cleanEmail =
+          typeof body.respondentEmail === 'string' && body.respondentEmail.trim()
+            ? body.respondentEmail.trim().slice(0, 160)
+            : undefined;
+
         const record: FormResponseRecord = {
           id: `resp-${randomHex(4)}`,
           submittedAt: nowIso,
           respondent:
-            typeof body.respondent === 'string' && body.respondent.trim()
+            cleanEmail ||
+            (typeof body.respondent === 'string' && body.respondent.trim()
               ? body.respondent.trim().slice(0, 120)
-              : 'Anonymous',
+              : 'Anonim'),
+          respondentEmail: cleanEmail,
           values: sanitizedValues,
+          attachments: attCheck.attachments,
+          quizScore: fSettings.quizMode ? quizSummary.score : undefined,
+          quizMaxScore: fSettings.quizMode ? quizSummary.maxScore : undefined,
+          resultSegmentName: fSettings.quizMode ? quizSummary.segment?.name : undefined,
+          resultSegmentDescription: fSettings.quizMode ? quizSummary.segment?.description : undefined,
+          personalKeyUsed: personalKey || undefined,
+          editToken,
         };
+
+        const nextPersonalKeys = personalKey
+          ? fSettings.personalKeys.map((k) =>
+              k.key === personalKey ? { ...k, usedAt: nowIso, usedByResponseId: record.id } : k
+            )
+          : existing.formData.settings?.personalKeys;
 
         const nextVersion = existing.version + 1;
         const nextLog = appendActivityEntry(
@@ -3707,6 +3849,9 @@ export default {
           activityLog: nextLog,
           formData: {
             ...existing.formData,
+            settings: personalKey
+              ? { ...existing.formData.settings, personalKeys: nextPersonalKeys }
+              : existing.formData.settings,
             responses: [record, ...existing.formData.responses],
           },
         };
@@ -3725,7 +3870,15 @@ export default {
             // Optional secondary table
           }
         }
-        return jsonRes({ response: record, document: sanitizeDocumentForPublic(saved) }, 201);
+        return jsonRes(
+          {
+            response: record,
+            editToken,
+            quizSummary: fSettings.quizMode && fSettings.showQuizScoreImmediately ? quizSummary : undefined,
+            document: isAuthenticatedReader ? saved : sanitizeDocumentForPublic(saved),
+          },
+          201
+        );
       }
 
       // Authenticated document routes below
@@ -4511,7 +4664,21 @@ export default {
       };
 
       if (!subAction && request.method === 'GET') {
-        const roomFound = await loadUnlistedDocByToken(env, token);
+        let roomFound = await loadUnlistedDocByToken(env, token);
+        const personalKeyParam = url.searchParams.get('key')?.trim() || '';
+        if (!roomFound && personalKeyParam) {
+          const allDocs = await loadAllDocuments(env);
+          roomFound =
+            allDocs.find((d) => {
+              if (d.deletedAt || isExpiredRecycleBinItem(d)) return false;
+              if (d.type !== 'forms' || !d.formData || d.sharing.unlistedToken !== token) return false;
+              const fSettings = normalizeFormSettings(d.formData);
+              return (
+                fSettings.personalKeysEnabled &&
+                fSettings.personalKeys.some((k) => k.key === personalKeyParam)
+              );
+            }) ?? null;
+        }
         if (roomFound) {
           if (isDocumentTakenDown(roomFound)) {
             return jsonRes(
@@ -4527,7 +4694,7 @@ export default {
           const unlistedRole = resolveUnlistedRole(roomFound.sharing);
           return jsonRes(
             {
-              document: sanitizeDocumentForPublic(roomFound),
+              document: sanitizeDocumentForPublic(roomFound, personalKeyParam),
               canEdit: unlistedRole === 'editor',
               unlistedRole,
               channelScoped: false,

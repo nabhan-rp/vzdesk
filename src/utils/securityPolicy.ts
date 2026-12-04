@@ -336,21 +336,43 @@ export function resolveFormFieldRegex(
 
 export function validateFormResponseFields(
   fields: FormField[],
-  values: Record<string, string>
+  values: Record<string, string>,
+  attachments?: Record<string, { fileName: string; mimeType: string; sizeBytes: number; dataUrl?: string }>
 ): { ok: true } | { ok: false; error: string } {
   for (const field of fields) {
-    if (field.type === 'image') continue;
-    const val = typeof values[field.id] === 'string' ? values[field.id].trim() : '';
-    if (field.required && !val) {
+    if (field.type === 'image' || field.type === 'section_text' || field.type === 'page_break') continue;
+    const rawVal = typeof values[field.id] === 'string' ? values[field.id].trim() : '';
+    const attached = attachments?.[field.id];
+    const effectiveVal = rawVal || (attached ? attached.fileName : '');
+
+    if (field.required && !effectiveVal) {
       return { ok: false, error: `Kolom wajib "${field.label}" belum diisi.` };
     }
-    if (!val) continue;
+    if (!effectiveVal) continue;
+
+    if (field.type === 'integer') {
+      if (!/^-?\d+$/.test(effectiveVal)) {
+        return { ok: false, error: `"${field.label}" harus berupa bilangan bulat (integer).` };
+      }
+    }
+
+    if (field.type === 'mc_grid' && field.required && (field.gridRows?.length || 0) > 0) {
+      try {
+        const parsed = JSON.parse(effectiveVal) as Record<string, string>;
+        const missingRow = field.gridRows!.find((row) => !parsed[row] || !String(parsed[row]).trim());
+        if (missingRow) {
+          return { ok: false, error: `Kolom wajib "${field.label}" belum melengkapi baris "${missingRow}".` };
+        }
+      } catch {
+        // Fallback plain text grid serialization allowed
+      }
+    }
 
     const resolvedRx = resolveFormFieldRegex(field);
     if (resolvedRx.pattern && resolvedRx.pattern.length <= 160) {
       try {
         const rx = new RegExp(resolvedRx.pattern);
-        if (!rx.test(val)) {
+        if (!rx.test(effectiveVal)) {
           return { ok: false, error: resolvedRx.message };
         }
       } catch {
@@ -360,8 +382,20 @@ export function validateFormResponseFields(
 
     if (field.type === 'file') {
       const maxSizeMb = field.maxFileSizeMb ?? field.maxFileMb ?? 5;
+      if (attached && attached.fileName) {
+        const check = validateFormFileUpload({
+          fileName: attached.fileName,
+          mimeType: attached.mimeType || '',
+          sizeBytes: Number(attached.sizeBytes || 1),
+          maxSizeMb,
+        });
+        if (!check.valid) {
+          return { ok: false, error: check.reason || 'Unggahan berkas ditolak oleh filter keamanan.' };
+        }
+        continue;
+      }
       try {
-        const meta = JSON.parse(val) as { name?: string; type?: string; size?: number };
+        const meta = JSON.parse(effectiveVal) as { name?: string; type?: string; size?: number };
         if (meta && typeof meta.name === 'string') {
           const check = validateFormFileUpload({
             fileName: meta.name,
@@ -377,9 +411,9 @@ export function validateFormResponseFields(
       } catch {
         // Formatted plain string e.g. "dokumen.pdf (120.5 KB · application/pdf)" or "shell.php.png (12 KB)"
       }
-      const extractedName = val.split(/\s+\(\d/)[0]?.trim() || val;
-      const kbMatch = /\((\d+(?:\.\d+)?)\s*KB/i.exec(val);
-      const mimeMatch = /·\s*([^)]+)\)/i.exec(val);
+      const extractedName = effectiveVal.split(/\s+\(\d/)[0]?.trim() || effectiveVal;
+      const kbMatch = /\((\d+(?:\.\d+)?)\s*KB/i.exec(effectiveVal);
+      const mimeMatch = /·\s*([^)]+)\)/i.exec(effectiveVal);
       const check = validateFormFileUpload({
         fileName: extractedName,
         mimeType: mimeMatch ? mimeMatch[1].trim() : '',
