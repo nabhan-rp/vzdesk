@@ -73,6 +73,7 @@ export default defineConfig(() => {
                 'application/vnd.vzdesk.chat+zip': ['.vzchat'],
                 'application/vnd.vzdesk.group+zip': ['.vzgroup'],
                 'application/vnd.vzdesk.contact+zip': ['.vzcontact'],
+                'application/vnd.vzdesk.cite+zip': ['.vzcite'],
                 'application/vnd.vzdesk.shortcut+json': ['.vzdesk'],
               },
             },

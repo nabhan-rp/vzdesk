@@ -257,7 +257,7 @@ describe('VZ Desk 17-Extension Native File Ecosystem (ZIP v2 + .vzdesk)', () => 
     assert.equal(decrypted.restoredDeskDoc?.patch.diaryData?.notebookName, 'Jurnal Rahasia');
   });
 
-  it('registers all 17 .vz* extensions and .vzdesk in PWA manifest file_handlers WITHOUT claiming .json, .vzdoc.json, or .vdoc.json', () => {
+  it('registers all 17 .vz* extensions, .vzcite, and .vzdesk in PWA manifest file_handlers WITHOUT claiming .json, .vzdoc.json, .vzcite.json, or .vdoc.json', () => {
     const viteCfg = readFileSync(new URL('../../vite.config.ts', import.meta.url), 'utf8');
     assert.equal(viteCfg.includes('file_handlers:'), true);
     for (const fmt of VZ_FILE_FORMATS) {
@@ -267,18 +267,21 @@ describe('VZ Desk 17-Extension Native File Ecosystem (ZIP v2 + .vzdesk)', () => 
         `Missing PWA file_handler for ${fmt.extension}`
       );
     }
+    assert.equal(viteCfg.includes("'.vzcite'"), true);
     assert.equal(viteCfg.includes(`'${VZ_SHORTCUT_EXTENSION}'`), true);
     // Crucial: must NOT register application/json or any .json extension in PWA file_handlers
     assert.equal(viteCfg.includes("'application/json'"), false);
     assert.equal(viteCfg.includes("'text/json'"), false);
     assert.equal(viteCfg.includes("'.json'"), false);
     assert.equal(viteCfg.includes("'.vzdoc.json'"), false);
+    assert.equal(viteCfg.includes("'.vzcite.json'"), false);
     assert.equal(viteCfg.includes("'.vdoc.json'"), false);
 
     const spec = buildPwaFileHandlersSpec();
     assert.equal('application/json' in spec[0].accept, false);
     assert.equal('text/json' in spec[0].accept, false);
     const allRegisteredExts = Object.values(spec[0].accept).flat();
+    assert.equal(allRegisteredExts.includes('.vzcite'), true);
     for (const ext of allRegisteredExts) {
       assert.equal(
         ext.toLowerCase().endsWith('.json'),
@@ -288,7 +291,7 @@ describe('VZ Desk 17-Extension Native File Ecosystem (ZIP v2 + .vzdesk)', () => 
     }
   });
 
-  it('blocks .json, .vzdoc.json, and .vdoc.json from PWA OS launchQueue double-click while allowing .vz* and .vzdesk (and preserving in-app Import)', () => {
+  it('blocks .json, .vzdoc.json, .vzcite.json, and .vdoc.json from PWA OS launchQueue double-click while allowing .vz*, .vzcite, and .vzdesk (and preserving in-app Import)', () => {
     for (const fmt of VZ_FILE_FORMATS) {
       assert.equal(
         isAllowedPwaOsLaunchFileName(`contoh${fmt.extension}`),
@@ -296,39 +299,114 @@ describe('VZ Desk 17-Extension Native File Ecosystem (ZIP v2 + .vzdesk)', () => 
         `Expected OS launch allowed for ${fmt.extension}`
       );
     }
+    assert.equal(isAllowedPwaOsLaunchFileName('pustaka.vzcite'), true);
     assert.equal(isAllowedPwaOsLaunchFileName('pintasan.vzdesk'), true);
 
     // Explicitly blocked from OS double-click (zero conflict with developer JSON workflows)
     assert.equal(isAllowedPwaOsLaunchFileName('package.json'), false);
     assert.equal(isAllowedPwaOsLaunchFileName('tsconfig.json'), false);
     assert.equal(isAllowedPwaOsLaunchFileName('catatan.vzdoc.json'), false);
+    assert.equal(isAllowedPwaOsLaunchFileName('pustaka.vzcite.json'), false);
     assert.equal(isAllowedPwaOsLaunchFileName('catatan.vdoc.json'), false);
     assert.equal(isAllowedPwaOsLaunchFileName('ARCHIVE.VZDOC.JSON'), false);
+    assert.equal(isAllowedPwaOsLaunchFileName('LIBRARY.VZCITE.JSON'), false);
     assert.equal(isAllowedPwaOsLaunchFileName('DRAFT.VDOC.JSON'), false);
 
     // Still supported for explicit in-app Import button
     assert.equal(isSupportedVzEcosystemFileName('catatan.vzdoc.json'), true);
+    assert.equal(isSupportedVzEcosystemFileName('pustaka.vzcite.json'), true);
+    assert.equal(isSupportedVzEcosystemFileName('pustaka.vzcite'), true);
 
     const partitioned = partitionPwaOsLaunchFiles([
       { name: 'laporan.vzdoc' },
+      { name: 'pustaka.vzcite' },
       { name: 'pintasan.vzdesk' },
       { name: 'arsip-lama.vzdoc.json' },
+      { name: 'pustaka-lama.vzcite.json' },
       { name: 'draft.vdoc.json' },
       { name: 'package.json' },
       { name: 'notes.txt' },
     ]);
     assert.deepEqual(
       partitioned.allowed.map((f) => f.name),
-      ['laporan.vzdoc', 'pintasan.vzdesk']
+      ['laporan.vzdoc', 'pustaka.vzcite', 'pintasan.vzdesk']
     );
     assert.deepEqual(
       partitioned.blockedJson.map((f) => f.name),
-      ['arsip-lama.vzdoc.json', 'draft.vdoc.json', 'package.json']
+      ['arsip-lama.vzdoc.json', 'pustaka-lama.vzcite.json', 'draft.vdoc.json', 'package.json']
     );
     assert.deepEqual(
       partitioned.unsupported.map((f) => f.name),
       ['notes.txt']
     );
+  });
+
+  it('packs & unpacks native .vzcite ZIP v2 citation packages and supports legacy .vzcite.json backward compatibility', async () => {
+    const {
+      buildVzCitationLibraryPackage,
+      parseCitationImportBytes,
+      VZ_CITE_EXTENSION,
+      VZ_CITE_MIME_TYPE,
+      VZ_CITE_SUBDOMAIN,
+    } = await import('./vzFileEcosystem');
+
+    const pkg = await buildVzCitationLibraryPackage({
+      title: 'Pustaka Sitasi Tesis',
+      style: 'ieee',
+      items: [
+        {
+          id: 'c1',
+          bibtexKey: 'pratama2026',
+          kind: 'journal',
+          title: 'Arsitektur Kolaborasi Terbuka',
+          authors: ['Pratama, Raka', 'Kusuma, Nadia'],
+          year: '2026',
+          venue: 'VZ Journal of Open Science',
+          doi: '10.5281/zenodo.2026114',
+        },
+      ],
+    });
+    assert.equal(pkg.fileName, `pustaka-sitasi-tesis${VZ_CITE_EXTENSION}`);
+    assert.equal(pkg.manifest.extension, VZ_CITE_EXTENSION);
+    assert.equal(pkg.manifest.mimeType, VZ_CITE_MIME_TYPE);
+    assert.equal(pkg.manifest.subdomain, VZ_CITE_SUBDOMAIN);
+
+    // Parse via unified ecosystem parser (Global Open / Drag-and-Drop / PWA LaunchQueue)
+    const ecoParsed = await parseVzEcosystemFile(pkg.bytes, pkg.fileName);
+    assert.equal(ecoParsed.kind, 'package');
+    assert.equal(ecoParsed.format.extension, '.vzcite');
+    assert.equal(ecoParsed.restoredDoc.patch.docSettings?.citations?.style, 'ieee');
+    assert.equal(ecoParsed.restoredDoc.patch.docSettings?.citations?.items.length, 1);
+
+    // Parse via VZ Cite / Citation Manager dual-format parser
+    const citeZipParsed = await parseCitationImportBytes(pkg.bytes, pkg.fileName);
+    assert.equal(citeZipParsed.sourceKind, 'vzcite_zip');
+    assert.equal(citeZipParsed.style, 'ieee');
+    assert.equal(citeZipParsed.items.length, 1);
+
+    // Backward-compatible legacy .vzcite.json parsing
+    const legacyJsonBytes = new TextEncoder().encode(
+      JSON.stringify({
+        format: 'vz-cite-library',
+        version: 1,
+        style: 'harvard',
+        items: [
+          {
+            id: 'c2',
+            bibtexKey: 'santoso2025',
+            kind: 'book',
+            title: 'Metodologi Riset',
+            authors: ['Santoso, Budi'],
+            year: '2025',
+            venue: 'Penerbit Akademik',
+          },
+        ],
+      })
+    );
+    const citeJsonParsed = await parseCitationImportBytes(legacyJsonBytes, 'lama.vzcite.json');
+    assert.equal(citeJsonParsed.sourceKind, 'vzcite_json');
+    assert.equal(citeJsonParsed.style, 'harvard');
+    assert.equal(citeJsonParsed.items.length, 1);
   });
 
   it('computes detailed side-by-side diff summary between cloud workspace doc and imported local .vz* package', async () => {

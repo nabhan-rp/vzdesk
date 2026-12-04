@@ -48,6 +48,9 @@ export function classifyExportFile(
   const lower = (fileName || '').trim().toLowerCase();
   const mime = (mimeType || '').trim().toLowerCase();
 
+  if (lower.endsWith('.vzcite')) {
+    return { category: 'citation', format: 'vzcite' };
+  }
   if (lower.endsWith('.vzcite.json')) {
     return { category: 'citation', format: 'vzcite.json' };
   }

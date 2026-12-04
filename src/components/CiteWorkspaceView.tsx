@@ -33,15 +33,18 @@ import {
   formatInTextCitation,
   formatLatexCiteCommand,
   lookupCrossrefByDoiOrQuery,
-  parseBibtexToCitations,
-  parseRisToCitations,
   STARTER_MENDELEY_CITE_LIBRARY,
 } from '../utils/citationEngine';
 import { downloadTextFile, slugifyFilename } from '../utils/download';
 import { isCitationLibraryDocument } from '../utils/ownershipAndTags';
+import {
+  CITE_PERSONAL_LIBRARY_STORAGE_KEY,
+  downloadVzCitationLibraryPackage,
+  parseCitationImportBytes,
+} from '../utils/vzFileEcosystem';
 import { uploadCitationAssetToWorkspace } from '../utils/workspaceAssets';
 
-const CITE_LIBRARY_STORAGE_KEY = 'vz_cite_personal_library_v1';
+const CITE_LIBRARY_STORAGE_KEY = CITE_PERSONAL_LIBRARY_STORAGE_KEY;
 
 interface CiteWorkspaceViewProps {
   lang: Language;
@@ -119,6 +122,14 @@ export const CiteWorkspaceView: React.FC<CiteWorkspaceViewProps> = ({
       // ignore quota error
     }
   }, [library]);
+
+  useEffect(() => {
+    const handleExternalSync = () => {
+      setLibrary(loadStoredLibrary());
+    };
+    window.addEventListener('vz:cite-library-updated', handleExternalSync);
+    return () => window.removeEventListener('vz:cite-library-updated', handleExternalSync);
+  }, []);
 
   // DOI Lookup state
   const [doiInput, setDoiInput] = useState('');
@@ -279,45 +290,65 @@ export const CiteWorkspaceView: React.FC<CiteWorkspaceViewProps> = ({
   const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const text = await file.text();
-    let parsed: CitationItem[] = [];
-    if (file.name.toLowerCase().endsWith('.vzcite.json') || file.name.toLowerCase().endsWith('.json')) {
-      try {
-        const raw = JSON.parse(text) as { items?: CitationItem[]; citations?: CitationItem[] } | CitationItem[];
-        const arr = Array.isArray(raw)
-          ? raw
-          : Array.isArray(raw?.items)
-          ? raw.items
-          : Array.isArray(raw?.citations)
-          ? raw.citations
-          : [];
-        parsed = arr.filter(
-          (item): item is CitationItem =>
-            Boolean(item) && typeof item.title === 'string' && Array.isArray(item.authors)
-        );
-      } catch {
-        parsed = [];
-      }
-    } else if (file.name.toLowerCase().endsWith('.ris')) {
-      parsed = parseRisToCitations(text);
-    } else {
-      parsed = parseBibtexToCitations(text);
-    }
-    if (parsed.length === 0) {
-      setErrorMsg(
-        lang === 'id'
-          ? 'Tidak ada entri valid ditemukan di berkas .bib / .ris / .vzcite.json.'
-          : 'No valid entries found in the .bib / .ris / .vzcite.json file.'
+    setErrorMsg(null);
+    setStatusMsg(null);
+    try {
+      const buf = await file.arrayBuffer();
+      const { items: parsed, style: importedStyle } = await parseCitationImportBytes(
+        new Uint8Array(buf),
+        file.name
       );
-    } else {
-      parsed.forEach(addCitationToLibrary);
-      setStatusMsg(
-        lang === 'id'
-          ? `Berhasil mengimpor ${parsed.length} referensi dari ${file.name}.`
-          : `Imported ${parsed.length} references from ${file.name}.`
+      if (parsed.length === 0) {
+        setErrorMsg(
+          lang === 'id'
+            ? 'Tidak ada entri valid ditemukan di berkas .bib / .ris / .vzcite.'
+            : 'No valid entries found in the .bib / .ris / .vzcite file.'
+        );
+      } else {
+        parsed.forEach(addCitationToLibrary);
+        if (importedStyle) {
+          setStyle(importedStyle);
+        }
+        setStatusMsg(
+          lang === 'id'
+            ? `Berhasil mengimpor ${parsed.length} referensi dari ${file.name}.`
+            : `Imported ${parsed.length} references from ${file.name}.`
+        );
+      }
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : lang === 'id'
+          ? 'Gagal membaca berkas sitasi.'
+          : 'Failed to read citation file.'
       );
     }
     e.target.value = '';
+  };
+
+  const handleExportVzCitePackage = async () => {
+    setErrorMsg(null);
+    try {
+      const res = await downloadVzCitationLibraryPackage({
+        items: library,
+        style,
+        title: 'vz-cite-library',
+      });
+      setStatusMsg(
+        lang === 'id'
+          ? `Paket pustaka sitasi ${res.fileName} berhasil diunduh (${(res.byteSize / 1024).toFixed(1)} KB · ZIP v2 SHA-256).`
+          : `Downloaded citation library package ${res.fileName} (${(res.byteSize / 1024).toFixed(1)} KB · ZIP v2 SHA-256).`
+      );
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : lang === 'id'
+          ? 'Gagal mengemas pustaka .vzcite.'
+          : 'Failed to package .vzcite library.'
+      );
+    }
   };
 
   const handleTriggerShareLibrary = async () => {
@@ -382,8 +413,8 @@ export const CiteWorkspaceView: React.FC<CiteWorkspaceViewProps> = ({
             </h1>
             <p className="text-sm text-slate-600 dark:text-slate-300 max-w-3xl">
               {lang === 'id'
-                ? 'Alternatif gratis & legal bagi mahasiswa dan peneliti tanpa lisensi office berbayar. Impor dari Mendeley API, DOI Crossref, BibTeX (.bib), atau RIS (.ris), lalu sisipkan sitasi APA/IEEE/Harvard/Chicago langsung ke VZ Docs dan portal jurnal OJS journal.vz.gay.'
-                : 'Free, student-friendly academic citation manager. Import via Mendeley API, Crossref DOI, BibTeX (.bib), or RIS (.ris), and insert APA/IEEE/Harvard/Chicago citations directly into VZ Docs and journal.vz.gay.'}
+                ? 'Alternatif gratis & legal bagi mahasiswa dan peneliti tanpa lisensi office berbayar. Impor dari Mendeley API, DOI Crossref, BibTeX (.bib), RIS (.ris), atau paket asli .vzcite, lalu sisipkan sitasi APA/IEEE/Harvard/Chicago langsung ke VZ Docs dan portal jurnal OJS journal.vz.gay.'
+                : 'Free, student-friendly academic citation manager. Import via Mendeley API, Crossref DOI, BibTeX (.bib), RIS (.ris), or native .vzcite packages, and insert APA/IEEE/Harvard/Chicago citations directly into VZ Docs and journal.vz.gay.'}
             </p>
           </div>
 
@@ -476,39 +507,29 @@ export const CiteWorkspaceView: React.FC<CiteWorkspaceViewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700">
+          <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 whitespace-nowrap shrink-0">
             <Upload className="h-3.5 w-3.5 text-blue-600" />
             {lang === 'id' ? 'Impor .bib / .ris / .vzcite' : 'Import .bib / .ris / .vzcite'}
             <input
               type="file"
-              accept=".bib,.ris,.txt,.json,.vzcite.json"
+              accept=".bib,.ris,.vzcite,.vzcite.json,.json,.txt"
               onChange={handleImportFile}
               className="hidden"
             />
           </label>
           <button
             type="button"
-            onClick={() =>
-              downloadTextFile(
-                slugifyFilename('vz-cite-library', 'vzcite.json'),
-                JSON.stringify(
-                  {
-                    format: 'vz-cite-library',
-                    version: 1,
-                    style,
-                    exportedAt: new Date().toISOString(),
-                    items: library,
-                  },
-                  null,
-                  2
-                ),
-                'application/json;charset=utf-8'
-              )
+            data-testid="cite-export-vzcite-btn"
+            onClick={() => void handleExportVzCitePackage()}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs font-mono font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 cursor-pointer whitespace-nowrap shrink-0"
+            title={
+              lang === 'id'
+                ? 'Unduh paket asli VZ Cite (.vzcite · ZIP Open Package v2 SHA-256)'
+                : 'Download native VZ Cite package (.vzcite · ZIP Open Package v2 SHA-256)'
             }
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 cursor-pointer"
           >
             <Download className="h-3.5 w-3.5 text-blue-600" />
-            .vzcite.json
+            .vzcite
           </button>
           <button
             type="button"

@@ -32,11 +32,13 @@ import {
   formatInTextCitation,
   formatLatexCiteCommand,
   lookupCrossrefByDoiOrQuery,
-  parseBibtexToCitations,
-  parseRisToCitations,
   STARTER_MENDELEY_CITE_LIBRARY,
 } from '../utils/citationEngine';
 import { downloadTextFile, slugifyFilename } from '../utils/download';
+import {
+  downloadVzCitationLibraryPackage,
+  parseCitationImportBytes,
+} from '../utils/vzFileEcosystem';
 
 interface CitationManagerModalProps {
   isOpen: boolean;
@@ -154,11 +156,56 @@ export function CitationManagerModal({
     const file = e.target.files?.[0];
     if (!file) return;
     setErrorMessage(null);
-    const raw = await file.text();
-    const isRis = file.name.toLowerCase().endsWith('.ris') || /^TY\s+-/m.test(raw);
-    const parsed = isRis ? parseRisToCitations(raw) : parseBibtexToCitations(raw);
-    mergeIncomingItems(parsed, isRis ? 'Mendeley RIS (.ris)' : 'BibTeX (.bib)');
+    setStatusMessage(null);
+    try {
+      const buf = await file.arrayBuffer();
+      const { items: parsed, sourceKind } = await parseCitationImportBytes(
+        new Uint8Array(buf),
+        file.name
+      );
+      const sourceLabel =
+        sourceKind === 'vzcite_zip'
+          ? 'VZ Cite Package (.vzcite)'
+          : sourceKind === 'vzcite_json'
+          ? 'VZ Cite Library (.vzcite.json)'
+          : sourceKind === 'ris'
+          ? 'Mendeley RIS (.ris)'
+          : 'BibTeX (.bib)';
+      mergeIncomingItems(parsed, sourceLabel);
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error
+          ? err.message
+          : lang === 'id'
+          ? 'Gagal membaca berkas referensi.'
+          : 'Failed to read reference file.'
+      );
+    }
     e.target.value = '';
+  };
+
+  const handleExportVzCiteFromModal = async () => {
+    setErrorMessage(null);
+    try {
+      const res = await downloadVzCitationLibraryPackage({
+        items: activeConfig.items,
+        style: activeConfig.style,
+        title: docTitle || 'vz-cite-library',
+      });
+      setStatusMessage(
+        lang === 'id'
+          ? `Paket ${res.fileName} berhasil diunduh (${(res.byteSize / 1024).toFixed(1)} KB).`
+          : `Downloaded ${res.fileName} (${(res.byteSize / 1024).toFixed(1)} KB).`
+      );
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error
+          ? err.message
+          : lang === 'id'
+          ? 'Gagal mengemas pustaka .vzcite.'
+          : 'Failed to package .vzcite library.'
+      );
+    }
   };
 
   const handleConnectMendeleyApi = async (e: React.FormEvent) => {
@@ -257,8 +304,8 @@ export function CitationManagerModal({
               </div>
               <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
                 {lang === 'id'
-                  ? 'Solusi sitasi ilmiah legal bagi mahasiswa & peneliti — Mendeley API, Crossref DOI, BibTeX (.bib) & RIS (.ris)'
-                  : 'Legal academic citation manager for students & researchers — Mendeley API, Crossref DOI, BibTeX (.bib) & RIS (.ris)'}
+                  ? 'Solusi sitasi ilmiah legal bagi mahasiswa & peneliti — Mendeley API, Crossref DOI, .vzcite, BibTeX (.bib) & RIS (.ris)'
+                  : 'Legal academic citation manager for students & researchers — Mendeley API, Crossref DOI, .vzcite, BibTeX (.bib) & RIS (.ris)'}
               </p>
             </div>
           </div>
@@ -279,7 +326,7 @@ export function CitationManagerModal({
             {(
               [
                 { id: 'library', label: lang === 'id' ? `Pustaka Sitasi (${activeConfig.items.length})` : `Library (${activeConfig.items.length})` },
-                { id: 'mendeley', label: 'Mendeley API & .RIS/.BIB' },
+                { id: 'mendeley', label: 'Mendeley API & .RIS/.BIB/.VZCITE' },
                 { id: 'doi_lookup', label: 'Cari DOI / Crossref' },
                 { id: 'manual', label: lang === 'id' ? '+ Tambah Manual' : '+ Manual Entry' },
               ] as const
@@ -322,6 +369,21 @@ export function CitationManagerModal({
 
             <button
               type="button"
+              data-testid="modal-export-vzcite-btn"
+              onClick={() => void handleExportVzCiteFromModal()}
+              className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-xs font-mono text-slate-700 dark:text-slate-200 hover:border-blue-500 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
+              title={
+                lang === 'id'
+                  ? 'Unduh paket asli VZ Cite (.vzcite · ZIP Open Package v2)'
+                  : 'Download native VZ Cite package (.vzcite · ZIP Open Package v2)'
+              }
+            >
+              <Download className="w-3.5 h-3.5 text-blue-600" />
+              <span>.vzcite</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() =>
                 downloadTextFile(
                   slugifyFilename(docTitle, 'bib'),
@@ -329,7 +391,7 @@ export function CitationManagerModal({
                   'application/x-bibtex;charset=utf-8'
                 )
               }
-              className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-xs font-mono text-slate-700 dark:text-slate-200 hover:border-blue-500 inline-flex items-center gap-1 cursor-pointer"
+              className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-xs font-mono text-slate-700 dark:text-slate-200 hover:border-blue-500 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
             >
               <Download className="w-3.5 h-3.5" />
               <span>.bib</span>
@@ -344,7 +406,7 @@ export function CitationManagerModal({
                   'application/x-research-info-systems;charset=utf-8'
                 )
               }
-              className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-xs font-mono text-slate-700 dark:text-slate-200 hover:border-blue-500 inline-flex items-center gap-1 cursor-pointer"
+              className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-xs font-mono text-slate-700 dark:text-slate-200 hover:border-blue-500 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
             >
               <Download className="w-3.5 h-3.5" />
               <span>.ris (Mendeley)</span>
@@ -587,35 +649,35 @@ export function CitationManagerModal({
                 </div>
               </form>
 
-              {/* Mendeley RIS / BibTeX File Import & OJS journal.vz.gay Card */}
+              {/* Mendeley RIS / BibTeX / VZ Cite File Import & OJS journal.vz.gay Card */}
               <div className="p-5 rounded-xl bg-[#FAFAFA] dark:bg-[#0E1117] border border-slate-200 dark:border-[#232732] space-y-3.5 flex flex-col justify-between">
                 <div className="space-y-3">
                   <div className="flex items-center justify-between">
                     <span className="font-mono text-xs font-semibold text-emerald-600 dark:text-emerald-400">
-                      .RIS (Mendeley / Zotero) & .BIB (BibTeX)
+                      .VZCITE · .RIS (Mendeley / Zotero) · .BIB (BibTeX)
                     </span>
                   </div>
                   <h3 className="font-display text-sm font-bold text-slate-900 dark:text-white">
                     {lang === 'id'
-                      ? 'Impor Berkas Ekspor Mendeley (.ris / .bib)'
-                      : 'Import Mendeley Export File (.ris / .bib)'}
+                      ? 'Impor Berkas Sitasi (.vzcite / .ris / .bib)'
+                      : 'Import Citation File (.vzcite / .ris / .bib)'}
                   </h3>
                   <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
                     {lang === 'id'
-                      ? 'Ekspor koleksi dari Mendeley Desktop/Web atau Google Scholar dalam format .ris atau .bib, lalu buka di sini untuk konversi otomatis ke cite.vz.gay.'
-                      : 'Export your collection from Mendeley or Google Scholar as .ris or .bib, then open it here for instant conversion into cite.vz.gay.'}
+                      ? 'Buka paket pustaka .vzcite atau ekspor koleksi dari Mendeley Desktop/Web dan Google Scholar dalam format .ris atau .bib untuk konversi otomatis ke cite.vz.gay.'
+                      : 'Open a .vzcite library package or export your collection from Mendeley or Google Scholar as .ris or .bib for instant conversion into cite.vz.gay.'}
                   </p>
 
                   <label className="w-full py-2.5 px-4 rounded-xl border border-dashed border-blue-400 dark:border-blue-500/50 bg-blue-50/50 dark:bg-blue-500/10 text-blue-700 dark:text-blue-300 text-xs font-medium inline-flex items-center justify-center gap-2 cursor-pointer hover:bg-blue-100/60">
                     <Upload className="w-4 h-4" />
                     <span>
                       {lang === 'id'
-                        ? 'Pilih Berkas Referensi .RIS atau .BIB'
-                        : 'Select .RIS or .BIB Reference File'}
+                        ? 'Pilih Berkas Referensi .VZCITE, .RIS, atau .BIB'
+                        : 'Select .VZCITE, .RIS, or .BIB Reference File'}
                     </span>
                     <input
                       type="file"
-                      accept=".ris,.bib,text/plain"
+                      accept=".vzcite,.vzcite.json,.ris,.bib,.json,text/plain"
                       onChange={handleImportBibOrRisFile}
                       className="hidden"
                     />

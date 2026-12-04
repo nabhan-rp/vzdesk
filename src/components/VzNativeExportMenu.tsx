@@ -16,7 +16,7 @@ import {
   buildDedicatedSubdomainDocUrl,
   downloadDeskCloudShortcut,
   downloadDeskNativePackage,
-  getVzFileFormat,
+  getVzFileFormatForDoc,
   VZ_SHORTCUT_EXTENSION,
 } from '../utils/vzFileEcosystem';
 
@@ -34,8 +34,8 @@ interface PopoverCoords {
 }
 
 /**
- * Reusable 2-mode VZ Desk Native Format Export control for all 17 editors:
- * 1) Full Offline ZIP v2 Package (.vzdoc, .vzsheet, .vzslide, .vzchat, .vzgroup, .vzcontact, ...)
+ * Reusable 2-mode VZ Desk Native Format Export control for all 17 editors (plus VZ Cite library files):
+ * 1) Full Offline ZIP v2 Package (.vzdoc, .vzcite, .vzsheet, .vzslide, .vzchat, .vzgroup, .vzcontact, ...)
  * 2) Lightweight Cloud Shortcut (.vzdesk -> dedicated https://<app>.vz.gay/?doc=...)
  *
  * Rendered through a React Portal to document.body with fixed viewport positioning so
@@ -53,7 +53,7 @@ export function VzNativeExportMenu({
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const portalMenuRef = useRef<HTMLDivElement | null>(null);
 
-  const fmt = getVzFileFormat(doc.type);
+  const fmt = getVzFileFormatForDoc(doc);
   const { subdomain } = buildDedicatedSubdomainDocUrl(doc);
   const isId = lang === 'id';
   const groupCount = doc.type === 'groups' ? doc.groupsData?.groups?.length ?? 0 : 0;

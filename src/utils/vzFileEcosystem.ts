@@ -8,12 +8,19 @@
 import JSZip from 'jszip';
 import { VZ_DESK_SUITE_APPS } from '../data/suiteApps';
 import type {
+  CitationItem,
+  CitationStyleId,
   DeskDocType,
   DeskDocument,
   Language,
   VzDeskGroupId,
   WorkspaceAssetItem,
 } from '../types/desk';
+import {
+  buildFormattedBibliographyMarkdown,
+  parseBibtexToCitations,
+  parseRisToCitations,
+} from './citationEngine';
 import { downloadBlobFile } from './download';
 import { APP_SUBDOMAIN_MAP, normalizeSsoEmail, UGC_CANONICAL_HOST } from './hybridRouter';
 import {
@@ -33,6 +40,9 @@ export const VZ_SHORTCUT_SCHEMA = 'vz-desk-shortcut-v1' as const;
 export const VZ_SHORTCUT_SCHEMA_VERSION = '1.0.0' as const;
 export const VZ_SHORTCUT_EXTENSION = '.vzdesk' as const;
 export const VZ_SHORTCUT_MIME_TYPE = 'application/vnd.vzdesk.shortcut+json' as const;
+export const VZ_CITE_EXTENSION = '.vzcite' as const;
+export const VZ_CITE_MIME_TYPE = 'application/vnd.vzdesk.cite+zip' as const;
+export const VZ_CITE_SUBDOMAIN = 'cite.vz.gay' as const;
 
 export interface VzFileFormatSpec {
   docType: DeskDocType;
@@ -44,6 +54,20 @@ export interface VzFileFormatSpec {
   appName: { id: string; en: string };
   description: { id: string; en: string };
 }
+
+export const VZ_CITE_FILE_FORMAT: VzFileFormatSpec = {
+  docType: 'docs',
+  appId: 'desk-cite',
+  extension: VZ_CITE_EXTENSION,
+  mimeType: VZ_CITE_MIME_TYPE,
+  subdomain: VZ_CITE_SUBDOMAIN,
+  group: 'documents_publishing',
+  appName: { id: 'VZ Cite', en: 'VZ Cite' },
+  description: {
+    id: 'Pustaka referensi & sitasi akademik (Mendeley, Crossref DOI, BibTeX, RIS)',
+    en: 'Academic reference & citation library (Mendeley, Crossref DOI, BibTeX, RIS)',
+  },
+};
 
 export const VZ_FILE_FORMATS: VzFileFormatSpec[] = [
   // Documents & Publishing (6)
@@ -277,9 +301,10 @@ export const VZ_FILE_FORMAT_MAP = new Map<DeskDocType, VzFileFormatSpec>(
   VZ_FILE_FORMATS.map((f) => [f.docType, f])
 );
 
-const FORMAT_BY_EXTENSION = new Map<string, VzFileFormatSpec>(
-  VZ_FILE_FORMATS.map((f) => [f.extension.toLowerCase(), f])
-);
+const FORMAT_BY_EXTENSION = new Map<string, VzFileFormatSpec>([
+  ...VZ_FILE_FORMATS.map((f) => [f.extension.toLowerCase(), f] as const),
+  [VZ_CITE_EXTENSION, VZ_CITE_FILE_FORMAT],
+]);
 
 const VALID_DOC_TYPES = new Set<DeskDocType>(VZ_FILE_FORMATS.map((f) => f.docType));
 
@@ -288,6 +313,23 @@ const ALREADY_COMPRESSED_EXT_RE =
 
 export function getVzFileFormat(docType: DeskDocType): VzFileFormatSpec {
   return VZ_FILE_FORMAT_MAP.get(docType) || VZ_FILE_FORMATS[0];
+}
+
+export function isVzCitationLibraryDocLike(
+  doc?: Pick<DeskDocument, 'type' | 'tags'> | null
+): boolean {
+  if (!doc) return false;
+  const tags = Array.isArray(doc.tags) ? doc.tags.map((t) => String(t).trim().toLowerCase()) : [];
+  return tags.includes('vz-cite-library') || tags.includes('vz-cite');
+}
+
+export function getVzFileFormatForDoc(
+  doc: Pick<DeskDocument, 'type' | 'tags'>
+): VzFileFormatSpec {
+  if (isVzCitationLibraryDocLike(doc)) {
+    return VZ_CITE_FILE_FORMAT;
+  }
+  return getVzFileFormat(doc.type);
 }
 
 export function getVzFileFormatByExtension(fileNameOrExt: string): VzFileFormatSpec | null {
@@ -306,14 +348,15 @@ export function isSupportedVzEcosystemFileName(fileName: string): boolean {
   if (!lower) return false;
   if (lower.endsWith(VZ_SHORTCUT_EXTENSION)) return true;
   if (lower.endsWith('.vzdoc.json')) return true;
+  if (lower.endsWith('.vzcite.json')) return true;
   return Boolean(getVzFileFormatByExtension(lower));
 }
 
 /**
  * Strict OS file-manager / PWA `launchQueue` allowlist.
- * Deliberately rejects EVERY `.json` file (including `.vzdoc.json`, `.vdoc.json`, `package.json`, etc.)
+ * Deliberately rejects EVERY `.json` file (including `.vzdoc.json`, `.vdoc.json`, `.vzcite.json`, `package.json`, etc.)
  * so installing the PWA on desktop or mobile NEVER hijacks developer `.json` associations.
- * Legacy `.vzdoc.json` archives remain importable strictly via the in-app Import dialog.
+ * Legacy `.vzdoc.json` and `.vzcite.json` archives remain importable strictly via the in-app Import dialog.
  */
 export function isAllowedPwaOsLaunchFileName(fileName: string): boolean {
   const lower = String(fileName || '').trim().toLowerCase();
@@ -348,22 +391,29 @@ export function partitionPwaOsLaunchFiles<T extends { name: string }>(
 
 export function getVzFileInputAcceptString(): string {
   const exts = VZ_FILE_FORMATS.map((f) => f.extension);
-  return [...exts, VZ_SHORTCUT_EXTENSION, '.vzdoc.json'].join(',');
+  return [...exts, VZ_CITE_EXTENSION, VZ_SHORTCUT_EXTENSION, '.vzdoc.json', '.vzcite.json'].join(',');
 }
 
 export function slugifyVzBaseName(rawTitle: string, fallback = 'vz-document'): string {
   const clean = String(rawTitle || '')
     .trim()
-    .replace(/\.(vz[a-z0-9]+|vzdoc\.json|json|zip|anf|md)$/i, '')
+    .replace(/\.(vz[a-z0-9]+|vzdoc\.json|vzcite\.json|json|zip|anf|md)$/i, '')
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '');
   return (clean || fallback).slice(0, 72);
 }
 
-export function toVzNativeFilename(title: string, docType: DeskDocType): string {
-  const fmt = getVzFileFormat(docType);
-  return `${slugifyVzBaseName(title, `vz-${docType}`)}${fmt.extension}`;
+export function toVzNativeFilename(
+  title: string,
+  docTypeOrDoc: DeskDocType | Pick<DeskDocument, 'type' | 'tags'>
+): string {
+  const fmt =
+    typeof docTypeOrDoc === 'string'
+      ? getVzFileFormat(docTypeOrDoc)
+      : getVzFileFormatForDoc(docTypeOrDoc);
+  const docType = typeof docTypeOrDoc === 'string' ? docTypeOrDoc : docTypeOrDoc.type;
+  return `${slugifyVzBaseName(title, fmt === VZ_CITE_FILE_FORMAT ? 'vz-cite-library' : `vz-${docType}`)}${fmt.extension}`;
 }
 
 export function toVzShortcutFilename(title: string): string {
@@ -372,17 +422,19 @@ export function toVzShortcutFilename(title: string): string {
 
 /**
  * Always resolves a document's cloud shortcut URL to its dedicated app subdomain
- * (e.g. https://docs.vz.gay/?doc=..., https://sheets.vz.gay/?doc=..., https://diary.vz.gay/?doc=...)
+ * (e.g. https://docs.vz.gay/?doc=..., https://cite.vz.gay/?doc=..., https://diary.vz.gay/?doc=...)
  * rather than generic desk.vz.gay/* paths.
  */
 export function buildDedicatedSubdomainDocUrl(
-  doc: Pick<DeskDocument, 'id' | 'type' | 'sharing'>
+  doc: Pick<DeskDocument, 'id' | 'type' | 'sharing' | 'tags'>
 ): {
   subdomain: string;
   url: string;
   publicUrl?: string;
 } {
-  const subdomain = APP_SUBDOMAIN_MAP[doc.type] || 'docs.vz.gay';
+  const subdomain = isVzCitationLibraryDocLike(doc)
+    ? VZ_CITE_SUBDOMAIN
+    : APP_SUBDOMAIN_MAP[doc.type] || 'docs.vz.gay';
   const params = new URLSearchParams();
   params.set('doc', doc.id);
   if (doc.sharing?.visibility === 'unlisted' && doc.sharing.unlistedToken) {
@@ -710,14 +762,18 @@ export async function buildVzNativePackage(
   format: VzFileFormatSpec;
   manifest: VzPackageManifest;
 }> {
-  const format = getVzFileFormat(doc.type);
+  const format = getVzFileFormatForDoc(doc);
   const payload = extractDeskDocumentPayload(doc);
+  if (isVzCitationLibraryDocLike(doc) || Array.isArray(doc.tags)) {
+    payload.tags = doc.tags;
+  }
   const contentObject = {
     schema: VZ_PACKAGE_SCHEMA,
     schemaVersion: VZ_PACKAGE_SCHEMA_VERSION,
     type: doc.type,
     title: doc.title,
     folder: doc.folder || 'Workspace',
+    ...(Array.isArray(doc.tags) && doc.tags.length > 0 ? { tags: doc.tags } : {}),
     payload,
   };
 
@@ -796,7 +852,7 @@ export async function buildVzNativePackage(
   const zipBytes = await zip.generateAsync({ type: 'uint8array' });
   return {
     bytes: zipBytes,
-    fileName: toVzNativeFilename(doc.title, doc.type),
+    fileName: toVzNativeFilename(doc.title, doc),
     format,
     manifest,
   };
@@ -812,7 +868,7 @@ export function buildVzCloudShortcut(doc: DeskDocument): {
   mimeType: string;
   shortcut: VzCloudShortcutEnvelope;
 } {
-  const format = getVzFileFormat(doc.type);
+  const format = getVzFileFormatForDoc(doc);
   const { subdomain, url, publicUrl } = buildDedicatedSubdomainDocUrl(doc);
   const now = new Date().toISOString();
 
@@ -862,9 +918,9 @@ export function isZipMagicBytes(bytes: Uint8Array): boolean {
 
 /**
  * Unified content-first parser for all VZ Desk native ecosystem files:
- * - ZIP v2 packages (.vzdoc .. .vzcontact) — strictly validated via manifest.json + SHA-256
+ * - ZIP v2 packages (.vzdoc .. .vzcontact, plus .vzcite) — strictly validated via manifest.json + SHA-256
  * - Universal cloud shortcuts (.vzdesk) — validated against *.vz.gay subdomain policy
- * - Legacy v1 JSON envelopes (.vzdoc.json) — backward-compatible restoration
+ * - Legacy v1 JSON envelopes (.vzdoc.json & .vzcite.json) — backward-compatible restoration
  */
 export async function parseVzEcosystemFile(
   bytes: Uint8Array,
@@ -914,6 +970,7 @@ export async function parseVzEcosystemFile(
       type?: DeskDocType;
       title?: string;
       folder?: string;
+      tags?: string[];
       payload?: Partial<DeskDocument>;
     };
     try {
@@ -926,7 +983,29 @@ export async function parseVzEcosystemFile(
       parsedContent.type && VALID_DOC_TYPES.has(parsedContent.type)
         ? parsedContent.type
         : manifest.appType;
-    const format = getVzFileFormat(docType);
+
+    const restoredPatch: Partial<DeskDocument> =
+      parsedContent.payload && typeof parsedContent.payload === 'object'
+        ? { ...parsedContent.payload }
+        : {};
+    if (Array.isArray(parsedContent.tags) && !restoredPatch.tags) {
+      restoredPatch.tags = parsedContent.tags;
+    }
+
+    const isCitePackage =
+      manifest.extension === VZ_CITE_EXTENSION ||
+      manifest.appId === VZ_CITE_FILE_FORMAT.appId ||
+      manifest.mimeType === VZ_CITE_MIME_TYPE ||
+      isVzCitationLibraryDocLike({ type: docType, tags: restoredPatch.tags });
+
+    if (isCitePackage) {
+      const existingTags = Array.isArray(restoredPatch.tags) ? restoredPatch.tags : [];
+      if (!existingTags.some((t) => String(t).toLowerCase() === 'vz-cite-library')) {
+        restoredPatch.tags = ['vz-cite-library', ...existingTags];
+      }
+    }
+
+    const format = isCitePackage ? VZ_CITE_FILE_FORMAT : getVzFileFormat(docType);
 
     // Extract any embedded assets from assets/*
     const restoredAssets: VzRestoredEmbeddedAsset[] = [];
@@ -952,8 +1031,6 @@ export async function parseVzEcosystemFile(
       }
     }
 
-    const restoredPatch =
-      parsedContent.payload && typeof parsedContent.payload === 'object' ? parsedContent.payload : {};
     const canonicalPayloadSha256 = await computeCanonicalDocPayloadSha256({
       type: docType,
       payload: restoredPatch,
@@ -969,7 +1046,7 @@ export async function parseVzEcosystemFile(
       restoredDoc: {
         type: docType,
         title: parsedContent.title || manifest.title || fallbackFileName || format.appName.en,
-        folder: parsedContent.folder || manifest.folder || 'Impor VZ Desk',
+        folder: parsedContent.folder || manifest.folder || (isCitePackage ? 'VZ Cite Libraries' : 'Impor VZ Desk'),
         patch: restoredPatch,
       },
       restoredAssets,
@@ -978,7 +1055,7 @@ export async function parseVzEcosystemFile(
     };
   }
 
-  // 2. JSON Text Containers (.vzdesk cloud shortcut OR legacy .vzdoc.json v1)
+  // 2. JSON Text Containers (.vzdesk cloud shortcut OR legacy .vzdoc.json / .vzcite.json v1)
   let text: string;
   try {
     text = new TextDecoder('utf-8', { fatal: true }).decode(bytes).trim();
@@ -986,16 +1063,21 @@ export async function parseVzEcosystemFile(
     throw new Error('Format berkas biner tidak dikenali sebagai ekosistem VZ Desk.');
   }
 
-  if (!text.startsWith('{')) {
+  if (!text.startsWith('{') && !text.startsWith('[')) {
     throw new Error('Berkas tidak dikenali sebagai paket .vz*, pintasan .vzdesk, atau .vzdoc.json.');
   }
 
-  let parsed: Record<string, unknown>;
+  let parsedRaw: unknown;
   try {
-    parsed = JSON.parse(text) as Record<string, unknown>;
+    parsedRaw = JSON.parse(text);
   } catch {
     throw new Error('Struktur JSON di dalam berkas VZ Desk tidak valid.');
   }
+
+  const parsed =
+    parsedRaw && typeof parsedRaw === 'object' && !Array.isArray(parsedRaw)
+      ? (parsedRaw as Record<string, unknown>)
+      : {};
 
   // 2a. Universal Cloud Shortcut (.vzdesk)
   if (parsed.schema === VZ_SHORTCUT_SCHEMA && parsed.kind === 'cloud_shortcut') {
@@ -1005,7 +1087,10 @@ export async function parseVzEcosystemFile(
     if (!appType || !VALID_DOC_TYPES.has(appType) || !docId || !isTrustedVzShortcutUrl(url)) {
       throw new Error('Pintasan .vzdesk tidak valid atau mengarah ke domain di luar *.vz.gay.');
     }
-    const format = getVzFileFormat(appType);
+    const isCiteShortcut =
+      parsed.nativeExtension === VZ_CITE_EXTENSION ||
+      parsed.subdomain === VZ_CITE_SUBDOMAIN;
+    const format = isCiteShortcut ? VZ_CITE_FILE_FORMAT : getVzFileFormat(appType);
     const shortcut: VzCloudShortcutEnvelope = {
       schema: VZ_SHORTCUT_SCHEMA,
       schemaVersion: VZ_SHORTCUT_SCHEMA_VERSION,
@@ -1057,6 +1142,68 @@ export async function parseVzEcosystemFile(
         type: docType,
         title: String(parsed.title || fallbackFileName || format.appName.en),
         folder: typeof parsed.folder === 'string' ? parsed.folder : 'Impor VZ Desk',
+        patch,
+      },
+      canonicalPayloadSha256,
+    };
+  }
+
+  // 2c. Legacy v1 VZ Cite JSON (.vzcite.json) backward compatibility
+  const legacyCiteItemsRaw = Array.isArray(parsedRaw)
+    ? parsedRaw
+    : parsed.format === 'vz-cite-library' && Array.isArray(parsed.items)
+    ? parsed.items
+    : typeof fallbackFileName === 'string' &&
+      fallbackFileName.toLowerCase().endsWith('.vzcite.json') &&
+      (Array.isArray(parsed.items) || Array.isArray(parsed.citations))
+    ? (parsed.items as unknown[]) || (parsed.citations as unknown[])
+    : null;
+
+  if (Array.isArray(legacyCiteItemsRaw)) {
+    const validItems = legacyCiteItemsRaw.filter(
+      (item): item is NonNullable<DeskDocument['docSettings']>['citations'] extends
+        | { items: Array<infer U> }
+        | undefined
+        ? U
+        : never =>
+        Boolean(item) &&
+        typeof item === 'object' &&
+        typeof (item as { title?: unknown }).title === 'string' &&
+        Array.isArray((item as { authors?: unknown }).authors)
+    );
+    const style =
+      typeof parsed.style === 'string' &&
+      ['apa', 'ieee', 'harvard', 'chicago', 'mla', 'vancouver'].includes(parsed.style)
+        ? (parsed.style as NonNullable<
+            NonNullable<DeskDocument['docSettings']>['citations']
+          >['style'])
+        : 'apa';
+    const title =
+      typeof parsed.title === 'string' && parsed.title.trim()
+        ? parsed.title.trim()
+        : `Pustaka Sitasi VZ Cite (${validItems.length} Referensi · ${style.toUpperCase()})`;
+    const patch: Partial<DeskDocument> = {
+      tags: ['vz-cite-library', 'sitasi', style],
+      docContent: `# ${title}\n\n> Berkas Pustaka Sitasi bersama dari **cite.vz.gay** · Gaya: **${style.toUpperCase()}** · Total **${validItems.length}** referensi.\n`,
+      docSettings: {
+        citations: {
+          style,
+          autoAppendBibliography: true,
+          items: validItems,
+        },
+      },
+    };
+    const canonicalPayloadSha256 = await computeCanonicalDocPayloadSha256({
+      type: 'docs',
+      payload: patch,
+    });
+    return {
+      kind: 'legacy_v1',
+      format: VZ_CITE_FILE_FORMAT,
+      restoredDoc: {
+        type: 'docs',
+        title,
+        folder: 'VZ Cite Libraries',
         patch,
       },
       canonicalPayloadSha256,
@@ -1190,9 +1337,193 @@ export function downloadDeskCloudShortcut(doc: DeskDocument): {
   };
 }
 
+export const CITE_PERSONAL_LIBRARY_STORAGE_KEY = 'vz_cite_personal_library_v1' as const;
+
 /**
- * Generates PWA `file_handlers` manifest definitions strictly for the 17 native VZ Desk extensions + .vzdesk
- * (Excludes generic application/json or .json so installing the PWA never hijacks developer .json files in OS).
+ * Builds a VZ Open Package v2 `.vzcite` ZIP container (`application/vnd.vzdesk.cite+zip`)
+ * for a VZ Cite academic reference library (`cite.vz.gay`).
+ */
+export async function buildVzCitationLibraryPackage(params: {
+  items: CitationItem[];
+  style: CitationStyleId;
+  title?: string;
+}): Promise<{
+  bytes: Uint8Array;
+  fileName: string;
+  format: VzFileFormatSpec;
+  manifest: VzPackageManifest;
+}> {
+  const now = new Date().toISOString();
+  const safeTitle =
+    (params.title && params.title.trim().slice(0, 120)) ||
+    `vz-cite-library`;
+  const bibliographyMd = buildFormattedBibliographyMarkdown(params.items, params.style);
+  const docContent = `# ${safeTitle}\n\n> Berkas Pustaka Sitasi dari **cite.vz.gay** · Gaya: **${params.style.toUpperCase()}** · Total **${params.items.length}** referensi.\n\n${bibliographyMd}\n`;
+
+  const pseudoDoc: DeskDocument = {
+    id: `cite-pkg-${Date.now().toString(36)}`,
+    type: 'docs',
+    title: safeTitle,
+    folder: 'VZ Cite Libraries',
+    tags: ['vz-cite-library', 'sitasi', params.style],
+    starred: false,
+    version: 1,
+    ownerName: 'VZ Cite',
+    ownerEmail: 'cite@vz.gay',
+    createdAt: now,
+    updatedAt: now,
+    docContent,
+    docSettings: {
+      citations: {
+        style: params.style,
+        autoAppendBibliography: true,
+        items: params.items.map((c) => ({ ...c, authors: [...c.authors] })),
+      },
+    },
+    sharing: {
+      visibility: 'private',
+      allowedEmails: [],
+      allowedGroupIds: [],
+      unlistedToken: '',
+      unlistedCanEdit: false,
+    },
+  };
+
+  return buildVzNativePackage(pseudoDoc, { skipAssetEmbedding: true });
+}
+
+export async function downloadVzCitationLibraryPackage(params: {
+  items: CitationItem[];
+  style: CitationStyleId;
+  title?: string;
+}): Promise<{
+  fileName: string;
+  extension: string;
+  byteSize: number;
+}> {
+  const pkg = await buildVzCitationLibraryPackage(params);
+  downloadBlobFile(pkg.fileName, pkg.bytes, pkg.format.mimeType);
+  return {
+    fileName: pkg.fileName,
+    extension: pkg.format.extension,
+    byteSize: pkg.bytes.byteLength,
+  };
+}
+
+/**
+ * Dual-format citation file parser for VZ Cite (`cite.vz.gay`) and VZ Docs Citation Manager:
+ * - Native `.vzcite` ZIP Open Package v2 (extracts `docSettings.citations.items` + `style`)
+ * - Legacy `.vzcite.json` / `.json` citation arrays or objects (full backward compatibility)
+ * - `.ris` (Mendeley / Zotero) and `.bib` (BibTeX)
+ */
+export async function parseCitationImportBytes(
+  bytes: Uint8Array,
+  fileName = ''
+): Promise<{
+  items: CitationItem[];
+  style?: CitationStyleId;
+  sourceKind: 'vzcite_zip' | 'vzcite_json' | 'ris' | 'bib';
+}> {
+  const lower = String(fileName || '').trim().toLowerCase();
+
+  if (isZipMagicBytes(bytes)) {
+    const parsed = await parseVzEcosystemFile(bytes, fileName);
+    if (parsed.kind === 'package') {
+      const items = parsed.restoredDoc.patch.docSettings?.citations?.items || [];
+      const style = parsed.restoredDoc.patch.docSettings?.citations?.style;
+      return {
+        items,
+        style,
+        sourceKind: 'vzcite_zip',
+      };
+    }
+    return { items: [], sourceKind: 'vzcite_zip' };
+  }
+
+  const text = new TextDecoder('utf-8').decode(bytes).trim();
+  if (
+    lower.endsWith('.vzcite.json') ||
+    lower.endsWith('.vzcite') ||
+    lower.endsWith('.json') ||
+    text.startsWith('{') ||
+    text.startsWith('[')
+  ) {
+    try {
+      const raw = JSON.parse(text) as
+        | {
+            items?: CitationItem[];
+            citations?: CitationItem[];
+            style?: CitationStyleId;
+            payload?: Partial<DeskDocument>;
+          }
+        | CitationItem[];
+      const arr = Array.isArray(raw)
+        ? raw
+        : Array.isArray(raw?.items)
+        ? raw.items
+        : Array.isArray(raw?.citations)
+        ? raw.citations
+        : Array.isArray(raw?.payload?.docSettings?.citations?.items)
+        ? raw.payload.docSettings.citations.items
+        : [];
+      const valid = arr.filter(
+        (item): item is CitationItem =>
+          Boolean(item) && typeof item.title === 'string' && Array.isArray(item.authors)
+      );
+      const style =
+        !Array.isArray(raw) && typeof raw?.style === 'string' ? raw.style : undefined;
+      if (valid.length > 0 || lower.endsWith('.json') || lower.endsWith('.vzcite')) {
+        return { items: valid, style, sourceKind: 'vzcite_json' };
+      }
+    } catch {
+      // If a .vzcite file was not valid JSON, fall through to RIS/BibTeX check
+    }
+  }
+
+  if (lower.endsWith('.ris') || /^TY\s+-/m.test(text)) {
+    return { items: parseRisToCitations(text), sourceKind: 'ris' };
+  }
+
+  return { items: parseBibtexToCitations(text), sourceKind: 'bib' };
+}
+
+/**
+ * Merges any CitationItem entries from an imported `.vzcite` package into the user's
+ * personal `cite.vz.gay` localStorage library (`vz_cite_personal_library_v1`) without duplicates.
+ */
+export function syncRestoredCitationsToLocalLibrary(items: CitationItem[]): number {
+  if (!Array.isArray(items) || items.length === 0) return 0;
+  if (typeof window === 'undefined' || typeof window.localStorage === 'undefined') return 0;
+  try {
+    const raw = window.localStorage.getItem(CITE_PERSONAL_LIBRARY_STORAGE_KEY);
+    const existing: CitationItem[] = raw ? (JSON.parse(raw) as CitationItem[]) : [];
+    const safeExisting = Array.isArray(existing) ? existing : [];
+    const seenKeys = new Set(
+      safeExisting.map((c) => (c.doi || c.bibtexKey || c.title).trim().toLowerCase())
+    );
+    const added: CitationItem[] = [];
+    for (const item of items) {
+      if (!item || typeof item.title !== 'string' || !Array.isArray(item.authors)) continue;
+      const key = (item.doi || item.bibtexKey || item.title).trim().toLowerCase();
+      if (!key || seenKeys.has(key)) continue;
+      seenKeys.add(key);
+      added.push(item);
+    }
+    if (added.length > 0 || safeExisting.length === 0) {
+      const merged = [...added, ...safeExisting];
+      window.localStorage.setItem(CITE_PERSONAL_LIBRARY_STORAGE_KEY, JSON.stringify(merged));
+      window.dispatchEvent(new CustomEvent('vz:cite-library-updated'));
+    }
+    return added.length;
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * Generates PWA `file_handlers` manifest definitions strictly for the 17 native VZ Desk extensions + .vzcite + .vzdesk
+ * (Excludes generic application/json or ANY .json extension including .vzdoc.json / .vzcite.json
+ * so installing the PWA never hijacks developer .json files in OS).
  */
 export function buildPwaFileHandlersSpec(): Array<{
   action: string;
@@ -1202,6 +1533,7 @@ export function buildPwaFileHandlersSpec(): Array<{
   for (const fmt of VZ_FILE_FORMATS) {
     accept[fmt.mimeType] = [fmt.extension];
   }
+  accept[VZ_CITE_MIME_TYPE] = [VZ_CITE_EXTENSION];
   accept[VZ_SHORTCUT_MIME_TYPE] = [VZ_SHORTCUT_EXTENSION];
   return [
     {

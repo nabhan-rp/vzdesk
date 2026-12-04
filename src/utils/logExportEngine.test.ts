@@ -52,6 +52,10 @@ test('classifyExportFile accurately classifies all VZ Desk export formats', () =
     category: 'citation',
     format: 'bib',
   });
+  assert.deepEqual(classifyExportFile('pustaka.vzcite'), {
+    category: 'citation',
+    format: 'vzcite',
+  });
   assert.deepEqual(classifyExportFile('library.vzcite.json'), {
     category: 'citation',
     format: 'vzcite.json',

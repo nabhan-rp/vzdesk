@@ -102,6 +102,7 @@ import {
   resolveVzPackageAgainstWorkspace,
   rewriteAssetReferencesInDocPatch,
   setVzEcosystemAuthTokenProvider,
+  syncRestoredCitationsToLocalLibrary,
   uploadRestoredPackageAssetsToR2,
   type ParsedVzEcosystemFile,
   type VzCloudShortcutEnvelope,
@@ -2205,6 +2206,10 @@ export default function App() {
         finalPatch = rewriteAssetReferencesInDocPatch(finalPatch, assetRes.refMap);
       }
 
+      if (finalPatch.docSettings?.citations?.items?.length) {
+        syncRestoredCitationsToLocalLibrary(finalPatch.docSettings.citations.items);
+      }
+
       clearSpecialPathIfNeeded();
       setLocalReadOnlyState(null);
 
@@ -2357,6 +2362,12 @@ export default function App() {
               );
             }
             continue;
+          }
+
+          if (parsed.restoredDoc.patch.docSettings?.citations?.items?.length) {
+            syncRestoredCitationsToLocalLibrary(
+              parsed.restoredDoc.patch.docSettings.citations.items
+            );
           }
 
           // When offline or unauthenticated, immediately open in Local Read-Only Mode without failing on upload!
@@ -4986,7 +4997,7 @@ export default function App() {
         >
           <div className="max-w-md w-full rounded-2xl border-2 border-dashed border-sky-400 bg-white dark:bg-[#13161C] p-6 text-center shadow-2xl space-y-2">
             <div className="font-mono text-xs font-semibold text-sky-600 dark:text-sky-400">
-              .vzdoc · .vzsheet · .vzslide · .vzdiary · .vzdesk · .vzdoc.json
+              .vzdoc · .vzsheet · .vzslide · .vzcite · .vzdiary · .vzdesk · .vzdoc.json
             </div>
             <div className="font-display text-base font-bold text-slate-900 dark:text-white">
               {lang === 'id'
