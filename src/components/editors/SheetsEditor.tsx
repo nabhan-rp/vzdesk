@@ -30,6 +30,7 @@ import type {
   DocPageLayoutConfig,
   DocPaperSize,
   Language,
+  MeasurementUnit,
   SheetCellStyle,
   SheetData,
   SheetFormulaDialect,
@@ -41,6 +42,16 @@ import {
   transformTextCase,
   type TextCaseMode,
 } from '../../utils/hunspellEngine';
+import {
+  formatLengthFromMm,
+  formatPaperDimensions,
+  formatPaperSizeOptionLabel,
+  getUnitInputStep,
+  getUnitShortLabel,
+  mmToUnit,
+  unitToMm,
+  useMeasurementUnit,
+} from '../../utils/measurementUnit';
 import { convertOfficeOrLibreFileToVzDesk } from '../../utils/officeConverter';
 import type { PrintExportOptions } from '../../utils/pdfPrintEngine';
 import {
@@ -153,6 +164,7 @@ export function SheetsEditor({
   const deleteTriggerRef = useRef<HTMLButtonElement | null>(null);
   const deletePopoverRef = useRef<HTMLDivElement | null>(null);
 
+  const [unit, setUnit] = useMeasurementUnit();
   const sheetPageLayout: DocPageLayoutConfig = useMemo(
     () => ({
       paperSize: sheet.pageLayout?.paperSize || 'a4',
@@ -872,6 +884,7 @@ export function SheetsEditor({
           customHeightMm: sheetPageLayout.customHeightMm,
           orientation: sheetPageLayout.orientation,
           margin: sheetPageLayout.margins,
+          customMarginsMm: sheetPageLayout.customMarginsMm,
         });
         break;
       default:
@@ -1075,29 +1088,30 @@ export function SheetsEditor({
                   onChange={(e) =>
                     updateSheetPageLayout({ paperSize: e.target.value as DocPaperSize })
                   }
-                  className="px-2 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#0B0D11] text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer"
+                  className="px-2 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#0B0D11] text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer tabular-nums"
                 >
-                  <option value="a4">A4 (210 × 297 mm)</option>
-                  <option value="letter">Letter (216 × 279 mm)</option>
-                  <option value="legal">Legal (216 × 356 mm)</option>
-                  <option value="f4">F4 / Folio (215 × 330 mm)</option>
-                  <option value="a3">A3 (297 × 420 mm)</option>
-                  <option value="a5">A5 (148 × 210 mm)</option>
-                  <option value="b5">B5 (176 × 250 mm)</option>
-                  <option value="custom">{lang === 'id' ? 'Kustom (mm)' : 'Custom (mm)'}</option>
+                  {(['a4', 'letter', 'legal', 'f4', 'a3', 'a5', 'b5', 'custom'] as DocPaperSize[]).map(
+                    (ps) => (
+                      <option key={ps} value={ps}>
+                        {formatPaperSizeOptionLabel(ps, unit, lang)}
+                      </option>
+                    )
+                  )}
                 </select>
 
                 {sheetPageLayout.paperSize === 'custom' && (
-                  <div className="inline-flex items-center gap-1 text-[11px] font-mono text-slate-600 dark:text-slate-300">
+                  <div className="inline-flex items-center gap-1 text-[11px] font-mono tabular-nums text-slate-600 dark:text-slate-300">
                     <input
                       type="number"
-                      min={60}
-                      max={600}
-                      aria-label="Custom paper width mm"
-                      value={sheetPageLayout.customWidthMm ?? 210}
+                      step={getUnitInputStep(unit)}
+                      aria-label={`Custom paper width (${getUnitShortLabel(unit)})`}
+                      value={mmToUnit(sheetPageLayout.customWidthMm ?? 210, unit)}
                       onChange={(e) =>
                         updateSheetPageLayout({
-                          customWidthMm: Math.max(60, Math.min(600, Number(e.target.value) || 210)),
+                          customWidthMm: Math.max(
+                            60,
+                            Math.min(600, unitToMm(Number(e.target.value) || 0, unit) || 210)
+                          ),
                         })
                       }
                       className="w-14 px-1.5 py-1 rounded border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#0B0D11] text-xs"
@@ -1105,18 +1119,20 @@ export function SheetsEditor({
                     <span>×</span>
                     <input
                       type="number"
-                      min={60}
-                      max={800}
-                      aria-label="Custom paper height mm"
-                      value={sheetPageLayout.customHeightMm ?? 297}
+                      step={getUnitInputStep(unit)}
+                      aria-label={`Custom paper height (${getUnitShortLabel(unit)})`}
+                      value={mmToUnit(sheetPageLayout.customHeightMm ?? 297, unit)}
                       onChange={(e) =>
                         updateSheetPageLayout({
-                          customHeightMm: Math.max(60, Math.min(800, Number(e.target.value) || 297)),
+                          customHeightMm: Math.max(
+                            60,
+                            Math.min(800, unitToMm(Number(e.target.value) || 0, unit) || 297)
+                          ),
                         })
                       }
                       className="w-14 px-1.5 py-1 rounded border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#0B0D11] text-xs"
                     />
-                    <span>mm</span>
+                    <span>{getUnitShortLabel(unit)}</span>
                   </div>
                 )}
 
@@ -1154,26 +1170,44 @@ export function SheetsEditor({
                   onChange={(e) =>
                     updateSheetPageLayout({ margins: e.target.value as DocMarginPreset })
                   }
-                  className="px-2 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#0B0D11] text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer"
+                  className="px-2 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#0B0D11] text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer tabular-nums"
                 >
-                  <option value="normal">{lang === 'id' ? 'Margin Normal (2.54 cm)' : 'Normal (2.54 cm)'}</option>
-                  <option value="narrow">{lang === 'id' ? 'Margin Sempit (1.27 cm)' : 'Narrow (1.27 cm)'}</option>
-                  <option value="wide">{lang === 'id' ? 'Margin Lebar (3.18 cm)' : 'Wide (3.18 cm)'}</option>
-                  <option value="custom">{lang === 'id' ? 'Margin Kustom (mm)' : 'Custom (mm)'}</option>
+                  <option value="normal">
+                    {lang === 'id'
+                      ? `Margin Normal (${formatLengthFromMm(20, unit)})`
+                      : `Normal (${formatLengthFromMm(20, unit)})`}
+                  </option>
+                  <option value="narrow">
+                    {lang === 'id'
+                      ? `Margin Sempit (${formatLengthFromMm(12.7, unit)})`
+                      : `Narrow (${formatLengthFromMm(12.7, unit)})`}
+                  </option>
+                  <option value="wide">
+                    {lang === 'id'
+                      ? `Margin Lebar (${formatLengthFromMm(31.8, unit)})`
+                      : `Wide (${formatLengthFromMm(31.8, unit)})`}
+                  </option>
+                  <option value="custom">
+                    {lang === 'id'
+                      ? `Mistar / Kustom (${getUnitShortLabel(unit)})`
+                      : `Ruler / Custom (${getUnitShortLabel(unit)})`}
+                  </option>
                 </select>
 
                 {sheetPageLayout.margins === 'custom' && (
-                  <div className="inline-flex items-center gap-1 text-[11px] font-mono text-slate-600 dark:text-slate-300">
+                  <div className="inline-flex items-center gap-1 text-[11px] font-mono tabular-nums text-slate-600 dark:text-slate-300">
                     {(['top', 'bottom', 'left', 'right'] as const).map((side) => (
                       <label key={side} className="inline-flex items-center gap-0.5">
                         <span className="uppercase text-[10px] text-slate-400">{side[0]}:</span>
                         <input
                           type="number"
-                          min={5}
-                          max={70}
-                          value={Math.round(sheetPageLayout.customMarginsMm?.[side] ?? 25.4)}
+                          step={getUnitInputStep(unit)}
+                          value={mmToUnit(sheetPageLayout.customMarginsMm?.[side] ?? 25.4, unit)}
                           onChange={(e) => {
-                            const val = Math.max(5, Math.min(70, Number(e.target.value) || 25));
+                            const valMm = Math.max(
+                              4,
+                              Math.min(85, unitToMm(Number(e.target.value) || 0, unit) || 20)
+                            );
                             updateSheetPageLayout({
                               margins: 'custom',
                               customMarginsMm: {
@@ -1181,17 +1215,42 @@ export function SheetsEditor({
                                 bottom: sheetPageLayout.customMarginsMm?.bottom ?? 25.4,
                                 left: sheetPageLayout.customMarginsMm?.left ?? 25.4,
                                 right: sheetPageLayout.customMarginsMm?.right ?? 25.4,
-                                unit: 'mm',
-                                [side]: val,
+                                unit,
+                                [side]: valMm,
                               },
                             });
                           }}
-                          className="w-11 px-1 py-1 rounded border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#0B0D11] text-[11px]"
+                          className="w-12 px-1 py-1 rounded border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#0B0D11] text-[11px]"
                         />
                       </label>
                     ))}
                   </div>
                 )}
+
+                <div
+                  data-testid="sheets-unit-switcher"
+                  title={lang === 'id' ? 'Satuan Pengukuran (cm / mm / inch)' : 'Measurement Unit (cm / mm / in)'}
+                  className="inline-flex rounded-lg border border-slate-200 dark:border-[#232732] overflow-hidden bg-white dark:bg-[#13161C]"
+                >
+                  {(['cm', 'mm', 'in'] as MeasurementUnit[]).map((u) => (
+                    <button
+                      key={u}
+                      type="button"
+                      data-testid={`sheets-unit-${u}`}
+                      onClick={() => {
+                        setUnit(u);
+                        updateSheetPageLayout({ measurementUnit: u });
+                      }}
+                      className={`px-2 py-1.5 text-[11px] font-mono font-semibold cursor-pointer transition-colors ${
+                        unit === u
+                          ? 'bg-blue-600 text-white'
+                          : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1C202B]'
+                      }`}
+                    >
+                      {u}
+                    </button>
+                  ))}
+                </div>
 
                 <span className="h-4 w-px bg-slate-200 dark:bg-[#232732] hidden sm:inline-block" />
 
@@ -1227,7 +1286,7 @@ export function SheetsEditor({
                   data-testid="sheets-print-metrics-badge"
                   className="font-mono text-[11px] text-slate-500 dark:text-slate-400 tabular-nums px-2 whitespace-nowrap"
                 >
-                  {printMetrics.paperWidthMm}×{printMetrics.paperHeightMm}mm · {printMetrics.colsPerPage} kol × {printMetrics.rowsPerPage} brs/hal · {printMetrics.totalPages} {lang === 'id' ? 'hal' : 'pg'}
+                  {formatPaperDimensions(printMetrics.paperWidthMm, printMetrics.paperHeightMm, unit)} · {printMetrics.colsPerPage} kol × {printMetrics.rowsPerPage} brs/hal · {printMetrics.totalPages} {lang === 'id' ? 'hal' : 'pg'}
                 </span>
               </>
             ),
@@ -1400,6 +1459,7 @@ export function SheetsEditor({
                     customHeightMm: sheetPageLayout.customHeightMm,
                     orientation: sheetPageLayout.orientation,
                     margin: sheetPageLayout.margins,
+                    customMarginsMm: sheetPageLayout.customMarginsMm,
                   }}
                 />
               </>
@@ -1881,7 +1941,7 @@ export function SheetsEditor({
         {sheetPageLayout.showRuler !== false && (
           <div className="sticky top-0 z-30 flex items-center bg-slate-100/95 dark:bg-[#11141B]/95 border-b border-slate-200 dark:border-[#232732] py-1 pr-1 no-print">
             <div className="sticky left-0 z-30 w-7 shrink-0 text-center font-mono text-[9px] text-slate-400 bg-slate-100/95 dark:bg-[#11141B]/95 select-none">
-              cm
+              {getUnitShortLabel(unit)}
             </div>
             <div className="w-11 shrink-0 text-center font-mono text-[9px] text-slate-400 select-none">
               #

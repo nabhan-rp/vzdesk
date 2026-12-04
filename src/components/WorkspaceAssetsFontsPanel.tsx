@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  BookMarked,
   Check,
   CheckCircle2,
   CloudUpload,
@@ -8,6 +9,7 @@ import {
   FileImage,
   Fingerprint,
   Image as ImageIcon,
+  Link2,
   Plus,
   Search,
   Sparkles,
@@ -30,11 +32,14 @@ import {
 } from '../utils/customFonts';
 import type { NextGenImageFormat } from '../utils/mediaCompressor';
 import { formatStorageBytes } from '../utils/storageMeter';
+import { getShortcutStatusNotice } from '../utils/r2RefCountEngine';
 import {
   addWorkspaceAssetFile,
   compressExistingWorkspaceAssets,
   countLocalOnlyWorkspaceAssets,
   countUncompressedLegacyAssets,
+  createAssetShortcut,
+  deleteWorkspaceAssetPermanently,
   getPreferredAssetCodec,
   getWorkspaceAssetUrl,
   loadTrashedWorkspaceAssets,
@@ -247,6 +252,18 @@ export const WorkspaceAssetsFontsPanel: React.FC<WorkspaceAssetsFontsPanelProps>
   };
 
   const handleTrashAsset = (asset: WorkspaceAssetItem) => {
+    if (asset.isShortcut) {
+      deleteWorkspaceAssetPermanently(asset.id);
+      syncAll();
+      setFeedback({
+        kind: 'info',
+        text:
+          lang === 'id'
+            ? `Pintasan "${asset.virtualPath}" berhasil dihapus.`
+            : `Shortcut "${asset.virtualPath}" removed.`,
+      });
+      return;
+    }
     trashWorkspaceAsset(asset.id);
     syncAll();
     setFeedback({
@@ -256,6 +273,24 @@ export const WorkspaceAssetsFontsPanel: React.FC<WorkspaceAssetsFontsPanelProps>
           ? `Aset "${asset.virtualPath}" dipindahkan ke Recycle Bin (dapat dipulihkan dalam 14 hari).`
           : `Asset "${asset.virtualPath}" moved to Recycle Bin (restorable for 14 days).`,
     });
+  };
+
+  const handleCreateShortcutFromAsset = async (asset: WorkspaceAssetItem) => {
+    const res = await createAssetShortcut({
+      assetId: asset.id,
+      fileName: asset.fileName,
+      mimeType: asset.mimeType,
+      format: asset.format,
+      sizeBytes: asset.sizeBytes,
+      sha256: asset.sha256,
+      remoteUrl: asset.remoteUrl,
+      dataUrl: asset.dataUrl,
+      r2Key: asset.r2Key,
+      ownerEmail: asset.ownerEmail,
+      ownerName: asset.ownerName,
+    });
+    syncAll();
+    setFeedback({ kind: 'success', text: res.message[lang] });
   };
 
   const handleTrashFont = (font: UserCustomFont) => {
@@ -553,29 +588,64 @@ export const WorkspaceAssetsFontsPanel: React.FC<WorkspaceAssetsFontsPanelProps>
                   asset.originalSizeBytes > asset.sizeBytes &&
                   typeof asset.compressedSavingsPercent === 'number' &&
                   asset.compressedSavingsPercent > 0;
+                const shortcutNotice = asset.isShortcut
+                  ? getShortcutStatusNotice(asset.shortcutTargetStatus || 'active', lang)
+                  : null;
+                const isCitationAsset = asset.format === 'ris' || asset.format === 'bib';
                 return (
                 <div
                   key={asset.id}
                   data-testid={`asset-card-${asset.id}`}
-                  className="flex flex-col justify-between rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden"
+                  className={`flex flex-col justify-between rounded-xl border bg-white dark:bg-slate-900 overflow-hidden ${
+                    shortcutNotice
+                      ? 'border-amber-300 dark:border-amber-700/70'
+                      : 'border-slate-200 dark:border-slate-800'
+                  }`}
                 >
-                  <div className="h-36 bg-slate-100 dark:bg-slate-950 flex items-center justify-center p-2 border-b border-slate-100 dark:border-slate-800 overflow-hidden">
-                    <img
-                      src={getWorkspaceAssetUrl(asset)}
-                      alt={asset.fileName}
-                      referrerPolicy="no-referrer"
-                      onError={(e) => {
-                        if (asset.dataUrl && e.currentTarget.src !== asset.dataUrl) {
-                          e.currentTarget.src = asset.dataUrl;
-                        }
-                      }}
-                      className="max-h-full max-w-full object-contain rounded"
-                    />
+                  <div className="h-36 bg-slate-100 dark:bg-slate-950 flex items-center justify-center p-2 border-b border-slate-100 dark:border-slate-800 overflow-hidden relative">
+                    {shortcutNotice ? (
+                      <div className="text-center px-3 space-y-1">
+                        <AlertTriangle className="w-7 h-7 text-amber-500 mx-auto" />
+                        <div className="text-[11px] font-semibold text-amber-700 dark:text-amber-300">
+                          {shortcutNotice.title}
+                        </div>
+                      </div>
+                    ) : isCitationAsset ? (
+                      <div className="text-center px-3 space-y-1">
+                        <BookMarked className="w-8 h-8 text-indigo-500 mx-auto" />
+                        <div className="text-[11px] font-mono font-semibold text-indigo-700 dark:text-indigo-300">
+                          .{asset.format.toUpperCase()} · VZ Cite Dataset
+                        </div>
+                      </div>
+                    ) : (
+                      <img
+                        src={getWorkspaceAssetUrl(asset)}
+                        alt={asset.fileName}
+                        referrerPolicy="no-referrer"
+                        onError={(e) => {
+                          if (asset.dataUrl && e.currentTarget.src !== asset.dataUrl) {
+                            e.currentTarget.src = asset.dataUrl;
+                          }
+                        }}
+                        className="max-h-full max-w-full object-contain rounded"
+                      />
+                    )}
                   </div>
                   <div className="p-3.5 space-y-2.5">
                     <div>
-                      <div className="text-xs font-bold text-slate-900 dark:text-white truncate">
-                        {asset.fileName}
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                          {asset.fileName}
+                        </div>
+                        {asset.isShortcut && (
+                          <span
+                            data-testid={`asset-shortcut-label-${asset.id}`}
+                            className="inline-flex items-center gap-1 text-[10px] font-mono font-semibold text-indigo-600 dark:text-indigo-400 shrink-0"
+                          >
+                            <Link2 className="w-3 h-3" />
+                            <span>{lang === 'id' ? 'Pintasan' : 'Shortcut'}</span>
+                          </span>
+                        )}
                       </div>
                       <div className="flex items-center gap-1.5 text-[11px] font-mono text-blue-600 dark:text-blue-400 truncate mt-0.5">
                         <span className="truncate">{asset.virtualPath}</span>
@@ -597,7 +667,24 @@ export const WorkspaceAssetsFontsPanel: React.FC<WorkspaceAssetsFontsPanelProps>
                           {asset.format.toUpperCase()}
                         </span>
                         <span aria-hidden="true">·</span>
-                        <span>{formatStorageBytes(asset.sizeBytes)}</span>
+                        <span>
+                          {asset.isShortcut
+                            ? lang === 'id'
+                              ? '0 B (symlink)'
+                              : '0 B (symlink)'
+                            : formatStorageBytes(asset.sizeBytes)}
+                        </span>
+                        {!asset.isShortcut && typeof asset.refCount === 'number' && asset.refCount > 1 && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span
+                              data-testid={`asset-refcount-${asset.id}`}
+                              className="text-blue-600 dark:text-blue-400 font-semibold"
+                            >
+                              {asset.refCount} {lang === 'id' ? 'referensi · 1 blob R2' : 'refs · 1 R2 blob'}
+                            </span>
+                          </>
+                        )}
                         {hasSavings && (
                           <>
                             <span aria-hidden="true">·</span>
@@ -627,48 +714,100 @@ export const WorkspaceAssetsFontsPanel: React.FC<WorkspaceAssetsFontsPanelProps>
                           SHA256:{asset.sha256.slice(0, 8)}
                         </span>
                       </div>
+
+                      {/* Shortcut Missing / Recycle Bin Contextual Notice */}
+                      {shortcutNotice && (
+                        <div
+                          data-testid={`shortcut-status-notice-${asset.id}`}
+                          className="mt-2.5 p-2.5 rounded-lg border border-amber-200 dark:border-amber-800/70 bg-amber-50/80 dark:bg-amber-950/30 space-y-2"
+                        >
+                          <p className="text-[11px] leading-relaxed text-amber-900 dark:text-amber-200">
+                            {shortcutNotice.body}
+                          </p>
+                          <button
+                            type="button"
+                            data-testid={`remove-broken-shortcut-btn-${asset.id}`}
+                            onClick={() => handleTrashAsset(asset)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-semibold cursor-pointer"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                            <span>{shortcutNotice.actionLabel}</span>
+                          </button>
+                        </div>
+                      )}
                     </div>
 
                     <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-100 dark:border-slate-800">
-                      {onSelectAsset ? (
-                        <button
-                          type="button"
-                          onClick={() => onSelectAsset(asset)}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold"
-                        >
-                          <Plus className="w-3.5 h-3.5" />
-                          <span>{lang === 'id' ? 'Sisipkan Aset' : 'Insert Asset'}</span>
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => handleCopyPath(asset.id, asset.virtualPath)}
-                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800"
-                        >
-                          <Copy className="w-3 h-3" />
-                          <span>
-                            {copiedId === asset.id
-                              ? lang === 'id'
-                                ? 'Path Disalin'
-                                : 'Path Copied'
-                              : lang === 'id'
-                              ? 'Salin Path'
-                              : 'Copy Path'}
-                          </span>
-                        </button>
-                      )}
+                      <div className="flex items-center gap-1.5">
+                        {onSelectAsset && !shortcutNotice ? (
+                          <button
+                            type="button"
+                            onClick={() => onSelectAsset(asset)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold cursor-pointer"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                            <span>{lang === 'id' ? 'Sisipkan Aset' : 'Insert Asset'}</span>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => handleCopyPath(asset.id, asset.virtualPath)}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                          >
+                            <Copy className="w-3 h-3" />
+                            <span>
+                              {copiedId === asset.id
+                                ? lang === 'id'
+                                  ? 'Path Disalin'
+                                  : 'Path Copied'
+                                : lang === 'id'
+                                ? 'Salin Path'
+                                : 'Copy Path'}
+                            </span>
+                          </button>
+                        )}
+                        {!asset.isShortcut && (
+                          <button
+                            type="button"
+                            data-testid={`create-shortcut-from-asset-${asset.id}`}
+                            onClick={() => void handleCreateShortcutFromAsset(asset)}
+                            title={
+                              lang === 'id'
+                                ? 'Buat pintasan symlink ringan (0 byte kuota)'
+                                : 'Create lightweight symlink shortcut (0 quota bytes)'
+                            }
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                          >
+                            <Link2 className="w-3 h-3" />
+                            <span>{lang === 'id' ? 'Pintasan' : 'Shortcut'}</span>
+                          </button>
+                        )}
+                      </div>
                       <button
                         type="button"
+                        data-testid={`trash-asset-btn-${asset.id}`}
                         onClick={() => handleTrashAsset(asset)}
                         title={
-                          lang === 'id'
+                          asset.isShortcut
+                            ? lang === 'id'
+                              ? 'Hapus Pintasan'
+                              : 'Remove Shortcut'
+                            : lang === 'id'
                             ? 'Pindahkan ke Recycle Bin'
                             : 'Move to Recycle Bin'
                         }
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
-                        <span>{lang === 'id' ? 'Hapus' : 'Trash'}</span>
+                        <span>
+                          {asset.isShortcut
+                            ? lang === 'id'
+                              ? 'Hapus Pintasan'
+                              : 'Remove'
+                            : lang === 'id'
+                            ? 'Hapus'
+                            : 'Trash'}
+                        </span>
                       </button>
                     </div>
                   </div>

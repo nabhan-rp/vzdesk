@@ -27,57 +27,158 @@ export function createDefaultPayloadForType(
         sheetData: {
           columns: 6,
           rows: 12,
-          cells: {
-            A1: 'Item',
-            B1: 'Qty',
-            C1: 'Harga',
-            D1: 'Subtotal',
-            A2: 'Lisensi Perangkat Lunak',
-            B2: '2',
-            C2: '150',
-            D2: '=B2*C2',
-            A3: 'Layanan Penyimpanan Tim',
-            B3: '3',
-            C3: '200',
-            D3: '=B3*C3',
-            A5: 'Total',
-            D5: '=SUM(D2:D3)',
-          },
+          cells: {},
         },
       };
     case 'presentations':
       return {
         presentationData: {
           theme: 'editorial',
-          markdown: `# ${title}\n\nSubjudul presentasi VZ Desk · presentations.vz.gay\n\n---\n\n## Agenda Utama\n\n- Ringkasan tujuan proyek dan sasaran tim\n- Sinkronisasi ekosistem Galbay SSO\n- Publikasi terbuka di view.vz.gay & pub.vz.gay\n`,
+          markdown: '',
         },
       };
     case 'flowcharts':
       return {
         flowchartData: {
-          nodes: [
-            { id: 'n1', label: 'Pengguna', sublabel: 'desk.vz.gay', kind: 'start', x: 80, y: 150 },
-            { id: 'n2', label: 'Penyuntingan Tim', sublabel: '17 Aplikasi VZ Desk', kind: 'process', x: 340, y: 150 },
-            { id: 'n3', label: 'Publikasi & Arsip', sublabel: 'view.vz.gay / Brankas .anf', kind: 'storage', x: 600, y: 150 },
-          ],
-          edges: [
-            { id: 'e1', from: 'n1', to: 'n2', label: 'Kolaborasi' },
-            { id: 'e2', from: 'n2', to: 'n3', label: 'Bagikan / Enkripsi' },
-          ],
+          nodes: [],
+          edges: [],
         },
       };
     case 'forms':
       return {
         formData: {
-          description: 'Formulir pengumpulan data cepat VZ Forms (forms.vz.gay).',
+          description: '',
           submitLabel: 'Kirim Respons',
-          fields: [
-            { id: 'field-1', label: 'Nama Lengkap', type: 'text', required: true, placeholder: 'Nama Anda' },
-            { id: 'field-2', label: 'Catatan', type: 'textarea', required: false, placeholder: 'Tulis masukan...' },
-          ],
+          fields: [],
           responses: [],
         },
       };
+    case 'diary':
+      return {
+        diaryData: {
+          notebookName: title,
+          entries: [],
+        },
+      };
+    case 'press':
+      return {
+        pressData: {
+          format: 'newsletter',
+          columns: 2,
+          masthead: '',
+          issueLabel: '',
+          leadTitle: '',
+          leadSummary: '',
+          sections: [],
+        },
+      };
+    case 'draw':
+      return {
+        drawData: {
+          width: 760,
+          height: 420,
+          background: '#FFFFFF',
+          shapes: [],
+        },
+      };
+    case 'craft':
+      return {
+        craftData: {
+          yaw: 38,
+          pitch: 24,
+          wireframe: false,
+          primitives: [],
+        },
+      };
+    case 'design':
+      return {
+        designData: {
+          preset: '16:9',
+          width: 800,
+          height: 450,
+          background: '#FFFFFF',
+          layers: [],
+        },
+      };
+    case 'motion':
+      return {
+        motionData: {
+          durationSec: 3,
+          fps: 60,
+          background: '#0B0D11',
+          tracks: [],
+        },
+      };
+    case 'math':
+      return {
+        mathData: {
+          plotExpression: '',
+          xMin: -6,
+          xMax: 6,
+          blocks: [],
+        },
+      };
+    case 'ekonometrics':
+      return {
+        ekonometricsData: {
+          xLabel: '',
+          yLabel: '',
+          notes: '',
+          rows: [],
+        },
+      };
+    case 'metrics':
+      return {
+        metricsData: {
+          siteDomain: '',
+          period: '7d',
+          series: [],
+          topPages: [],
+          referrers: [],
+        },
+      };
+    case 'chat':
+      return {
+        chatData: {
+          channels: [
+            {
+              id: 'ch-general',
+              name: '#diskusi-umum',
+              topic: 'Ruang kolaborasi real-time VZ Chat',
+              messages: [
+                {
+                  id: 'm1',
+                  senderName: 'Tim VZ Desk',
+                  senderEmail: 'tim@vz.gay',
+                  text: 'Selamat datang di kanal kolaborasi VZ Chat. Gunakan kanal ini untuk berdiskusi sambil menyunting dokumen bersama.',
+                  sentAt: new Date().toISOString(),
+                },
+              ],
+            },
+          ],
+        },
+      };
+    case 'groups':
+      return {
+        groupsData: {
+          groups: [],
+        },
+      };
+    case 'contacts':
+      return {
+        contactsData: {
+          viewMode: 'compact_vz',
+          contacts: [],
+        },
+      };
+  }
+}
+
+export function createSeedStarterPayloadForType(
+  type: DeskDocType,
+  title: string
+): Partial<DeskDocument> {
+  switch (type) {
     case 'diary':
       return {
         diaryData: {
@@ -306,19 +407,8 @@ export function createDefaultPayloadForType(
           ],
         },
       };
-    case 'groups':
-      return {
-        groupsData: {
-          groups: [],
-        },
-      };
-    case 'contacts':
-      return {
-        contactsData: {
-          viewMode: 'compact_vz',
-          contacts: [],
-        },
-      };
+    default:
+      return createDefaultPayloadForType(type, title);
   }
 }
 
@@ -686,7 +776,7 @@ Ruang kerja kolaboratif **17 aplikasi** dalam ekosistem **vz.gay** dengan satu a
           viewCount: 924,
         },
       },
-      ...createDefaultPayloadForType('ekonometrics', 'Analisis Regresi OLS Pemasaran & Penjualan Q4'),
+      ...createSeedStarterPayloadForType('ekonometrics', 'Analisis Regresi OLS Pemasaran & Penjualan Q4'),
     },
     {
       id: 'diary-workspace-journal',
@@ -701,7 +791,7 @@ Ruang kerja kolaboratif **17 aplikasi** dalam ekosistem **vz.gay** dengan satu a
       createdAt: NOW,
       updatedAt: '2026-11-25T08:50:00.000Z',
       sharing: createDefaultSharePolicy('tok_diary_26'),
-      ...createDefaultPayloadForType('diary', 'Jurnal Mingguan Proyek Tim'),
+      ...createSeedStarterPayloadForType('diary', 'Jurnal Mingguan Proyek Tim'),
     },
     {
       id: 'press-quarterly-bulletin',
@@ -721,7 +811,7 @@ Ruang kerja kolaboratif **17 aplikasi** dalam ekosistem **vz.gay** dengan satu a
         unlistedRole: 'editor',
         unlistedCanEdit: true,
       },
-      ...createDefaultPayloadForType('press', 'Buletin Produk Ekosistem vz.gay Edisi Q4'),
+      ...createSeedStarterPayloadForType('press', 'Buletin Produk Ekosistem vz.gay Edisi Q4'),
     },
     {
       id: 'draw-product-diagram',
@@ -736,7 +826,7 @@ Ruang kerja kolaboratif **17 aplikasi** dalam ekosistem **vz.gay** dengan satu a
       createdAt: NOW,
       updatedAt: '2026-11-25T08:30:00.000Z',
       sharing: createDefaultSharePolicy('tok_draw_26'),
-      ...createDefaultPayloadForType('draw', 'Ilustrasi Vektor Alur Publikasi desk.vz.gay -> view.vz.gay'),
+      ...createSeedStarterPayloadForType('draw', 'Ilustrasi Vektor Alur Publikasi desk.vz.gay -> view.vz.gay'),
     },
     {
       id: 'craft-pavilion-3d',
@@ -751,7 +841,7 @@ Ruang kerja kolaboratif **17 aplikasi** dalam ekosistem **vz.gay** dengan satu a
       createdAt: NOW,
       updatedAt: '2026-11-25T08:15:00.000Z',
       sharing: createDefaultSharePolicy('tok_craft_26'),
-      ...createDefaultPayloadForType('craft', 'Model 3D Paviliun Ruang Kerja Kreatif'),
+      ...createSeedStarterPayloadForType('craft', 'Model 3D Paviliun Ruang Kerja Kreatif'),
     },
     {
       id: 'design-og-banner',
@@ -766,7 +856,7 @@ Ruang kerja kolaboratif **17 aplikasi** dalam ekosistem **vz.gay** dengan satu a
       createdAt: NOW,
       updatedAt: '2026-11-25T08:10:00.000Z',
       sharing: createDefaultSharePolicy('tok_design_26'),
-      ...createDefaultPayloadForType('design', 'Poster & Kartu OpenGraph Peluncuran VZ Desk'),
+      ...createSeedStarterPayloadForType('design', 'Poster & Kartu OpenGraph Peluncuran VZ Desk'),
     },
     {
       id: 'motion-product-intro',
@@ -781,7 +871,7 @@ Ruang kerja kolaboratif **17 aplikasi** dalam ekosistem **vz.gay** dengan satu a
       createdAt: NOW,
       updatedAt: '2026-11-25T08:05:00.000Z',
       sharing: createDefaultSharePolicy('tok_motion_26'),
-      ...createDefaultPayloadForType('motion', 'Animasi Transisi Intro Presentasi Produk'),
+      ...createSeedStarterPayloadForType('motion', 'Animasi Transisi Intro Presentasi Produk'),
     },
     {
       id: 'math-growth-model',
@@ -796,7 +886,7 @@ Ruang kerja kolaboratif **17 aplikasi** dalam ekosistem **vz.gay** dengan satu a
       createdAt: NOW,
       updatedAt: '2026-11-25T08:00:00.000Z',
       sharing: createDefaultSharePolicy('tok_math_26'),
-      ...createDefaultPayloadForType('math', 'Lembar Perhitungan Pertumbuhan & Kurva Fungsi'),
+      ...createSeedStarterPayloadForType('math', 'Lembar Perhitungan Pertumbuhan & Kurva Fungsi'),
     },
     {
       id: 'metrics-view-ugc',
@@ -811,7 +901,7 @@ Ruang kerja kolaboratif **17 aplikasi** dalam ekosistem **vz.gay** dengan satu a
       createdAt: NOW,
       updatedAt: '2026-11-25T07:55:00.000Z',
       sharing: createDefaultSharePolicy('tok_metrics_26'),
-      ...createDefaultPayloadForType('metrics', 'Dasbor Trafik & Pembaca view.vz.gay'),
+      ...createSeedStarterPayloadForType('metrics', 'Dasbor Trafik & Pembaca view.vz.gay'),
     },
     {
       id: 'chat-team-workspace',
@@ -826,7 +916,7 @@ Ruang kerja kolaboratif **17 aplikasi** dalam ekosistem **vz.gay** dengan satu a
       createdAt: NOW,
       updatedAt: '2026-11-25T07:45:00.000Z',
       sharing: createDefaultSharePolicy('tok_chat_26'),
-      ...createDefaultPayloadForType('chat', 'Kanal Diskusi & Koordinasi Tim'),
+      ...createSeedStarterPayloadForType('chat', 'Kanal Diskusi & Koordinasi Tim'),
     },
     {
       id: 'groups-sso-acl',

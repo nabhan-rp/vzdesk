@@ -45,6 +45,12 @@ export interface PrintExportOptions {
   customHeightMm?: number;
   orientation: DocPageOrientation;
   margin: DocMarginPreset;
+  customMarginsMm?: {
+    top: number;
+    bottom: number;
+    left: number;
+    right: number;
+  };
   showPageNumbers: boolean;
   pageNumberFormat?: DocPageNumberFormat;
   titlePlacement?: DocPrintPlacement;
@@ -242,20 +248,66 @@ export function resolvePaperDimensionsMm(options: Pick<PrintExportOptions, 'pape
   return PAPER_DIMENSIONS_MM[options.paperSize] || PAPER_DIMENSIONS_MM.a4;
 }
 
+export interface MarginBoxMm {
+  top: number;
+  right: number;
+  bottom: number;
+  left: number;
+}
+
 const MARGIN_MM: Record<DocMarginPreset, number> = {
-  narrow: 12,
-  normal: 18,
-  wide: 26,
-  custom: 18,
+  narrow: 12.7,
+  normal: 20,
+  wide: 31.8,
+  custom: 20,
 };
 
-export function resolveEffectiveMarginMm(doc: DeskDocument, preset: DocMarginPreset): number {
-  if (preset === 'custom' && doc.docSettings?.pageLayout?.customMarginsMm) {
-    const cm = doc.docSettings.pageLayout.customMarginsMm;
-    const avg = ((Number(cm.top) || 18) + (Number(cm.bottom) || 18) + (Number(cm.left) || 18) + (Number(cm.right) || 18)) / 4;
-    return Math.max(5, Math.min(50, avg));
+export function resolveActivePageLayout(doc: DeskDocument) {
+  if (doc.type === 'sheets' && doc.sheetData?.pageLayout) {
+    return doc.sheetData.pageLayout;
   }
-  return MARGIN_MM[preset] ?? MARGIN_MM.normal;
+  return doc.docSettings?.pageLayout;
+}
+
+function clampMarginMm(val: unknown, fallback: number): number {
+  const num = Number(val);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.round(Math.max(4, Math.min(85, num)) * 10) / 10;
+}
+
+/**
+ * Resolve exact independent 4-side margins (top/right/bottom/left in mm)
+ * from either live PrintPreview overrides, ruler customMarginsMm (Docs or Sheets),
+ * or preset margins (narrow/normal/wide).
+ */
+export function resolveEffectiveMarginBoxMm(
+  doc: DeskDocument,
+  preset: DocMarginPreset,
+  overrideCustom?: { top: number; bottom: number; left: number; right: number }
+): MarginBoxMm {
+  if (preset === 'custom') {
+    const layout = resolveActivePageLayout(doc);
+    const cm = overrideCustom || layout?.customMarginsMm;
+    if (cm) {
+      return {
+        top: clampMarginMm(cm.top, 20),
+        right: clampMarginMm(cm.right, 20),
+        bottom: clampMarginMm(cm.bottom, 20),
+        left: clampMarginMm(cm.left, 20),
+      };
+    }
+  }
+  const base = MARGIN_MM[preset] ?? MARGIN_MM.normal;
+  return { top: base, right: base, bottom: base, left: base };
+}
+
+export function resolveEffectiveMarginMm(
+  doc: DeskDocument,
+  preset: DocMarginPreset,
+  overrideCustom?: { top: number; bottom: number; left: number; right: number }
+): number {
+  const box = resolveEffectiveMarginBoxMm(doc, preset, overrideCustom);
+  return Math.round(((box.top + box.right + box.bottom + box.left) / 4) * 10) / 10;
 }
 
 /**
@@ -552,7 +604,7 @@ export function getDefaultPrintOptions(
   doc: DeskDocument,
   overrides?: Partial<PrintExportOptions>
 ): PrintExportOptions {
-  const layout = doc.docSettings?.pageLayout;
+  const layout = resolveActivePageLayout(doc);
   const isPresentation = doc.type === 'presentations';
   const isSheet = doc.type === 'sheets';
   const isVisual =
@@ -563,8 +615,8 @@ export function getDefaultPrintOptions(
     doc.type === 'motion';
 
   const showPageNumbers =
-    doc.type === 'docs'
-      ? (layout?.pageNumberPosition ?? 'bottom-right') !== 'none' &&
+    doc.type === 'docs' || doc.type === 'sheets'
+      ? (layout?.pageNumberPosition ?? (isSheet ? 'bottom-right' : 'bottom-right')) !== 'none' &&
         layout?.printPageNumPlacement !== 'none'
       : true;
 
@@ -579,14 +631,29 @@ export function getDefaultPrintOptions(
   const titlePlacement: DocPrintPlacement =
     layout?.printTitlePlacement ?? 'none';
 
+  const defaultOrientation: DocPageOrientation =
+    layout?.orientation
+      ? layout.orientation
+      : isPresentation || isSheet || isVisual
+      ? 'landscape'
+      : 'portrait';
+
+  const baseCustomMargins = layout?.customMarginsMm
+    ? {
+        top: clampMarginMm(layout.customMarginsMm.top, 20),
+        bottom: clampMarginMm(layout.customMarginsMm.bottom, 20),
+        left: clampMarginMm(layout.customMarginsMm.left, 20),
+        right: clampMarginMm(layout.customMarginsMm.right, 20),
+      }
+    : undefined;
+
   const base: PrintExportOptions = {
     paperSize: layout?.paperSize || 'a4',
     customWidthMm: layout?.customWidthMm || 210,
     customHeightMm: layout?.customHeightMm || 297,
-    orientation: isPresentation || isSheet || isVisual
-      ? 'landscape'
-      : layout?.orientation || 'portrait',
+    orientation: defaultOrientation,
     margin: layout?.margins || (isSheet ? 'narrow' : 'normal'),
+    customMarginsMm: baseCustomMargins,
     showPageNumbers,
     pageNumberFormat: layout?.pageNumberFormat || 'page_x_of_y',
     titlePlacement,
@@ -600,6 +667,7 @@ export function getDefaultPrintOptions(
   return {
     ...base,
     ...overrides,
+    customMarginsMm: overrides?.customMarginsMm ?? base.customMarginsMm,
     pdfTemplate: {
       ...DEFAULT_PDF_TEMPLATE_CONFIG,
       ...(overrides?.pdfTemplate || {}),
@@ -720,6 +788,10 @@ class MultiPagePdfWriter {
   pageW: number;
   pageH: number;
   margin: number;
+  marginTop: number;
+  marginRight: number;
+  marginBottom: number;
+  marginLeft: number;
   contentW: number;
   y: number;
   fontFamily: 'helvetica' | 'times' | 'courier';
@@ -734,7 +806,7 @@ class MultiPagePdfWriter {
 
   constructor(
     pdf: jsPDF,
-    margin: number,
+    margin: number | MarginBoxMm,
     fontFamily: 'helvetica' | 'times' | 'courier',
     lineFactor: number,
     options: {
@@ -749,9 +821,17 @@ class MultiPagePdfWriter {
     this.pdf = pdf;
     this.pageW = pdf.internal.pageSize.getWidth();
     this.pageH = pdf.internal.pageSize.getHeight();
-    this.margin = margin;
-    this.contentW = this.pageW - margin * 2;
-    this.y = margin + (options.headerText ? 8 : 0);
+    const box: MarginBoxMm =
+      typeof margin === 'number'
+        ? { top: margin, right: margin, bottom: margin, left: margin }
+        : margin;
+    this.marginTop = box.top;
+    this.marginRight = box.right;
+    this.marginBottom = box.bottom;
+    this.marginLeft = box.left;
+    this.margin = box.left;
+    this.contentW = Math.max(30, this.pageW - this.marginLeft - this.marginRight);
+    this.y = this.marginTop + (options.headerText ? 8 : 0);
     this.fontFamily = fontFamily;
     this.lineFactor = lineFactor;
     this.headerText = options.headerText || '';
@@ -763,7 +843,7 @@ class MultiPagePdfWriter {
   }
 
   get bottomLimit(): number {
-    return this.pageH - this.margin - (this.showPageNumbers || this.footerText ? 8 : 0);
+    return this.pageH - this.marginBottom - (this.showPageNumbers || this.footerText ? 8 : 0);
   }
 
   ensureSpace(heightNeededMm: number): void {
@@ -774,7 +854,7 @@ class MultiPagePdfWriter {
 
   newPage(): void {
     this.pdf.addPage();
-    this.y = this.margin + (this.headerText ? 8 : 0);
+    this.y = this.marginTop + (this.headerText ? 8 : 0);
   }
 
   writeParagraph(
@@ -1083,7 +1163,7 @@ class MultiPagePdfWriter {
     this.ensureSpace(6);
     this.pdf.setDrawColor(203, 213, 225);
     this.pdf.setLineWidth(0.3);
-    this.pdf.line(this.margin, this.y, this.pageW - this.margin, this.y);
+    this.pdf.line(this.marginLeft, this.y, this.pageW - this.marginRight, this.y);
     this.y += 4.5;
   }
 
@@ -1169,7 +1249,7 @@ class MultiPagePdfWriter {
     const cleanCap = normalizePdfUnicodeText(meta?.caption?.trim() || '');
     const showCaption = Boolean((cleanCap && cleanCap.toLowerCase() !== 'image') || meta?.href);
     const captionH = showCaption ? 6 : 0;
-    const maxCapH = Math.min(maxHeightMm ?? 125, this.pageH - this.margin * 2 - 22);
+    const maxCapH = Math.min(maxHeightMm ?? 125, this.pageH - this.marginTop - this.marginBottom - 22);
     const availableH = Math.min(maxCapH, this.bottomLimit - this.y - captionH - 6);
     if (availableH < 36) {
       this.newPage();
@@ -1269,42 +1349,42 @@ class MultiPagePdfWriter {
       this.pdf.setFontSize(8.5);
       this.pdf.setTextColor(100, 116, 139);
 
-      const headerY = this.margin - 4;
-      const footerY = this.pageH - Math.max(8, this.margin - 6);
+      const headerY = Math.max(6, this.marginTop - 4);
+      const footerY = this.pageH - Math.max(6, this.marginBottom - 6);
       const pageLabel = formatDocPageNumber(p, total, this.pageNumberFormat, this.lang);
       const pos = this.showPageNumbers ? this.pageNumberPosition : 'none';
 
       // Top Header + Top Page Number (avoid overlap when top-left is chosen)
       if (pos === 'top-left') {
-        this.pdf.text(pageLabel, this.margin, headerY);
+        this.pdf.text(pageLabel, this.marginLeft, headerY);
         if (this.headerText) {
-          this.pdf.text(this.headerText, this.pageW - this.margin, headerY, { align: 'right' });
+          this.pdf.text(this.headerText, this.pageW - this.marginRight, headerY, { align: 'right' });
         }
       } else {
         if (this.headerText) {
-          this.pdf.text(this.headerText, this.margin, headerY);
+          this.pdf.text(this.headerText, this.marginLeft, headerY);
         }
         if (pos === 'top-center') {
-          this.pdf.text(pageLabel, this.pageW / 2, headerY, { align: 'center' });
+          this.pdf.text(pageLabel, this.marginLeft + this.contentW / 2, headerY, { align: 'center' });
         } else if (pos === 'top-right') {
-          this.pdf.text(pageLabel, this.pageW - this.margin, headerY, { align: 'right' });
+          this.pdf.text(pageLabel, this.pageW - this.marginRight, headerY, { align: 'right' });
         }
       }
 
       // Bottom Footer + Bottom Page Number (avoid overlap when bottom-left is chosen)
       if (pos === 'bottom-left') {
-        this.pdf.text(pageLabel, this.margin, footerY);
+        this.pdf.text(pageLabel, this.marginLeft, footerY);
         if (this.footerText) {
-          this.pdf.text(this.footerText, this.pageW - this.margin, footerY, { align: 'right' });
+          this.pdf.text(this.footerText, this.pageW - this.marginRight, footerY, { align: 'right' });
         }
       } else {
         if (this.footerText) {
-          this.pdf.text(this.footerText, this.margin, footerY);
+          this.pdf.text(this.footerText, this.marginLeft, footerY);
         }
         if (pos === 'bottom-center') {
-          this.pdf.text(pageLabel, this.pageW / 2, footerY, { align: 'center' });
+          this.pdf.text(pageLabel, this.marginLeft + this.contentW / 2, footerY, { align: 'center' });
         } else if (pos === 'bottom-right') {
-          this.pdf.text(pageLabel, this.pageW - this.margin, footerY, { align: 'right' });
+          this.pdf.text(pageLabel, this.pageW - this.marginRight, footerY, { align: 'right' });
         }
       }
     }
@@ -1777,8 +1857,8 @@ export function buildDocumentPdfBytes(
     compress: true,
   });
 
-  const margin = resolveEffectiveMarginMm(doc, options.margin);
-  const layout = doc.docSettings?.pageLayout;
+  const marginBox = resolveEffectiveMarginBoxMm(doc, options.margin, options.customMarginsMm);
+  const layout = resolveActivePageLayout(doc);
   const titlePlacement = options.titlePlacement ?? layout?.printTitlePlacement ?? 'none';
   const numPlacement =
     options.pageNumberPlacement ?? (options.showPageNumbers ? 'footer' : 'none');
@@ -1813,7 +1893,7 @@ export function buildDocumentPdfBytes(
 
   const writer = new MultiPagePdfWriter(
     pdf,
-    margin,
+    marginBox,
     templateFont,
     getLineHeightFactor(doc),
     {
@@ -2554,7 +2634,8 @@ export function buildIsolatedPrintDocument(
   lang: Language = 'id'
 ): IsolatedPrintDocument {
   const options = getDefaultPrintOptions(doc, rawOptions);
-  const marginMm = resolveEffectiveMarginMm(doc, options.margin);
+  const marginBox = resolveEffectiveMarginBoxMm(doc, options.margin, options.customMarginsMm);
+  const activeLayout = resolveActivePageLayout(doc);
   const dim = resolvePaperDimensionsMm(options);
   const pageWmm = options.orientation === 'landscape' ? dim.h : dim.w;
   const pageHmm = options.orientation === 'landscape' ? dim.w : dim.h;
@@ -2565,6 +2646,22 @@ export function buildIsolatedPrintDocument(
       ? `${options.paperSize.toUpperCase()} ${options.orientation}`
       : `${pageWmm}mm ${pageHmm}mm`;
 
+  // True proportional preview geometry so Portrait vs Landscape flips visibly inside PrintPreviewModal
+  // and ruler margins (top/right/bottom/left) match exact paper scale.
+  const previewSheetWidthPx =
+    doc.type === 'presentations'
+      ? 740
+      : options.orientation === 'landscape'
+      ? 720
+      : 480;
+  const pxPerMm = previewSheetWidthPx / Math.max(100, pageWmm);
+  const previewMinHeightPx = Math.round(pageHmm * pxPerMm);
+  const previewPadTopPx = Math.round(marginBox.top * pxPerMm);
+  const previewPadRightPx = Math.round(marginBox.right * pxPerMm);
+  const previewPadBottomPx = Math.round(marginBox.bottom * pxPerMm);
+  const previewPadLeftPx = Math.round(marginBox.left * pxPerMm);
+  const pageMarginCss = `${marginBox.top}mm ${marginBox.right}mm ${marginBox.bottom}mm ${marginBox.left}mm`;
+
   const tpl = resolvePdfTemplateConfig(doc, options.pdfTemplate, lang);
   const accentHex = sanitizePdfHexColor(tpl.accentColor, '#1e40af');
 
@@ -2573,9 +2670,9 @@ export function buildIsolatedPrintDocument(
       ? `Georgia, 'Times New Roman', serif`
       : tpl.templateId === 'business_report'
       ? `'DM Sans', 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif`
-      : doc.docSettings?.pageLayout?.fontFamily === 'serif'
+      : activeLayout?.fontFamily === 'serif'
       ? `Georgia, 'Times New Roman', serif`
-      : doc.docSettings?.pageLayout?.fontFamily === 'mono'
+      : activeLayout?.fontFamily === 'mono'
       ? `'JetBrains Mono', ui-monospace, monospace`
       : `'DM Sans', 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif`;
 
@@ -2584,9 +2681,9 @@ export function buildIsolatedPrintDocument(
       ? '1.45'
       : tpl.templateId === 'formal_letter'
       ? '1.55'
-      : doc.docSettings?.pageLayout?.lineSpacing || '1.5';
-  const headerText = doc.docSettings?.pageLayout?.headerText?.trim() || '';
-  const footerText = doc.docSettings?.pageLayout?.footerText?.trim() || '';
+      : activeLayout?.lineSpacing || '1.5';
+  const headerText = activeLayout?.headerText?.trim() || '';
+  const footerText = activeLayout?.footerText?.trim() || '';
 
   let bodyHtml = '';
   let estimatedPages = 1;
@@ -3103,14 +3200,14 @@ export function buildIsolatedPrintDocument(
   <style>
     @page {
       size: ${pageSizeCss};
-      margin: ${doc.type === 'presentations' ? '0mm' : `${marginMm}mm`};
+      margin: ${doc.type === 'presentations' ? '0mm' : pageMarginCss};
       ${pageCounterCss}
     }
     * { box-sizing: border-box; }
     html, body {
       margin: 0;
       padding: 0;
-      background: #f1f5f9;
+      background: #e2e8f0;
       color: #0f172a;
       font-family: ${fontCss};
       font-size: 10.5pt;
@@ -3119,22 +3216,49 @@ export function buildIsolatedPrintDocument(
       print-color-adjust: exact;
     }
     .print-sheet-wrapper {
-      max-width: ${doc.type === 'presentations' ? '960px' : options.orientation === 'landscape' ? '1040px' : '794px'};
-      margin: 20px auto;
+      position: relative;
+      width: min(calc(100% - 24px), ${previewSheetWidthPx}px);
+      min-height: ${doc.type === 'presentations' ? 'auto' : `${previewMinHeightPx}px`};
+      aspect-ratio: ${doc.type === 'presentations' ? 'auto' : `${pageWmm} / ${pageHmm}`};
+      margin: 18px auto;
       background: #ffffff;
-      padding: ${doc.type === 'presentations' ? '20px' : '44px 48px'};
-      box-shadow: 0 2px 14px rgba(15, 23, 42, 0.08);
-      border-radius: 6px;
+      padding: ${
+        doc.type === 'presentations'
+          ? '20px'
+          : `${previewPadTopPx}px ${previewPadRightPx}px ${previewPadBottomPx}px ${previewPadLeftPx}px`
+      };
+      box-shadow: 0 6px 24px rgba(15, 23, 42, 0.14);
+      border: 1px solid #cbd5e1;
+      border-radius: 4px;
+      display: flex;
+      flex-direction: column;
+    }
+    .print-sheet-wrapper::before {
+      content: "";
+      position: absolute;
+      top: ${previewPadTopPx}px;
+      right: ${previewPadRightPx}px;
+      bottom: ${previewPadBottomPx}px;
+      left: ${previewPadLeftPx}px;
+      border: 1px dashed rgba(59, 130, 246, 0.28);
+      pointer-events: none;
+      display: ${doc.type === 'presentations' ? 'none' : 'block'};
     }
     @media print {
       html, body { background: #ffffff !important; }
       .print-sheet-wrapper {
+        width: auto !important;
         max-width: none !important;
+        min-height: 0 !important;
+        aspect-ratio: auto !important;
         margin: 0 !important;
         padding: 0 !important;
+        border: none !important;
         box-shadow: none !important;
         border-radius: 0 !important;
+        display: block !important;
       }
+      .print-sheet-wrapper::before { display: none !important; }
     }
     h1 { font-size: 20pt; margin: 0 0 8pt; line-height: 1.25; color: #0f172a; }
     h2 { font-size: 14pt; margin: 16pt 0 6pt; line-height: 1.3; color: #0f172a; break-after: avoid; }

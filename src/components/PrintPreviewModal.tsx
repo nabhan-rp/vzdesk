@@ -16,9 +16,20 @@ import type {
   DocPaperSize,
   ExportHistoryEntry,
   Language,
+  MeasurementUnit,
   PdfTemplateConfig,
   PdfTemplateId,
 } from '../types/desk';
+import {
+  formatLengthFromMm,
+  formatPaperDimensions,
+  formatPaperSizeOptionLabel,
+  getUnitInputStep,
+  getUnitShortLabel,
+  mmToUnit,
+  unitToMm,
+  useMeasurementUnit,
+} from '../utils/measurementUnit';
 import {
   buildIsolatedPrintDocument,
   captureVisualElementAsDataUrl,
@@ -26,6 +37,8 @@ import {
   downloadDocumentAsPdf,
   getDefaultPrintOptions,
   printDocumentViaIsolatedIframe,
+  resolveEffectiveMarginBoxMm,
+  resolvePaperDimensionsMm,
   resolvePdfTemplateConfig,
   type PrintExportOptions,
 } from '../utils/pdfPrintEngine';
@@ -60,6 +73,7 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
           includeFormResponses: true,
         }
   );
+  const [unit, setUnit] = useMeasurementUnit();
   const [capturingVisual, setCapturingVisual] = useState(false);
   const [exportingPdf, setExportingPdf] = useState(false);
   const [printing, setPrinting] = useState(false);
@@ -468,9 +482,31 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
               </div>
             )}
 
-            <div className="flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-200">
-              <SlidersHorizontal className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
-              <span>{lang === 'id' ? 'Pengaturan Halaman' : 'Page Setup'}</span>
+            <div className="flex items-center justify-between gap-2 text-xs font-semibold text-slate-700 dark:text-slate-200">
+              <div className="flex items-center gap-2">
+                <SlidersHorizontal className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                <span>{lang === 'id' ? 'Pengaturan Halaman' : 'Page Setup'}</span>
+              </div>
+              <div
+                data-testid="print-unit-switcher"
+                className="inline-flex rounded-md border border-slate-200 dark:border-[#232732] overflow-hidden bg-white dark:bg-[#13161C]"
+              >
+                {(['cm', 'mm', 'in'] as MeasurementUnit[]).map((u) => (
+                  <button
+                    key={u}
+                    type="button"
+                    data-testid={`print-unit-${u}`}
+                    onClick={() => setUnit(u)}
+                    className={`px-1.5 py-0.5 text-[10px] font-mono font-semibold cursor-pointer transition-colors ${
+                      unit === u
+                        ? 'bg-blue-600 text-white'
+                        : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1C202B]'
+                    }`}
+                  >
+                    {u}
+                  </button>
+                ))}
+              </div>
             </div>
 
             {!isPresentation && (
@@ -487,53 +523,52 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
                         paperSize: e.target.value as DocPaperSize,
                       }))
                     }
-                    className="w-full px-2.5 py-2 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-xs text-slate-900 dark:text-slate-100"
+                    className="w-full px-2.5 py-2 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-xs text-slate-900 dark:text-slate-100 tabular-nums"
                   >
-                    <option value="a4">A4 (210 × 297 mm)</option>
-                    <option value="f4">F4 / Folio (215 × 330 mm)</option>
-                    <option value="letter">Letter (216 × 279 mm)</option>
-                    <option value="legal">Legal (216 × 356 mm)</option>
-                    <option value="a3">A3 (297 × 420 mm)</option>
-                    <option value="a5">A5 (148 × 210 mm)</option>
-                    <option value="b5">B5 (176 × 250 mm)</option>
-                    <option value="custom">Custom (mm)</option>
+                    {(['a4', 'f4', 'letter', 'legal', 'a3', 'a5', 'b5', 'custom'] as DocPaperSize[]).map(
+                      (ps) => (
+                        <option key={ps} value={ps}>
+                          {formatPaperSizeOptionLabel(ps, unit, lang)}
+                        </option>
+                      )
+                    )}
                   </select>
                   {options.paperSize === 'custom' && (
                     <div className="grid grid-cols-2 gap-1.5 pt-1">
                       <div>
                         <span className="block text-[10px] text-slate-500 dark:text-slate-400 mb-0.5">
-                          {lang === 'id' ? 'Lebar (mm)' : 'Width (mm)'}
+                          {lang === 'id' ? `Lebar (${getUnitShortLabel(unit)})` : `Width (${getUnitShortLabel(unit)})`}
                         </span>
                         <input
                           type="number"
-                          min={100}
-                          max={420}
-                          value={options.customWidthMm ?? 210}
-                          onChange={(e) =>
+                          step={getUnitInputStep(unit)}
+                          value={mmToUnit(options.customWidthMm ?? 210, unit)}
+                          onChange={(e) => {
+                            const mm = unitToMm(Number(e.target.value) || 0, unit);
                             setOptions((prev) => ({
                               ...prev,
-                              customWidthMm: Math.max(100, Math.min(420, Number(e.target.value) || 210)),
-                            }))
-                          }
-                          className="w-full px-2 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-xs text-slate-900 dark:text-slate-100"
+                              customWidthMm: Math.max(100, Math.min(420, mm || 210)),
+                            }));
+                          }}
+                          className="w-full px-2 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-xs text-slate-900 dark:text-slate-100 tabular-nums"
                         />
                       </div>
                       <div>
                         <span className="block text-[10px] text-slate-500 dark:text-slate-400 mb-0.5">
-                          {lang === 'id' ? 'Tinggi (mm)' : 'Height (mm)'}
+                          {lang === 'id' ? `Tinggi (${getUnitShortLabel(unit)})` : `Height (${getUnitShortLabel(unit)})`}
                         </span>
                         <input
                           type="number"
-                          min={120}
-                          max={594}
-                          value={options.customHeightMm ?? 297}
-                          onChange={(e) =>
+                          step={getUnitInputStep(unit)}
+                          value={mmToUnit(options.customHeightMm ?? 297, unit)}
+                          onChange={(e) => {
+                            const mm = unitToMm(Number(e.target.value) || 0, unit);
                             setOptions((prev) => ({
                               ...prev,
-                              customHeightMm: Math.max(120, Math.min(594, Number(e.target.value) || 297)),
-                            }))
-                          }
-                          className="w-full px-2 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-xs text-slate-900 dark:text-slate-100"
+                              customHeightMm: Math.max(120, Math.min(594, mm || 297)),
+                            }));
+                          }}
+                          className="w-full px-2 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-xs text-slate-900 dark:text-slate-100 tabular-nums"
                         />
                       </div>
                     </div>
@@ -549,6 +584,7 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
                       <button
                         key={ori}
                         type="button"
+                        data-testid={`print-orient-${ori}`}
                         onClick={() => setOptions((prev) => ({ ...prev, orientation: ori }))}
                         className={`px-2.5 py-1.5 rounded-lg border text-xs font-medium cursor-pointer transition-colors ${
                           options.orientation === ori
@@ -570,15 +606,26 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
 
                 <div className="space-y-1.5">
                   <label className="block text-xs font-medium text-slate-600 dark:text-slate-300">
-                    {lang === 'id' ? 'Margin Halaman' : 'Margins'}
+                    {lang === 'id' ? `Margin Halaman (${getUnitShortLabel(unit)})` : `Margins (${getUnitShortLabel(unit)})`}
                   </label>
-                  <div className="grid grid-cols-3 gap-1.5">
-                    {(['narrow', 'normal', 'wide'] as DocMarginPreset[]).map((m) => (
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {(['narrow', 'normal', 'wide', 'custom'] as DocMarginPreset[]).map((m) => (
                       <button
                         key={m}
                         type="button"
-                        onClick={() => setOptions((prev) => ({ ...prev, margin: m }))}
-                        className={`px-2 py-1.5 rounded-lg border text-xs font-medium cursor-pointer transition-colors ${
+                        data-testid={`print-margin-${m}`}
+                        onClick={() =>
+                          setOptions((prev) => ({
+                            ...prev,
+                            margin: m,
+                            customMarginsMm:
+                              m === 'custom'
+                                ? prev.customMarginsMm ||
+                                  resolveEffectiveMarginBoxMm(doc, prev.margin, prev.customMarginsMm)
+                                : prev.customMarginsMm,
+                          }))
+                        }
+                        className={`px-2 py-1.5 rounded-lg border text-xs font-medium cursor-pointer transition-colors whitespace-nowrap ${
                           options.margin === m
                             ? 'border-blue-600 bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300'
                             : 'border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-slate-600 dark:text-slate-300'
@@ -592,10 +639,55 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
                           ? lang === 'id'
                             ? 'Lebar'
                             : 'Wide'
+                          : m === 'custom'
+                          ? lang === 'id'
+                            ? 'Mistar (Kustom)'
+                            : 'Ruler (Custom)'
                           : 'Normal'}
                       </button>
                     ))}
                   </div>
+                  {options.margin === 'custom' && (() => {
+                    const activeBox = resolveEffectiveMarginBoxMm(doc, 'custom', options.customMarginsMm);
+                    const sides: { key: 'top' | 'bottom' | 'left' | 'right'; id: string; en: string }[] = [
+                      { key: 'top', id: 'Atas', en: 'Top' },
+                      { key: 'bottom', id: 'Bawah', en: 'Bottom' },
+                      { key: 'left', id: 'Kiri', en: 'Left' },
+                      { key: 'right', id: 'Kanan', en: 'Right' },
+                    ];
+                    return (
+                      <div
+                        data-testid="print-custom-margins-editor"
+                        className="grid grid-cols-2 gap-1.5 pt-1 p-2 rounded-lg border border-blue-200/80 dark:border-blue-500/30 bg-blue-50/50 dark:bg-blue-950/20"
+                      >
+                        {sides.map((s) => (
+                          <label key={s.key} className="block">
+                            <span className="block text-[10px] text-slate-500 dark:text-slate-400 mb-0.5">
+                              {lang === 'id' ? s.id : s.en} ({getUnitShortLabel(unit)})
+                            </span>
+                            <input
+                              type="number"
+                              step={getUnitInputStep(unit)}
+                              data-testid={`print-custom-margin-${s.key}`}
+                              value={mmToUnit(activeBox[s.key], unit)}
+                              onChange={(e) => {
+                                const mm = Math.max(4, Math.min(85, unitToMm(Number(e.target.value) || 0, unit)));
+                                setOptions((prev) => ({
+                                  ...prev,
+                                  margin: 'custom',
+                                  customMarginsMm: {
+                                    ...resolveEffectiveMarginBoxMm(doc, 'custom', prev.customMarginsMm),
+                                    [s.key]: mm,
+                                  },
+                                }));
+                              }}
+                              className="w-full px-2 py-1 rounded border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-xs font-mono tabular-nums text-slate-900 dark:text-slate-100"
+                            />
+                          </label>
+                        ))}
+                      </div>
+                    );
+                  })()}
                 </div>
               </>
             )}
@@ -803,7 +895,35 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
           </aside>
 
           {/* Isolated Live Multi-Page Preview Canvas */}
-          <div className="flex-1 min-h-0 bg-slate-100 dark:bg-[#0B0D11] relative flex flex-col">
+          <div className="flex-1 min-h-0 bg-slate-200/80 dark:bg-[#0B0D11] relative flex flex-col">
+            {!isPresentation && (() => {
+              const dim = resolvePaperDimensionsMm(options);
+              const wMm = options.orientation === 'landscape' ? dim.h : dim.w;
+              const hMm = options.orientation === 'landscape' ? dim.w : dim.h;
+              const mb = resolveEffectiveMarginBoxMm(doc, options.margin, options.customMarginsMm);
+              return (
+                <div
+                  data-testid="print-preview-geometry-bar"
+                  className="px-3.5 py-1.5 bg-white/95 dark:bg-[#13161C] border-b border-slate-200 dark:border-[#232732] flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono tabular-nums text-slate-600 dark:text-slate-300 shrink-0"
+                >
+                  <span>
+                    {options.paperSize.toUpperCase()} ·{' '}
+                    {options.orientation === 'landscape'
+                      ? lang === 'id'
+                        ? 'Lanskap'
+                        : 'Landscape'
+                      : lang === 'id'
+                      ? 'Potret'
+                      : 'Portrait'}{' '}
+                    ({formatPaperDimensions(wMm, hMm, unit)})
+                  </span>
+                  <span className="text-slate-500 dark:text-slate-400">
+                    Margin: A {formatLengthFromMm(mb.top, unit)} · B {formatLengthFromMm(mb.bottom, unit)} · Ki{' '}
+                    {formatLengthFromMm(mb.left, unit)} · Ka {formatLengthFromMm(mb.right, unit)}
+                  </span>
+                </div>
+              );
+            })()}
             {capturingVisual && (
               <div className="absolute inset-0 z-10 flex items-center justify-center bg-white/75 dark:bg-[#0B0D11]/75 text-xs text-slate-600 dark:text-slate-300 gap-2">
                 <Loader2 className="w-4 h-4 animate-spin text-blue-600" />
@@ -819,7 +939,7 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
               data-testid="print-preview-iframe"
               sandbox="allow-same-origin"
               srcDoc={previewDoc.html}
-              className="w-full h-full border-0 bg-slate-100"
+              className="w-full flex-1 min-h-0 border-0 bg-slate-200/80"
             />
           </div>
         </div>

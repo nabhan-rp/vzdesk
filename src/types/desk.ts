@@ -207,7 +207,19 @@ export interface UserCustomFont {
   trashedAt?: string;
 }
 
-export type WorkspaceAssetFormat = 'png' | 'jpeg' | 'webp' | 'avif' | 'jxl' | 'gif' | 'svg';
+export type WorkspaceAssetFormat =
+  | 'png'
+  | 'jpeg'
+  | 'webp'
+  | 'avif'
+  | 'jxl'
+  | 'gif'
+  | 'svg'
+  | 'ris'
+  | 'bib'
+  | 'file';
+
+export type ShortcutTargetStatus = 'active' | 'in_recycle_bin' | 'deleted';
 
 export interface WorkspaceAssetItem {
   id: string;
@@ -230,6 +242,18 @@ export interface WorkspaceAssetItem {
   height?: number;
   uploadedAt: string;
   trashedAt?: string;
+  /** Content-addressed R2 deduplication & reference counting */
+  ownerEmail?: string;
+  ownerName?: string;
+  refCount?: number;
+  copiedFromAssetId?: string;
+  copiedFromOwnerEmail?: string;
+  /** Lightweight symlink-style shortcut (does not increment physical R2 refCount) */
+  isShortcut?: boolean;
+  shortcutTargetId?: string;
+  shortcutTargetOwnerEmail?: string;
+  shortcutTargetOwnerName?: string;
+  shortcutTargetStatus?: ShortcutTargetStatus;
 }
 
 export interface SharedBucket {
@@ -858,6 +882,22 @@ export interface MetricsData {
 }
 
 // 15. VZ Chat
+export interface ChatMediaAttachment {
+  id: string;
+  assetId: string;
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+  sha256: string;
+  r2Key?: string;
+  url?: string;
+  remoteUrl?: string;
+  dataUrl?: string;
+  previewDataUrl?: string;
+  ownerEmail?: string;
+  ownerName?: string;
+}
+
 export interface ChatMessage {
   id: string;
   senderName: string;
@@ -865,6 +905,15 @@ export interface ChatMessage {
   text: string;
   sentAt: string;
   attachedDocId?: string;
+  /** Image or file attachments stored in sender's /assets (R2 content-addressed) */
+  attachments?: ChatMediaAttachment[];
+  /** Zero-zombie deletion metadata: original text/attachments are permanently scrubbed */
+  isDeleted?: boolean;
+  deletedByRole?: 'creator' | 'sender';
+  deletedAt?: string;
+  /** Flat unbubbled system notice row (e.g. "Log/riwayat pesan telah dihapus") */
+  isSystemNotice?: boolean;
+  systemNoticeType?: 'history_cleared' | 'welcome' | 'info';
 }
 
 export interface ChatChannel {
@@ -1023,12 +1072,14 @@ export type DocBulletStyle = 'disc' | 'arrow' | 'square' | 'triangle' | 'check' 
 export type DocNumberingStyle = 'decimal' | 'lower-alpha' | 'upper-alpha' | 'lower-roman' | 'upper-roman';
 export type DocBorderStyle = 'solid' | 'dashed' | 'dotted' | 'double';
 
+export type MeasurementUnit = 'cm' | 'mm' | 'in';
+
 export interface DocCustomMarginsMm {
   top: number;
   bottom: number;
   left: number;
   right: number;
-  unit?: 'mm' | 'cm' | 'px';
+  unit?: MeasurementUnit | 'px';
 }
 
 export interface DocReviewComment {
@@ -1078,6 +1129,7 @@ export interface DocPageLayoutConfig {
   autoMarkdownTagging?: boolean;
   watermarkText?: string;
   showRuler?: boolean;
+  measurementUnit?: MeasurementUnit;
   showCosmeticGridlines?: boolean;
   showGridlines?: boolean;
   firstLineIndentMm?: number;

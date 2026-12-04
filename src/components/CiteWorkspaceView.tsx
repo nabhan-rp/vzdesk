@@ -39,6 +39,7 @@ import {
 } from '../utils/citationEngine';
 import { downloadTextFile, slugifyFilename } from '../utils/download';
 import { isCitationLibraryDocument } from '../utils/ownershipAndTags';
+import { uploadCitationAssetToWorkspace } from '../utils/workspaceAssets';
 
 const CITE_LIBRARY_STORAGE_KEY = 'vz_cite_personal_library_v1';
 
@@ -536,6 +537,48 @@ export const CiteWorkspaceView: React.FC<CiteWorkspaceViewProps> = ({
           >
             <Download className="h-3.5 w-3.5 text-indigo-600" />
             .ris (Mendeley/Zotero)
+          </button>
+          <button
+            type="button"
+            data-testid="cite-save-ris-assets-btn"
+            onClick={async () => {
+              const res = await uploadCitationAssetToWorkspace({
+                fileName: slugifyFilename('vz-cite-library', 'ris'),
+                format: 'ris',
+                content: citationsToRis(library),
+              });
+              setStatusMsg(res.message[lang]);
+            }}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 dark:border-blue-800 bg-blue-50/70 dark:bg-blue-950/30 px-3 py-1.5 text-xs font-semibold text-blue-700 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-900/40 cursor-pointer"
+            title={
+              lang === 'id'
+                ? 'Simpan dataset .ris ke /assets (deduplikasi SHA-256 R2)'
+                : 'Save .ris dataset to /assets (R2 SHA-256 deduplicated)'
+            }
+          >
+            <Upload className="h-3.5 w-3.5" />
+            <span>{lang === 'id' ? 'Simpan .ris ke /assets' : 'Save .ris to /assets'}</span>
+          </button>
+          <button
+            type="button"
+            data-testid="cite-save-bib-assets-btn"
+            onClick={async () => {
+              const res = await uploadCitationAssetToWorkspace({
+                fileName: slugifyFilename('vz-cite-library', 'bib'),
+                format: 'bib',
+                content: citationsToBibtex(library),
+              });
+              setStatusMsg(res.message[lang]);
+            }}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 dark:border-emerald-800 bg-emerald-50/70 dark:bg-emerald-950/30 px-3 py-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/40 cursor-pointer"
+            title={
+              lang === 'id'
+                ? 'Simpan dataset .bib ke /assets (deduplikasi SHA-256 R2)'
+                : 'Save .bib dataset to /assets (R2 SHA-256 deduplicated)'
+            }
+          >
+            <Upload className="h-3.5 w-3.5" />
+            <span>{lang === 'id' ? 'Simpan .bib ke /assets' : 'Save .bib to /assets'}</span>
           </button>
         </div>
       </div>

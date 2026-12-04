@@ -126,6 +126,17 @@ import { isAppendOnlyDocType } from './src/utils/cowDeltaEngine';
 import { deduplicateCollaborators, resolveSocketPeerRole } from './src/utils/presenceDedupe';
 import { sanitizeVaultAuditMeta } from './src/utils/logExportEngine';
 import { LocalUnifiedLogStore } from './src/utils/serverUnifiedLogStore';
+import {
+  countPhysicalBlobReferences,
+  evaluatePermanentDeleteRefCount,
+  findExistingPhysicalBlobBySha256,
+  resolveShortcutTargetStatus,
+  type RefCountedBlobRecord,
+} from './src/utils/r2RefCountEngine';
+import {
+  purgeAllChatChannelHistory,
+  scrubChatMessagesInChannel,
+} from './src/utils/chatModerationEngine';
 import type {
   AbuseModerationAction,
   AbuseReportRecord,
@@ -4289,6 +4300,41 @@ async function startServer() {
   // Cloudflare R2 Mirror Routes (Workspace Assets `/api/assets` & Custom Fonts `/api/fonts`)
   // (r2AssetsStore & r2FontsStore initialized at module scope so document routes can offload oversized Base64 assets)
 
+  const toRefRecordServer = (a: StoredR2Asset): RefCountedBlobRecord => ({
+    id: a.id,
+    ownerKey: a.ownerSub,
+    fileName: a.fileName,
+    sha256: a.sha256,
+    localFileName: a.localFileName,
+    sizeBytes: a.sizeBytes,
+    trashedAt: a.trashedAt || null,
+    isShortcut: Boolean(a.isShortcut),
+    shortcutTargetId: a.shortcutTargetId || null,
+    shortcutTargetOwnerEmail: a.shortcutTargetOwnerEmail || null,
+    shortcutTargetOwnerName: a.shortcutTargetOwnerName || null,
+  });
+
+  const hydrateAssetForClient = (a: StoredR2Asset): WorkspaceAssetItem => {
+    const allRefs = r2AssetsStore.map(toRefRecordServer);
+    const refCount = countPhysicalBlobReferences(allRefs, {
+      sha256: a.sha256,
+      localFileName: a.localFileName,
+    });
+    const base = stripOwnerMeta(a);
+    if (a.isShortcut) {
+      const shortcutTargetStatus = resolveShortcutTargetStatus(toRefRecordServer(a), allRefs);
+      return {
+        ...base,
+        refCount,
+        shortcutTargetStatus,
+      };
+    }
+    return {
+      ...base,
+      refCount: Math.max(1, refCount),
+    };
+  };
+
   app.get('/api/assets/file/:id', (req, res) => {
     const assetId = String(req.params.id || '').trim();
     if (!R2_OBJECT_ID_PATTERN.test(assetId)) {
@@ -4300,15 +4346,35 @@ async function startServer() {
       res.status(404).json({ error: 'Aset tidak ditemukan.' });
       return;
     }
-    const diskPath = resolveConfinedPath(R2_ASSETS_DIR, found.localFileName);
+    let resolvedAsset = found;
+    if (found.isShortcut && found.shortcutTargetId) {
+      const target = r2AssetsStore.find((a) => a.id === found.shortcutTargetId && !a.isShortcut);
+      if (!target) {
+        res.status(404).json({
+          error: 'Berkas ini telah dihapus oleh pemilik. Hapus pintasan?',
+          shortcutTargetStatus: 'deleted',
+        });
+        return;
+      }
+      if (target.trashedAt) {
+        res.status(404).json({
+          error:
+            'Berkas ini sedang berada di Recycle Bin. Anda dapat menunggu pemilik memulihkannya atau menghapus pintasan ini.',
+          shortcutTargetStatus: 'in_recycle_bin',
+        });
+        return;
+      }
+      resolvedAsset = target;
+    }
+    const diskPath = resolveConfinedPath(R2_ASSETS_DIR, resolvedAsset.localFileName);
     if (!diskPath || !fs.existsSync(diskPath)) {
       res.status(404).json({ error: 'Berkas biner aset tidak ditemukan.' });
       return;
     }
-    res.setHeader('Content-Type', found.mimeType || 'application/octet-stream');
+    res.setHeader('Content-Type', resolvedAsset.mimeType || 'application/octet-stream');
     res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
     res.setHeader('X-Content-Type-Options', 'nosniff');
-    if (found.format === 'svg' || found.mimeType === 'image/svg+xml') {
+    if (resolvedAsset.format === 'svg' || resolvedAsset.mimeType === 'image/svg+xml') {
       res.setHeader('Content-Security-Policy', "sandbox; default-src 'none'");
     }
     res.sendFile(diskPath);
@@ -4318,9 +4384,12 @@ async function startServer() {
     const caller = await resolveCallerFromRequest(req);
     const ownerSub = caller.sub || caller.email || 'local-dev-user';
     const owned = r2AssetsStore.filter((a) => a.ownerSub === ownerSub);
-    const assets = owned.filter((a) => !a.trashedAt).map(stripOwnerMeta);
-    const trashedAssets = owned.filter((a) => Boolean(a.trashedAt)).map(stripOwnerMeta);
-    const totalBytes = assets.reduce((sum, a) => sum + Number(a.sizeBytes || 0), 0);
+    const assets = owned.filter((a) => !a.trashedAt).map(hydrateAssetForClient);
+    const trashedAssets = owned.filter((a) => Boolean(a.trashedAt)).map(hydrateAssetForClient);
+    const totalBytes = assets.reduce(
+      (sum, a) => sum + (a.isShortcut ? 0 : Number(a.sizeBytes || 0)),
+      0
+    );
     res.json({ assets, trashedAssets, totalBytes, r2Configured: true });
   });
 
@@ -4383,22 +4452,38 @@ async function startServer() {
 
     const bytes = decodeBase64PayloadNode(payload.base64 || '', 5 * 1024 * 1024);
     if (!bytes) {
-      res.status(400).json({ error: 'Payload gambar tidak valid atau melebihi batas 5 MB.' });
+      res.status(400).json({ error: 'Payload berkas tidak valid atau melebihi batas 5 MB.' });
       return;
     }
     const rawFileName = String(payload.fileName || 'image.webp');
-    const check = detectAndValidateImageBinary(rawFileName, String(payload.mimeType || ''), bytes);
-    if (!check.valid || !check.format || !check.mimeType) {
-      res.status(400).json({ error: check.error || 'Berkas aset gambar tidak valid.' });
-      return;
+    const lowerName = rawFileName.toLowerCase();
+    const isCitationFile = lowerName.endsWith('.ris') || lowerName.endsWith('.bib');
+    let validatedFormat: WorkspaceAssetItem['format'];
+    let validatedMime: string;
+
+    if (isCitationFile) {
+      validatedFormat = lowerName.endsWith('.ris') ? 'ris' : 'bib';
+      validatedMime =
+        validatedFormat === 'ris'
+          ? 'application/x-research-info-systems'
+          : 'application/x-bibtex';
+    } else {
+      const check = detectAndValidateImageBinary(rawFileName, String(payload.mimeType || ''), bytes);
+      if (!check.valid || !check.format || !check.mimeType) {
+        res.status(400).json({ error: check.error || 'Berkas aset gambar tidak valid.' });
+        return;
+      }
+      validatedFormat = check.format;
+      validatedMime = check.mimeType;
     }
+
     const sha256 = crypto.createHash('sha256').update(bytes).digest('hex');
     const rawSha =
       typeof payload.originalSha256 === 'string' && /^[a-f0-9]{64}$/i.test(payload.originalSha256)
         ? payload.originalSha256.toLowerCase()
         : sha256;
 
-    const owned = r2AssetsStore.filter((a) => a.ownerSub === ownerSub);
+    const owned = r2AssetsStore.filter((a) => a.ownerSub === ownerSub && !a.isShortcut);
     const activeOwned = owned.filter((a) => !a.trashedAt);
     const identicalActive = activeOwned.find(
       (a) =>
@@ -4409,7 +4494,7 @@ async function startServer() {
     if (identicalActive) {
       res.json({
         status: 'reused_identical_hash',
-        item: stripOwnerMeta(identicalActive),
+        item: hydrateAssetForClient(identicalActive),
         r2Stored: true,
         attributedToOwner,
         storageOwnerName,
@@ -4429,7 +4514,7 @@ async function startServer() {
       saveStoredR2Assets(r2AssetsStore);
       res.json({
         status: 'restored_from_trash',
-        item: stripOwnerMeta(identicalTrashed),
+        item: hydrateAssetForClient(identicalTrashed),
         r2Stored: true,
         attributedToOwner,
         storageOwnerName,
@@ -4444,18 +4529,29 @@ async function startServer() {
 
     const cleanFileName = sanitizeAssetFileName(rawFileName);
     const pathResolution = resolveUniqueAssetVirtualPath(cleanFileName, sha256, activeOwned);
-    const ownerHash = crypto.createHash('sha256').update(ownerSub).digest('hex').slice(0, 16);
     const assetId = `ast_${sha256.slice(0, 12)}_${crypto.randomBytes(8).toString('hex')}`;
-    const ext = check.format === 'jpeg' ? 'jpg' : check.format;
-    const localFileName = `${assetId}.${ext}`;
-    const r2Key = `users/${ownerHash}/assets/${localFileName}`;
+    const ext = validatedFormat === 'jpeg' ? 'jpg' : validatedFormat;
+
+    // Cross-user SHA-256 content-addressed deduplication: reuse existing physical R2/disk blob if already stored
+    const existingGlobalPhysical = findExistingPhysicalBlobBySha256(
+      r2AssetsStore.map(toRefRecordServer),
+      sha256
+    );
+    const existingSourceAsset = existingGlobalPhysical
+      ? r2AssetsStore.find((a) => a.id === existingGlobalPhysical.id)
+      : undefined;
+
+    let localFileName = existingSourceAsset?.localFileName || `blob_${sha256}.${ext}`;
+    let r2Key = existingSourceAsset?.r2Key || `blobs/sha256/${sha256}.${ext}`;
     const diskPath = resolveConfinedPath(R2_ASSETS_DIR, localFileName);
     if (!diskPath) {
       res.status(400).json({ error: 'Jalur berkas tidak valid.' });
       return;
     }
     if (!fs.existsSync(R2_ASSETS_DIR)) fs.mkdirSync(R2_ASSETS_DIR, { recursive: true });
-    fs.writeFileSync(diskPath, bytes);
+    if (!fs.existsSync(diskPath)) {
+      fs.writeFileSync(diskPath, bytes);
+    }
 
     const origBytes =
       typeof payload.originalSizeBytes === 'number' && payload.originalSizeBytes > 0
@@ -4471,11 +4567,13 @@ async function startServer() {
     const entry: StoredR2Asset = {
       id: assetId,
       ownerSub,
+      ownerEmail: caller.email || undefined,
+      ownerName: caller.name || undefined,
       localFileName,
       fileName: pathResolution.finalFileName,
       virtualPath: pathResolution.virtualPath,
-      mimeType: check.mimeType,
-      format: check.format,
+      mimeType: validatedMime,
+      format: validatedFormat,
       sizeBytes: bytes.byteLength,
       sha256,
       originalSha256: rawSha !== sha256 ? rawSha : undefined,
@@ -4497,10 +4595,184 @@ async function startServer() {
     res.status(201).json({
       status: pathResolution.hadNameCollision ? 'renamed_different_hash' : 'uploaded_new',
       conflictingPath: pathResolution.conflictingPath,
-      item: stripOwnerMeta(entry),
+      item: hydrateAssetForClient(entry),
       r2Stored: true,
+      deduplicatedPhysicalBlob: Boolean(existingSourceAsset),
       attributedToOwner,
       storageOwnerName,
+    });
+  });
+
+  // Copy shared asset to caller's workspace (/assets): counts toward copier's quota, reuses 1 physical R2 blob via SHA-256
+  app.post('/api/assets/copy-to-workspace', authGuard, express.json({ limit: '8mb' }), async (req, res) => {
+    const caller = await resolveCallerFromRequest(req);
+    const ownerSub = caller.sub || caller.email || 'local-dev-user';
+    const body = (req.body || {}) as {
+      sourceAssetId?: string;
+      fileName?: string;
+      mimeType?: string;
+      format?: WorkspaceAssetItem['format'];
+      sizeBytes?: number;
+      sha256?: string;
+      base64?: string;
+      sourceOwnerEmail?: string;
+      sourceOwnerName?: string;
+    };
+
+    const sourceById = body.sourceAssetId
+      ? r2AssetsStore.find((a) => a.id === body.sourceAssetId && !a.isShortcut)
+      : undefined;
+    const sourceBySha =
+      !sourceById && body.sha256
+        ? r2AssetsStore.find(
+            (a) =>
+              !a.isShortcut &&
+              a.sha256.toLowerCase() === String(body.sha256).trim().toLowerCase()
+          )
+        : undefined;
+    const sourceAsset = sourceById || sourceBySha;
+
+    const sha256 = sourceAsset?.sha256 || String(body.sha256 || '').trim().toLowerCase();
+    if (!sha256) {
+      res.status(400).json({ error: 'SHA-256 atau sourceAssetId diperlukan untuk menyalin aset.' });
+      return;
+    }
+
+    const ownedActive = r2AssetsStore.filter((a) => a.ownerSub === ownerSub && !a.trashedAt && !a.isShortcut);
+    const alreadyCopied = ownedActive.find((a) => a.sha256 === sha256);
+    if (alreadyCopied) {
+      const hydrated = hydrateAssetForClient(alreadyCopied);
+      res.json({
+        status: 'reused_identical_hash',
+        item: hydrated,
+        refCount: hydrated.refCount,
+      });
+      return;
+    }
+
+    const fileName = sanitizeAssetFileName(body.fileName || sourceAsset?.fileName || 'shared-asset.webp');
+    const pathResolution = resolveUniqueAssetVirtualPath(fileName, sha256, ownedActive);
+    const assetId = `ast_${sha256.slice(0, 12)}_${crypto.randomBytes(8).toString('hex')}`;
+    const format: WorkspaceAssetItem['format'] =
+      sourceAsset?.format || body.format || (fileName.endsWith('.ris') ? 'ris' : fileName.endsWith('.bib') ? 'bib' : 'webp');
+    const mimeType = sourceAsset?.mimeType || body.mimeType || 'application/octet-stream';
+    const ext = format === 'jpeg' ? 'jpg' : format;
+
+    let localFileName = sourceAsset?.localFileName || `blob_${sha256}.${ext}`;
+    let r2Key = sourceAsset?.r2Key || `blobs/sha256/${sha256}.${ext}`;
+    let sizeBytes = sourceAsset?.sizeBytes || Number(body.sizeBytes || 0);
+
+    if (!sourceAsset && body.base64) {
+      const bytes = decodeBase64PayloadNode(body.base64, 5 * 1024 * 1024);
+      if (bytes) {
+        sizeBytes = bytes.byteLength;
+        const diskPath = resolveConfinedPath(R2_ASSETS_DIR, localFileName);
+        if (diskPath) {
+          if (!fs.existsSync(R2_ASSETS_DIR)) fs.mkdirSync(R2_ASSETS_DIR, { recursive: true });
+          if (!fs.existsSync(diskPath)) fs.writeFileSync(diskPath, bytes);
+        }
+      }
+    }
+
+    const copiedEntry: StoredR2Asset = {
+      id: assetId,
+      ownerSub,
+      ownerEmail: caller.email || undefined,
+      ownerName: caller.name || undefined,
+      localFileName,
+      fileName: pathResolution.finalFileName,
+      virtualPath: pathResolution.virtualPath,
+      mimeType,
+      format,
+      sizeBytes,
+      sha256,
+      dataUrl: '',
+      r2Key,
+      remoteUrl: `/api/assets/file/${assetId}`,
+      storageBackend: 'r2',
+      uploadedAt: new Date().toISOString(),
+      copiedFromAssetId: sourceAsset?.id || body.sourceAssetId,
+      copiedFromOwnerEmail: sourceAsset?.ownerEmail || body.sourceOwnerEmail,
+    };
+
+    r2AssetsStore.unshift(copiedEntry);
+    saveStoredR2Assets(r2AssetsStore);
+    const hydrated = hydrateAssetForClient(copiedEntry);
+    res.status(201).json({
+      status: 'uploaded_new',
+      item: hydrated,
+      refCount: hydrated.refCount,
+      deduplicatedPhysicalBlob: true,
+    });
+  });
+
+  // Create lightweight symlink-style shortcut in caller's /assets (0 quota bytes, depends on owner's file)
+  app.post('/api/assets/create-shortcut', authGuard, express.json({ limit: '512kb' }), async (req, res) => {
+    const caller = await resolveCallerFromRequest(req);
+    const ownerSub = caller.sub || caller.email || 'local-dev-user';
+    const body = (req.body || {}) as {
+      targetAssetId?: string;
+      fileName?: string;
+      mimeType?: string;
+      format?: WorkspaceAssetItem['format'];
+      sha256?: string;
+      remoteUrl?: string;
+      targetOwnerEmail?: string;
+      targetOwnerName?: string;
+    };
+
+    const targetAsset = body.targetAssetId
+      ? r2AssetsStore.find((a) => a.id === body.targetAssetId && !a.isShortcut)
+      : undefined;
+    const targetId = targetAsset?.id || body.targetAssetId || '';
+    if (!targetId) {
+      res.status(400).json({ error: 'targetAssetId diperlukan untuk membuat pintasan.' });
+      return;
+    }
+
+    const ownedActive = r2AssetsStore.filter((a) => a.ownerSub === ownerSub && !a.trashedAt);
+    const existingShortcut = ownedActive.find(
+      (a) => a.isShortcut && a.shortcutTargetId === targetId
+    );
+    if (existingShortcut) {
+      res.json({ item: hydrateAssetForClient(existingShortcut), status: 'reused_identical_hash' });
+      return;
+    }
+
+    const baseName = sanitizeAssetFileName(body.fileName || targetAsset?.fileName || 'pintasan.webp');
+    const shortcutName = baseName.startsWith('shortcut-') ? baseName : `shortcut-${baseName}`;
+    const sha256 = targetAsset?.sha256 || String(body.sha256 || '').trim() || crypto.randomBytes(16).toString('hex');
+    const pathResolution = resolveUniqueAssetVirtualPath(shortcutName, sha256, ownedActive);
+    const shortcutId = `ast_${sha256.slice(0, 12)}_${crypto.randomBytes(8).toString('hex')}`;
+
+    const shortcutEntry: StoredR2Asset = {
+      id: shortcutId,
+      ownerSub,
+      ownerEmail: caller.email || undefined,
+      ownerName: caller.name || undefined,
+      localFileName: targetAsset?.localFileName || '',
+      fileName: pathResolution.finalFileName,
+      virtualPath: pathResolution.virtualPath,
+      mimeType: targetAsset?.mimeType || body.mimeType || 'application/octet-stream',
+      format: targetAsset?.format || body.format || 'file',
+      sizeBytes: 0,
+      sha256,
+      dataUrl: '',
+      r2Key: targetAsset?.r2Key,
+      remoteUrl: `/api/assets/file/${shortcutId}`,
+      storageBackend: 'r2',
+      uploadedAt: new Date().toISOString(),
+      isShortcut: true,
+      shortcutTargetId: targetId,
+      shortcutTargetOwnerEmail: targetAsset?.ownerEmail || body.targetOwnerEmail,
+      shortcutTargetOwnerName: targetAsset?.ownerName || body.targetOwnerName,
+    };
+
+    r2AssetsStore.unshift(shortcutEntry);
+    saveStoredR2Assets(r2AssetsStore);
+    res.status(201).json({
+      status: 'uploaded_new',
+      item: hydrateAssetForClient(shortcutEntry),
     });
   });
 
@@ -4519,7 +4791,7 @@ async function startServer() {
     }
     found.trashedAt = undefined;
     saveStoredR2Assets(r2AssetsStore);
-    res.json({ restored: true, item: stripOwnerMeta(found) });
+    res.json({ restored: true, item: hydrateAssetForClient(found) });
   });
 
   app.delete('/api/assets/:id', authGuard, async (req, res) => {
@@ -4537,22 +4809,104 @@ async function startServer() {
     }
     const permanent = String(req.query.permanent || '') === 'true';
     if (permanent) {
+      const target = r2AssetsStore[idx];
+      const refEval = evaluatePermanentDeleteRefCount(
+        r2AssetsStore.map(toRefRecordServer),
+        toRefRecordServer(target)
+      );
       const [removed] = r2AssetsStore.splice(idx, 1);
-      const diskPath = resolveConfinedPath(R2_ASSETS_DIR, removed.localFileName);
-      if (diskPath && fs.existsSync(diskPath)) {
-        try {
-          fs.unlinkSync(diskPath);
-        } catch {
-          // ignore
+      // Reference-counted delete prevention: ONLY unlink physical R2/disk blob when remainingRefs === 0
+      if (refEval.shouldDeletePhysical && removed.localFileName) {
+        const diskPath = resolveConfinedPath(R2_ASSETS_DIR, removed.localFileName);
+        if (diskPath && fs.existsSync(diskPath)) {
+          try {
+            fs.unlinkSync(diskPath);
+          } catch {
+            // ignore
+          }
         }
       }
       saveStoredR2Assets(r2AssetsStore);
-      res.json({ deleted: true, permanent: true, id: assetId });
+      res.json({
+        deleted: true,
+        permanent: true,
+        id: assetId,
+        physicalBlobDeleted: refEval.shouldDeletePhysical,
+        remainingRefs: refEval.remainingRefs,
+      });
       return;
     }
     r2AssetsStore[idx].trashedAt = new Date().toISOString();
     saveStoredR2Assets(r2AssetsStore);
-    res.json({ trashed: true, item: stripOwnerMeta(r2AssetsStore[idx]) });
+    res.json({ trashed: true, item: hydrateAssetForClient(r2AssetsStore[idx]) });
+  });
+
+  // Zero-zombie-data VZ Chat message deletion / global channel purge endpoint
+  app.delete('/api/chat/:docId/channels/:channelId/messages', authGuard, express.json({ limit: '256kb' }), async (req, res) => {
+    const caller = await resolveCallerFromRequest(req);
+    const docId = String(req.params.docId || '').trim();
+    const channelId = String(req.params.channelId || '').trim();
+    const doc = documentsStore.get(docId);
+    if (!doc || doc.type !== 'chat' || !doc.chatData) {
+      res.status(404).json({ error: 'Ruang obrolan VZ Chat tidak ditemukan.' });
+      return;
+    }
+    const channel = doc.chatData.channels.find((c) => c.id === channelId);
+    if (!channel) {
+      res.status(404).json({ error: 'Kanal obrolan tidak ditemukan.' });
+      return;
+    }
+    const body = (req.body || {}) as {
+      mode?: 'single' | 'batch' | 'purge_all';
+      messageIds?: string[];
+    };
+    const callerSub = caller.sub || '';
+    const callerEmail = (caller.email || '').trim().toLowerCase();
+    const isRoomCreator =
+      (Boolean(callerSub) && doc.ownerSub === callerSub) ||
+      (Boolean(callerEmail) && (doc.ownerEmail || '').trim().toLowerCase() === callerEmail) ||
+      (doc.ownerSub === 'auth0|workspace-user' && (!callerSub || callerSub.startsWith('local')));
+
+    if (body.mode === 'purge_all') {
+      if (!isRoomCreator) {
+        res.status(403).json({ error: 'Hanya pembuat ruang chat yang dapat menghapus seluruh riwayat global.' });
+        return;
+      }
+      const purged = purgeAllChatChannelHistory({ channel, isRoomCreator: true });
+      doc.chatData = {
+        ...doc.chatData,
+        channels: doc.chatData.channels.map((c) => (c.id === channelId ? purged.updatedChannel : c)),
+      };
+      doc.updatedAt = new Date().toISOString();
+      await saveDocumentTieredLocal(doc);
+      res.json({ purged: true, removedCount: purged.removedCount, channel: purged.updatedChannel });
+      return;
+    }
+
+    const messageIds = Array.isArray(body.messageIds) ? body.messageIds.map(String) : [];
+    const scrubbed = scrubChatMessagesInChannel({
+      channel,
+      messageIds,
+      actorEmail: caller.email,
+      actorName: caller.name,
+      isRoomCreator,
+    });
+    if (scrubbed.deletedCount === 0) {
+      res.status(403).json({ error: 'Tidak ada pesan yang dapat dihapus (izin tidak mencukupi).' });
+      return;
+    }
+    doc.chatData = {
+      ...doc.chatData,
+      channels: doc.chatData.channels.map((c) => (c.id === channelId ? scrubbed.updatedChannel : c)),
+    };
+    doc.updatedAt = new Date().toISOString();
+    await saveDocumentTieredLocal(doc);
+    res.json({
+      deleted: true,
+      deletedCount: scrubbed.deletedCount,
+      deletedIds: scrubbed.deletedIds,
+      channel: scrubbed.updatedChannel,
+    });
   });
 
   // Custom Fonts R2 Mirror Routes

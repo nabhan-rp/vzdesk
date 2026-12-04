@@ -18,6 +18,11 @@ import {
   type NextGenImageFormat,
 } from './mediaCompressor';
 import { formatStorageBytes } from './storageMeter';
+import {
+  countPhysicalBlobReferences,
+  resolveShortcutTargetStatus,
+  type RefCountedBlobRecord,
+} from './r2RefCountEngine';
 
 const ASSETS_STORAGE_KEY = 'vz_desk_workspace_assets_v1';
 const PREFERRED_CODEC_STORAGE_KEY = 'vz_desk_assets_preferred_codec_v1';
@@ -440,8 +445,55 @@ export function loadAllWorkspaceAssetsRaw(): WorkspaceAssetItem[] {
   }
 }
 
+function toRefRecord(a: WorkspaceAssetItem): RefCountedBlobRecord {
+  return {
+    id: a.id,
+    ownerKey: a.ownerEmail || currentWorkspaceUserScope || 'local',
+    fileName: a.fileName,
+    sha256: a.sha256,
+    localFileName: a.r2Key || a.remoteUrl || a.virtualPath,
+    sizeBytes: a.sizeBytes,
+    trashedAt: a.trashedAt || null,
+    isShortcut: Boolean(a.isShortcut),
+    shortcutTargetId: a.shortcutTargetId || null,
+    shortcutTargetOwnerEmail: a.shortcutTargetOwnerEmail || null,
+    shortcutTargetOwnerName: a.shortcutTargetOwnerName || null,
+  };
+}
+
+export function hydrateWorkspaceAssetItems(allItems: WorkspaceAssetItem[]): WorkspaceAssetItem[] {
+  const refRecords = allItems.map(toRefRecord);
+  return allItems.map((item) => {
+    const localRefCount = countPhysicalBlobReferences(refRecords, {
+      sha256: item.sha256,
+      localFileName: item.r2Key || item.remoteUrl || item.virtualPath,
+    });
+    const refCount =
+      typeof item.refCount === 'number' && item.refCount > localRefCount
+        ? item.refCount
+        : Math.max(item.isShortcut ? 0 : 1, localRefCount);
+    if (!item.isShortcut) {
+      return { ...item, refCount };
+    }
+    // Preserve server-evaluated status if target belongs to another user (not in local store),
+    // otherwise resolve live against all local items (active vs Recycle Bin vs deleted)
+    const hasLocalTarget = Boolean(
+      item.shortcutTargetId && allItems.some((other) => other.id === item.shortcutTargetId && !other.isShortcut)
+    );
+    const shortcutTargetStatus =
+      item.storageBackend === 'r2' && item.shortcutTargetStatus && !hasLocalTarget
+        ? item.shortcutTargetStatus
+        : resolveShortcutTargetStatus(toRefRecord(item), refRecords);
+    return {
+      ...item,
+      refCount,
+      shortcutTargetStatus,
+    };
+  });
+}
+
 export function loadWorkspaceAssets(): WorkspaceAssetItem[] {
-  return loadAllWorkspaceAssetsRaw().filter((item) => !item.trashedAt);
+  return hydrateWorkspaceAssetItems(loadAllWorkspaceAssetsRaw()).filter((item) => !item.trashedAt);
 }
 
 export function loadTrashedWorkspaceAssets(): WorkspaceAssetItem[] {
@@ -1415,3 +1467,335 @@ export function emptyTrashedWorkspaceAssets(): void {
     });
   }
 }
+
+export interface SharedAssetActionInput {
+  assetId?: string;
+  fileName: string;
+  mimeType: string;
+  format?: WorkspaceAssetFormat;
+  sizeBytes: number;
+  sha256: string;
+  remoteUrl?: string;
+  dataUrl?: string;
+  r2Key?: string;
+  ownerEmail?: string;
+  ownerName?: string;
+}
+
+/**
+ * Copy a shared asset into the current user's own /assets workspace.
+ * - Counts toward the copier's personal storage quota (new ownership record)
+ * - Points to the exact same physical R2 blob via SHA-256 (0 duplicate physical bytes, increments refCount)
+ */
+export async function copyAssetToWorkspace(
+  source: SharedAssetActionInput
+): Promise<AssetUploadResult> {
+  if (typeof window !== 'undefined' && typeof fetch !== 'undefined') {
+    try {
+      const headers = await buildAssetAuthHeaders(true);
+      const res = await fetch('/api/assets/copy-to-workspace', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          sourceAssetId: source.assetId,
+          fileName: source.fileName,
+          mimeType: source.mimeType,
+          format: source.format,
+          sizeBytes: source.sizeBytes,
+          sha256: source.sha256,
+          remoteUrl: source.remoteUrl,
+          base64: source.dataUrl,
+          sourceOwnerEmail: source.ownerEmail,
+          sourceOwnerName: source.ownerName,
+        }),
+      });
+      if (res.ok) {
+        const payload = (await res.json()) as {
+          item?: WorkspaceAssetItem;
+          status?: AssetUploadResult['status'];
+          refCount?: number;
+        };
+        if (payload.item) {
+          const merged = mergeServerAssetIntoCache(
+            {
+              ...payload.item,
+              refCount: payload.refCount ?? payload.item.refCount ?? 2,
+            },
+            source.dataUrl
+          );
+          return {
+            item: merged,
+            status: payload.status || 'reused_identical_hash',
+            message: {
+              id: `Disalin ke /assets (${merged.virtualPath}). Terhitung di kuota Anda dengan 1 blob fisik R2 bersama (SHA-256: ${merged.sha256.slice(0, 10)}…, ${merged.refCount ?? 2} referensi).`,
+              en: `Copied to /assets (${merged.virtualPath}). Counts toward your quota while sharing 1 physical R2 blob (SHA-256: ${merged.sha256.slice(0, 10)}…, ${merged.refCount ?? 2} refs).`,
+            },
+          };
+        }
+      }
+    } catch {
+      // Fallback to local cache when offline
+    }
+  }
+
+  const allItems = loadAllWorkspaceAssetsRaw();
+  const activeItems = allItems.filter((a) => !a.trashedAt);
+  const existingCopy = activeItems.find(
+    (a) => !a.isShortcut && a.sha256 === source.sha256 && a.copiedFromAssetId === source.assetId
+  );
+  if (existingCopy) {
+    return {
+      item: existingCopy,
+      status: 'reused_identical_hash',
+      message: {
+        id: `Salinan aset identik sudah tersedia di ${existingCopy.virtualPath} (1 blob fisik R2).`,
+        en: `An identical copy already exists at ${existingCopy.virtualPath} (1 physical R2 blob).`,
+      },
+    };
+  }
+
+  const cleanFileName = sanitizeAssetFileName(source.fileName);
+  const pathRes = resolveUniqueAssetVirtualPath(cleanFileName, source.sha256, activeItems);
+  const inferredFormat: WorkspaceAssetFormat =
+    source.format ||
+    (source.fileName.toLowerCase().endsWith('.ris')
+      ? 'ris'
+      : source.fileName.toLowerCase().endsWith('.bib')
+      ? 'bib'
+      : replaceAssetExtensionForMime(source.fileName, source.mimeType).format);
+
+  const entry: WorkspaceAssetItem = {
+    id: `ast_copy_${Date.now().toString(36)}_${source.sha256.slice(0, 6)}`,
+    fileName: pathRes.finalFileName,
+    virtualPath: pathRes.virtualPath,
+    mimeType: source.mimeType || 'application/octet-stream',
+    format: inferredFormat,
+    sizeBytes: source.sizeBytes,
+    sha256: source.sha256,
+    dataUrl: source.dataUrl || '',
+    remoteUrl: source.remoteUrl,
+    r2Key: source.r2Key,
+    storageBackend: source.remoteUrl ? 'r2' : 'local',
+    uploadedAt: new Date().toISOString(),
+    copiedFromAssetId: source.assetId,
+    copiedFromOwnerEmail: source.ownerEmail,
+    refCount: 2,
+  };
+  saveAllWorkspaceAssetsRaw([entry, ...allItems]);
+  return {
+    item: entry,
+    status: 'uploaded_new',
+    message: {
+      id: `Disalin ke ruang kerja Anda di ${entry.virtualPath} (1 blob fisik R2 bersama · aman meski pemilik asli menghapusnya).`,
+      en: `Copied to your workspace at ${entry.virtualPath} (shared 1 physical R2 blob · safe even if original owner deletes it).`,
+    },
+  };
+}
+
+/**
+ * Create a lightweight symlink-style shortcut in /assets referencing the owner's source file.
+ * - Consumes 0 bytes of personal quota and does NOT increment physical R2 refCount
+ * - Tracks live status: active / in_recycle_bin / deleted
+ */
+export async function createAssetShortcut(
+  source: SharedAssetActionInput
+): Promise<AssetUploadResult> {
+  if (typeof window !== 'undefined' && typeof fetch !== 'undefined') {
+    try {
+      const headers = await buildAssetAuthHeaders(true);
+      const res = await fetch('/api/assets/create-shortcut', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          targetAssetId: source.assetId,
+          fileName: source.fileName,
+          mimeType: source.mimeType,
+          format: source.format,
+          sha256: source.sha256,
+          remoteUrl: source.remoteUrl,
+          targetOwnerEmail: source.ownerEmail,
+          targetOwnerName: source.ownerName,
+        }),
+      });
+      if (res.ok) {
+        const payload = (await res.json()) as { item?: WorkspaceAssetItem };
+        if (payload.item) {
+          const all = loadAllWorkspaceAssetsRaw().filter((a) => a.id !== payload.item!.id);
+          const merged: WorkspaceAssetItem = {
+            ...payload.item,
+            dataUrl: source.dataUrl || payload.item.dataUrl || '',
+            storageBackend: 'r2',
+            isShortcut: true,
+          };
+          saveAllWorkspaceAssetsRaw([merged, ...all]);
+          return {
+            item: merged,
+            status: 'uploaded_new',
+            message: {
+              id: `Pintasan dibuat di ${merged.virtualPath} (0 byte kuota · bergantung pada berkas sumber milik ${source.ownerName || source.ownerEmail || 'pemilik'}).`,
+              en: `Shortcut created at ${merged.virtualPath} (0 bytes quota · depends on source file owned by ${source.ownerName || source.ownerEmail || 'owner'}).`,
+            },
+          };
+        }
+      }
+    } catch {
+      // Fallback to local cache when offline
+    }
+  }
+
+  const allItems = loadAllWorkspaceAssetsRaw();
+  const activeItems = allItems.filter((a) => !a.trashedAt);
+  const existingShortcut = activeItems.find(
+    (a) => a.isShortcut && a.shortcutTargetId && a.shortcutTargetId === source.assetId
+  );
+  if (existingShortcut) {
+    return {
+      item: existingShortcut,
+      status: 'reused_identical_hash',
+      message: {
+        id: `Pintasan untuk berkas ini sudah ada di ${existingShortcut.virtualPath}.`,
+        en: `A shortcut for this file already exists at ${existingShortcut.virtualPath}.`,
+      },
+    };
+  }
+
+  const cleanFileName = sanitizeAssetFileName(source.fileName);
+  const shortcutFileName = cleanFileName.startsWith('shortcut-')
+    ? cleanFileName
+    : `shortcut-${cleanFileName}`;
+  const pathRes = resolveUniqueAssetVirtualPath(shortcutFileName, source.sha256, activeItems);
+  const inferredFormat: WorkspaceAssetFormat =
+    source.format ||
+    (source.fileName.toLowerCase().endsWith('.ris')
+      ? 'ris'
+      : source.fileName.toLowerCase().endsWith('.bib')
+      ? 'bib'
+      : replaceAssetExtensionForMime(source.fileName, source.mimeType).format);
+
+  const entry: WorkspaceAssetItem = {
+    id: `ast_link_${Date.now().toString(36)}_${source.sha256.slice(0, 6)}`,
+    fileName: pathRes.finalFileName,
+    virtualPath: pathRes.virtualPath,
+    mimeType: source.mimeType || 'application/octet-stream',
+    format: inferredFormat,
+    sizeBytes: 0,
+    sha256: source.sha256,
+    dataUrl: source.dataUrl || '',
+    remoteUrl: source.remoteUrl,
+    storageBackend: source.remoteUrl ? 'r2' : 'local',
+    uploadedAt: new Date().toISOString(),
+    isShortcut: true,
+    shortcutTargetId: source.assetId || `target-${source.sha256.slice(0, 10)}`,
+    shortcutTargetOwnerEmail: source.ownerEmail,
+    shortcutTargetOwnerName: source.ownerName,
+    shortcutTargetStatus: 'active',
+  };
+  saveAllWorkspaceAssetsRaw([entry, ...allItems]);
+  return {
+    item: entry,
+    status: 'uploaded_new',
+    message: {
+      id: `Pintasan dibuat di ${entry.virtualPath} (0 byte kuota · symlink ke berkas milik ${source.ownerName || source.ownerEmail || 'pemilik'}).`,
+      en: `Shortcut created at ${entry.virtualPath} (0 bytes quota · symlink to ${source.ownerName || source.ownerEmail || 'owner'}).`,
+    },
+  };
+}
+
+/**
+ * Save a citation dataset (.ris or .bib) into /assets with SHA-256 deduplication & R2 ref-counting.
+ */
+export async function uploadCitationAssetToWorkspace(params: {
+  fileName: string;
+  format: 'ris' | 'bib';
+  content: string;
+}): Promise<AssetUploadResult> {
+  const bytes = new TextEncoder().encode(params.content);
+  const sha256 = await computeSha256Hex(bytes);
+  const mimeType =
+    params.format === 'ris' ? 'application/x-research-info-systems' : 'application/x-bibtex';
+  const cleanName = sanitizeAssetFileName(
+    params.fileName.endsWith(`.${params.format}`)
+      ? params.fileName
+      : `${params.fileName}.${params.format}`
+  );
+  const b64 =
+    typeof btoa === 'function'
+      ? btoa(unescape(encodeURIComponent(params.content)))
+      : Buffer.from(params.content, 'utf8').toString('base64');
+  const dataUrl = `data:${mimeType};base64,${b64}`;
+
+  if (typeof window !== 'undefined' && typeof fetch !== 'undefined') {
+    try {
+      const headers = await buildAssetAuthHeaders(true);
+      const res = await fetch('/api/assets', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          fileName: cleanName,
+          mimeType,
+          base64: dataUrl,
+          originalSha256: sha256,
+          originalSizeBytes: bytes.byteLength,
+          originalFormat: params.format.toUpperCase(),
+        }),
+      });
+      if (res.ok) {
+        const payload = (await res.json()) as {
+          item?: WorkspaceAssetItem;
+          status?: AssetUploadResult['status'];
+        };
+        if (payload.item) {
+          const merged = mergeServerAssetIntoCache(payload.item, dataUrl);
+          return {
+            item: merged,
+            status: payload.status || 'uploaded_new',
+            message: {
+              id: `Dataset sitasi ${merged.virtualPath} tersimpan di R2 (SHA-256: ${merged.sha256.slice(0, 10)}…).`,
+              en: `Citation dataset ${merged.virtualPath} saved to R2 (SHA-256: ${merged.sha256.slice(0, 10)}…).`,
+            },
+          };
+        }
+      }
+    } catch {
+      // fallback to local storage
+    }
+  }
+
+  const allItems = loadAllWorkspaceAssetsRaw();
+  const activeItems = allItems.filter((a) => !a.trashedAt);
+  const existing = activeItems.find((a) => !a.isShortcut && a.sha256 === sha256);
+  if (existing) {
+    return {
+      item: existing,
+      status: 'reused_identical_hash',
+      message: {
+        id: `Dataset sitasi identik (SHA-256: ${sha256.slice(0, 10)}…) sudah ada di ${existing.virtualPath}.`,
+        en: `Identical citation dataset (SHA-256: ${sha256.slice(0, 10)}…) already exists at ${existing.virtualPath}.`,
+      },
+    };
+  }
+  const pathRes = resolveUniqueAssetVirtualPath(cleanName, sha256, activeItems);
+  const entry: WorkspaceAssetItem = {
+    id: `ast_cite_${Date.now().toString(36)}_${sha256.slice(0, 6)}`,
+    fileName: pathRes.finalFileName,
+    virtualPath: pathRes.virtualPath,
+    mimeType,
+    format: params.format,
+    sizeBytes: bytes.byteLength,
+    sha256,
+    dataUrl,
+    storageBackend: 'local',
+    uploadedAt: new Date().toISOString(),
+    refCount: 1,
+  };
+  saveAllWorkspaceAssetsRaw([entry, ...allItems]);
+  return {
+    item: entry,
+    status: 'uploaded_new',
+    message: {
+      id: `Dataset sitasi disimpan di ${entry.virtualPath} (SHA-256: ${sha256.slice(0, 10)}…).`,
+      en: `Citation dataset saved at ${entry.virtualPath} (SHA-256: ${sha256.slice(0, 10)}…).`,
+    },
+  };
+}
+

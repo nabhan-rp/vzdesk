@@ -6267,7 +6267,34 @@ export default {
       if (request.method === 'DELETE') {
         const permanent = url.searchParams.get('permanent') === 'true';
         if (permanent) {
-          if (env.DESK_R2 && meta.r2Key) {
+          let remainingRefs = 0;
+          if (env.DESK_DB && d1Ready && meta.r2Key && !meta.isShortcut) {
+            try {
+              const allRows = await env.DESK_DB.prepare(
+                `SELECT id, payload_json FROM workspace_r2_objects WHERE kind = 'asset' AND id != ?`
+              )
+                .bind(assetId)
+                .all<{ id: string; payload_json: string }>();
+              for (const row of allRows.results || []) {
+                try {
+                  const other = JSON.parse(row.payload_json) as WorkspaceAssetItem;
+                  if (other.isShortcut) continue;
+                  if (
+                    (meta.r2Key && other.r2Key === meta.r2Key) ||
+                    (meta.sha256 && other.sha256 === meta.sha256)
+                  ) {
+                    remainingRefs += 1;
+                  }
+                } catch {
+                  // ignore malformed row
+                }
+              }
+            } catch {
+              // ignore count error
+            }
+          }
+          const shouldDeletePhysical = !meta.isShortcut && remainingRefs === 0;
+          if (shouldDeletePhysical && env.DESK_R2 && meta.r2Key) {
             try {
               await env.DESK_R2.delete(meta.r2Key);
             } catch {
@@ -6293,7 +6320,13 @@ export default {
               // ignore
             }
           }
-          return jsonRes({ deleted: true, permanent: true, id: assetId });
+          return jsonRes({
+            deleted: true,
+            permanent: true,
+            id: assetId,
+            physicalBlobDeleted: shouldDeletePhysical,
+            remainingRefs,
+          });
         }
 
         const trashed: WorkspaceAssetItem = { ...meta, trashedAt: new Date().toISOString() };

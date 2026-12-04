@@ -58,7 +58,18 @@ import {
 } from 'lucide-react';
 import { DESK_COPY } from '../../data/i18n';
 import { useBufferedTextEditor } from '../../hooks/useBufferedTextEditor';
+import {
+  formatLengthFromMm,
+  formatPaperSizeOptionLabel,
+  getUnitFullLabel,
+  getUnitInputStep,
+  getUnitShortLabel,
+  mmToUnit,
+  unitToMm,
+  useMeasurementUnit,
+} from '../../utils/measurementUnit';
 import type {
+  MeasurementUnit,
   ContactEntry,
   DeskDocument,
   DocBulletStyle,
@@ -216,6 +227,7 @@ export function DocsEditor({
   onOpenAppHelp,
 }: DocsEditorProps) {
   const t = DESK_COPY[lang].editors.docs;
+  const [unit, setUnit] = useMeasurementUnit();
   const externalContent = doc.docContent ?? '';
   const settings: DocRichSettings = doc.docSettings ?? {};
   const globalDefaultLayout = useMemo(() => loadGlobalDefaultPageLayout(), []);
@@ -2938,16 +2950,15 @@ export function DocsEditor({
                       onChange={(e) =>
                         updatePageLayout({ paperSize: e.target.value as DocPaperSize })
                       }
-                      className="flex-1 px-2 py-1.5 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732]"
+                      className="flex-1 px-2 py-1.5 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] tabular-nums"
                     >
-                      <option value="a4">A4 (210 × 297 mm)</option>
-                      <option value="f4">F4 / Folio (215 × 330 mm)</option>
-                      <option value="letter">Letter (216 × 279 mm)</option>
-                      <option value="legal">Legal (216 × 356 mm)</option>
-                      <option value="a3">A3 (297 × 420 mm)</option>
-                      <option value="a5">A5 (148 × 210 mm)</option>
-                      <option value="b5">B5 (176 × 250 mm)</option>
-                      <option value="custom">{lang === 'id' ? 'Custom (mm)' : 'Custom (mm)'}</option>
+                      {(['a4', 'f4', 'letter', 'legal', 'a3', 'a5', 'b5', 'custom'] as DocPaperSize[]).map(
+                        (ps) => (
+                          <option key={ps} value={ps}>
+                            {formatPaperSizeOptionLabel(ps, unit, lang)}
+                          </option>
+                        )
+                      )}
                     </select>
                     <select
                       value={pageLayout.orientation}
@@ -2956,32 +2967,38 @@ export function DocsEditor({
                       }
                       className="px-2 py-1.5 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732]"
                     >
-                      <option value="portrait">Portrait</option>
-                      <option value="landscape">Landscape</option>
+                      <option value="portrait">{lang === 'id' ? 'Potret' : 'Portrait'}</option>
+                      <option value="landscape">{lang === 'id' ? 'Lanskap' : 'Landscape'}</option>
                     </select>
                   </div>
                   {pageLayout.paperSize === 'custom' && (
                     <div className="mt-1.5 flex items-center gap-1.5 text-[11px]">
                       <input
                         type="number"
-                        min={100}
-                        max={420}
-                        value={pageLayout.customWidthMm || 210}
-                        onChange={(e) => updatePageLayout({ customWidthMm: Number(e.target.value) })}
-                        className="w-16 px-2 py-1 rounded border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] font-mono"
-                        title="Lebar (mm)"
+                        step={getUnitInputStep(unit)}
+                        value={mmToUnit(pageLayout.customWidthMm || 210, unit)}
+                        onChange={(e) =>
+                          updatePageLayout({
+                            customWidthMm: Math.max(100, Math.min(420, unitToMm(Number(e.target.value) || 0, unit) || 210)),
+                          })
+                        }
+                        className="w-16 px-2 py-1 rounded border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] font-mono tabular-nums"
+                        title={`Lebar (${getUnitShortLabel(unit)})`}
                       />
                       <span>×</span>
                       <input
                         type="number"
-                        min={120}
-                        max={594}
-                        value={pageLayout.customHeightMm || 297}
-                        onChange={(e) => updatePageLayout({ customHeightMm: Number(e.target.value) })}
-                        className="w-16 px-2 py-1 rounded border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] font-mono"
-                        title="Tinggi (mm)"
+                        step={getUnitInputStep(unit)}
+                        value={mmToUnit(pageLayout.customHeightMm || 297, unit)}
+                        onChange={(e) =>
+                          updatePageLayout({
+                            customHeightMm: Math.max(120, Math.min(594, unitToMm(Number(e.target.value) || 0, unit) || 297)),
+                          })
+                        }
+                        className="w-16 px-2 py-1 rounded border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] font-mono tabular-nums"
+                        title={`Tinggi (${getUnitShortLabel(unit)})`}
                       />
-                      <span className="font-mono text-slate-400">mm</span>
+                      <span className="font-mono text-slate-400">{getUnitShortLabel(unit)}</span>
                     </div>
                   )}
                 </div>
@@ -2997,12 +3014,16 @@ export function DocsEditor({
                       onChange={(e) =>
                         updatePageLayout({ margins: e.target.value as DocMarginPreset })
                       }
-                      className="flex-1 px-2 py-1.5 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732]"
+                      className="flex-1 px-2 py-1.5 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] tabular-nums"
                     >
-                      <option value="normal">Normal (2.54 cm)</option>
-                      <option value="narrow">Sempit (1.27 cm)</option>
-                      <option value="wide">Lebar (3.18 cm)</option>
-                      <option value="custom">{lang === 'id' ? 'Kustom (Atas/Bawah/Kiri/Kanan)' : 'Custom Margins'}</option>
+                      <option value="normal">Normal ({formatLengthFromMm(20, unit)})</option>
+                      <option value="narrow">Sempit ({formatLengthFromMm(12.7, unit)})</option>
+                      <option value="wide">Lebar ({formatLengthFromMm(31.8, unit)})</option>
+                      <option value="custom">
+                        {lang === 'id'
+                          ? `Mistar / Kustom (${getUnitShortLabel(unit)})`
+                          : `Ruler / Custom (${getUnitShortLabel(unit)})`}
+                      </option>
                     </select>
                     <select
                       data-testid="docs-columns-select"
@@ -3121,52 +3142,57 @@ export function DocsEditor({
                 </div>
               </div>
 
-              {/* Custom Margin Inputs (Top, Bottom, Left, Right + Unit selector mm/cm/px) */}
+              {/* Custom Margin Inputs (Top, Bottom, Left, Right synced with global unit cm/mm/in) */}
               {pageLayout.margins === 'custom' && (
                 <div
                   data-testid="docs-custom-margins-row"
                   className="p-2.5 rounded-xl bg-blue-50/60 dark:bg-blue-950/20 border border-blue-200/80 dark:border-blue-800/40 flex flex-wrap items-center gap-3 text-[11px]"
                 >
                   <span className="font-semibold text-blue-900 dark:text-blue-200">
-                    {lang === 'id' ? 'Ukuran Margin Kustom:' : 'Custom Margin Sizes:'}
+                    {lang === 'id' ? `Ukuran Margin Mistar (${getUnitShortLabel(unit)}):` : `Ruler Margins (${getUnitShortLabel(unit)}):`}
                   </span>
                   {(['top', 'bottom', 'left', 'right'] as const).map((side) => (
-                    <label key={side} className="inline-flex items-center gap-1 font-mono">
+                    <label key={side} className="inline-flex items-center gap-1 font-mono tabular-nums">
                       <span className="uppercase">{side}:</span>
                       <input
                         type="number"
-                        min={0}
-                        max={100}
-                        step={0.5}
+                        step={getUnitInputStep(unit)}
                         data-testid={`docs-custom-margin-${side}`}
-                        value={customMargins[side]}
-                        onChange={(e) =>
+                        value={mmToUnit(customMargins[side], unit)}
+                        onChange={(e) => {
+                          const mmVal = Math.max(4, Math.min(85, unitToMm(Number(e.target.value) || 0, unit)));
                           updatePageLayout({
+                            margins: 'custom',
                             customMarginsMm: {
                               ...customMargins,
-                              [side]: Math.max(0, Number(e.target.value)),
+                              unit,
+                              [side]: mmVal,
                             },
-                          })
-                        }
+                          });
+                        }}
                         className="w-16 px-1.5 py-0.5 rounded bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732]"
                       />
                     </label>
                   ))}
                   <select
-                    value={customMargins.unit || 'mm'}
-                    onChange={(e) =>
+                    data-testid="docs-custom-margin-unit-select"
+                    value={unit}
+                    onChange={(e) => {
+                      const nextUnit = e.target.value as MeasurementUnit;
+                      setUnit(nextUnit);
                       updatePageLayout({
+                        measurementUnit: nextUnit,
                         customMarginsMm: {
                           ...customMargins,
-                          unit: e.target.value as 'mm' | 'cm' | 'px',
+                          unit: nextUnit,
                         },
-                      })
-                    }
+                      });
+                    }}
                     className="px-2 py-0.5 rounded bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] font-mono"
                   >
-                    <option value="mm">mm</option>
                     <option value="cm">cm</option>
-                    <option value="px">px</option>
+                    <option value="mm">mm</option>
+                    <option value="in">inch</option>
                   </select>
                 </div>
               )}
@@ -3597,49 +3623,83 @@ export function DocsEditor({
           {activeRibbonTab === 'preferences' && (
             <div
               data-testid="docs-ribbon-preferences-panel"
-              className="flex flex-wrap items-center justify-between gap-3"
+              className="space-y-2.5"
             >
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="font-semibold text-slate-800 dark:text-slate-200">
-                  {lang === 'id'
-                    ? 'Cakupan Penyimpanan Preferensi Editor (Font, Margin, Spasi, Mistar, Kamus Hunspell):'
-                    : 'Editor Preferences Storage Scope:'}
-                </span>
-                <button
-                  type="button"
-                  data-testid="docs-pref-save-doc-only-btn"
-                  onClick={() => handleSavePreferenceScope('document')}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-[#232732] bg-white dark:bg-[#13161C] hover:border-blue-500 font-semibold cursor-pointer"
-                >
-                  <Save className="w-3.5 h-3.5 text-blue-600" />
-                  <span>
+              <div className="flex flex-wrap items-center justify-between gap-3 pb-2 border-b border-slate-200/80 dark:border-[#232732]">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-semibold text-slate-800 dark:text-slate-200">
                     {lang === 'id'
-                      ? 'Simpan untuk Dokumen Aktif Saja'
-                      : 'Save for Active Document Only'}
+                      ? 'Satuan Pengukuran Global (Mistar, Margin, Kertas & Pratinjau Cetak):'
+                      : 'Global Measurement Unit (Rulers, Margins, Paper & Print Preview):'}
                   </span>
-                </button>
-                <button
-                  type="button"
-                  data-testid="docs-pref-save-global-default-btn"
-                  onClick={() => handleSavePreferenceScope('global')}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold cursor-pointer"
-                >
-                  <Sparkles className="w-3.5 h-3.5" />
-                  <span>
-                    {lang === 'id'
-                      ? 'Jadikan Standar Bawaan Akun (Global Default)'
-                      : 'Set as Global Account Default'}
-                  </span>
-                </button>
+                  <div
+                    data-testid="docs-pref-unit-group"
+                    className="inline-flex rounded-lg border border-slate-200 dark:border-[#232732] overflow-hidden bg-white dark:bg-[#13161C]"
+                  >
+                    {(['cm', 'mm', 'in'] as MeasurementUnit[]).map((u) => (
+                      <button
+                        key={u}
+                        type="button"
+                        data-testid={`docs-pref-unit-${u}`}
+                        onClick={() => {
+                          setUnit(u);
+                          updatePageLayout({ measurementUnit: u });
+                        }}
+                        className={`px-3 py-1 text-xs font-semibold cursor-pointer transition-colors ${
+                          unit === u
+                            ? 'bg-blue-600 text-white'
+                            : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B]'
+                        }`}
+                      >
+                        {getUnitFullLabel(u, lang)}
+                      </button>
+                    ))}
+                  </div>
+                </div>
               </div>
-              {preferenceSaveBanner && (
-                <span
-                  data-testid="docs-pref-save-banner"
-                  className="font-mono text-[11px] text-emerald-700 dark:text-emerald-300 font-semibold"
-                >
-                  {preferenceSaveBanner}
-                </span>
-              )}
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-semibold text-slate-800 dark:text-slate-200">
+                    {lang === 'id'
+                      ? 'Cakupan Penyimpanan Preferensi Editor (Font, Margin, Spasi, Mistar, Kamus Hunspell):'
+                      : 'Editor Preferences Storage Scope:'}
+                  </span>
+                  <button
+                    type="button"
+                    data-testid="docs-pref-save-doc-only-btn"
+                    onClick={() => handleSavePreferenceScope('document')}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-[#232732] bg-white dark:bg-[#13161C] hover:border-blue-500 font-semibold cursor-pointer"
+                  >
+                    <Save className="w-3.5 h-3.5 text-blue-600" />
+                    <span>
+                      {lang === 'id'
+                        ? 'Simpan untuk Dokumen Aktif Saja'
+                        : 'Save for Active Document Only'}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="docs-pref-save-global-default-btn"
+                    onClick={() => handleSavePreferenceScope('global')}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold cursor-pointer"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                    <span>
+                      {lang === 'id'
+                        ? 'Jadikan Standar Bawaan Akun (Global Default)'
+                        : 'Set as Global Account Default'}
+                    </span>
+                  </button>
+                </div>
+                {preferenceSaveBanner && (
+                  <span
+                    data-testid="docs-pref-save-banner"
+                    className="font-mono text-[11px] text-emerald-700 dark:text-emerald-300 font-semibold"
+                  >
+                    {preferenceSaveBanner}
+                  </span>
+                )}
+              </div>
             </div>
           )}
 

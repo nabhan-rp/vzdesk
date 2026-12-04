@@ -5,7 +5,10 @@ import {
   BookMarked,
   Building2,
   Calendar,
+  CheckSquare,
+  ChevronDown,
   ChevronRight,
+  CloudDownload,
   Copy,
   Download,
   Edit3,
@@ -16,8 +19,11 @@ import {
   FolderArchive,
   Globe,
   Hash,
+  History,
+  Image as ImageIcon,
   LayoutGrid,
   LayoutTemplate,
+  Link2,
   List,
   Lock,
   Mail,
@@ -41,6 +47,7 @@ import type {
   AuthUser,
   ChatChannel,
   ChatData,
+  ChatMediaAttachment,
   CollaboratorPresence,
   ContactEntry,
   ContactGender,
@@ -51,6 +58,7 @@ import type {
   Language,
   ShareRole,
   TeamGroup,
+  WorkspaceAssetItem,
 } from '../../types/desk';
 import { downloadBinaryFile, downloadTextFile, slugifyFilename } from '../../utils/download';
 import { buildSanitizedCsv } from '../../utils/logExportEngine';
@@ -64,6 +72,27 @@ import {
   summarizeContactBook,
   summarizeGroupDirectory,
 } from '../../utils/commChannelAccess';
+import {
+  canUserDeleteChatMessage,
+  CHAT_HISTORY_CLEARED_EN,
+  CHAT_HISTORY_CLEARED_ID,
+  clearLocalChatClearedMarker,
+  filterMessagesForLocalClear,
+  getChatTombstoneText,
+  getLocalClearedAt,
+  markChatHistoryLocallyCleared,
+  normalizeEmailKey,
+  purgeAllChatChannelHistory,
+  scrubChatMessagesInChannel,
+} from '../../utils/chatModerationEngine';
+import {
+  addWorkspaceAssetFile,
+  copyAssetToWorkspace,
+  createAssetShortcut,
+  getWorkspaceAssetUrl,
+  loadWorkspaceAssets,
+} from '../../utils/workspaceAssets';
+import { formatStorageBytes } from '../../utils/storageMeter';
 import { isEmailBlocked } from '../../utils/safetyPolicy';
 import { EditorRibbon } from '../EditorRibbon';
 import { PrintExportButtons } from '../PrintExportButtons';
@@ -118,8 +147,61 @@ export function ChatEditor({
   const [newChannelName, setNewChannelName] = useState('');
   const [templatesModalOpen, setTemplatesModalOpen] = useState(false);
   const [revealedBlockedMsgIds, setRevealedBlockedMsgIds] = useState<Record<string, boolean>>({});
+  const [selectionMode, setSelectionMode] = useState(false);
+  const [selectedMsgIds, setSelectedMsgIds] = useState<string[]>([]);
+  const [historyMenuOpen, setHistoryMenuOpen] = useState(false);
+  const [confirmModal, setConfirmModal] = useState<
+    | { kind: 'single'; messageId: string }
+    | { kind: 'batch'; messageIds: string[] }
+    | { kind: 'purge_global' }
+    | null
+  >(null);
+  const [pendingAttachments, setPendingAttachments] = useState<ChatMediaAttachment[]>([]);
+  const [uploadingAttachment, setUploadingAttachment] = useState(false);
+  const [assetPickerOpen, setAssetPickerOpen] = useState(false);
+  const [availableAssets, setAvailableAssets] = useState<WorkspaceAssetItem[]>(() =>
+    loadWorkspaceAssets().filter((a) => !a.isShortcut && a.mimeType.startsWith('image/'))
+  );
 
   const activeChannel = data.channels.find((c) => c.id === activeChId) ?? data.channels[0] ?? null;
+
+  const [localClearedAt, setLocalClearedAt] = useState<string | null>(() =>
+    activeChannel ? getLocalClearedAt(doc.id, activeChannel.id) : null
+  );
+
+  useEffect(() => {
+    setSelectionMode(false);
+    setSelectedMsgIds([]);
+    setHistoryMenuOpen(false);
+    setLocalClearedAt(activeChannel ? getLocalClearedAt(doc.id, activeChannel.id) : null);
+  }, [doc.id, activeChannel?.id]);
+
+  useEffect(() => {
+    const refreshAssets = () => {
+      setAvailableAssets(
+        loadWorkspaceAssets().filter((a) => !a.isShortcut && a.mimeType.startsWith('image/'))
+      );
+    };
+    window.addEventListener('vz:workspace-assets-updated', refreshAssets);
+    return () => window.removeEventListener('vz:workspace-assets-updated', refreshAssets);
+  }, []);
+
+  const callerEmailNorm = normalizeEmailKey(user.email);
+  const docOwnerEmailNorm = normalizeEmailKey(doc.ownerEmail);
+  const isRoomCreator = useMemo(() => {
+    if (isChannelRestricted) return false;
+    if (!doc.ownerSub && !docOwnerEmailNorm) return true;
+    if (user.sub && doc.ownerSub && user.sub === doc.ownerSub) return true;
+    if (callerEmailNorm && docOwnerEmailNorm && callerEmailNorm === docOwnerEmailNorm) return true;
+    // Allow local dev workspace owner to moderate default seeded rooms
+    if (
+      doc.ownerSub === 'auth0|workspace-user' &&
+      (!user.sub || user.sub.startsWith('local') || user.sub === 'auth0|workspace-user')
+    ) {
+      return true;
+    }
+    return false;
+  }, [isChannelRestricted, doc.ownerSub, docOwnerEmailNorm, user.sub, callerEmailNorm]);
 
   const canPostInActiveChannel = activeChannel
     ? scoped
@@ -128,16 +210,218 @@ export function ChatEditor({
     : false;
   const canShareChannels = scoped ? scoped.canShareChannels : true;
 
+  const { visibleMessages, hiddenCount: locallyHiddenCount } = useMemo(() => {
+    if (!activeChannel) return { visibleMessages: [], hiddenCount: 0 };
+    return filterMessagesForLocalClear(activeChannel.messages, localClearedAt);
+  }, [activeChannel, localClearedAt]);
+
+  const toggleSelectMsg = (msgId: string) => {
+    setSelectedMsgIds((prev) =>
+      prev.includes(msgId) ? prev.filter((id) => id !== msgId) : [...prev, msgId]
+    );
+  };
+
+  const syncServerChatDelete = (mode: 'single' | 'batch' | 'purge_all', messageIds?: string[]) => {
+    if (!activeChannel || typeof fetch === 'undefined') return;
+    void fetch(
+      `/api/chat/${encodeURIComponent(doc.id)}/channels/${encodeURIComponent(activeChannel.id)}/messages`,
+      {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          mode,
+          messageIds,
+          actorEmail: user.email,
+          isRoomCreator,
+        }),
+      }
+    ).catch(() => undefined);
+  };
+
+  const executeScrubMessages = (messageIds: string[]) => {
+    if (!activeChannel || messageIds.length === 0) return;
+    const res = scrubChatMessagesInChannel({
+      channel: activeChannel,
+      messageIds,
+      actorEmail: user.email,
+      actorName: user.name,
+      isRoomCreator,
+    });
+    if (res.deletedCount === 0) {
+      onNotify?.(
+        isId
+          ? 'Anda hanya dapat menghapus pesan milik Anda sendiri.'
+          : 'You can only delete your own messages.'
+      );
+      return;
+    }
+    onChangeChat({
+      ...data,
+      channels: data.channels.map((c) =>
+        c.id === activeChannel.id ? res.updatedChannel : c
+      ),
+    });
+    syncServerChatDelete(res.deletedIds.length > 1 ? 'batch' : 'single', res.deletedIds);
+    setSelectedMsgIds([]);
+    setSelectionMode(false);
+    setConfirmModal(null);
+    onNotify?.(
+      isId
+        ? `${res.deletedCount} pesan dihapus permanen dari ruang obrolan.`
+        : `${res.deletedCount} message(s) permanently deleted.`
+    );
+  };
+
+  const executePurgeGlobalHistory = () => {
+    if (!activeChannel || !isRoomCreator) return;
+    const res = purgeAllChatChannelHistory({
+      channel: activeChannel,
+      isRoomCreator,
+    });
+    if (!res.allowed) return;
+    clearLocalChatClearedMarker(doc.id, activeChannel.id);
+    setLocalClearedAt(null);
+    onChangeChat({
+      ...data,
+      channels: data.channels.map((c) =>
+        c.id === activeChannel.id ? res.updatedChannel : c
+      ),
+    });
+    syncServerChatDelete('purge_all');
+    setSelectedMsgIds([]);
+    setSelectionMode(false);
+    setHistoryMenuOpen(false);
+    setConfirmModal(null);
+    onNotify?.(
+      isId
+        ? `Seluruh log/riwayat pesan pada ${activeChannel.name} telah dihapus untuk semua peserta.`
+        : `All message history in ${activeChannel.name} has been cleared for everyone.`
+    );
+  };
+
+  const handleClearLocalHistory = () => {
+    if (!activeChannel) return;
+    const marker = markChatHistoryLocallyCleared(doc.id, activeChannel.id);
+    setLocalClearedAt(marker);
+    setHistoryMenuOpen(false);
+    setSelectionMode(false);
+    setSelectedMsgIds([]);
+    onNotify?.(
+      isId
+        ? 'Riwayat obrolan dihapus secara lokal pada perangkat ini. Anda dapat mengunduhnya kembali dari cloud kapan saja.'
+        : 'Local chat history cleared on this device. You can download messages from cloud anytime.'
+    );
+  };
+
+  const handleDownloadCloudHistory = () => {
+    if (!activeChannel) return;
+    clearLocalChatClearedMarker(doc.id, activeChannel.id);
+    setLocalClearedAt(null);
+    onNotify?.(
+      isId
+        ? `Riwayat pesan ${activeChannel.name} berhasil dipulihkan dari cloud.`
+        : `Restored ${activeChannel.name} messages from cloud.`
+    );
+  };
+
+  const handleUploadChatImage = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setUploadingAttachment(true);
+    try {
+      const res = await addWorkspaceAssetFile(file, { autoCompress: true });
+      const att: ChatMediaAttachment = {
+        id: `att-${Date.now().toString(36)}-${res.item.sha256.slice(0, 6)}`,
+        assetId: res.item.id,
+        fileName: res.item.fileName,
+        mimeType: res.item.mimeType,
+        sizeBytes: res.item.sizeBytes,
+        sha256: res.item.sha256,
+        remoteUrl: res.item.remoteUrl,
+        dataUrl: res.item.dataUrl,
+        r2Key: res.item.r2Key,
+        ownerEmail: user.email,
+        ownerName: user.name,
+      };
+      setPendingAttachments((prev) => [...prev, att]);
+      onNotify?.(res.message[lang]);
+    } catch (err) {
+      onNotify?.(
+        err instanceof Error
+          ? err.message
+          : isId
+          ? 'Gagal mengunggah gambar ke /assets.'
+          : 'Failed to upload image to /assets.'
+      );
+    } finally {
+      setUploadingAttachment(false);
+    }
+  };
+
+  const handleAttachExistingAsset = (asset: WorkspaceAssetItem) => {
+    const att: ChatMediaAttachment = {
+      id: `att-${Date.now().toString(36)}-${asset.sha256.slice(0, 6)}`,
+      assetId: asset.id,
+      fileName: asset.fileName,
+      mimeType: asset.mimeType,
+      sizeBytes: asset.sizeBytes,
+      sha256: asset.sha256,
+      remoteUrl: asset.remoteUrl,
+      dataUrl: asset.dataUrl,
+      r2Key: asset.r2Key,
+      ownerEmail: asset.ownerEmail || user.email,
+      ownerName: asset.ownerName || user.name,
+    };
+    setPendingAttachments((prev) =>
+      prev.some((p) => p.sha256 === att.sha256) ? prev : [...prev, att]
+    );
+    setAssetPickerOpen(false);
+  };
+
+  const handleCopyAttachmentToWorkspace = async (att: ChatMediaAttachment) => {
+    const res = await copyAssetToWorkspace({
+      assetId: att.assetId,
+      fileName: att.fileName,
+      mimeType: att.mimeType,
+      sizeBytes: att.sizeBytes,
+      sha256: att.sha256,
+      remoteUrl: att.remoteUrl,
+      dataUrl: att.dataUrl,
+      r2Key: att.r2Key,
+      ownerEmail: att.ownerEmail,
+      ownerName: att.ownerName,
+    });
+    onNotify?.(res.message[lang]);
+  };
+
+  const handleCreateAttachmentShortcut = async (att: ChatMediaAttachment) => {
+    const res = await createAssetShortcut({
+      assetId: att.assetId,
+      fileName: att.fileName,
+      mimeType: att.mimeType,
+      sizeBytes: att.sizeBytes,
+      sha256: att.sha256,
+      remoteUrl: att.remoteUrl,
+      dataUrl: att.dataUrl,
+      r2Key: att.r2Key,
+      ownerEmail: att.ownerEmail,
+      ownerName: att.ownerName,
+    });
+    onNotify?.(res.message[lang]);
+  };
+
   const sendMessage = (e?: React.FormEvent) => {
     e?.preventDefault();
     const text = draft.trim();
-    if (!text || !activeChannel || !canPostInActiveChannel) return;
+    if ((!text && pendingAttachments.length === 0) || !activeChannel || !canPostInActiveChannel) return;
     const msg = {
       id: `msg-${Date.now().toString(36)}`,
       senderName: user.name,
       senderEmail: user.email,
       text,
       sentAt: new Date().toISOString(),
+      attachments: pendingAttachments.length > 0 ? pendingAttachments : undefined,
     };
     onChangeChat({
       ...data,
@@ -146,6 +430,7 @@ export function ChatEditor({
       ),
     });
     setDraft('');
+    setPendingAttachments([]);
   };
 
   const createChannel = () => {
@@ -522,7 +807,7 @@ export function ChatEditor({
               ]}
             />
 
-            <div className="px-4 sm:px-5 py-2.5 border-b border-slate-200 dark:border-[#232732] flex flex-wrap items-center justify-between gap-2">
+            <div className="px-4 sm:px-5 py-2.5 border-b border-slate-200 dark:border-[#232732] flex flex-wrap items-center justify-between gap-2 relative">
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-2">
                   <div className="font-display font-semibold text-sm text-slate-900 dark:text-white">
@@ -537,6 +822,18 @@ export function ChatEditor({
                   >
                     <Lock className="w-3 h-3 shrink-0" />
                     <span>AES-256-GCM</span>
+                  </span>
+                  <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">
+                    ·
+                  </span>
+                  <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                    {isRoomCreator
+                      ? isId
+                        ? 'Pembuat Ruang'
+                        : 'Room Creator'
+                      : isId
+                      ? 'Peserta'
+                      : 'Participant'}
                   </span>
                   {isChannelRestricted && (
                     <>
@@ -559,31 +856,227 @@ export function ChatEditor({
                   {activeChannel.topic}
                 </div>
               </div>
+
+              {/* Channel Moderation & History Controls */}
+              <div className="flex items-center gap-1.5 shrink-0 no-print">
+                <button
+                  type="button"
+                  data-testid="chat-batch-select-toggle"
+                  onClick={() => {
+                    setSelectionMode((prev) => !prev);
+                    setSelectedMsgIds([]);
+                  }}
+                  className={`px-2.5 py-1.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                    selectionMode
+                      ? 'border-blue-500 bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300'
+                      : 'border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#1C202B]'
+                  }`}
+                >
+                  <CheckSquare className="w-3.5 h-3.5" />
+                  <span>{isId ? 'Pilih Pesan' : 'Select Messages'}</span>
+                </button>
+
+                <div className="relative">
+                  <button
+                    type="button"
+                    data-testid="chat-history-menu-btn"
+                    aria-expanded={historyMenuOpen}
+                    onClick={() => setHistoryMenuOpen((prev) => !prev)}
+                    className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#1C202B] text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <History className="w-3.5 h-3.5" />
+                    <span>{isId ? 'Riwayat' : 'History'}</span>
+                    <ChevronDown className="w-3 h-3 opacity-60" />
+                  </button>
+
+                  {historyMenuOpen && (
+                    <div
+                      data-testid="chat-history-menu-dropdown"
+                      className="absolute right-0 mt-1.5 w-72 rounded-xl border border-slate-200 dark:border-[#2A303E] bg-white dark:bg-[#141821] shadow-lg z-30 p-1.5 space-y-1"
+                    >
+                      <button
+                        type="button"
+                        data-testid="chat-clear-local-history-btn"
+                        onClick={handleClearLocalHistory}
+                        className="w-full text-left px-3 py-2 rounded-lg hover:bg-slate-100 dark:hover:bg-[#1E2433] transition-colors cursor-pointer"
+                      >
+                        <div className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                          {isId ? 'Hapus Riwayat Lokal' : 'Clear Local History'}
+                        </div>
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                          {isId
+                            ? 'Sembunyikan riwayat di perangkat ini saja. Bisa diunduh lagi dari cloud.'
+                            : 'Clear history on this device only. Can be downloaded from cloud anytime.'}
+                        </div>
+                      </button>
+
+                      {localClearedAt && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            handleDownloadCloudHistory();
+                            setHistoryMenuOpen(false);
+                          }}
+                          className="w-full text-left px-3 py-2 rounded-lg hover:bg-blue-50 dark:hover:bg-blue-500/15 transition-colors cursor-pointer"
+                        >
+                          <div className="text-xs font-semibold text-blue-700 dark:text-blue-300 inline-flex items-center gap-1.5">
+                            <CloudDownload className="w-3.5 h-3.5" />
+                            <span>{isId ? 'Unduh Pesan dari Cloud' : 'Download Messages from Cloud'}</span>
+                          </div>
+                        </button>
+                      )}
+
+                      {isRoomCreator && (
+                        <div className="pt-1 border-t border-slate-200 dark:border-[#232732]">
+                          <button
+                            type="button"
+                            data-testid="chat-purge-global-history-btn"
+                            onClick={() => {
+                              setHistoryMenuOpen(false);
+                              setConfirmModal({ kind: 'purge_global' });
+                            }}
+                            className="w-full text-left px-3 py-2 rounded-lg hover:bg-rose-50 dark:hover:bg-rose-500/15 transition-colors cursor-pointer"
+                          >
+                            <div className="text-xs font-semibold text-rose-600 dark:text-rose-400">
+                              {isId
+                                ? 'Hapus Semua Log / Riwayat Pesan (Global)'
+                                : 'Clear All Message History (Global)'}
+                            </div>
+                            <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                              {isId
+                                ? 'Khusus pembuat ruang: hapus permanen untuk semua orang tanpa sisa gelembung.'
+                                : 'Creator only: permanently clear for everyone, leaving 1 flat system notice.'}
+                            </div>
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </div>
             </div>
 
-            <div className="flex-1 overflow-y-auto p-5 space-y-4">
-              {activeChannel.messages.length === 0 ? (
-                <div className="py-12 text-center text-xs text-slate-500 dark:text-slate-400">
+            {/* Batch Selection Toolbar */}
+            {selectionMode && (
+              <div
+                data-testid="chat-batch-toolbar"
+                className="px-4 sm:px-5 py-2 border-b border-blue-200 dark:border-blue-500/30 bg-blue-50/70 dark:bg-blue-500/10 flex flex-wrap items-center justify-between gap-2 text-xs no-print"
+              >
+                <div className="text-blue-800 dark:text-blue-200 font-medium tabular-nums">
+                  {selectedMsgIds.length}{' '}
+                  {isId ? 'pesan dipilih untuk dihapus' : 'message(s) selected'}
+                  {!isRoomCreator && (
+                    <span className="ml-2 text-[11px] text-slate-500 dark:text-slate-400 font-normal">
+                      ({isId ? 'Anda hanya dapat memilih pesan sendiri' : 'Own messages only'})
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    data-testid="chat-batch-delete-btn"
+                    disabled={selectedMsgIds.length === 0}
+                    onClick={() =>
+                      setConfirmModal({ kind: 'batch', messageIds: selectedMsgIds })
+                    }
+                    className="px-3 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 disabled:opacity-40 text-white font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:cursor-not-allowed"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>
+                      {isId
+                        ? `Hapus ${selectedMsgIds.length} Pesan`
+                        : `Delete ${selectedMsgIds.length}`}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectionMode(false);
+                      setSelectedMsgIds([]);
+                    }}
+                    className="px-2.5 py-1 rounded-lg border border-slate-300 dark:border-[#2A303E] bg-white dark:bg-[#13161C] text-slate-700 dark:text-slate-200 font-medium cursor-pointer"
+                  >
+                    {isId ? 'Batal' : 'Cancel'}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Local History Cleared Banner + Download from Cloud Action */}
+            {localClearedAt && (
+              <div
+                data-testid="chat-local-cleared-banner"
+                className="px-4 sm:px-5 py-2.5 border-b border-slate-200 dark:border-[#232732] bg-slate-50 dark:bg-[#121620] flex flex-wrap items-center justify-between gap-2 text-xs no-print"
+              >
+                <span className="text-slate-600 dark:text-slate-300">
                   {isId
+                    ? `Riwayat lokal dihapus (${locallyHiddenCount} pesan disembunyikan di perangkat ini). Pesan tetap aman di cloud.`
+                    : `Local history cleared (${locallyHiddenCount} message(s) hidden on this device). Messages remain safe in cloud.`}
+                </span>
+                <button
+                  type="button"
+                  data-testid="chat-download-cloud-history-btn"
+                  onClick={handleDownloadCloudHistory}
+                  className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                >
+                  <CloudDownload className="w-3.5 h-3.5" />
+                  <span>{isId ? 'Unduh Pesan dari Cloud' : 'Download Messages from Cloud'}</span>
+                </button>
+              </div>
+            )}
+
+            <div className="flex-1 overflow-y-auto p-5 space-y-4">
+              {visibleMessages.length === 0 ? (
+                <div className="py-12 text-center text-xs text-slate-500 dark:text-slate-400">
+                  {localClearedAt
+                    ? isId
+                      ? 'Riwayat lokal kosong. Klik "Unduh Pesan dari Cloud" di atas untuk memulihkan pesan sebelumnya.'
+                      : 'Local history is empty. Click "Download Messages from Cloud" above to restore previous messages.'
+                    : isId
                     ? `Belum ada pesan di ${activeChannel.name}. Mulai percakapan tim sekarang.`
                     : `No messages in ${activeChannel.name} yet. Start the conversation.`}
                 </div>
               ) : (
-                activeChannel.messages.map((m) => {
-                  const senderLower = (m.senderEmail || '').trim().toLowerCase();
-                  const callerLower = (user.email || '').trim().toLowerCase();
+                visibleMessages.map((m) => {
+                  // 1. Flat unbubbled inline system notice (no box/bubble!)
+                  if (m.isSystemNotice) {
+                    return (
+                      <div
+                        key={m.id}
+                        data-testid={`chat-system-notice-${m.id}`}
+                        className="py-2 text-center text-xs text-slate-400 dark:text-slate-500 select-none"
+                      >
+                        {m.systemNoticeType === 'history_cleared'
+                          ? isId
+                            ? CHAT_HISTORY_CLEARED_ID
+                            : CHAT_HISTORY_CLEARED_EN
+                          : m.text}
+                      </div>
+                    );
+                  }
+
+                  const senderLower = normalizeEmailKey(m.senderEmail);
+                  const callerLower = normalizeEmailKey(user.email);
                   const isOwnMsg = Boolean(callerLower) && senderLower === callerLower;
                   const isSenderBlocked =
                     !isOwnMsg && isEmailBlocked(senderLower, blockedEmailSet);
                   const isRevealed = Boolean(revealedBlockedMsgIds[m.id]);
+                  const canDeleteThis = canUserDeleteChatMessage({
+                    message: m,
+                    actorEmail: user.email,
+                    actorName: user.name,
+                    isRoomCreator,
+                  });
+                  const isChecked = selectedMsgIds.includes(m.id);
                   const canBlockSender =
                     Boolean(onBlockUser) &&
                     !isOwnMsg &&
                     !isSenderBlocked &&
+                    !m.isDeleted &&
                     isValidEmailFormat(senderLower) &&
                     !senderLower.endsWith('@vz.local');
 
-                  if (isSenderBlocked && !isRevealed) {
+                  if (isSenderBlocked && !isRevealed && !m.isDeleted) {
                     return (
                       <div
                         key={m.id}
@@ -613,71 +1106,181 @@ export function ChatEditor({
                   }
 
                   return (
-                    <div key={m.id} className="group space-y-1">
-                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="font-semibold text-slate-900 dark:text-white">
-                            {m.senderName}
-                          </span>
-                          <span className="font-mono text-[11px] text-slate-400">
-                            {m.senderEmail}
-                          </span>
-                          <span className="font-mono text-[11px] text-slate-400 tabular-nums">
-                            {new Date(m.sentAt).toLocaleTimeString([], {
-                              hour: '2-digit',
-                              minute: '2-digit',
-                            })}
-                          </span>
-                          {isSenderBlocked && (
-                            <span className="font-mono text-[10px] text-rose-600 dark:text-rose-400">
-                              · {isId ? 'Diblokir' : 'Blocked'}
+                    <div
+                      key={m.id}
+                      data-testid={`chat-msg-${m.id}`}
+                      className={`group flex items-start gap-2.5 rounded-lg transition-colors ${
+                        isChecked
+                          ? 'bg-blue-50/60 dark:bg-blue-500/10 -mx-2 px-2 py-1.5'
+                          : ''
+                      }`}
+                    >
+                      {selectionMode && !m.isDeleted && (
+                        <input
+                          type="checkbox"
+                          checked={isChecked}
+                          disabled={!canDeleteThis}
+                          onChange={() => toggleSelectMsg(m.id)}
+                          aria-label={
+                            isId
+                              ? `Pilih pesan dari ${m.senderName}`
+                              : `Select message from ${m.senderName}`
+                          }
+                          data-testid={`chat-select-checkbox-${m.id}`}
+                          className="mt-1 h-4 w-4 rounded border-slate-300 dark:border-slate-600 text-blue-600 focus:ring-blue-500 disabled:opacity-35 cursor-pointer disabled:cursor-not-allowed shrink-0"
+                        />
+                      )}
+
+                      <div className="flex-1 min-w-0 space-y-1">
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-semibold text-slate-900 dark:text-white">
+                              {m.senderName}
                             </span>
+                            <span className="font-mono text-[11px] text-slate-400">
+                              {m.senderEmail}
+                            </span>
+                            <span className="font-mono text-[11px] text-slate-400 tabular-nums">
+                              {new Date(m.sentAt).toLocaleTimeString([], {
+                                hour: '2-digit',
+                                minute: '2-digit',
+                              })}
+                            </span>
+                            {isSenderBlocked && !m.isDeleted && (
+                              <span className="font-mono text-[10px] text-rose-600 dark:text-rose-400">
+                                · {isId ? 'Diblokir' : 'Blocked'}
+                              </span>
+                            )}
+                          </div>
+
+                          {!m.isDeleted && (canDeleteThis || (!isOwnMsg && (onReportChatMessage || canBlockSender))) && (
+                            <div className="flex items-center gap-1.5 opacity-90 sm:opacity-0 sm:group-hover:opacity-100 focus-within:opacity-100 transition-opacity no-print">
+                              {canDeleteThis && (
+                                <button
+                                  type="button"
+                                  data-testid={`delete-chat-msg-${m.id}`}
+                                  onClick={() =>
+                                    setConfirmModal({ kind: 'single', messageId: m.id })
+                                  }
+                                  title={isId ? 'Hapus pesan ini' : 'Delete this message'}
+                                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] text-slate-500 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-500/10 cursor-pointer"
+                                >
+                                  <Trash2 className="w-3 h-3" />
+                                  <span>{isId ? 'Hapus' : 'Delete'}</span>
+                                </button>
+                              )}
+                              {!isOwnMsg && onReportChatMessage && (
+                                <button
+                                  type="button"
+                                  data-testid={`report-chat-msg-${m.id}`}
+                                  onClick={() =>
+                                    onReportChatMessage({
+                                      doc,
+                                      channelId: activeChannel.id,
+                                      channelName: activeChannel.name,
+                                      messageId: m.id,
+                                      senderName: m.senderName,
+                                      senderEmail: m.senderEmail,
+                                      text: m.text,
+                                    })
+                                  }
+                                  title={isId ? 'Laporkan pesan ini' : 'Report this message'}
+                                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] text-slate-500 hover:text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-500/10 cursor-pointer"
+                                >
+                                  <Flag className="w-3 h-3" />
+                                  <span>{isId ? 'Laporkan' : 'Report'}</span>
+                                </button>
+                              )}
+                              {canBlockSender && onBlockUser && (
+                                <button
+                                  type="button"
+                                  data-testid={`block-chat-sender-${m.id}`}
+                                  onClick={() =>
+                                    onBlockUser({ email: m.senderEmail, name: m.senderName })
+                                  }
+                                  title={isId ? 'Blokir pengirim' : 'Block sender'}
+                                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] text-slate-500 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-500/10 cursor-pointer"
+                                >
+                                  <ShieldBan className="w-3 h-3" />
+                                  <span>{isId ? 'Blokir' : 'Block'}</span>
+                                </button>
+                              )}
+                            </div>
                           )}
                         </div>
 
-                        {!isOwnMsg && (onReportChatMessage || canBlockSender) && (
-                          <div className="flex items-center gap-1.5 opacity-80 sm:opacity-0 sm:group-hover:opacity-100 focus-within:opacity-100 transition-opacity no-print">
-                            {onReportChatMessage && (
-                              <button
-                                type="button"
-                                data-testid={`report-chat-msg-${m.id}`}
-                                onClick={() =>
-                                  onReportChatMessage({
-                                    doc,
-                                    channelId: activeChannel.id,
-                                    channelName: activeChannel.name,
-                                    messageId: m.id,
-                                    senderName: m.senderName,
-                                    senderEmail: m.senderEmail,
-                                    text: m.text,
-                                  })
-                                }
-                                title={isId ? 'Laporkan pesan ini' : 'Report this message'}
-                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] text-slate-500 hover:text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-500/10 cursor-pointer"
-                              >
-                                <Flag className="w-3 h-3" />
-                                <span>{isId ? 'Laporkan' : 'Report'}</span>
-                              </button>
-                            )}
-                            {canBlockSender && onBlockUser && (
-                              <button
-                                type="button"
-                                data-testid={`block-chat-sender-${m.id}`}
-                                onClick={() =>
-                                  onBlockUser({ email: m.senderEmail, name: m.senderName })
-                                }
-                                title={isId ? 'Blokir pengirim' : 'Block sender'}
-                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] text-slate-500 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-500/10 cursor-pointer"
-                              >
-                                <ShieldBan className="w-3 h-3" />
-                                <span>{isId ? 'Blokir' : 'Block'}</span>
-                              </button>
-                            )}
+                        {/* Message Body or Deleted Tombstone */}
+                        {m.isDeleted ? (
+                          <div
+                            data-testid={`chat-tombstone-${m.id}`}
+                            className="text-xs italic text-slate-400 dark:text-slate-500 py-0.5"
+                          >
+                            {getChatTombstoneText(m, lang)}
                           </div>
+                        ) : (
+                          <>
+                            {m.text && (
+                              <div className="text-sm text-slate-700 dark:text-slate-200 leading-relaxed">
+                                <MarkdownRenderer markdown={m.text} compact />
+                              </div>
+                            )}
+                            {m.attachments && m.attachments.length > 0 && (
+                              <div className="flex flex-wrap gap-2.5 pt-1.5">
+                                {m.attachments.map((att) => {
+                                  const src = att.remoteUrl || att.dataUrl || '';
+                                  return (
+                                    <div
+                                      key={att.id}
+                                      data-testid={`chat-attachment-${att.id}`}
+                                      className="rounded-xl border border-slate-200 dark:border-[#232732] bg-slate-50/70 dark:bg-[#13161C] overflow-hidden max-w-xs"
+                                    >
+                                      {src && att.mimeType.startsWith('image/') && (
+                                        <div className="bg-slate-100 dark:bg-slate-950 p-1.5 flex items-center justify-center max-h-44 overflow-hidden border-b border-slate-200/70 dark:border-[#232732]">
+                                          <img
+                                            src={src}
+                                            alt={att.fileName}
+                                            referrerPolicy="no-referrer"
+                                            className="max-h-40 w-auto object-contain rounded"
+                                          />
+                                        </div>
+                                      )}
+                                      <div className="p-2.5 space-y-2">
+                                        <div className="min-w-0">
+                                          <div className="text-xs font-semibold text-slate-800 dark:text-slate-100 truncate">
+                                            {att.fileName}
+                                          </div>
+                                          <div className="text-[10px] font-mono text-slate-500 tabular-nums">
+                                            {formatStorageBytes(att.sizeBytes)} · SHA256:{att.sha256.slice(0, 8)}
+                                          </div>
+                                        </div>
+                                        <div className="flex flex-wrap items-center gap-1.5 no-print">
+                                          <button
+                                            type="button"
+                                            data-testid={`chat-copy-asset-${att.id}`}
+                                            onClick={() => void handleCopyAttachmentToWorkspace(att)}
+                                            className="px-2 py-1 rounded-md bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer"
+                                          >
+                                            <Copy className="w-3 h-3" />
+                                            <span>{isId ? 'Salin ke /assets' : 'Copy to /assets'}</span>
+                                          </button>
+                                          <button
+                                            type="button"
+                                            data-testid={`chat-shortcut-asset-${att.id}`}
+                                            onClick={() => void handleCreateAttachmentShortcut(att)}
+                                            className="px-2 py-1 rounded-md border border-slate-300 dark:border-[#2A303E] bg-white dark:bg-[#1A1E28] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#232836] text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer"
+                                          >
+                                            <Link2 className="w-3 h-3" />
+                                            <span>{isId ? 'Buat Pintasan' : 'Create Shortcut'}</span>
+                                          </button>
+                                        </div>
+                                      </div>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            )}
+                          </>
                         )}
-                      </div>
-                      <div className="text-sm text-slate-700 dark:text-slate-200 leading-relaxed">
-                        <MarkdownRenderer markdown={m.text} compact />
                       </div>
                     </div>
                   );
@@ -690,6 +1293,120 @@ export function ChatEditor({
                 onSubmit={sendMessage}
                 className="p-3 sm:p-4 border-t border-slate-200 dark:border-[#232732] flex flex-col gap-2 no-print"
               >
+                {/* Pending attachments preview */}
+                {pendingAttachments.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    {pendingAttachments.map((att) => (
+                      <div
+                        key={att.id}
+                        className="inline-flex items-center gap-2 px-2.5 py-1 rounded-lg border border-blue-200 dark:border-blue-500/35 bg-blue-50/70 dark:bg-blue-500/10 text-xs text-blue-800 dark:text-blue-200"
+                      >
+                        <ImageIcon className="w-3.5 h-3.5 shrink-0" />
+                        <span className="max-w-[160px] truncate font-medium">{att.fileName}</span>
+                        <span className="font-mono text-[10px] opacity-75">
+                          {formatStorageBytes(att.sizeBytes)}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setPendingAttachments((prev) => prev.filter((p) => p.id !== att.id))
+                          }
+                          aria-label={isId ? 'Hapus lampiran' : 'Remove attachment'}
+                          className="p-0.5 rounded hover:bg-blue-200/60 dark:hover:bg-blue-500/20 cursor-pointer"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {/* Inline /assets image picker */}
+                {assetPickerOpen && (
+                  <div
+                    data-testid="chat-asset-picker"
+                    className="p-2.5 rounded-xl border border-slate-200 dark:border-[#232732] bg-slate-50 dark:bg-[#13161C] space-y-2"
+                  >
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-semibold text-slate-700 dark:text-slate-200">
+                        {isId ? 'Pilih Gambar dari Galeri /assets Anda' : 'Pick Image from Your /assets Gallery'}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setAssetPickerOpen(false)}
+                        className="p-0.5 text-slate-400 hover:text-slate-600 cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                    {availableAssets.length === 0 ? (
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400 py-2">
+                        {isId
+                          ? 'Belum ada gambar di /assets Anda. Gunakan tombol Unggah Gambar untuk menambahkan.'
+                          : 'No images in your /assets yet. Use Upload Image to add one.'}
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 max-h-40 overflow-y-auto">
+                        {availableAssets.map((a) => (
+                          <button
+                            key={a.id}
+                            type="button"
+                            onClick={() => handleAttachExistingAsset(a)}
+                            className="p-1.5 rounded-lg border border-slate-200 dark:border-[#2A303E] bg-white dark:bg-[#0E1117] hover:border-blue-500 text-left space-y-1 cursor-pointer"
+                          >
+                            <img
+                              src={getWorkspaceAssetUrl(a)}
+                              alt={a.fileName}
+                              className="h-14 w-full object-contain rounded bg-slate-100 dark:bg-slate-900"
+                            />
+                            <div className="text-[10px] font-medium text-slate-700 dark:text-slate-200 truncate">
+                              {a.fileName}
+                            </div>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                <div className="flex items-center gap-2 text-[11px]">
+                  <label className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#1C202B] font-medium cursor-pointer">
+                    <Upload className="w-3 h-3 text-blue-600" />
+                    <span>
+                      {uploadingAttachment
+                        ? isId
+                          ? 'Mengunggah...'
+                          : 'Uploading...'
+                        : isId
+                        ? 'Unggah Gambar'
+                        : 'Upload Image'}
+                    </span>
+                    <input
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp,image/avif,image/gif,image/svg+xml"
+                      onChange={handleUploadChatImage}
+                      className="hidden"
+                      data-testid="chat-upload-image-input"
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    data-testid="chat-pick-asset-btn"
+                    onClick={() => {
+                      setAvailableAssets(
+                        loadWorkspaceAssets().filter(
+                          (a) => !a.isShortcut && a.mimeType.startsWith('image/')
+                        )
+                      );
+                      setAssetPickerOpen((prev) => !prev);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#1C202B] font-medium cursor-pointer"
+                  >
+                    <ImageIcon className="w-3 h-3 text-emerald-600" />
+                    <span>{isId ? 'Pilih dari /assets' : 'Pick from /assets'}</span>
+                  </button>
+                </div>
+
                 <div className="flex items-end gap-2">
                   <UniversalRichTextField
                     lang={lang}
@@ -709,6 +1426,7 @@ export function ChatEditor({
                   />
                   <button
                     type="submit"
+                    data-testid="chat-send-btn"
                     className="px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
                   >
                     <Send className="w-3.5 h-3.5" />
@@ -729,6 +1447,71 @@ export function ChatEditor({
           </>
         )}
       </section>
+
+      {/* Moderation Confirmation Modal */}
+      {confirmModal && (
+        <div
+          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          data-testid="chat-confirm-modal"
+        >
+          <div className="w-full max-w-md rounded-2xl border border-slate-200 dark:border-[#2A303E] bg-white dark:bg-[#141821] p-5 shadow-2xl space-y-4">
+            <div className="space-y-1.5">
+              <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                {confirmModal.kind === 'purge_global'
+                  ? isId
+                    ? 'Hapus Semua Log / Riwayat Pesan?'
+                    : 'Clear All Message History?'
+                  : confirmModal.kind === 'batch'
+                  ? isId
+                    ? `Hapus ${confirmModal.messageIds.length} Pesan Terpilih?`
+                    : `Delete ${confirmModal.messageIds.length} Selected Messages?`
+                  : isId
+                  ? 'Hapus Pesan Ini?'
+                  : 'Delete This Message?'}
+              </h3>
+              <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                {confirmModal.kind === 'purge_global'
+                  ? isId
+                    ? 'Seluruh isi pesan dan lampiran pada kanal ini akan dihapus permanen dari database untuk semua peserta tanpa menyisakan gelembung pesan, hanya meninggalkan 1 baris notifikasi "Log/riwayat pesan telah dihapus".'
+                    : 'All messages and attachments in this channel will be permanently removed from the database for everyone, leaving only a single flat system notice.'
+                  : isId
+                  ? isRoomCreator
+                    ? 'Isi pesan dan lampiran akan dihapus permanen dari database dan diganti keterangan "Pesan ini telah dihapus oleh pembuat ruang chat".'
+                    : 'Isi pesan dan lampiran Anda akan dihapus permanen dari database dan diganti keterangan "Pesan ini telah dihapus".'
+                  : 'Message content and attachments will be permanently scrubbed from the database and replaced with a deleted notice.'}
+              </p>
+            </div>
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                data-testid="chat-confirm-cancel-btn"
+                onClick={() => setConfirmModal(null)}
+                className="px-3.5 py-2 rounded-lg border border-slate-200 dark:border-[#2A303E] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#1E2433] cursor-pointer"
+              >
+                {isId ? 'Batal' : 'Cancel'}
+              </button>
+              <button
+                type="button"
+                data-testid="chat-confirm-ok-btn"
+                onClick={() => {
+                  if (confirmModal.kind === 'purge_global') {
+                    executePurgeGlobalHistory();
+                  } else if (confirmModal.kind === 'batch') {
+                    executeScrubMessages(confirmModal.messageIds);
+                  } else {
+                    executeScrubMessages([confirmModal.messageId]);
+                  }
+                }}
+                className="px-3.5 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold cursor-pointer"
+              >
+                {isId ? 'Ya, Hapus Permanen' : 'Yes, Delete Permanently'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       <TemplatesModal
         isOpen={templatesModalOpen}

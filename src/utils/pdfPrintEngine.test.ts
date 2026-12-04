@@ -9,6 +9,7 @@ import {
   escapeHtmlStrict,
   getDefaultPrintOptions,
   isSafePrintImageUri,
+  resolveEffectiveMarginBoxMm,
   resolvePdfTemplateConfig,
   sanitizePdfHexColor,
 } from './pdfPrintEngine';
@@ -332,5 +333,50 @@ describe('VZ Desk PDF & Isolated Print Engine', () => {
     assert.ok(letterHtml.html.includes('Direktur Utama'));
     const letterPdf = buildDocumentPdfBytes(baseDoc, { pdfTemplate: letterTpl }, 'id');
     assert.ok(decodePdfHeader(letterPdf.bytes).startsWith('%PDF-'));
+  });
+
+  it('syncs independent 4-side ruler margins and proportional Portrait vs Landscape geometry for Docs and Sheets', () => {
+    const baseSheet = seedDocs.find((d) => d.type === 'sheets')!;
+    const sheetWithRuler: DeskDocument = {
+      ...baseSheet,
+      sheetData: {
+        ...baseSheet.sheetData!,
+        pageLayout: {
+          paperSize: 'a4',
+          orientation: 'portrait',
+          margins: 'custom',
+          customMarginsMm: { top: 40, right: 12, bottom: 28, left: 45, unit: 'mm' },
+          columns: 1,
+          pageNumberPosition: 'bottom-right',
+          pageNumberFormat: 'page_x_of_y',
+          headerText: '',
+          footerText: '',
+        },
+      },
+    };
+
+    const defaults = getDefaultPrintOptions(sheetWithRuler);
+    assert.equal(defaults.orientation, 'portrait');
+    assert.equal(defaults.margin, 'custom');
+    assert.deepEqual(resolveEffectiveMarginBoxMm(sheetWithRuler, defaults.margin, defaults.customMarginsMm), {
+      top: 40,
+      right: 12,
+      bottom: 28,
+      left: 45,
+    });
+
+    const portraitHtml = buildIsolatedPrintDocument(sheetWithRuler, { orientation: 'portrait' }, 'id');
+    const landscapeHtml = buildIsolatedPrintDocument(sheetWithRuler, { orientation: 'landscape' }, 'id');
+
+    // Exact 4-side @page margin matching ruler handles
+    assert.ok(portraitHtml.html.includes('margin: 40mm 12mm 28mm 45mm;'));
+    // Distinct proportional paper aspect ratio & screen width for Portrait vs Landscape
+    assert.ok(portraitHtml.html.includes('aspect-ratio: 210 / 297;'));
+    assert.ok(portraitHtml.html.includes('480px'));
+    assert.ok(landscapeHtml.html.includes('aspect-ratio: 297 / 210;'));
+    assert.ok(landscapeHtml.html.includes('720px'));
+
+    const pdfBytes = buildDocumentPdfBytes(sheetWithRuler, undefined, 'id');
+    assert.ok(decodePdfHeader(pdfBytes.bytes).startsWith('%PDF-'));
   });
 });
