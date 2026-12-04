@@ -5,15 +5,17 @@
  */
 
 import type { DeskDocument } from '../types/desk';
+import { mergeFormResponseLists } from './storageTiering';
 
 /**
  * Merges a server save acknowledgement back into the local document state.
  * - If the user has continued typing since the save started (`latestLocalSeq > sentSeq`),
  *   NEVER clobber local editable content (`markdown`, `title`, `sheetData`, etc.).
- *   Only adopt authoritative server metadata (`version`, `updatedAt`, `activityLog`, `publicSlug`).
+ *   Only adopt authoritative server metadata (`version`, `updatedAt`, `activityLog`, `publicSlug`)
+ *   and append-only `formData.responses` submitted by respondents.
  * - If no newer local edits occurred (`latestLocalSeq === sentSeq`), preserve the local
- *   object's content references while updating server metadata so controlled textareas
- *   do not lose cursor selection.
+ *   object's content references while updating server metadata and merging server `formData.responses`
+ *   so controlled textareas do not lose cursor selection.
  */
 export function mergeServerSaveAck(
   currentLocal: DeskDocument,
@@ -30,13 +32,30 @@ export function mergeServerSaveAck(
       ? serverAck.activityLog
       : currentLocal.activityLog;
 
+  const mergedFormData =
+    currentLocal.type === 'forms' &&
+    currentLocal.formData &&
+    serverAck.formData &&
+    Array.isArray(serverAck.formData.responses) &&
+    serverAck.formData.responses.length > 0
+      ? {
+          ...currentLocal.formData,
+          responses: mergeFormResponseLists(
+            serverAck.formData.responses,
+            currentLocal.formData.responses
+          ),
+        }
+      : currentLocal.formData;
+
   if (latestLocalSeq > sentSeq) {
-    // User typed more characters while PUT was in flight: keep local content intact!
+    // User typed more characters while PUT was in flight: keep local content intact,
+    // while adopting any append-only respondent submissions returned by the server!
     return {
       ...currentLocal,
       version: nextVersion,
       updatedAt: nextUpdatedAt,
       activityLog: nextActivityLog,
+      formData: mergedFormData,
     };
   }
 
@@ -46,6 +65,7 @@ export function mergeServerSaveAck(
     version: nextVersion,
     updatedAt: nextUpdatedAt,
     activityLog: nextActivityLog,
+    formData: mergedFormData,
     sharing: serverAck.sharing ?? currentLocal.sharing,
     starred: serverAck.starred ?? currentLocal.starred,
     folder: serverAck.folder ?? currentLocal.folder,

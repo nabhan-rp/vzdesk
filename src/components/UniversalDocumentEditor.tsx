@@ -82,6 +82,7 @@ export interface UniversalDocumentEditorProps {
     }
   ) => Promise<import('./editors/FormRespondentView').FormSubmitResult | void>;
   onOpenFormResponsesInSheets?: () => void;
+  onRefreshFormResponses?: () => Promise<number | null>;
   onEnablePublicFormLink?: () => Promise<string>;
   onOpenAnfExport?: () => void;
   onOpenChatShare?: (scope: 'room' | 'channel', channelId?: string) => void;
@@ -119,6 +120,7 @@ export function UniversalDocumentEditor({
   onOpenPrintPreview,
   onSubmitFormResponse,
   onOpenFormResponsesInSheets,
+  onRefreshFormResponses,
   onEnablePublicFormLink,
   onOpenAnfExport,
   onOpenChatShare,
@@ -286,6 +288,7 @@ export function UniversalDocumentEditor({
                   : 'Open this form in desk.vz.gay to export responses to VZ Sheets.'
               ))
           }
+          onRefreshResponses={onRefreshFormResponses}
           onEnablePublicFormLink={
             onEnablePublicFormLink ?? (async () => doc.sharing.unlistedToken || '')
           }

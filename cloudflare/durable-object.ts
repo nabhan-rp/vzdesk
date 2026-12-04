@@ -15,7 +15,8 @@ import {
   deduplicateCollaborators,
   resolveSocketPeerRole,
 } from '../src/utils/presenceDedupe';
-import type { ChatData, CollaboratorPresence, DeskDocument } from '../src/types/desk';
+import { mergeFormDataPreservingResponses } from '../src/utils/storageTiering';
+import type { ChatData, CollaboratorPresence, DeskDocument, FormDataModel } from '../src/types/desk';
 
 export interface CfWebSocket {
   send(message: string): void;
@@ -172,7 +173,27 @@ export class DeskRoomDO {
     const incomingVer = typeof doc.version === 'number' ? doc.version : 0;
     const currentVer = typeof current?.version === 'number' ? current.version : 0;
     if (!current || incomingVer >= currentVer) {
-      await this.state.storage.put('latest_doc', doc);
+      const mergedDoc =
+        current && current.type === 'forms' && doc.type === 'forms'
+          ? {
+              ...doc,
+              formData: mergeFormDataPreservingResponses(
+                current.formData as FormDataModel | undefined,
+                doc.formData as FormDataModel | undefined
+              ),
+            }
+          : doc;
+      await this.state.storage.put('latest_doc', mergedDoc);
+    } else if (current.type === 'forms' && doc.type === 'forms' && doc.formData) {
+      // Even if incoming version is older, never drop append-only respondent submissions
+      const mergedFormData = mergeFormDataPreservingResponses(
+        current.formData as FormDataModel | undefined,
+        {
+          ...(current.formData as FormDataModel),
+          responses: (doc.formData as FormDataModel).responses || [],
+        }
+      );
+      await this.state.storage.put('latest_doc', { ...current, formData: mergedFormData });
     }
   }
 
@@ -487,6 +508,12 @@ export class DeskRoomDO {
             peer.chatAccess
           );
         }
+      }
+      if (current.type === 'forms' && cleanPatch.formData && current.formData) {
+        cleanPatch.formData = mergeFormDataPreservingResponses(
+          current.formData as FormDataModel | undefined,
+          cleanPatch.formData as FormDataModel | undefined
+        );
       }
       const nextVersion = typeof current.version === 'number' ? current.version + 1 : 1;
       const updated: Record<string, unknown> = {

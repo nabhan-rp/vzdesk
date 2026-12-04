@@ -91,6 +91,10 @@ import {
   type LocalDraftPayload,
 } from './utils/autosaveGuard';
 import {
+  mergeFormDataPreservingResponses,
+  mergeFormResponseLists,
+} from './utils/storageTiering';
+import {
   getVzFileInputAcceptString,
   hydrateRestoredAssetsForLocalReadOnlyPreview,
   isSupportedVzEcosystemFileName,
@@ -1260,7 +1264,15 @@ export default function App() {
               if (rawDraft) {
                 const parsed = JSON.parse(rawDraft) as LocalDraftPayload;
                 if (isDraftNewerThanDoc(parsed, fullDoc)) {
-                  fullDoc = { ...fullDoc, ...parsed.patch, updatedAt: parsed.savedAt };
+                  fullDoc = {
+                    ...fullDoc,
+                    ...parsed.patch,
+                    formData:
+                      fullDoc.type === 'forms'
+                        ? mergeFormDataPreservingResponses(fullDoc.formData, parsed.patch.formData)
+                        : parsed.patch.formData ?? fullDoc.formData,
+                    updatedAt: parsed.savedAt,
+                  };
                 }
               }
             } catch {
@@ -1294,6 +1306,75 @@ export default function App() {
       return doc;
     },
     [activeUserScope, bearerToken, getAuth0AccessToken, persistOfflineDocSnapshot]
+  );
+
+  // Refreshes a VZ Forms document from `/api/documents/:id` (`cache: 'no-store'`) so newly submitted
+  // public responses & D1 recovered records appear immediately without clobbering active editor typing.
+  const refreshFormResponsesFromServer = useCallback(
+    async (docId: string): Promise<number | null> => {
+      if (!docId || !auth0Authenticated || activeUserScope === 'anon') return null;
+      try {
+        const token = bearerToken || (await getAuth0AccessToken());
+        const headers: Record<string, string> = {};
+        if (token) headers.Authorization = `Bearer ${token}`;
+        const res = await fetch(`/api/documents/${encodeURIComponent(docId)}`, {
+          headers,
+          cache: 'no-store',
+        });
+        if (!res.ok) return null;
+        const data = (await res.json()) as { document?: DeskDocument };
+        const serverDoc = data.document;
+        if (!serverDoc || serverDoc.type !== 'forms' || !serverDoc.formData) return null;
+
+        let latestCount = serverDoc.formData.responses?.length ?? 0;
+        const hasLocalPending =
+          pendingPatchesRef.current.has(docId) || inFlightSaveRef.current.has(docId);
+
+        setDocuments((prev) =>
+          prev.map((d) => {
+            if (d.id !== docId) return d;
+            const mergedResponses = mergeFormResponseLists(
+              serverDoc.formData?.responses,
+              d.formData?.responses
+            );
+            latestCount = mergedResponses.length;
+            if (hasLocalPending && d.formData) {
+              return {
+                ...d,
+                version: Math.max(d.version || 1, serverDoc.version || 1),
+                updatedAt:
+                  serverDoc.updatedAt > d.updatedAt ? serverDoc.updatedAt : d.updatedAt,
+                activityLog: serverDoc.activityLog ?? d.activityLog,
+                formData: {
+                  ...d.formData,
+                  responses: mergedResponses,
+                },
+              };
+            }
+            const nextDoc: DeskDocument = {
+              ...serverDoc,
+              payloadHydrated: true,
+              formData: {
+                ...serverDoc.formData!,
+                responses: mergedResponses,
+              },
+            };
+            persistOfflineDocSnapshot(nextDoc);
+            return nextDoc;
+          })
+        );
+        return latestCount;
+      } catch {
+        return null;
+      }
+    },
+    [
+      activeUserScope,
+      auth0Authenticated,
+      bearerToken,
+      getAuth0AccessToken,
+      persistOfflineDocSnapshot,
+    ]
   );
 
   // Load workspace documents (active + 14-day Recycle Bin) and Shared Buckets after Auth0 SSO
@@ -1350,7 +1431,15 @@ export default function App() {
                 ...parsed.patch,
               });
               recoveredIds.push(rawDoc.id);
-              hydratedDoc = { ...rawDoc, ...parsed.patch, updatedAt: parsed.savedAt };
+              hydratedDoc = {
+                ...rawDoc,
+                ...parsed.patch,
+                formData:
+                  rawDoc.type === 'forms'
+                    ? mergeFormDataPreservingResponses(rawDoc.formData, parsed.patch.formData)
+                    : parsed.patch.formData ?? rawDoc.formData,
+                updatedAt: parsed.savedAt,
+              };
             } else {
               clearDraftFromLocalStorage(rawDoc.id);
             }
@@ -1470,6 +1559,33 @@ export default function App() {
         localVersion: existing.version || 0,
       });
       if (!allowed) {
+        // Even while typing in VZ Forms, immediately adopt incoming respondent submissions
+        // without touching any editable fields, settings, or cursor positions.
+        if (
+          remoteDoc.type === 'forms' &&
+          existing.type === 'forms' &&
+          remoteDoc.formData?.responses?.length &&
+          existing.formData
+        ) {
+          const mergedResponses = mergeFormResponseLists(
+            remoteDoc.formData.responses,
+            existing.formData.responses
+          );
+          if (mergedResponses.length !== existing.formData.responses.length) {
+            return prev.map((d) =>
+              d.id === remoteDoc.id && d.formData
+                ? {
+                    ...d,
+                    version: Math.max(d.version || 1, remoteDoc.version || 1),
+                    formData: {
+                      ...d.formData,
+                      responses: mergedResponses,
+                    },
+                  }
+                : d
+            );
+          }
+        }
         return prev;
       }
 
@@ -1488,6 +1604,10 @@ export default function App() {
         d.id === remoteDoc.id
           ? {
               ...remoteDoc,
+              formData:
+                remoteDoc.type === 'forms'
+                  ? mergeFormDataPreservingResponses(d.formData, remoteDoc.formData)
+                  : remoteDoc.formData,
               sharing: {
                 ...remoteDoc.sharing,
                 allowedEmails:
@@ -2007,9 +2127,12 @@ export default function App() {
       setActiveView('editor');
       if (doc.payloadHydrated === false) {
         void ensureDocumentHydrated(doc);
+      } else if (doc.type === 'forms' && !doc.isLocalReadOnlyPreview) {
+        // Always pull latest form responses & trigger D1 recovery when opening a form
+        void refreshFormResponsesFromServer(doc.id);
       }
     },
-    [activeDocId, ensureDocumentHydrated, flushDocumentSave]
+    [activeDocId, ensureDocumentHydrated, flushDocumentSave, refreshFormResponsesFromServer]
   );
 
   const openVzPackageInLocalReadOnlyMode = useCallback(
@@ -3561,7 +3684,17 @@ export default function App() {
       throw new Error(data.error || 'Failed to submit form response');
     }
     setDocuments((prev) =>
-      prev.map((d) => (d.id === data.document!.id ? data.document! : d))
+      prev.map((d) =>
+        d.id === data.document!.id
+          ? {
+              ...data.document!,
+              formData:
+                data.document!.type === 'forms'
+                  ? mergeFormDataPreservingResponses(d.formData, data.document!.formData)
+                  : data.document!.formData,
+            }
+          : d
+      )
     );
     return {
       response: data.response,
@@ -4435,6 +4568,7 @@ export default function App() {
                 onSendPresence={sendPresence}
                 onOpenPrintPreview={handleOpenPrintPreview}
                 onSubmitFormResponse={handleSubmitFormResponse}
+                onRefreshFormResponses={() => refreshFormResponsesFromServer(activeDoc.id)}
                 onOpenFormResponsesInSheets={() => void handleOpenFormResponsesInSheets()}
                 onEnablePublicFormLink={async () => {
                   const updated = await handleSaveSharing(activeDoc.id, {

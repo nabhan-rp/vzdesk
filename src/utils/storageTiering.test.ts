@@ -3,10 +3,13 @@ import test from 'node:test';
 import type { DeskDocument, FormResponseRecord, WorkspaceAssetItem } from '../types/desk';
 import { createDefaultSharePolicy } from './hybridRouter';
 import { computeDocumentByteSize, detectEmbeddedMediaInDoc } from './storageMeter';
+import { mergeServerSaveAck } from './autosaveGuard';
 import {
   buildDocumentSummaryForList,
   buildIdleR2CompactionFromChunks,
   extractOversizedBase64Assets,
+  mergeFormDataPreservingResponses,
+  mergeFormResponseLists,
   mergeHydratedFormResponses,
   optimizeDrawDataForStorage,
   prepareDocumentForTieredStorage,
@@ -553,3 +556,172 @@ test('.vz* R2 asset upload + multi-app URL rewriting & Local Read-Only zero-uplo
   const rewritten = rewriteAssetReferencesInDocPatch(parsed.restoredDoc.patch, uploadRes.refMap);
   assert.equal(rewritten.designData?.layers[0].imageUrl, '/api/assets/file/ast_r2_new_99');
 });
+
+test('mergeFormDataPreservingResponses prevents stale editor autosave from wiping concurrent respondent submissions', () => {
+  const serverResp: FormResponseRecord = {
+    id: 'resp-pub-01',
+    respondent: 'Siti Rahma',
+    respondentEmail: 'siti@example.org',
+    submittedAt: '2026-12-04T15:40:00.000Z',
+    values: { q1: 'Ya, sangat membantu' },
+    quizScore: 10,
+    quizMaxScore: 10,
+    editToken: 'edt_secret123',
+  };
+
+  const serverFormData = {
+    description: 'Survey Pemateri',
+    submitLabel: 'Kirim',
+    fields: [{ id: 'q1', label: 'Pendapat', type: 'text' as const, required: true }],
+    settings: {
+      personalKeysEnabled: true,
+      personalKeys: [
+        {
+          id: 'pk-1',
+          key: 'KEY-001',
+          createdAt: '2026-12-04T10:00:00.000Z',
+          usedAt: '2026-12-04T15:40:00.000Z',
+          usedByResponseId: 'resp-pub-01',
+        },
+      ],
+    },
+    responses: [serverResp],
+  };
+
+  // Stale editor tab autosaves after changing description while holding responses: []
+  const staleEditorPatch = {
+    description: 'Survey Pemateri (Revisi Judul)',
+    submitLabel: 'Kirim',
+    fields: [{ id: 'q1', label: 'Pendapat Anda', type: 'text' as const, required: true }],
+    settings: {
+      personalKeysEnabled: true,
+      personalKeys: [
+        {
+          id: 'pk-1',
+          key: 'KEY-001',
+          createdAt: '2026-12-04T10:00:00.000Z',
+        },
+      ],
+    },
+    responses: [],
+  };
+
+  const merged = mergeFormDataPreservingResponses(serverFormData, staleEditorPatch);
+  assert.ok(merged);
+  assert.equal(merged.description, 'Survey Pemateri (Revisi Judul)');
+  assert.equal(merged.fields[0].label, 'Pendapat Anda');
+  assert.equal(merged.responses.length, 1);
+  assert.equal(merged.responses[0].id, 'resp-pub-01');
+  assert.equal(merged.responses[0].values.q1, 'Ya, sangat membantu');
+  assert.equal(merged.settings?.personalKeys?.[0].usedAt, '2026-12-04T15:40:00.000Z');
+});
+
+test('mergeHydratedFormResponses recovers stranded D1 rows and preserves richer inline metadata', () => {
+  const wipedDoc = makeDoc({
+    id: 'form-d1-recover',
+    type: 'forms',
+    docContent: undefined,
+    storageMeta: {
+      tier: 'd1_inline',
+      rawBytes: 1024,
+      storedBytes: 1024,
+      compressed: false,
+      totalFormResponses: 0,
+    },
+    formData: {
+      description: 'Survey',
+      submitLabel: 'Kirim',
+      fields: [{ id: 'q1', label: 'Nama', type: 'text', required: true }],
+      responses: [
+        {
+          id: 'resp-rich',
+          respondent: 'Budi',
+          respondentEmail: 'budi@example.org',
+          submittedAt: '2026-12-04T12:00:00.000Z',
+          values: { q1: 'Budi Santoso' },
+          quizScore: 20,
+          quizMaxScore: 20,
+          editToken: 'edt_keepme',
+        },
+      ],
+    },
+  });
+
+  // Minimal rows from D1 `form_responses` table (includes a stranded response + minimal copy of resp-rich)
+  const d1TableRows: FormResponseRecord[] = [
+    {
+      id: 'resp-stranded',
+      respondent: 'Anonim',
+      submittedAt: '2026-12-04T15:41:00.000Z',
+      values: { q1: 'Responden Publik' },
+    },
+    {
+      id: 'resp-rich',
+      respondent: 'Budi',
+      submittedAt: '2026-12-04T12:00:00.000Z',
+      values: { q1: 'Budi Santoso' },
+    },
+  ];
+
+  const hydrated = mergeHydratedFormResponses(wipedDoc, d1TableRows);
+  assert.equal(hydrated.formData?.responses.length, 2);
+  assert.equal(hydrated.storageMeta?.totalFormResponses, 2);
+  assert.equal(hydrated.formData?.responses[0].id, 'resp-stranded');
+  assert.equal(hydrated.formData?.responses[1].id, 'resp-rich');
+  assert.equal(hydrated.formData?.responses[1].quizScore, 20);
+  assert.equal(hydrated.formData?.responses[1].editToken, 'edt_keepme');
+  assert.equal(hydrated.formData?.responses[1].respondentEmail, 'budi@example.org');
+
+  // Verify newer updatedAt edit wins while preserving editToken
+  const edited = mergeFormResponseLists(hydrated.formData?.responses, [
+    {
+      id: 'resp-rich',
+      respondent: 'Budi',
+      submittedAt: '2026-12-04T12:00:00.000Z',
+      updatedAt: '2026-12-04T16:00:00.000Z',
+      values: { q1: 'Budi Santoso (Edited)' },
+    },
+  ]);
+  const updatedRich = edited.find((r) => r.id === 'resp-rich');
+  assert.equal(updatedRich?.values.q1, 'Budi Santoso (Edited)');
+  assert.equal(updatedRich?.editToken, 'edt_keepme');
+});
+
+test('mergeServerSaveAck adopts new server form responses without clobbering active local form edits', () => {
+  const localForm = makeDoc({
+    id: 'form-ack-01',
+    type: 'forms',
+    version: 3,
+    docContent: undefined,
+    formData: {
+      description: 'Sedang mengetik deskripsi baru...',
+      submitLabel: 'Kirim',
+      fields: [{ id: 'q1', label: 'Pertanyaan 1', type: 'text', required: true }],
+      responses: [],
+    },
+  });
+
+  const serverAck: DeskDocument = {
+    ...localForm,
+    version: 5,
+    updatedAt: '2026-12-04T15:45:00.000Z',
+    formData: {
+      ...localForm.formData!,
+      description: 'Deskripsi lama sebelum ketikan terakhir',
+      responses: [
+        {
+          id: 'resp-new-1',
+          respondent: 'Anonim',
+          submittedAt: '2026-12-04T15:44:00.000Z',
+          values: { q1: 'Jawaban responden baru' },
+        },
+      ],
+    },
+  };
+
+  const merged = mergeServerSaveAck(localForm, serverAck, 1, 2);
+  assert.equal(merged.formData?.description, 'Sedang mengetik deskripsi baru...');
+  assert.equal(merged.formData?.responses.length, 1);
+  assert.equal(merged.formData?.responses[0].id, 'resp-new-1');
+});
+

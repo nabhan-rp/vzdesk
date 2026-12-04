@@ -3,6 +3,7 @@ import type {
   DocumentStorageMeta,
   DocumentStorageTier,
   DrawData,
+  FormDataModel,
   FormResponseRecord,
 } from '../types/desk';
 import {
@@ -661,21 +662,120 @@ export function trimFormResponsesForInlineDoc(
   };
 }
 
+function mergeSingleFormResponseRecord(
+  base: FormResponseRecord,
+  candidate: FormResponseRecord
+): FormResponseRecord {
+  const baseEditedMs = Date.parse(base.updatedAt || base.submittedAt || '');
+  const candEditedMs = Date.parse(candidate.updatedAt || candidate.submittedAt || '');
+  const candidateIsNewer =
+    Boolean(candidate.updatedAt) &&
+    (!base.updatedAt || (Number.isFinite(candEditedMs) && Number.isFinite(baseEditedMs) && candEditedMs > baseEditedMs));
+
+  const primary = candidateIsNewer ? candidate : base;
+  const secondary = candidateIsNewer ? base : candidate;
+
+  const mergedValues = {
+    ...(secondary.values || {}),
+    ...(primary.values || {}),
+  };
+
+  return {
+    ...secondary,
+    ...primary,
+    id: primary.id || secondary.id,
+    submittedAt: primary.submittedAt || secondary.submittedAt,
+    updatedAt: primary.updatedAt || secondary.updatedAt,
+    respondent: primary.respondent || secondary.respondent,
+    respondentEmail: primary.respondentEmail ?? secondary.respondentEmail,
+    values: mergedValues,
+    attachments: primary.attachments ?? secondary.attachments,
+    quizScore: primary.quizScore ?? secondary.quizScore,
+    quizMaxScore: primary.quizMaxScore ?? secondary.quizMaxScore,
+    resultSegmentName: primary.resultSegmentName ?? secondary.resultSegmentName,
+    resultSegmentDescription:
+      primary.resultSegmentDescription ?? secondary.resultSegmentDescription,
+    personalKeyUsed: primary.personalKeyUsed ?? secondary.personalKeyUsed,
+    editToken: primary.editToken ?? secondary.editToken,
+  };
+}
+
+/**
+ * Union-merges two `FormResponseRecord[]` lists by `id` in append-only fashion so editor
+ * autosaves, draft recoveries, or stale WebSocket snapshots can never wipe out respondent
+ * submissions recorded concurrently. Preserves the newest `updatedAt` edits and richer
+ * metadata (attachments, quiz scores, edit tokens, respondentEmail) when merging minimal D1 rows.
+ */
+export function mergeFormResponseLists(
+  authoritative: FormResponseRecord[] | undefined,
+  incoming: FormResponseRecord[] | undefined
+): FormResponseRecord[] {
+  const byId = new Map<string, FormResponseRecord>();
+  for (const r of authoritative || []) {
+    if (!r || typeof r.id !== 'string' || !r.id) continue;
+    const prev = byId.get(r.id);
+    byId.set(r.id, prev ? mergeSingleFormResponseRecord(prev, r) : r);
+  }
+  for (const r of incoming || []) {
+    if (!r || typeof r.id !== 'string' || !r.id) continue;
+    const prev = byId.get(r.id);
+    byId.set(r.id, prev ? mergeSingleFormResponseRecord(prev, r) : r);
+  }
+  return Array.from(byId.values()).sort((a, b) =>
+    (b.submittedAt || '').localeCompare(a.submittedAt || '')
+  );
+}
+
+/**
+ * Applies an editor `formData` patch while strictly preserving append-only `responses`
+ * (and `personalKeys` usage markers) already persisted on the authoritative server document.
+ */
+export function mergeFormDataPreservingResponses(
+  existingFormData: FormDataModel | undefined,
+  patchFormData: FormDataModel | undefined
+): FormDataModel | undefined {
+  if (!patchFormData) return existingFormData;
+  if (!existingFormData) return patchFormData;
+
+  const mergedResponses = mergeFormResponseLists(
+    existingFormData.responses,
+    patchFormData.responses
+  );
+
+  // Preserve one-time personal key redemption markers (`usedAt`, `usedByResponseId`) from server
+  const existingKeys = existingFormData.settings?.personalKeys;
+  const patchKeys = patchFormData.settings?.personalKeys;
+  let mergedSettings = patchFormData.settings;
+  if (Array.isArray(existingKeys) && existingKeys.length > 0 && Array.isArray(patchKeys)) {
+    const usedByKey = new Map(
+      existingKeys.filter((k) => Boolean(k.usedAt)).map((k) => [k.key, k])
+    );
+    if (usedByKey.size > 0) {
+      mergedSettings = {
+        ...patchFormData.settings,
+        personalKeys: patchKeys.map((pk) => {
+          const used = usedByKey.get(pk.key);
+          return used && !pk.usedAt
+            ? { ...pk, usedAt: used.usedAt, usedByResponseId: used.usedByResponseId }
+            : pk;
+        }),
+      };
+    }
+  }
+
+  return {
+    ...patchFormData,
+    settings: mergedSettings,
+    responses: mergedResponses,
+  };
+}
+
 export function mergeHydratedFormResponses(
   doc: DeskDocument,
   tableResponses: FormResponseRecord[]
 ): DeskDocument {
   if (doc.type !== 'forms' || !doc.formData) return doc;
-  const byId = new Map<string, FormResponseRecord>();
-  for (const r of doc.formData.responses || []) {
-    byId.set(r.id, r);
-  }
-  for (const r of tableResponses || []) {
-    byId.set(r.id, r);
-  }
-  const merged = Array.from(byId.values()).sort((a, b) =>
-    (b.submittedAt || '').localeCompare(a.submittedAt || '')
-  );
+  const merged = mergeFormResponseLists(doc.formData.responses, tableResponses);
   return {
     ...doc,
     formData: {

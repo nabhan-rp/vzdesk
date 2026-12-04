@@ -109,6 +109,7 @@ import {
   gzipCompressUtf8,
   gzipDecompressToUtf8,
   isTieredStorageStub,
+  mergeFormDataPreservingResponses,
   mergeHydratedFormResponses,
   prepareDocumentForTieredStorage,
   prepareRevisionForTieredStorage,
@@ -407,6 +408,19 @@ async function ensureTieredStorageTables(env: DeskWorkerEnv): Promise<boolean> {
     await env.DESK_DB.prepare(
       `CREATE INDEX IF NOT EXISTS idx_doc_chunks_updated
         ON document_payload_chunks (updated_at DESC)`
+    ).run();
+    await env.DESK_DB.prepare(
+      `CREATE TABLE IF NOT EXISTS form_responses (
+        id TEXT PRIMARY KEY,
+        document_id TEXT NOT NULL,
+        respondent TEXT NOT NULL,
+        values_json TEXT NOT NULL,
+        submitted_at TEXT NOT NULL
+      )`
+    ).run();
+    await env.DESK_DB.prepare(
+      `CREATE INDEX IF NOT EXISTS idx_form_responses_doc
+        ON form_responses (document_id, submitted_at DESC)`
     ).run();
     // Ensure r2_object_key & encoding columns exist on legacy document_revisions tables
     await env.DESK_DB.prepare(`ALTER TABLE document_revisions ADD COLUMN r2_object_key TEXT`)
@@ -2144,7 +2158,7 @@ function applyDocumentPayloadPatch(
     sheetData: patch.sheetData ?? existing.sheetData,
     presentationData: patch.presentationData ?? existing.presentationData,
     flowchartData: patch.flowchartData ?? existing.flowchartData,
-    formData: patch.formData ?? existing.formData,
+    formData: mergeFormDataPreservingResponses(existing.formData, patch.formData),
     diaryData: patch.diaryData ?? existing.diaryData,
     pressData: patch.pressData ?? existing.pressData,
     drawData: patch.drawData ?? existing.drawData,
@@ -2610,6 +2624,51 @@ async function loadAllDocuments(
     );
   }
 
+  if (env.DESK_DB) {
+    try {
+      const formDocsNeedingCheck = activeOrTrash.filter((d) => d.type === 'forms' && !d.deletedAt);
+      if (formDocsNeedingCheck.length > 0) {
+        const countRes = await env.DESK_DB.prepare(
+          `SELECT document_id, COUNT(*) AS cnt FROM form_responses GROUP BY document_id`
+        ).all<{ document_id: string; cnt: number }>();
+        const countByDoc = new Map<string, number>();
+        for (const row of countRes.results || []) {
+          if (row.document_id && Number(row.cnt) > 0) {
+            countByDoc.set(row.document_id, Number(row.cnt));
+          }
+        }
+        for (let i = 0; i < activeOrTrash.length; i += 1) {
+          const item = activeOrTrash[i];
+          if (item.type !== 'forms' || item.deletedAt) continue;
+          const d1Count = countByDoc.get(item.id) || 0;
+          if (d1Count <= 0) continue;
+          const inlineLen = item.formData?.responses?.length ?? 0;
+          const metaLen = item.storageMeta?.totalFormResponses ?? inlineLen;
+          if (d1Count > Math.max(inlineLen, metaLen)) {
+            if (item.formData) {
+              const recovered = await hydrateFullFormResponses(env, item);
+              activeOrTrash[i] = recovered;
+              if ((recovered.formData?.responses?.length ?? 0) > Math.max(inlineLen, metaLen)) {
+                await saveDocument(env, recovered).catch(() => {});
+              }
+            } else {
+              // Summary stub: update reported count and force hydration on open
+              activeOrTrash[i] = {
+                ...item,
+                payloadHydrated: false,
+                storageMeta: item.storageMeta
+                  ? { ...item.storageMeta, totalFormResponses: d1Count }
+                  : undefined,
+              };
+            }
+          }
+        }
+      }
+    } catch {
+      // Non-fatal if form_responses table is not initialized yet
+    }
+  }
+
   return activeOrTrash;
 }
 
@@ -2657,13 +2716,17 @@ async function loadDocumentById(env: DeskWorkerEnv, id: string): Promise<DeskDoc
     return null;
   }
 
-  // Hydrate full form responses from `form_responses` table + R2 archive if inline list was trimmed
-  if (
-    found.type === 'forms' &&
-    found.formData &&
-    ((found.storageMeta?.totalFormResponses ?? 0) > (found.formData.responses?.length ?? 0))
-  ) {
-    found = await hydrateFullFormResponses(env, found);
+  // Always hydrate & recover form responses from D1 `form_responses` table + R2 archive
+  if (found.type === 'forms' && found.formData) {
+    const inlineBefore = found.formData.responses?.length ?? 0;
+    const metaBefore = found.storageMeta?.totalFormResponses ?? inlineBefore;
+    const hydrated = await hydrateFullFormResponses(env, found);
+    found = hydrated;
+    const recoveredTotal = hydrated.formData?.responses?.length ?? 0;
+    // Automatically heal stored document payload if D1/R2 recovered missing responses
+    if (recoveredTotal > Math.max(inlineBefore, metaBefore)) {
+      await saveDocument(env, hydrated).catch(() => {});
+    }
   }
 
   return found;
@@ -3794,6 +3857,28 @@ export default {
       };
       const saved = await saveDocument(env, updated);
       await syncDocumentToRoom(env, saved);
+      if (env.DESK_DB) {
+        try {
+          await ensureTieredStorageTables(env);
+          await env.DESK_DB.prepare(
+            `INSERT INTO form_responses (id, document_id, respondent, values_json, submitted_at)
+             VALUES (?, ?, ?, ?, ?)
+             ON CONFLICT(id) DO UPDATE SET
+               respondent = excluded.respondent,
+               values_json = excluded.values_json`
+          )
+            .bind(
+              updatedRecord.id,
+              docId,
+              updatedRecord.respondentEmail || updatedRecord.respondent,
+              JSON.stringify(updatedRecord.values),
+              updatedRecord.submittedAt
+            )
+            .run();
+        } catch {
+          // Optional secondary table
+        }
+      }
       return jsonRes({
         response: updatedRecord,
         editToken: updatedRecord.editToken,
@@ -3973,8 +4058,9 @@ export default {
         await syncDocumentToRoom(env, saved);
         if (env.DESK_DB) {
           try {
+            await ensureTieredStorageTables(env);
             await env.DESK_DB.prepare(
-              `INSERT INTO form_responses (id, document_id, respondent, values_json, submitted_at)
+              `INSERT OR REPLACE INTO form_responses (id, document_id, respondent, values_json, submitted_at)
                VALUES (?, ?, ?, ?, ?)`
             )
               .bind(record.id, docId, record.respondent, JSON.stringify(record.values), record.submittedAt)

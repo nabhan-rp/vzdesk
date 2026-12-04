@@ -101,6 +101,7 @@ import {
 import {
   buildDocumentSummaryForList,
   extractOversizedBase64Assets,
+  mergeFormDataPreservingResponses,
   prepareDocumentForTieredStorage,
   prepareRevisionForTieredStorage,
   type DocumentPayloadChunkRow,
@@ -1207,7 +1208,7 @@ function applyDocumentPayloadPatch(
     sheetData: patch.sheetData ?? existing.sheetData,
     presentationData: patch.presentationData ?? existing.presentationData,
     flowchartData: patch.flowchartData ?? existing.flowchartData,
-    formData: patch.formData ?? existing.formData,
+    formData: mergeFormDataPreservingResponses(existing.formData, patch.formData),
     diaryData: patch.diaryData ?? existing.diaryData,
     pressData: patch.pressData ?? existing.pressData,
     drawData: patch.drawData ?? existing.drawData,

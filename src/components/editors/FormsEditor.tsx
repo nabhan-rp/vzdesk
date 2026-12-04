@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Award,
   BarChart3,
@@ -20,6 +20,7 @@ import {
   Palette,
   Paperclip,
   Plus,
+  RefreshCw,
   Settings2,
   Sliders,
   SpellCheck,
@@ -124,6 +125,7 @@ interface FormsEditorProps {
     }
   ) => Promise<FormSubmitResult | void>;
   onOpenResponsesInSheets: () => void;
+  onRefreshResponses?: () => Promise<number | null>;
   onEnablePublicFormLink?: () => Promise<string>;
   onOpenPrintPreview?: (doc: DeskDocument, overrides?: Partial<PrintExportOptions>) => void;
 }
@@ -161,6 +163,7 @@ export function FormsEditor({
   onChangeForm,
   onSubmitResponse,
   onOpenResponsesInSheets,
+  onRefreshResponses,
   onEnablePublicFormLink,
   onOpenPrintPreview,
 }: FormsEditorProps) {
@@ -210,6 +213,47 @@ export function FormsEditor({
   const [spellCheckEnabled, setSpellCheckEnabled] = useState(true);
   const [spellCheckLang, setSpellCheckLang] = useState<SpellCheckLangCode>(lang === 'id' ? 'id' : 'en');
   const [spellModalOpen, setSpellModalOpen] = useState(false);
+  const [refreshingResponses, setRefreshingResponses] = useState(false);
+  const [lastResponsesSyncedAt, setLastResponsesSyncedAt] = useState<string | null>(null);
+  const refreshingRef = useRef(false);
+
+  const handleRefreshResponses = useCallback(async () => {
+    if (!onRefreshResponses || refreshingRef.current) return;
+    refreshingRef.current = true;
+    setRefreshingResponses(true);
+    try {
+      await onRefreshResponses();
+      setLastResponsesSyncedAt(
+        new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+      );
+    } finally {
+      refreshingRef.current = false;
+      setRefreshingResponses(false);
+    }
+  }, [onRefreshResponses]);
+
+  // Automatically sync responses when entering the Responses tab
+  useEffect(() => {
+    if (tab === 'responses' && onRefreshResponses) {
+      void handleRefreshResponses();
+    }
+  }, [tab, doc.id, onRefreshResponses, handleRefreshResponses]);
+
+  // Automatically sync responses when returning to the workspace tab/window (e.g. after testing forms.vz.gay)
+  useEffect(() => {
+    if (!onRefreshResponses) return;
+    const onFocusOrVisible = () => {
+      if (document.visibilityState === 'visible') {
+        void handleRefreshResponses();
+      }
+    };
+    window.addEventListener('focus', onFocusOrVisible);
+    document.addEventListener('visibilitychange', onFocusOrVisible);
+    return () => {
+      window.removeEventListener('focus', onFocusOrVisible);
+      document.removeEventListener('visibilitychange', onFocusOrVisible);
+    };
+  }, [onRefreshResponses, handleRefreshResponses]);
 
   // Smooth drag-and-drop state with gap insertion line (`__________________`)
   const [draggingFieldId, setDraggingFieldId] = useState<string | null>(null);
@@ -739,6 +783,28 @@ export function FormsEditor({
                     {t.responsesTab} ({form.responses.length})
                   </span>
                 </button>
+                {onRefreshResponses && (
+                  <button
+                    type="button"
+                    data-testid="forms-ribbon-refresh-responses-btn"
+                    disabled={refreshingResponses}
+                    onClick={() => void handleRefreshResponses()}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-blue-200 dark:border-blue-500/30 bg-blue-50/70 dark:bg-blue-500/10 text-xs font-medium text-blue-700 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-500/20 disabled:opacity-60 cursor-pointer whitespace-nowrap"
+                  >
+                    <RefreshCw
+                      className={`w-3.5 h-3.5 ${refreshingResponses ? 'animate-spin' : ''}`}
+                    />
+                    <span>
+                      {refreshingResponses
+                        ? lang === 'id'
+                          ? 'Menyinkronkan...'
+                          : 'Syncing...'
+                        : lang === 'id'
+                          ? 'Muat Ulang Respons'
+                          : 'Refresh Responses'}
+                    </span>
+                  </button>
+                )}
                 <button
                   type="button"
                   data-testid="forms-export-csv-btn"
@@ -1708,11 +1774,38 @@ export function FormsEditor({
                   <span>{lang === 'id' ? 'Ringkasan Grafik' : 'Summary Charts'}</span>
                 </button>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                {lastResponsesSyncedAt && (
+                  <span className="text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
+                    {lang === 'id' ? 'Sinkron' : 'Synced'} {lastResponsesSyncedAt}
+                  </span>
+                )}
+                {onRefreshResponses && (
+                  <button
+                    type="button"
+                    data-testid="forms-refresh-responses-btn"
+                    disabled={refreshingResponses}
+                    onClick={() => void handleRefreshResponses()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-blue-200 dark:border-blue-500/30 bg-blue-50/70 dark:bg-blue-500/10 hover:bg-blue-100 dark:hover:bg-blue-500/20 text-blue-700 dark:text-blue-300 text-xs font-semibold disabled:opacity-60 cursor-pointer whitespace-nowrap transition-colors"
+                  >
+                    <RefreshCw
+                      className={`w-3.5 h-3.5 ${refreshingResponses ? 'animate-spin' : ''}`}
+                    />
+                    <span>
+                      {refreshingResponses
+                        ? lang === 'id'
+                          ? 'Menyinkronkan...'
+                          : 'Syncing...'
+                        : lang === 'id'
+                          ? 'Muat Ulang Respons'
+                          : 'Refresh Responses'}
+                    </span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={exportResponsesCsv}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-xs font-medium"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-xs font-medium cursor-pointer whitespace-nowrap"
                 >
                   <Download className="w-3.5 h-3.5" />
                   <span>.csv</span>
@@ -1720,7 +1813,7 @@ export function FormsEditor({
                 <button
                   type="button"
                   onClick={onOpenResponsesInSheets}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 dark:bg-blue-600 text-white text-xs font-medium"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 dark:bg-blue-600 text-white text-xs font-medium cursor-pointer whitespace-nowrap"
                 >
                   <Table2 className="w-3.5 h-3.5" />
                   <span>{t.openInSheets}</span>
@@ -1729,8 +1822,30 @@ export function FormsEditor({
             </div>
 
             {form.responses.length === 0 ? (
-              <div className="p-8 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] text-center text-sm text-slate-500 dark:text-slate-400">
-                {t.noResponses}
+              <div className="p-8 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] text-center space-y-3">
+                <div className="text-sm text-slate-600 dark:text-slate-300">{t.noResponses}</div>
+                {onRefreshResponses && (
+                  <button
+                    type="button"
+                    data-testid="forms-empty-refresh-responses-btn"
+                    disabled={refreshingResponses}
+                    onClick={() => void handleRefreshResponses()}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-200 dark:border-[#232732] bg-slate-50 dark:bg-[#191E28] hover:bg-slate-100 dark:hover:bg-[#222836] text-xs font-semibold text-slate-700 dark:text-slate-200 disabled:opacity-60 cursor-pointer transition-colors"
+                  >
+                    <RefreshCw
+                      className={`w-3.5 h-3.5 ${refreshingResponses ? 'animate-spin' : ''}`}
+                    />
+                    <span>
+                      {refreshingResponses
+                        ? lang === 'id'
+                          ? 'Memeriksa server...'
+                          : 'Checking server...'
+                        : lang === 'id'
+                          ? 'Muat Ulang Respons dari Server'
+                          : 'Reload Responses from Server'}
+                    </span>
+                  </button>
+                )}
               </div>
             ) : responsesViewMode === 'summary' ? (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
