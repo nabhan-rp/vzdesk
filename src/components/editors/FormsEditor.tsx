@@ -216,52 +216,73 @@ export function FormsEditor({
   const [refreshingResponses, setRefreshingResponses] = useState(false);
   const [lastResponsesSyncedAt, setLastResponsesSyncedAt] = useState<string | null>(null);
   const refreshingRef = useRef(false);
+  const lastRefreshMsRef = useRef(0);
+  const onRefreshResponsesRef = useRef(onRefreshResponses);
+  const formRef = useRef(form);
+  const onChangeFormRef = useRef(onChangeForm);
 
-  const handleRefreshResponses = useCallback(async () => {
-    if (refreshingRef.current) return;
-    refreshingRef.current = true;
-    setRefreshingResponses(true);
-    try {
-      if (onRefreshResponses) {
-        await onRefreshResponses();
-      } else {
-        const res = await fetch(`/api/documents/${encodeURIComponent(doc.id)}`, {
-          cache: 'no-store',
-        });
-        if (res.ok) {
-          const data = (await res.json()) as { document?: DeskDocument };
-          if (data.document?.formData) {
-            onChangeForm({
-              ...form,
-              responses: data.document.formData.responses,
-            });
+  onRefreshResponsesRef.current = onRefreshResponses;
+  formRef.current = form;
+  onChangeFormRef.current = onChangeForm;
+
+  const handleRefreshResponses = useCallback(
+    async (mode: 'auto' | 'manual' = 'manual') => {
+      if (refreshingRef.current) return;
+      const nowMs = Date.now();
+      if (mode === 'auto' && nowMs - lastRefreshMsRef.current < 3000) {
+        return;
+      }
+      refreshingRef.current = true;
+      lastRefreshMsRef.current = nowMs;
+      if (mode === 'manual') {
+        setRefreshingResponses(true);
+      }
+      try {
+        const refreshCb = onRefreshResponsesRef.current;
+        if (refreshCb) {
+          await refreshCb();
+        } else {
+          const res = await fetch(`/api/documents/${encodeURIComponent(doc.id)}`, {
+            cache: 'no-store',
+          });
+          if (res.ok) {
+            const data = (await res.json()) as { document?: DeskDocument };
+            if (data.document?.formData) {
+              onChangeFormRef.current({
+                ...formRef.current,
+                responses: data.document.formData.responses,
+              });
+            }
           }
         }
+        lastRefreshMsRef.current = Date.now();
+        setLastResponsesSyncedAt(
+          new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+        );
+      } catch {
+        // ignore transient network errors
+      } finally {
+        refreshingRef.current = false;
+        if (mode === 'manual') {
+          setRefreshingResponses(false);
+        }
       }
-      setLastResponsesSyncedAt(
-        new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
-      );
-    } catch {
-      // ignore transient network errors
-    } finally {
-      refreshingRef.current = false;
-      setRefreshingResponses(false);
-    }
-  }, [doc.id, form, onChangeForm, onRefreshResponses]);
+    },
+    [doc.id]
+  );
 
-  // Automatically sync responses when entering the Responses tab
+  // Automatically sync responses once (silently) when entering the Responses tab or switching doc
   useEffect(() => {
-    if (tab === 'responses' && onRefreshResponses) {
-      void handleRefreshResponses();
+    if (tab === 'responses') {
+      void handleRefreshResponses('auto');
     }
-  }, [tab, doc.id, onRefreshResponses, handleRefreshResponses]);
+  }, [tab, doc.id, handleRefreshResponses]);
 
-  // Automatically sync responses when returning to the workspace tab/window (e.g. after testing forms.vz.gay)
+  // Automatically sync responses silently (with 3s cooldown) when returning to the workspace tab/window
   useEffect(() => {
-    if (!onRefreshResponses) return;
     const onFocusOrVisible = () => {
       if (document.visibilityState === 'visible') {
-        void handleRefreshResponses();
+        void handleRefreshResponses('auto');
       }
     };
     window.addEventListener('focus', onFocusOrVisible);
@@ -270,7 +291,7 @@ export function FormsEditor({
       window.removeEventListener('focus', onFocusOrVisible);
       document.removeEventListener('visibilitychange', onFocusOrVisible);
     };
-  }, [onRefreshResponses, handleRefreshResponses]);
+  }, [handleRefreshResponses]);
 
   // Smooth drag-and-drop state with gap insertion line (`__________________`)
   const [draggingFieldId, setDraggingFieldId] = useState<string | null>(null);

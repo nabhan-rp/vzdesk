@@ -1377,6 +1377,11 @@ export default function App() {
     ]
   );
 
+  const handleRefreshActiveFormResponses = useCallback(() => {
+    const id = activeDocIdRef.current;
+    return id ? refreshFormResponsesFromServer(id) : Promise.resolve(null);
+  }, [refreshFormResponsesFromServer]);
+
   // Load workspace documents (active + 14-day Recycle Bin) and Shared Buckets after Auth0 SSO
   const fetchDocuments = useCallback(async () => {
     if (!auth0Authenticated || activeUserScope === 'anon') {
@@ -4568,7 +4573,7 @@ export default function App() {
                 onSendPresence={sendPresence}
                 onOpenPrintPreview={handleOpenPrintPreview}
                 onSubmitFormResponse={handleSubmitFormResponse}
-                onRefreshFormResponses={() => refreshFormResponsesFromServer(activeDoc.id)}
+                onRefreshFormResponses={handleRefreshActiveFormResponses}
                 onOpenFormResponsesInSheets={() => void handleOpenFormResponsesInSheets()}
                 onEnablePublicFormLink={async () => {
                   const updated = await handleSaveSharing(activeDoc.id, {
