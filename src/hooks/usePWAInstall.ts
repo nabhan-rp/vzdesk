@@ -33,9 +33,22 @@ export function usePWAInstall() {
           isTopWindow = false;
         }
         if (import.meta.env.PROD && isTopWindow) {
-          window.navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {
-            // Silently ignore SW registration restrictions in strict browser contexts
+          const hadController = Boolean(window.navigator.serviceWorker.controller);
+          let reloadedForUpdate = false;
+          window.navigator.serviceWorker.addEventListener('controllerchange', () => {
+            if (hadController && !reloadedForUpdate) {
+              reloadedForUpdate = true;
+              window.location.reload();
+            }
           });
+          window.navigator.serviceWorker
+            .register('/sw.js', { scope: '/', updateViaCache: 'none' })
+            .then((reg) => {
+              void reg.update().catch(() => {});
+            })
+            .catch(() => {
+              // Silently ignore SW registration restrictions in strict browser contexts
+            });
         } else if (!import.meta.env.PROD) {
           window.navigator.serviceWorker
             .getRegistrations()

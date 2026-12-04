@@ -8353,6 +8353,7 @@ export default {
       const html = await assetResponse.text();
       const nextHeaders = new Headers(assetResponse.headers);
       nextHeaders.set('X-Robots-Tag', seo.robots);
+      nextHeaders.set('Cache-Control', 'no-cache, no-store, must-revalidate');
       applySecurityHeaders(nextHeaders, true, isHttps);
       return new Response(injectSeoIntoHtml(html, seo), {
         status: assetResponse.status,
@@ -8361,6 +8362,9 @@ export default {
     }
 
     const assetHeaders = new Headers(assetResponse.headers);
+    if (pathname === '/sw.js' || pathname === '/manifest.webmanifest') {
+      assetHeaders.set('Cache-Control', 'no-cache, no-store, must-revalidate');
+    }
     applySecurityHeaders(assetHeaders, false, isHttps);
     return new Response(assetResponse.body, {
       status: assetResponse.status,
