@@ -6,7 +6,7 @@ import type {
 } from '../types/desk';
 
 export const MAX_ACTIVITY_LOG_ENTRIES = 120;
-export const EDIT_COALESCE_WINDOW_MS = 45_000;
+export const EDIT_COALESCE_WINDOW_MS = 150_000;
 
 export interface ActivityActor {
   name?: string;

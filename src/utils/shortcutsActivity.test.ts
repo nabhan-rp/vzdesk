@@ -108,10 +108,12 @@ test('conflict detection supports swap and override modes and merges stored bind
   assert.equal(merged.save_snapshot, DEFAULT_SHORTCUT_BINDINGS.save_snapshot);
 });
 
-test('activity log coalesces rapid same-actor edits while preserving snapshots, renames, and other actors', () => {
+test('activity log coalesces rapid same-actor edits within 2.5 min while preserving snapshots, renames, and >150s gaps', () => {
   const t0 = '2026-11-26T09:00:00.000Z';
-  const t1 = '2026-11-26T09:00:15.000Z';
-  const t2 = '2026-11-26T09:00:20.000Z';
+  const t1 = '2026-11-26T09:02:00.000Z';
+  const t2 = '2026-11-26T09:05:00.000Z';
+  const t3 = '2026-11-26T09:05:10.000Z';
+  const t4 = '2026-11-26T09:05:20.000Z';
 
   let log = appendActivityEntry([], {
     id: 'act_1',
@@ -125,7 +127,6 @@ test('activity log coalesces rapid same-actor edits while preserving snapshots, 
     timestamp: t0,
   });
 
-  // Same actor within 45s window coalesces into single edited entry
   log = appendActivityEntry(log, {
     id: 'act_2',
     action: 'edited',
@@ -141,7 +142,32 @@ test('activity log coalesces rapid same-actor edits while preserving snapshots, 
   assert.equal(log[0].version, 3);
   assert.equal(log[0].detail, '24 words');
 
-  // Explicit snapshot never coalesces
+  log = appendActivityEntry(log, {
+    id: 'act_2b',
+    action: 'edited',
+    summary: 'Edited document content',
+    detail: '40 words',
+    actorName: 'Nadia',
+    actorEmail: 'nadia@example.com',
+    actorColor: '#2563EB',
+    version: 4,
+    timestamp: t2,
+  });
+  assert.equal(log.length, 2);
+
+  log = appendActivityEntry(log, {
+    id: 'act_rename',
+    action: 'renamed',
+    summary: 'Renamed document to "Q4 Final"',
+    actorName: 'Nadia',
+    actorEmail: 'nadia@example.com',
+    actorColor: '#2563EB',
+    version: 5,
+    timestamp: t3,
+  });
+  assert.equal(log.length, 3);
+  assert.equal(log[0].action, 'renamed');
+
   log = appendActivityEntry(
     log,
     {
@@ -151,12 +177,12 @@ test('activity log coalesces rapid same-actor edits while preserving snapshots, 
       actorName: 'Nadia',
       actorEmail: 'nadia@example.com',
       actorColor: '#2563EB',
-      version: 4,
-      timestamp: t2,
+      version: 6,
+      timestamp: t4,
     },
     { coalesceEdits: false }
   );
-  assert.equal(log.length, 2);
+  assert.equal(log.length, 4);
   assert.equal(log[0].action, 'snapshot');
 });
 

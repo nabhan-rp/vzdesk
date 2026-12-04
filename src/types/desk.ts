@@ -1478,9 +1478,11 @@ export interface CowRevisionDeltaRecord {
   logicalFullBytes: number;
   actorSub: string;
   actorName: string;
+  actionCode?: string;
   summaryLabel: string;
   isNamedSnapshot?: boolean;
   snapshotNote?: string;
+  sessionStartedAt?: string;
   storageTier?: 'd1_hot' | 'r2_gzip';
   archiveKey?: string;
   compressedBytes?: number;

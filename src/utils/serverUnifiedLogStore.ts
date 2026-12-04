@@ -200,8 +200,14 @@ export class LocalUnifiedLogStore {
     isNamedSnapshot?: boolean;
     snapshotNote?: string;
     metaDelta?: Record<string, unknown>;
-  }): { revision?: CowRevisionDeltaRecord; event: UnifiedAuditLogEvent; appendedChatCount: number } {
-    const nowIso = new Date().toISOString();
+    nowIso?: string;
+  }): {
+    revision?: CowRevisionDeltaRecord;
+    event: UnifiedAuditLogEvent;
+    appendedChatCount: number;
+    coalesced: boolean;
+  } {
+    const nowIso = params.nowIso || new Date().toISOString();
     const ownerSub = params.doc.ownerSub || params.actorSub;
     const master = this.upsertMaster({
       entityType: params.doc.tags?.includes('vz-cite') ? 'citation' : 'document',
@@ -237,7 +243,7 @@ export class LocalUnifiedLogStore {
         actorEmail: params.actorEmail,
         createdAt: nowIso,
       });
-      return { event, appendedChatCount };
+      return { event, appendedChatCount, coalesced: false };
     }
 
     const latestRev = this.getLatestRevisionForDoc(params.doc.id) || null;
@@ -251,6 +257,7 @@ export class LocalUnifiedLogStore {
     });
 
     let committedRevision: CowRevisionDeltaRecord | undefined;
+    let didCoalesce = false;
 
     if (canCoalesce && latestRev && latestRev.parentRevId) {
       // Coalesce rapid routine autosaves into the latest revision cleanly without losing its parent state
@@ -266,8 +273,10 @@ export class LocalUnifiedLogStore {
           existingBlobLookup: (hash) => this.blobs.get(hash),
           actorSub: params.actorSub,
           actorName: params.actorName,
+          actionCode: params.actionCode,
           summaryLabel: params.summaryLabel,
           isNamedSnapshot: false,
+          sessionStartedAt: latestRev.sessionStartedAt || latestRev.createdAt,
           nowIso,
         });
         if (coalescedPlan.newBlob) {
@@ -279,6 +288,7 @@ export class LocalUnifiedLogStore {
             this.revisions[idx] = coalescedPlan.revision;
           }
           committedRevision = coalescedPlan.revision;
+          didCoalesce = true;
         }
       }
     }
@@ -294,9 +304,11 @@ export class LocalUnifiedLogStore {
         existingBlobLookup: (hash) => this.blobs.get(hash),
         actorSub: params.actorSub,
         actorName: params.actorName,
+        actionCode: params.actionCode,
         summaryLabel: params.summaryLabel,
         isNamedSnapshot,
         snapshotNote: params.snapshotNote,
+        sessionStartedAt: nowIso,
         nowIso,
       });
 
@@ -327,35 +339,70 @@ export class LocalUnifiedLogStore {
         ? 'citation'
         : 'document_activity');
 
-    const event = this.recordEvent({
-      ownerSub,
-      masterId: master.masterId,
-      entityType: master.entityType,
-      entityId: params.doc.id,
-      docType: params.doc.type,
-      title: params.doc.title,
-      domain: eventDomain,
-      actionCode: params.actionCode,
-      storageStrategy: committedRevision?.strategy || 'metadata_only',
-      cowRevId: committedRevision?.revId,
-      deltaBytes: committedRevision?.deltaBytes,
-      logicalFullBytes: committedRevision?.logicalFullBytes,
-      summaryNote: params.summaryLabel,
-      metaDelta: {
-        version: params.doc.version,
-        changedKeys: committedRevision?.changedKeys || [],
-        chainDepth: committedRevision?.chainDepth ?? 0,
-        isNamedSnapshot: isNamedSnapshot || undefined,
-        ...(params.metaDelta || {}),
-      },
-      actorSub: params.actorSub,
-      actorName: params.actorName,
-      actorEmail: params.actorEmail,
-      createdAt: nowIso,
-    });
+    const nextMetaDelta = {
+      version: params.doc.version,
+      changedKeys: committedRevision?.changedKeys || [],
+      chainDepth: committedRevision?.chainDepth ?? 0,
+      isNamedSnapshot: isNamedSnapshot || undefined,
+      ...(params.metaDelta || {}),
+    };
+
+    let event: UnifiedAuditLogEvent | undefined;
+    if (didCoalesce && committedRevision) {
+      const existingIdx = this.events.findIndex(
+        (ev) =>
+          ev.cowRevId === committedRevision!.revId &&
+          ev.entityId === params.doc.id &&
+          ev.actionCode === params.actionCode
+      );
+      if (existingIdx >= 0) {
+        const updatedEvent: UnifiedAuditLogEvent = {
+          ...this.events[existingIdx],
+          title: params.doc.title.slice(0, 160),
+          storageStrategy: committedRevision.strategy || 'metadata_only',
+          deltaBytes:
+            typeof committedRevision.deltaBytes === 'number'
+              ? Math.max(0, committedRevision.deltaBytes)
+              : this.events[existingIdx].deltaBytes,
+          logicalFullBytes:
+            typeof committedRevision.logicalFullBytes === 'number'
+              ? Math.max(0, committedRevision.logicalFullBytes)
+              : this.events[existingIdx].logicalFullBytes,
+          summaryNote: params.summaryLabel.slice(0, 240),
+          metaDelta: nextMetaDelta,
+          createdAt: nowIso,
+        };
+        this.events.splice(existingIdx, 1);
+        this.events.unshift(updatedEvent);
+        event = updatedEvent;
+      }
+    }
+
+    if (!event) {
+      event = this.recordEvent({
+        ownerSub,
+        masterId: master.masterId,
+        entityType: master.entityType,
+        entityId: params.doc.id,
+        docType: params.doc.type,
+        title: params.doc.title,
+        domain: eventDomain,
+        actionCode: params.actionCode,
+        storageStrategy: committedRevision?.strategy || 'metadata_only',
+        cowRevId: committedRevision?.revId,
+        deltaBytes: committedRevision?.deltaBytes,
+        logicalFullBytes: committedRevision?.logicalFullBytes,
+        summaryNote: params.summaryLabel,
+        metaDelta: nextMetaDelta,
+        actorSub: params.actorSub,
+        actorName: params.actorName,
+        actorEmail: params.actorEmail,
+        createdAt: nowIso,
+      });
+    }
 
     this.schedulePersist();
-    return { revision: committedRevision, event, appendedChatCount: 0 };
+    return { revision: committedRevision, event, appendedChatCount: 0, coalesced: didCoalesce };
   }
 
   public appendChatMessageEvent(input: {

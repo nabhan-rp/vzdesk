@@ -284,3 +284,225 @@ test('clearDomainEvents with pruneCowDeltas=true prunes older deltas, preserves 
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('recordDocumentChange coalesces rapid edited saves within 150s in both CoW and unified logs without overwriting renamed milestones', () => {
+  const dir = makeTempDir();
+  try {
+    const store = new LocalUnifiedLogStore(dir);
+    const t0 = '2026-12-04T00:00:00.000Z';
+    const tRename = '2026-12-04T00:00:10.000Z';
+    const tEdit1 = '2026-12-04T00:00:20.000Z';
+    const tEdit2 = '2026-12-04T00:01:20.000Z';
+    const tEdit3 = '2026-12-04T00:03:00.000Z';
+    const tEditAfterGap = '2026-12-04T00:06:00.000Z';
+    const tOtherActor = '2026-12-04T00:06:30.000Z';
+    const tSnapshot = '2026-12-04T00:06:45.000Z';
+
+    const v1 = makeDoc({ id: 'doc_coalesce_1', version: 1, title: 'Untitled Form' });
+    const vRenamed = makeDoc({
+      id: 'doc_coalesce_1',
+      version: 2,
+      title: 'Survey Pemateri Gender 1',
+      updatedAt: tRename,
+    });
+    const vEdit1 = makeDoc({
+      id: 'doc_coalesce_1',
+      version: 3,
+      title: 'Survey Pemateri Gender 1',
+      updatedAt: tEdit1,
+      sheetData: { ...v1.sheetData!, cells: { ...v1.sheetData!.cells, D1: 'Draft-1' } },
+    });
+    const vEdit2 = makeDoc({
+      id: 'doc_coalesce_1',
+      version: 4,
+      title: 'Survey Pemateri Gender 1',
+      updatedAt: tEdit2,
+      sheetData: { ...v1.sheetData!, cells: { ...v1.sheetData!.cells, D1: 'Draft-2', D2: 'Added' } },
+    });
+    const vEdit3 = makeDoc({
+      id: 'doc_coalesce_1',
+      version: 5,
+      title: 'Survey Pemateri Gender 1',
+      updatedAt: tEdit3,
+      sheetData: { ...v1.sheetData!, cells: { ...v1.sheetData!.cells, D1: 'Draft-3', D2: 'Added' } },
+    });
+    const vEditAfterGap = makeDoc({
+      id: 'doc_coalesce_1',
+      version: 6,
+      title: 'Survey Pemateri Gender 1',
+      updatedAt: tEditAfterGap,
+      sheetData: { ...v1.sheetData!, cells: { ...v1.sheetData!.cells, D1: 'Draft-4', D3: 'AfterGap' } },
+    });
+    const vOtherActor = makeDoc({
+      id: 'doc_coalesce_1',
+      version: 7,
+      title: 'Survey Pemateri Gender 1',
+      updatedAt: tOtherActor,
+      sheetData: { ...v1.sheetData!, cells: { ...v1.sheetData!.cells, D1: 'Draft-5', D4: 'Collab' } },
+    });
+    const vSnapshot = makeDoc({
+      id: 'doc_coalesce_1',
+      version: 8,
+      title: 'Survey Pemateri Gender 1',
+      updatedAt: tSnapshot,
+      sheetData: { ...v1.sheetData!, cells: { ...v1.sheetData!.cells, D1: 'Final', D4: 'Collab' } },
+    });
+
+    const cCreated = store.recordDocumentChange({
+      doc: v1,
+      actionCode: 'created',
+      summaryLabel: 'Created "Untitled Form"',
+      actorSub: 'auth0|owner1',
+      actorName: 'Nabhan',
+      nowIso: t0,
+    });
+    const cRenamed = store.recordDocumentChange({
+      doc: vRenamed,
+      previousDoc: v1,
+      actionCode: 'renamed',
+      summaryLabel: 'Renamed document to "Survey Pemateri Gender 1"',
+      actorSub: 'auth0|owner1',
+      actorName: 'Nabhan',
+      nowIso: tRename,
+    });
+    const cEdit1 = store.recordDocumentChange({
+      doc: vEdit1,
+      previousDoc: vRenamed,
+      actionCode: 'edited',
+      summaryLabel: 'Updated sheet cells (1)',
+      actorSub: 'auth0|owner1',
+      actorName: 'Nabhan',
+      nowIso: tEdit1,
+    });
+    assert.equal(cEdit1.coalesced, false, 'Edited immediately after renamed must NOT overwrite renamed revision');
+    assert.notEqual(cEdit1.revision?.revId, cRenamed.revision?.revId);
+
+    const cEdit2 = store.recordDocumentChange({
+      doc: vEdit2,
+      previousDoc: vEdit1,
+      actionCode: 'edited',
+      summaryLabel: 'Updated sheet cells (2)',
+      actorSub: 'auth0|owner1',
+      actorName: 'Nabhan',
+      nowIso: tEdit2,
+    });
+    const cEdit3 = store.recordDocumentChange({
+      doc: vEdit3,
+      previousDoc: vEdit2,
+      actionCode: 'edited',
+      summaryLabel: 'Updated sheet cells (3)',
+      actorSub: 'auth0|owner1',
+      actorName: 'Nabhan',
+      nowIso: tEdit3,
+    });
+
+    assert.equal(cEdit2.coalesced, true);
+    assert.equal(cEdit3.coalesced, true);
+    assert.equal(cEdit2.revision?.revId, cEdit1.revision?.revId);
+    assert.equal(cEdit3.revision?.revId, cEdit1.revision?.revId);
+
+    assert.equal(store.getDocumentRevisions('doc_coalesce_1').totalCount, 3);
+    const logsMid = store.queryUnifiedLogs({
+      callerSub: 'auth0|owner1',
+      isOwner: true,
+      accessibleDocIds: new Set(['doc_coalesce_1']),
+    });
+    assert.equal(logsMid.events.length, 3);
+    assert.equal(logsMid.events[0].summaryNote, 'Updated sheet cells (3)');
+
+    const recCoalesced = store.reconstructDocumentRevision('doc_coalesce_1', cEdit3.revision!.revId);
+    assert.ok(recCoalesced);
+    assert.equal((recCoalesced!.payload.sheetData as { cells: Record<string, string> }).cells.D1, 'Draft-3');
+    const recRenamed = store.reconstructDocumentRevision('doc_coalesce_1', cRenamed.revision!.revId);
+    assert.ok(recRenamed);
+    assert.equal(recRenamed!.payload.title, 'Survey Pemateri Gender 1');
+    assert.equal((recRenamed!.payload.sheetData as { cells: Record<string, string> }).cells.D1, undefined);
+
+    const cAfterGap = store.recordDocumentChange({
+      doc: vEditAfterGap,
+      previousDoc: vEdit3,
+      actionCode: 'edited',
+      summaryLabel: 'After 3m gap',
+      actorSub: 'auth0|owner1',
+      actorName: 'Nabhan',
+      nowIso: tEditAfterGap,
+    });
+    const cOther = store.recordDocumentChange({
+      doc: vOtherActor,
+      previousDoc: vEditAfterGap,
+      actionCode: 'edited',
+      summaryLabel: 'Collaborator edit',
+      actorSub: 'auth0|collab2',
+      actorName: 'Rina',
+      nowIso: tOtherActor,
+    });
+    const cSnap = store.recordDocumentChange({
+      doc: vSnapshot,
+      previousDoc: vOtherActor,
+      actionCode: 'snapshot',
+      isNamedSnapshot: true,
+      summaryLabel: 'Saved snapshot: Milestone 1',
+      actorSub: 'auth0|owner1',
+      actorName: 'Nabhan',
+      nowIso: tSnapshot,
+    });
+
+    assert.equal(cCreated.coalesced, false);
+    assert.equal(cAfterGap.coalesced, false);
+    assert.equal(cOther.coalesced, false);
+    assert.equal(cSnap.coalesced, false);
+    assert.equal(store.getDocumentRevisions('doc_coalesce_1').totalCount, 6);
+    const logsFinal = store.queryUnifiedLogs({
+      callerSub: 'auth0|owner1',
+      isOwner: true,
+      accessibleDocIds: new Set(['doc_coalesce_1']),
+    });
+    assert.equal(logsFinal.events.length, 6);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('recordDocumentChange splits coalesced session once max 10-minute span is exceeded', () => {
+  const dir = makeTempDir();
+  try {
+    const store = new LocalUnifiedLogStore(dir);
+    let prev = makeDoc({ id: 'doc_span_1', version: 1 });
+    store.recordDocumentChange({
+      doc: prev,
+      actionCode: 'created',
+      summaryLabel: 'Created',
+      actorSub: 'auth0|owner1',
+      actorName: 'Nabhan',
+      nowIso: '2026-12-04T01:00:00.000Z',
+    });
+
+    const revIds = new Set<string>();
+    for (let i = 0; i < 7; i++) {
+      const minute = 1 + i * 2;
+      const iso = `2026-12-04T01:${String(minute).padStart(2, '0')}:00.000Z`;
+      const next = makeDoc({
+        id: 'doc_span_1',
+        version: i + 2,
+        updatedAt: iso,
+        sheetData: { ...prev.sheetData!, cells: { ...prev.sheetData!.cells, E1: `Step-${i}` } },
+      });
+      const res = store.recordDocumentChange({
+        doc: next,
+        previousDoc: prev,
+        actionCode: 'edited',
+        summaryLabel: `Step ${i}`,
+        actorSub: 'auth0|owner1',
+        actorName: 'Nabhan',
+        nowIso: iso,
+      });
+      if (res.revision) revIds.add(res.revision.revId);
+      prev = next;
+    }
+
+    assert.equal(revIds.size, 2, 'Expected 2 coalesced edit revisions across a 12-minute continuous editing session');
+    assert.equal(store.getDocumentRevisions('doc_span_1').totalCount, 3);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

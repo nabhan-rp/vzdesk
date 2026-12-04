@@ -155,6 +155,63 @@ export function TopBar({
   const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
   const [presencePopoverOpen, setPresencePopoverOpen] = useState(false);
   const presenceContainerRef = useRef<HTMLDivElement | null>(null);
+  const [titleDraft, setTitleDraft] = useState(activeDoc?.title ?? '');
+  const titleDraftRef = useRef(titleDraft);
+  const isTitleFocusedRef = useRef(false);
+  const skipNextBlurCommitRef = useRef(false);
+  const activeDocIdRef = useRef(activeDoc?.id ?? '');
+  const activeDocTitleRef = useRef(activeDoc?.title ?? '');
+  const onTitleChangeRef = useRef(onTitleChange);
+
+  titleDraftRef.current = titleDraft;
+  activeDocTitleRef.current = activeDoc?.title ?? '';
+  onTitleChangeRef.current = onTitleChange;
+
+  useEffect(() => {
+    const nextId = activeDoc?.id ?? '';
+    const nextTitle = activeDoc?.title ?? '';
+    if (nextId !== activeDocIdRef.current) {
+      activeDocIdRef.current = nextId;
+      isTitleFocusedRef.current = false;
+      skipNextBlurCommitRef.current = false;
+      setTitleDraft(nextTitle);
+      titleDraftRef.current = nextTitle;
+      return;
+    }
+    if (!isTitleFocusedRef.current) {
+      setTitleDraft(nextTitle);
+      titleDraftRef.current = nextTitle;
+    }
+  }, [activeDoc?.id, activeDoc?.title]);
+
+  const commitTitleDraft = () => {
+    const currentTitle = activeDocTitleRef.current;
+    const trimmed = titleDraftRef.current.trim();
+    if (!trimmed) {
+      setTitleDraft(currentTitle);
+      titleDraftRef.current = currentTitle;
+      return;
+    }
+    if (trimmed !== currentTitle) {
+      setTitleDraft(trimmed);
+      titleDraftRef.current = trimmed;
+      onTitleChangeRef.current(trimmed);
+    } else if (titleDraftRef.current !== currentTitle) {
+      setTitleDraft(currentTitle);
+      titleDraftRef.current = currentTitle;
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      if (isTitleFocusedRef.current && !skipNextBlurCommitRef.current) {
+        const trimmed = titleDraftRef.current.trim();
+        if (trimmed && trimmed !== activeDocTitleRef.current) {
+          onTitleChangeRef.current(trimmed);
+        }
+      }
+    };
+  }, []);
 
   const uniqueCollaborators = useMemo(
     () => deduplicateCollaborators(collaborators, user, activeDoc),
@@ -392,9 +449,41 @@ export function TopBar({
               type="text"
               data-testid="topbar-doc-title-input"
               aria-label={activeDoc.type === 'chat' ? 'Chat Room name' : 'Document title'}
-              title={activeDoc.title}
-              value={activeDoc.title}
-              onChange={(e) => onTitleChange(e.target.value)}
+              title={titleDraft || activeDoc.title}
+              value={titleDraft}
+              onFocus={() => {
+                isTitleFocusedRef.current = true;
+                skipNextBlurCommitRef.current = false;
+              }}
+              onChange={(e) => {
+                setTitleDraft(e.target.value);
+                titleDraftRef.current = e.target.value;
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  skipNextBlurCommitRef.current = true;
+                  isTitleFocusedRef.current = false;
+                  commitTitleDraft();
+                  e.currentTarget.blur();
+                } else if (e.key === 'Escape') {
+                  e.preventDefault();
+                  skipNextBlurCommitRef.current = true;
+                  isTitleFocusedRef.current = false;
+                  const prevTitle = activeDocTitleRef.current;
+                  setTitleDraft(prevTitle);
+                  titleDraftRef.current = prevTitle;
+                  e.currentTarget.blur();
+                }
+              }}
+              onBlur={() => {
+                isTitleFocusedRef.current = false;
+                if (skipNextBlurCommitRef.current) {
+                  skipNextBlurCommitRef.current = false;
+                  return;
+                }
+                commitTitleDraft();
+              }}
               className="min-w-0 w-full flex-1 max-w-lg bg-transparent hover:bg-slate-50 dark:hover:bg-[#1C202B] text-xs sm:text-sm font-semibold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600/40 rounded px-1.5 sm:px-2 py-1 truncate"
             />
           </div>

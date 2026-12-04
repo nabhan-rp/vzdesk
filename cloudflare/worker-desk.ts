@@ -1279,6 +1279,7 @@ async function d1RecordDocumentCowChange(
   });
 
   let committedRevision: CowRevisionDeltaRecord | undefined;
+  let didCoalesce = false;
 
   if (canCoalesce && latestRevision && latestRevision.parentRevId) {
     const parentRec = await d1ReconstructRevisionPayload(
@@ -1296,8 +1297,10 @@ async function d1RecordDocumentCowChange(
         existingBlobLookup: (hash) => blobCache.get(hash),
         actorSub: params.actorSub,
         actorName: params.actorName,
+        actionCode: params.actionCode,
         summaryLabel: params.summaryLabel,
         isNamedSnapshot: false,
+        sessionStartedAt: latestRevision.sessionStartedAt || latestRevision.createdAt,
         nowIso,
       });
       if (coalescedPlan.newBlob) {
@@ -1340,6 +1343,7 @@ async function d1RecordDocumentCowChange(
           )
           .run();
         committedRevision = r;
+        didCoalesce = true;
       }
     }
   }
@@ -1355,9 +1359,11 @@ async function d1RecordDocumentCowChange(
       existingBlobLookup: (hash) => blobCache.get(hash),
       actorSub: params.actorSub,
       actorName: params.actorName,
+      actionCode: params.actionCode,
       summaryLabel: params.summaryLabel,
       isNamedSnapshot,
       snapshotNote: params.snapshotNote,
+      sessionStartedAt: nowIso,
       nowIso,
     });
 
@@ -1430,30 +1436,61 @@ async function d1RecordDocumentCowChange(
     }
   }
 
-  await d1RecordUnifiedEvent(env, {
-    ownerSub,
-    entityType: params.doc.tags?.includes('vz-cite') ? 'citation' : 'document',
-    entityId: params.doc.id,
-    docType: params.doc.type,
-    title: params.doc.title,
-    domain: params.doc.tags?.includes('vz-cite') ? 'citation' : 'document_activity',
-    actionCode: params.actionCode,
-    storageStrategy: committedRevision?.strategy || 'metadata_only',
-    cowRevId: committedRevision?.revId,
-    deltaBytes: committedRevision?.deltaBytes,
-    logicalFullBytes: committedRevision?.logicalFullBytes,
-    summaryNote: params.summaryLabel,
-    metaDelta: {
-      version: params.doc.version,
-      changedKeys: committedRevision?.changedKeys || [],
-      chainDepth: committedRevision?.chainDepth ?? 0,
-      isNamedSnapshot: isNamedSnapshot || undefined,
-    },
-    actorSub: params.actorSub,
-    actorName: params.actorName,
-    actorEmail: params.actorEmail,
-    createdAt: nowIso,
-  });
+  const metaDelta: Record<string, unknown> = {
+    version: params.doc.version,
+    changedKeys: committedRevision?.changedKeys || [],
+    chainDepth: committedRevision?.chainDepth ?? 0,
+    isNamedSnapshot: isNamedSnapshot || undefined,
+  };
+
+  let updatedUnifiedInPlace = false;
+  if (didCoalesce && committedRevision) {
+    const updRes = await env.DESK_DB.prepare(
+      `UPDATE unified_audit_logs
+       SET title = ?, storage_strategy = ?, delta_bytes = ?, logical_full_bytes = ?,
+           summary_note = ?, meta_delta_json = ?, created_at = ?
+       WHERE cow_rev_id = ? AND entity_id = ? AND action_code = ?`
+    )
+      .bind(
+        params.doc.title.slice(0, 180),
+        committedRevision.strategy || 'metadata_only',
+        Math.max(0, committedRevision.deltaBytes ?? 0),
+        typeof committedRevision.logicalFullBytes === 'number'
+          ? Math.max(0, committedRevision.logicalFullBytes)
+          : null,
+        params.summaryLabel.slice(0, 240),
+        JSON.stringify(metaDelta),
+        nowIso,
+        committedRevision.revId,
+        params.doc.id,
+        params.actionCode
+      )
+      .run();
+    const updMeta = (updRes as { success?: boolean; meta?: { changes?: number } })?.meta;
+    updatedUnifiedInPlace = Number(updMeta?.changes || 0) > 0;
+  }
+
+  if (!updatedUnifiedInPlace) {
+    await d1RecordUnifiedEvent(env, {
+      ownerSub,
+      entityType: params.doc.tags?.includes('vz-cite') ? 'citation' : 'document',
+      entityId: params.doc.id,
+      docType: params.doc.type,
+      title: params.doc.title,
+      domain: params.doc.tags?.includes('vz-cite') ? 'citation' : 'document_activity',
+      actionCode: params.actionCode,
+      storageStrategy: committedRevision?.strategy || 'metadata_only',
+      cowRevId: committedRevision?.revId,
+      deltaBytes: committedRevision?.deltaBytes,
+      logicalFullBytes: committedRevision?.logicalFullBytes,
+      summaryNote: params.summaryLabel,
+      metaDelta,
+      actorSub: params.actorSub,
+      actorName: params.actorName,
+      actorEmail: params.actorEmail,
+      createdAt: nowIso,
+    });
+  }
 
   return committedRevision?.revId;
 }

@@ -24,11 +24,13 @@ export const COW_KEYFRAME_INTERVAL = 15;
 export const COW_HOT_REVISION_WINDOW = 50;
 
 /**
- * Rapid routine autosaves by the same user within this window (90s) are coalesced into
- * a single clean revision (like Google Docs), while v1, Named Snapshots, renames,
- * sharing changes, and restores are ALWAYS preserved as distinct permanent checkpoints.
+ * Rapid routine autosaves by the same user within this window (2.5 minutes) are coalesced
+ * into a single clean revision (like Google Docs), capped at a 10-minute continuous editing
+ * session span. v1, Named Snapshots, renames, sharing changes, and restores are ALWAYS
+ * preserved as distinct permanent checkpoints.
  */
-export const COW_COALESCE_WINDOW_MS = 90_000;
+export const COW_COALESCE_WINDOW_MS = 150_000;
+export const COW_COALESCE_MAX_SPAN_MS = 10 * 60_000;
 
 const NON_COALESCABLE_ACTIONS = new Set([
   'created',
@@ -40,10 +42,18 @@ const NON_COALESCABLE_ACTIONS = new Set([
   'trashed',
 ]);
 
+function isMilestoneSummary(summaryLabel?: string): boolean {
+  if (!summaryLabel) return false;
+  return /^(Created\s+"|Renamed document\b|Saved snapshot\b|Restored\b|Published\b|Changed sharing\b|Transferred ownership\b|Moved to trash\b)/i.test(
+    summaryLabel.trim()
+  );
+}
+
 /**
  * Determine whether an incoming edit should coalesce into the latest revision instead
  * of spawning noisy per-keystroke micro-revisions.
- * Guarantees v1 (initial document) and Named Snapshots are NEVER overwritten or merged away.
+ * Guarantees v1 (initial document), Named Snapshots, renames, and other milestone checkpoints
+ * are NEVER overwritten or merged away.
  */
 export function shouldCoalesceCowRevision(params: {
   latestRevision?: CowRevisionDeltaRecord | null;
@@ -52,15 +62,21 @@ export function shouldCoalesceCowRevision(params: {
   incomingIsNamedSnapshot?: boolean;
   nowIso: string;
   windowMs?: number;
+  maxSpanMs?: number;
 }): boolean {
   const { latestRevision, incomingActorSub, incomingActionCode, incomingIsNamedSnapshot, nowIso } = params;
   const windowMs = params.windowMs ?? COW_COALESCE_WINDOW_MS;
+  const maxSpanMs = params.maxSpanMs ?? COW_COALESCE_MAX_SPAN_MS;
   if (!latestRevision) return false;
-  // Never coalesce into or from v1 (original creation state), Named Snapshots, or major events
+  // Never coalesce into or from v1 (original creation state), Named Snapshots, or major milestones
   if (latestRevision.version <= 1) return false;
   if (latestRevision.isNamedSnapshot || incomingIsNamedSnapshot) return false;
   if (latestRevision.storageTier === 'r2_gzip') return false;
   if (NON_COALESCABLE_ACTIONS.has(incomingActionCode)) return false;
+  if (latestRevision.actionCode && NON_COALESCABLE_ACTIONS.has(latestRevision.actionCode)) {
+    return false;
+  }
+  if (isMilestoneSummary(latestRevision.summaryLabel)) return false;
   if (latestRevision.strategy !== 'cow_delta') return false;
   if (latestRevision.actorSub !== incomingActorSub) return false;
 
@@ -68,7 +84,14 @@ export function shouldCoalesceCowRevision(params: {
   const nextTime = Date.parse(nowIso);
   if (!Number.isFinite(prevTime) || !Number.isFinite(nextTime)) return false;
   const elapsed = nextTime - prevTime;
-  return elapsed >= 0 && elapsed <= windowMs;
+  if (elapsed < 0 || elapsed > windowMs) return false;
+
+  const sessionStart = Date.parse(latestRevision.sessionStartedAt || latestRevision.createdAt);
+  if (Number.isFinite(sessionStart)) {
+    const sessionSpan = nextTime - sessionStart;
+    if (sessionSpan > maxSpanMs) return false;
+  }
+  return true;
 }
 
 /**
@@ -387,9 +410,11 @@ export interface PlanCowRevisionInput {
   existingBlobLookup: (blobHash: string) => CowMasterBlobRecord | undefined;
   actorSub: string;
   actorName: string;
+  actionCode?: string;
   summaryLabel: string;
   isNamedSnapshot?: boolean;
   snapshotNote?: string;
+  sessionStartedAt?: string;
   nowIso?: string;
 }
 
@@ -441,9 +466,11 @@ export function planCowRevisionCommit(input: PlanCowRevisionInput): PlanCowRevis
       logicalFullBytes: fullBytes,
       actorSub: input.actorSub,
       actorName: input.actorName,
+      actionCode: input.actionCode,
       summaryLabel: input.summaryLabel,
       isNamedSnapshot: Boolean(input.isNamedSnapshot),
       snapshotNote: input.snapshotNote,
+      sessionStartedAt: input.sessionStartedAt || nowIso,
       storageTier: 'd1_hot',
       createdAt: nowIso,
     };
@@ -476,9 +503,11 @@ export function planCowRevisionCommit(input: PlanCowRevisionInput): PlanCowRevis
         logicalFullBytes: fullBytes,
         actorSub: input.actorSub,
         actorName: input.actorName,
+        actionCode: input.actionCode,
         summaryLabel: input.summaryLabel,
         isNamedSnapshot: Boolean(input.isNamedSnapshot),
         snapshotNote: input.snapshotNote,
+        sessionStartedAt: input.sessionStartedAt || nowIso,
         storageTier: 'd1_hot',
         createdAt: nowIso,
       };
@@ -516,9 +545,11 @@ export function planCowRevisionCommit(input: PlanCowRevisionInput): PlanCowRevis
     logicalFullBytes: fullBytes,
     actorSub: input.actorSub,
     actorName: input.actorName,
+    actionCode: input.actionCode,
     summaryLabel: input.summaryLabel,
     isNamedSnapshot: Boolean(input.isNamedSnapshot),
     snapshotNote: input.snapshotNote,
+    sessionStartedAt: input.sessionStartedAt || nowIso,
     storageTier: 'd1_hot',
     createdAt: nowIso,
   };
