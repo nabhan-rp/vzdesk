@@ -55,6 +55,10 @@ interface ChatAnswerBubble {
   quotedNumber?: number;
 }
 
+type ChatTimelineEntry =
+  | { id: string; kind: 'question'; stepKey: string }
+  | { id: string; kind: 'answer'; bubble: ChatAnswerBubble };
+
 type ComposerMode =
   | { kind: 'active' }
   | { kind: 'quote_reply'; stepKey: string; quotedLabel: string; quotedNumber?: number }
@@ -158,43 +162,51 @@ export const FormChatBubbleRespondent: React.FC<FormChatBubbleRespondentProps> =
 
   const stepMap = useMemo(() => new Map(steps.map((s) => [s.key, s])), [steps]);
 
-  // Revealed step index: 0 = first question visible; steps.length = all steps answered
-  const [revealedCount, setRevealedCount] = useState<number>(() => {
-    if (isEditingSubmitted && steps.length > 0) return steps.length;
-    return steps.length > 0 ? 1 : 0;
-  });
-
-  // History of sent right-side answer bubbles (supports quote-reply overwrites and in-place edits)
-  const [answerBubbles, setAnswerBubbles] = useState<ChatAnswerBubble[]>(() => {
-    if (!isEditingSubmitted) return [];
-    const prefilled: ChatAnswerBubble[] = [];
+  // Unified append-only chronological timeline:
+  // Questions and answers (including Quote Replies) stay locked in the exact chronological order
+  // they were revealed or sent, so earlier Quote Replies never float below newer questions.
+  const [timelineEntries, setTimelineEntries] = useState<ChatTimelineEntry[]>(() => {
+    if (steps.length === 0) return [];
+    if (!isEditingSubmitted) {
+      return [{ id: `q_${steps[0].key}`, kind: 'question', stepKey: steps[0].key }];
+    }
+    const initial: ChatTimelineEntry[] = [];
     const nowTime = formatNowTime();
     for (const s of steps) {
+      initial.push({ id: `q_${s.key}`, kind: 'question', stepKey: s.key });
       if (s.kind === 'email' && respondentEmail.trim()) {
-        prefilled.push({
+        initial.push({
           id: `bub_init_email`,
-          stepKey: EMAIL_STEP_ID,
-          value: respondentEmail.trim(),
-          displayText: respondentEmail.trim(),
-          timestamp: nowTime,
+          kind: 'answer',
+          bubble: {
+            id: `bub_init_email`,
+            stepKey: EMAIL_STEP_ID,
+            value: respondentEmail.trim(),
+            displayText: respondentEmail.trim(),
+            timestamp: nowTime,
+          },
         });
       } else if (s.kind === 'field' && s.field) {
         const val = values[s.field.id] || '';
         const att = attachments[s.field.id];
         if (val || att) {
-          prefilled.push({
+          initial.push({
             id: `bub_init_${s.field.id}`,
-            stepKey: s.key,
-            fieldId: s.field.id,
-            value: val,
-            displayText: formatChatBubbleAnswerDisplay(s.field, val, att, lang),
-            attachment: att,
-            timestamp: nowTime,
+            kind: 'answer',
+            bubble: {
+              id: `bub_init_${s.field.id}`,
+              stepKey: s.key,
+              fieldId: s.field.id,
+              value: val,
+              displayText: formatChatBubbleAnswerDisplay(s.field, val, att, lang),
+              attachment: att,
+              timestamp: nowTime,
+            },
           });
         }
       }
     }
-    return prefilled;
+    return initial;
   });
 
   const [isTypingNext, setIsTypingNext] = useState(false);
@@ -216,36 +228,55 @@ export const FormChatBubbleRespondent: React.FC<FormChatBubbleRespondentProps> =
     };
   }, []);
 
-  // Clamp revealed count if form fields change in live preview
+  // Keep timeline in sync if fields are edited in live preview
   useEffect(() => {
-    if (steps.length === 0) {
-      setRevealedCount(0);
-    } else if (revealedCount === 0) {
-      setRevealedCount(1);
-    } else if (revealedCount > steps.length) {
-      setRevealedCount(steps.length);
+    setTimelineEntries((prev) => {
+      if (steps.length === 0) return prev.length === 0 ? prev : [];
+      const validKeys = new Set(steps.map((s) => s.key));
+      const filtered = prev.filter((entry) =>
+        entry.kind === 'question' ? validKeys.has(entry.stepKey) : validKeys.has(entry.bubble.stepKey)
+      );
+      const hasAnyQuestion = filtered.some((e) => e.kind === 'question');
+      if (!hasAnyQuestion) {
+        return [{ id: `q_${steps[0].key}`, kind: 'question', stepKey: steps[0].key }];
+      }
+      return filtered.length === prev.length ? prev : filtered;
+    });
+  }, [steps]);
+
+  const revealedStepKeys = useMemo(() => {
+    const set = new Set<string>();
+    for (const entry of timelineEntries) {
+      if (entry.kind === 'question') set.add(entry.stepKey);
     }
-  }, [steps.length, revealedCount]);
+    return set;
+  }, [timelineEntries]);
 
   // Which steps have an active (non-superseded) answer bubble
   const answeredStepKeys = useMemo(() => {
     const set = new Set<string>();
-    for (const b of answerBubbles) {
-      if (!b.superseded) set.add(b.stepKey);
+    for (const entry of timelineEntries) {
+      if (entry.kind === 'answer' && !entry.bubble.superseded) {
+        set.add(entry.bubble.stepKey);
+      }
     }
     return set;
-  }, [answerBubbles]);
+  }, [timelineEntries]);
 
   const allStepsAnswered = steps.length > 0 && steps.every((s) => answeredStepKeys.has(s.key));
 
-  // Determine the currently active unanswered step
+  // Determine the currently active unanswered revealed step
   const activeStep: ChatStepItem | null = useMemo(() => {
     if (steps.length === 0 || allStepsAnswered) return null;
-    const idx = Math.min(steps.length - 1, Math.max(0, revealedCount - 1));
-    const candidate = steps[idx];
-    if (candidate && !answeredStepKeys.has(candidate.key)) return candidate;
+    for (let i = timelineEntries.length - 1; i >= 0; i--) {
+      const entry = timelineEntries[i];
+      if (entry.kind === 'question' && !answeredStepKeys.has(entry.stepKey)) {
+        const found = stepMap.get(entry.stepKey);
+        if (found) return found;
+      }
+    }
     return steps.find((s) => !answeredStepKeys.has(s.key)) || null;
-  }, [steps, allStepsAnswered, revealedCount, answeredStepKeys]);
+  }, [steps, allStepsAnswered, timelineEntries, answeredStepKeys, stepMap]);
 
   // Determine which step the bottom composer is currently targeting
   const targetStep: ChatStepItem | null = useMemo(() => {
@@ -272,7 +303,7 @@ export const FormChatBubbleRespondent: React.FC<FormChatBubbleRespondentProps> =
   // Auto-scroll smoothly when new bubbles or typing indicator appear
   useEffect(() => {
     chatBottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-  }, [answerBubbles.length, revealedCount, isTypingNext, allStepsAnswered]);
+  }, [timelineEntries.length, isTypingNext, allStepsAnswered]);
 
   const startQuoteReply = (step: ChatStepItem) => {
     if (isTypingNext) return;
@@ -432,18 +463,21 @@ export const FormChatBubbleRespondent: React.FC<FormChatBubbleRespondentProps> =
     const nowTime = formatNowTime();
 
     if (composerMode.kind === 'edit_bubble') {
-      // In-place quick edit of the right-side bubble (like WhatsApp / Telegram edit)
-      setAnswerBubbles((prev) =>
-        prev.map((b) =>
-          b.id === composerMode.bubbleId
+      // In-place quick edit of the right-side bubble (keeps its exact chronological position)
+      setTimelineEntries((prev) =>
+        prev.map((entry) =>
+          entry.kind === 'answer' && entry.bubble.id === composerMode.bubbleId
             ? {
-                ...b,
-                value: finalValue,
-                displayText: finalDisplay,
-                attachment: finalAttachment,
-                edited: true,
+                ...entry,
+                bubble: {
+                  ...entry.bubble,
+                  value: finalValue,
+                  displayText: finalDisplay,
+                  attachment: finalAttachment,
+                  edited: true,
+                },
               }
-            : b
+            : entry
         )
       );
       setComposerMode({ kind: 'active' });
@@ -453,7 +487,8 @@ export const FormChatBubbleRespondent: React.FC<FormChatBubbleRespondentProps> =
     }
 
     if (composerMode.kind === 'quote_reply') {
-      // Quote-reply appends a new right-side bubble with quoted reference & automatically supersedes previous answer
+      // Quote-reply appends a new right-side bubble at the CURRENT chronological timestamp
+      // and supersedes the previous answer; future questions/answers will append BELOW this bubble.
       const newBubble: ChatAnswerBubble = {
         id: `bub_qr_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
         stepKey: targetStep.key,
@@ -465,11 +500,15 @@ export const FormChatBubbleRespondent: React.FC<FormChatBubbleRespondentProps> =
         quotedLabel: composerMode.quotedLabel,
         quotedNumber: composerMode.quotedNumber,
       };
-      setAnswerBubbles((prev) => [
-        ...prev.map((b) =>
-          b.stepKey === targetStep.key && !b.superseded ? { ...b, superseded: true } : b
+      setTimelineEntries((prev) => [
+        ...prev.map((entry) =>
+          entry.kind === 'answer' &&
+          entry.bubble.stepKey === targetStep.key &&
+          !entry.bubble.superseded
+            ? { ...entry, bubble: { ...entry.bubble, superseded: true } }
+            : entry
         ),
-        newBubble,
+        { id: newBubble.id, kind: 'answer', bubble: newBubble },
       ]);
       setComposerMode({ kind: 'active' });
       setDraftValue('');
@@ -477,7 +516,7 @@ export const FormChatBubbleRespondent: React.FC<FormChatBubbleRespondentProps> =
       return;
     }
 
-    // Standard active step reply -> append right-side bubble, then show typing indicator before revealing next question
+    // Standard active step reply -> append right-side bubble chronologically, then show typing indicator before appending next question
     const newBubble: ChatAnswerBubble = {
       id: `bub_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       stepKey: targetStep.key,
@@ -487,15 +526,18 @@ export const FormChatBubbleRespondent: React.FC<FormChatBubbleRespondentProps> =
       attachment: finalAttachment,
       timestamp: nowTime,
     };
-    setAnswerBubbles((prev) => [...prev, newBubble]);
+    setTimelineEntries((prev) => [...prev, { id: newBubble.id, kind: 'answer', bubble: newBubble }]);
     setDraftValue('');
     setDraftOtherText('');
     setDraftAttachment(undefined);
 
     const currentStepIdx = steps.findIndex((s) => s.key === targetStep.key);
-    const nextStepIdx = currentStepIdx + 1;
-    if (nextStepIdx < steps.length && revealedCount <= nextStepIdx) {
-      const nextStep = steps[nextStepIdx];
+    const nextStep =
+      currentStepIdx >= 0 && currentStepIdx + 1 < steps.length
+        ? steps[currentStepIdx + 1]
+        : steps.find((s) => s.key !== targetStep.key && !revealedStepKeys.has(s.key));
+
+    if (nextStep && !revealedStepKeys.has(nextStep.key)) {
       const delayMs = computeChatBubbleTypingDelayMs(nextStep.field, settings);
       setIsTypingNext(true);
       if (typingTimerRef.current !== null) {
@@ -503,32 +545,16 @@ export const FormChatBubbleRespondent: React.FC<FormChatBubbleRespondentProps> =
       }
       typingTimerRef.current = window.setTimeout(() => {
         setIsTypingNext(false);
-        setRevealedCount((prev) => Math.max(prev, nextStepIdx + 1));
+        setTimelineEntries((prev) => {
+          if (prev.some((e) => e.kind === 'question' && e.stepKey === nextStep.key)) {
+            return prev;
+          }
+          return [...prev, { id: `q_${nextStep.key}`, kind: 'question', stepKey: nextStep.key }];
+        });
         typingTimerRef.current = null;
       }, delayMs);
     }
   };
-
-  // Build ordered timeline items:
-  // Each revealed step shows its left-side question bubble followed by its initial right-side answer bubble(s),
-  // while quote-reply bubbles appear chronologically at the bottom of the conversation just like WhatsApp/Telegram!
-  const initialBubblesByStep = useMemo(() => {
-    const map = new Map<string, ChatAnswerBubble[]>();
-    for (const b of answerBubbles) {
-      if (b.quotedLabel) continue;
-      const arr = map.get(b.stepKey) || [];
-      arr.push(b);
-      map.set(b.stepKey, arr);
-    }
-    return map;
-  }, [answerBubbles]);
-
-  const quoteReplyBubbles = useMemo(
-    () => answerBubbles.filter((b) => Boolean(b.quotedLabel)),
-    [answerBubbles]
-  );
-
-  const visibleSteps = steps.slice(0, revealedCount);
 
   const renderRightBubble = (bubble: ChatAnswerBubble) => {
     const isSuperseded = Boolean(bubble.superseded);
@@ -1326,8 +1352,14 @@ export const FormChatBubbleRespondent: React.FC<FormChatBubbleRespondentProps> =
           </div>
         </div>
 
-        {/* Revealed Questions & Their Answers */}
-        {visibleSteps.map((step) => {
+        {/* Unified Chronological Timeline Stream (Questions + Answers + Quote Replies in Exact Send Order) */}
+        {timelineEntries.map((entry) => {
+          if (entry.kind === 'answer') {
+            return renderRightBubble(entry.bubble);
+          }
+
+          const step = stepMap.get(entry.stepKey);
+          if (!step) return null;
           const isEmail = step.kind === 'email';
           const field = step.field;
           const isAnswered = answeredStepKeys.has(step.key);
@@ -1335,10 +1367,9 @@ export const FormChatBubbleRespondent: React.FC<FormChatBubbleRespondentProps> =
             field && (field.showDescription || field.type === 'section_text')
               ? normalizeFormRichText(field.description)
               : '';
-          const stepInitialBubbles = initialBubblesByStep.get(step.key) || [];
 
           return (
-            <React.Fragment key={step.key}>
+            <React.Fragment key={entry.id}>
               {/* Preceding Context Blocks (Section Text / Image) as Left Host Bubbles */}
               {step.contextBlocks.map((ctx) => (
                 <div key={ctx.id} className="flex items-start gap-2.5">
@@ -1447,15 +1478,9 @@ export const FormChatBubbleRespondent: React.FC<FormChatBubbleRespondentProps> =
                   )}
                 </div>
               </div>
-
-              {/* Right Answer Bubble(s) immediately following this question */}
-              {stepInitialBubbles.map((bubble) => renderRightBubble(bubble))}
             </React.Fragment>
           );
         })}
-
-        {/* Chronological Quote-Reply Bubbles at bottom of conversation */}
-        {quoteReplyBubbles.map((bubble) => renderRightBubble(bubble))}
 
         {/* Typing Indicator Animation Bubble */}
         {isTypingNext && (
