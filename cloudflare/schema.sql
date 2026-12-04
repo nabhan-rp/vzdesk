@@ -303,5 +303,12 @@ CREATE TABLE IF NOT EXISTS chat_message_events (
 CREATE INDEX IF NOT EXISTS idx_chat_events_doc_channel_seq
   ON chat_message_events (document_id, channel_id, seq_id DESC);
 
+-- 6. Account-Level Default Preferences for Newly Created VZ Forms Documents
+CREATE TABLE IF NOT EXISTS user_form_preferences (
+  user_key TEXT PRIMARY KEY,
+  preferences_json TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
 
 

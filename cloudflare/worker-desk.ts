@@ -133,8 +133,10 @@ import {
   sanitizeUnlistedEditorPatch,
 } from '../src/utils/unlistedCollabPolicy';
 import {
+  applyUserFormPreferencesToNewForm,
   evaluateFormAcceptanceGate,
   gradeFormSubmission,
+  normalizeFormPreferences,
   normalizeFormSettings,
   sanitizeEmbeddedFormAttachments,
   sanitizeFormDataForPublic,
@@ -175,6 +177,7 @@ import type {
   DeskDocument,
   DocumentPublicComment,
   ExportCategory,
+  FormPreferencesConfig,
   FormResponseRecord,
   LogMasterRecord,
   PlatformBanRecord,
@@ -596,6 +599,72 @@ async function ensureUnifiedLogTables(env: DeskWorkerEnv): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+let userFormPrefsTableEnsured = false;
+
+function resolveWorkerUserFormPrefsKey(user: { sub?: string; email?: string }): string {
+  const email = normalizeSsoEmail(user.email || '');
+  if (email) return `email:${email}`;
+  const sub = String(user.sub || '').trim().toLowerCase();
+  return sub ? `sub:${sub}` : 'anonymous';
+}
+
+async function ensureUserFormPrefsTable(env: DeskWorkerEnv): Promise<boolean> {
+  if (!env.DESK_DB) return false;
+  if (userFormPrefsTableEnsured) return true;
+  try {
+    await env.DESK_DB.prepare(
+      `CREATE TABLE IF NOT EXISTS user_form_preferences (
+        user_key TEXT PRIMARY KEY,
+        preferences_json TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      )`
+    ).run();
+    userFormPrefsTableEnsured = true;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function loadUserFormPreferencesD1(
+  env: DeskWorkerEnv,
+  user: { sub?: string; email?: string }
+): Promise<FormPreferencesConfig | null> {
+  if (!(await ensureUserFormPrefsTable(env)) || !env.DESK_DB) return null;
+  const key = resolveWorkerUserFormPrefsKey(user);
+  try {
+    const row = await env.DESK_DB.prepare(
+      `SELECT preferences_json FROM user_form_preferences WHERE user_key = ? LIMIT 1`
+    )
+      .bind(key)
+      .first<{ preferences_json?: string }>();
+    if (!row?.preferences_json) return null;
+    const parsed = JSON.parse(row.preferences_json) as Partial<FormPreferencesConfig>;
+    return normalizeFormPreferences(parsed);
+  } catch {
+    return null;
+  }
+}
+
+async function saveUserFormPreferencesD1(
+  env: DeskWorkerEnv,
+  user: { sub?: string; email?: string },
+  prefs: FormPreferencesConfig
+): Promise<void> {
+  if (!(await ensureUserFormPrefsTable(env)) || !env.DESK_DB) return;
+  const key = resolveWorkerUserFormPrefsKey(user);
+  const nowIso = new Date().toISOString();
+  await env.DESK_DB.prepare(
+    `INSERT INTO user_form_preferences (user_key, preferences_json, updated_at)
+     VALUES (?, ?, ?)
+     ON CONFLICT(user_key) DO UPDATE SET
+       preferences_json = excluded.preferences_json,
+       updated_at = excluded.updated_at`
+  )
+    .bind(key, JSON.stringify(prefs), nowIso)
+    .run();
 }
 
 async function d1UpsertLogMaster(
@@ -3559,6 +3628,15 @@ export default {
       const id = `${type.slice(0, 4)}-${randomHex(4)}`;
       const defaults = createDefaultPayloadForType(type, title);
 
+      // For brand-new VZ Forms documents (not duplicating/importing an existing form payload),
+      // automatically apply the user's DB-synced future-form default preferences.
+      if (type === 'forms' && defaults.formData && !body.formData) {
+        const savedPrefs = await loadUserFormPreferencesD1(env, user);
+        if (savedPrefs) {
+          defaults.formData = applyUserFormPreferencesToNewForm(defaults.formData, savedPrefs);
+        }
+      }
+
       const baseDoc: DeskDocument = {
         id,
         type,
@@ -3602,6 +3680,41 @@ export default {
 
       const saved = await saveDocument(env, merged);
       return jsonRes({ document: saved }, 201);
+    }
+
+    if (pathname === '/api/forms/user-preferences' && request.method === 'GET') {
+      const auth = await verifyAuth0Bearer(request, env);
+      const user = auth.user;
+      if (!auth.authenticated || !user) {
+        return buildWorkerUnauthorizedResponse(auth);
+      }
+      const saved = await loadUserFormPreferencesD1(env, user);
+      return jsonRes({ preferences: normalizeFormPreferences(saved) });
+    }
+
+    if (pathname === '/api/forms/user-preferences' && request.method === 'PUT') {
+      const auth = await verifyAuth0Bearer(request, env);
+      const user = auth.user;
+      if (!auth.authenticated || !user) {
+        return buildWorkerUnauthorizedResponse(auth);
+      }
+      const activeBan = await getActiveBanForWorkerUser(env, user);
+      if (activeBan) {
+        return jsonRes({ error: `Akun Anda dibatasi oleh tim moderasi VZ Desk: ${activeBan.reason}` }, 403);
+      }
+      const parsedBody = await readBoundedJson<Record<string, unknown>>(request, 64_000);
+      if (!parsedBody.ok) {
+        return jsonRes({ error: parsedBody.error }, parsedBody.status);
+      }
+      const existing = normalizeFormPreferences(await loadUserFormPreferencesD1(env, user));
+      const bodyObj = parsedBody.data as Partial<FormPreferencesConfig> & {
+        preferences?: Partial<FormPreferencesConfig>;
+      };
+      const patch =
+        bodyObj.preferences && typeof bodyObj.preferences === 'object' ? bodyObj.preferences : bodyObj;
+      const nextPrefs = normalizeFormPreferences({ ...existing, ...patch });
+      await saveUserFormPreferencesD1(env, user, nextPrefs);
+      return jsonRes({ preferences: nextPrefs, savedAt: new Date().toISOString() });
     }
 
     // PUT /api/documents/:id/responses/:responseId (respondent edit-after-submit)

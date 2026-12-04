@@ -2,6 +2,9 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Archive,
   ArrowUpRight,
+  AtSign,
+  Bell,
+  BellOff,
   BookMarked,
   Building2,
   Calendar,
@@ -17,6 +20,7 @@ import {
   FileText,
   Flag,
   FolderArchive,
+  Forward,
   Globe,
   Hash,
   History,
@@ -48,6 +52,8 @@ import type {
   ChatChannel,
   ChatData,
   ChatMediaAttachment,
+  ChatMessage,
+  ChatUserNotificationSettings,
   CollaboratorPresence,
   ContactEntry,
   ContactGender,
@@ -98,6 +104,19 @@ import { EditorRibbon } from '../EditorRibbon';
 import { PrintExportButtons } from '../PrintExportButtons';
 import { TemplatesModal } from '../TemplatesModal';
 import type { PrintExportOptions } from '../../utils/pdfPrintEngine';
+import {
+  evaluateIncomingChatMessageNotification,
+  formatChatNotificationPayload,
+  getUserChatNotificationSettings,
+  playChatNotificationChime,
+  resolveEffectiveChannelTriggerMode,
+  shareMessageToChannelInRoom,
+  updateUserChatNotificationSettings,
+} from '../../utils/chatNotificationEngine';
+import {
+  ChatNotificationSettingsModal,
+  ChatShareMessageModal,
+} from './ChatModals';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { UniversalRichTextField } from './UniversalRichTextField';
 
@@ -162,8 +181,27 @@ export function ChatEditor({
   const [availableAssets, setAvailableAssets] = useState<WorkspaceAssetItem[]>(() =>
     loadWorkspaceAssets().filter((a) => !a.isShortcut && a.mimeType.startsWith('image/'))
   );
+  const [notificationModalOpen, setNotificationModalOpen] = useState(false);
+  const [shareModalTarget, setShareModalTarget] = useState<{
+    channel: ChatChannel;
+    message: ChatMessage;
+  } | null>(null);
+  const [unreadByChannel, setUnreadByChannel] = useState<Record<string, number>>({});
 
   const activeChannel = data.channels.find((c) => c.id === activeChId) ?? data.channels[0] ?? null;
+
+  const userNotifSettings = useMemo(
+    () => getUserChatNotificationSettings(data, user),
+    [data, user]
+  );
+
+  const activeChannelNotifMode = useMemo(
+    () =>
+      activeChannel
+        ? resolveEffectiveChannelTriggerMode(userNotifSettings, activeChannel.id)
+        : userNotifSettings.triggerMode,
+    [activeChannel, userNotifSettings]
+  );
 
   const [localClearedAt, setLocalClearedAt] = useState<string | null>(() =>
     activeChannel ? getLocalClearedAt(doc.id, activeChannel.id) : null
@@ -174,7 +212,96 @@ export function ChatEditor({
     setSelectedMsgIds([]);
     setHistoryMenuOpen(false);
     setLocalClearedAt(activeChannel ? getLocalClearedAt(doc.id, activeChannel.id) : null);
+    if (activeChannel?.id) {
+      setUnreadByChannel((prev) =>
+        prev[activeChannel.id] ? { ...prev, [activeChannel.id]: 0 } : prev
+      );
+    }
   }, [doc.id, activeChannel?.id]);
+
+  // Observe incoming messages across channels ( strictly opt-in: NEVER calls Notification.requestPermission() )
+  const seenMessageIdsRef = useRef<Set<string> | null>(null);
+  const lastRoomDocIdRef = useRef<string>(doc.id);
+
+  useEffect(() => {
+    if (lastRoomDocIdRef.current !== doc.id || !seenMessageIdsRef.current) {
+      lastRoomDocIdRef.current = doc.id;
+      const initialSet = new Set<string>();
+      for (const ch of data.channels) {
+        for (const m of ch.messages) {
+          initialSet.add(`${ch.id}:${m.id}`);
+        }
+      }
+      seenMessageIdsRef.current = initialSet;
+      return;
+    }
+
+    const seen = seenMessageIdsRef.current;
+    for (const ch of data.channels) {
+      for (const m of ch.messages) {
+        const key = `${ch.id}:${m.id}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+
+        const senderLower = normalizeEmailKey(m.senderEmail);
+        const isSenderBlocked = isEmailBlocked(senderLower, blockedEmailSet);
+        const decision = evaluateIncomingChatMessageNotification({
+          message: m,
+          channelId: ch.id,
+          activeChannelId: activeChannel?.id,
+          settings: userNotifSettings,
+          currentUser: user,
+          isSenderBlocked,
+        });
+
+        if (decision.incrementUnread) {
+          setUnreadByChannel((prev) => ({
+            ...prev,
+            [ch.id]: (prev[ch.id] || 0) + 1,
+          }));
+        }
+
+        if (decision.shouldAlert) {
+          if (decision.playSound) {
+            playChatNotificationChime();
+          }
+          const payload = formatChatNotificationPayload({
+            message: m,
+            channelName: ch.name,
+            roomTitle: doc.title,
+            settings: userNotifSettings,
+            lang,
+          });
+          if (
+            decision.notifyBrowser &&
+            typeof window !== 'undefined' &&
+            'Notification' in window &&
+            window.Notification.permission === 'granted'
+          ) {
+            try {
+              new window.Notification(payload.title, {
+                body: payload.body,
+                tag: payload.tag,
+              });
+            } catch {
+              // Ignore browser Notification constructor errors
+            }
+          }
+          onNotify?.(`${payload.title}: ${payload.body}`);
+        }
+      }
+    }
+  }, [
+    activeChannel?.id,
+    blockedEmailSet,
+    data.channels,
+    doc.id,
+    doc.title,
+    lang,
+    onNotify,
+    user,
+    userNotifSettings,
+  ]);
 
   useEffect(() => {
     const refreshAssets = () => {
@@ -203,12 +330,56 @@ export function ChatEditor({
     return false;
   }, [isChannelRestricted, doc.ownerSub, docOwnerEmailNorm, user.sub, callerEmailNorm]);
 
-  const canPostInActiveChannel = activeChannel
-    ? scoped
-      ? scoped.channelRoles[activeChannel.id] === 'post'
-      : true
-    : false;
+  const canPostInChannel = (channelId: string): boolean => {
+    return scoped ? scoped.channelRoles[channelId] === 'post' : true;
+  };
+
+  const canPostInActiveChannel = activeChannel ? canPostInChannel(activeChannel.id) : false;
   const canShareChannels = scoped ? scoped.canShareChannels : true;
+
+  const handleUpdateNotificationSettings = (
+    patch: Partial<ChatUserNotificationSettings>
+  ) => {
+    const nextData = updateUserChatNotificationSettings(data, user, patch);
+    onChangeChat(nextData);
+  };
+
+  const handleConfirmShareMessage = (targetChannelId: string, comment: string) => {
+    if (!shareModalTarget) return;
+    const res = shareMessageToChannelInRoom({
+      chatData: data,
+      sourceChannelId: shareModalTarget.channel.id,
+      messageId: shareModalTarget.message.id,
+      targetChannelId,
+      actor: { name: user.name, email: user.email },
+      comment,
+      canPostInChannel,
+    });
+    if (!res.ok) {
+      onNotify?.(isId ? res.errorId : res.errorEn);
+      return;
+    }
+    if (seenMessageIdsRef.current) {
+      seenMessageIdsRef.current.add(`${res.targetChannel.id}:${res.sharedMessage.id}`);
+    }
+    onChangeChat(res.nextChatData);
+    if (
+      userNotifSettings.unreadBadgeEnabled &&
+      res.targetChannel.id !== activeChannel?.id &&
+      resolveEffectiveChannelTriggerMode(userNotifSettings, res.targetChannel.id) !== 'muted'
+    ) {
+      setUnreadByChannel((prev) => ({
+        ...prev,
+        [res.targetChannel.id]: (prev[res.targetChannel.id] || 0) + 1,
+      }));
+    }
+    setShareModalTarget(null);
+    onNotify?.(
+      isId
+        ? `Pesan berhasil dibagikan ke kanal ${res.targetChannel.name}.`
+        : `Message shared to channel ${res.targetChannel.name}.`
+    );
+  };
 
   const { visibleMessages, hiddenCount: locallyHiddenCount } = useMemo(() => {
     if (!activeChannel) return { visibleMessages: [], hiddenCount: 0 };
@@ -635,6 +806,10 @@ export function ChatEditor({
             const isIndividuallyShared = Boolean(
               chPolicy && (chPolicy.linkEnabled || (chPolicy.allowedEmails?.length || 0) > 0)
             );
+            const chEffectiveMode = resolveEffectiveChannelTriggerMode(userNotifSettings, ch.id);
+            const unreadCount = userNotifSettings.unreadBadgeEnabled
+              ? unreadByChannel[ch.id] || 0
+              : 0;
             return (
               <div
                 key={ch.id}
@@ -652,9 +827,31 @@ export function ChatEditor({
                   <span className="inline-flex items-center gap-1.5 truncate">
                     <Hash className="w-3.5 h-3.5 shrink-0" />
                     <span className="truncate">{ch.name.replace(/^#/, '')}</span>
+                    {userNotifSettings.enabled && chEffectiveMode === 'muted' && (
+                      <BellOff
+                        className="w-3 h-3 text-slate-400 shrink-0"
+                        aria-label={isId ? 'Kanal dibisukan' : 'Channel muted'}
+                      />
+                    )}
+                    {userNotifSettings.enabled && chEffectiveMode === 'mentions' && (
+                      <AtSign
+                        className="w-3 h-3 text-amber-500 shrink-0"
+                        aria-label={isId ? 'Hanya notifikasi @mention' : '@mention notifications only'}
+                      />
+                    )}
                   </span>
-                  <span className="font-mono text-[11px] text-slate-400 tabular-nums shrink-0">
-                    {ch.messages.length}
+                  <span className="inline-flex items-center gap-1.5 shrink-0">
+                    {unreadCount > 0 && (
+                      <span
+                        data-testid={`chat-channel-unread-badge-${ch.id}`}
+                        className="px-1.5 py-0.5 rounded-md bg-blue-600 text-white font-mono text-[10px] font-bold tabular-nums"
+                      >
+                        {unreadCount}
+                      </span>
+                    )}
+                    <span className="font-mono text-[11px] text-slate-400 tabular-nums">
+                      {ch.messages.length}
+                    </span>
                   </span>
                 </button>
                 {onOpenChatShare && canShareChannels && (
@@ -750,6 +947,25 @@ export function ChatEditor({
                           <span>{isId ? 'Bagikan Kanal Ini' : 'Share This Channel'}</span>
                         </button>
                       )}
+                      <button
+                        type="button"
+                        data-testid="chat-ribbon-notif-settings-btn"
+                        onClick={() => setNotificationModalOpen(true)}
+                        className={`px-2.5 py-1.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
+                          userNotifSettings.enabled
+                            ? 'border-blue-300 dark:border-blue-500/40 bg-blue-50/80 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300'
+                            : 'border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B]'
+                        }`}
+                      >
+                        {userNotifSettings.enabled ? (
+                          <Bell className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                        ) : (
+                          <BellOff className="w-3.5 h-3.5 text-slate-400" />
+                        )}
+                        <span>
+                          {isId ? 'Pengaturan Notifikasi' : 'Notification Settings'}
+                        </span>
+                      </button>
                       <button
                         type="button"
                         data-testid="chat-export-log-csv-btn"
@@ -857,8 +1073,47 @@ export function ChatEditor({
                 </div>
               </div>
 
-              {/* Channel Moderation & History Controls */}
-              <div className="flex items-center gap-1.5 shrink-0 no-print">
+              {/* Channel Moderation, Notification & History Controls */}
+              <div className="flex flex-wrap items-center gap-1.5 shrink-0 no-print">
+                <button
+                  type="button"
+                  data-testid="chat-header-notif-settings-btn"
+                  onClick={() => setNotificationModalOpen(true)}
+                  title={
+                    isId
+                      ? 'Pengaturan Notifikasi VZ Chat (Opt-In)'
+                      : 'VZ Chat Notification Settings (Opt-In)'
+                  }
+                  className={`px-2.5 py-1.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                    userNotifSettings.enabled && activeChannelNotifMode !== 'muted'
+                      ? 'border-blue-500/40 bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300'
+                      : 'border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#1C202B]'
+                  }`}
+                >
+                  {userNotifSettings.enabled && activeChannelNotifMode !== 'muted' ? (
+                    <Bell className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                  ) : (
+                    <BellOff className="w-3.5 h-3.5 text-slate-400" />
+                  )}
+                  <span>
+                    {!userNotifSettings.enabled
+                      ? isId
+                        ? 'Notifikasi: Nonaktif'
+                        : 'Notifications: Off'
+                      : activeChannelNotifMode === 'muted'
+                      ? isId
+                        ? 'Notifikasi: Dibisukan'
+                        : 'Notifications: Muted'
+                      : activeChannelNotifMode === 'mentions'
+                      ? isId
+                        ? 'Notifikasi: @Mention'
+                        : 'Notifications: @Mentions'
+                      : isId
+                      ? 'Notifikasi: Semua'
+                      : 'Notifications: All'}
+                  </span>
+                </button>
+
                 <button
                   type="button"
                   data-testid="chat-batch-select-toggle"
@@ -1153,8 +1408,24 @@ export function ChatEditor({
                             )}
                           </div>
 
-                          {!m.isDeleted && (canDeleteThis || (!isOwnMsg && (onReportChatMessage || canBlockSender))) && (
+                          {!m.isDeleted && (
                             <div className="flex items-center gap-1.5 opacity-90 sm:opacity-0 sm:group-hover:opacity-100 focus-within:opacity-100 transition-opacity no-print">
+                              <button
+                                type="button"
+                                data-testid={`share-chat-msg-${m.id}`}
+                                onClick={() =>
+                                  setShareModalTarget({ channel: activeChannel, message: m })
+                                }
+                                title={
+                                  isId
+                                    ? 'Bagikan pesan ke kanal lain di ruang chat ini'
+                                    : 'Share message to another channel in this room'
+                                }
+                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] text-slate-500 hover:text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-500/10 cursor-pointer"
+                              >
+                                <Forward className="w-3 h-3" />
+                                <span>{isId ? 'Bagikan' : 'Share'}</span>
+                              </button>
                               {canDeleteThis && (
                                 <button
                                   type="button"
@@ -1219,6 +1490,26 @@ export function ChatEditor({
                           </div>
                         ) : (
                           <>
+                            {m.sharedFrom && (
+                              <div
+                                data-testid={`chat-shared-origin-${m.id}`}
+                                className="px-2.5 py-1.5 rounded-lg border border-blue-200/80 dark:border-blue-500/30 bg-blue-50/50 dark:bg-blue-500/10 text-[11px] space-y-0.5"
+                              >
+                                <div className="flex flex-wrap items-center gap-1.5 text-blue-700 dark:text-blue-300 font-medium">
+                                  <Forward className="w-3 h-3 shrink-0" />
+                                  <span>
+                                    {isId
+                                      ? `Dibagikan dari ${m.sharedFrom.channelName} · Pesan asli oleh ${m.sharedFrom.originalSenderName}`
+                                      : `Shared from ${m.sharedFrom.channelName} · Original by ${m.sharedFrom.originalSenderName}`}
+                                  </span>
+                                </div>
+                                {m.sharedFrom.comment && (
+                                  <div className="text-xs text-slate-700 dark:text-slate-200">
+                                    {m.sharedFrom.comment}
+                                  </div>
+                                )}
+                              </div>
+                            )}
                             {m.text && (
                               <div className="text-sm text-slate-700 dark:text-slate-200 leading-relaxed">
                                 <MarkdownRenderer markdown={m.text} compact />
@@ -1512,6 +1803,29 @@ export function ChatEditor({
           </div>
         </div>
       )}
+
+      <ChatNotificationSettingsModal
+        isOpen={notificationModalOpen}
+        lang={lang}
+        roomTitle={doc.title}
+        channels={data.channels}
+        settings={userNotifSettings}
+        onUpdateSettings={handleUpdateNotificationSettings}
+        onNotify={onNotify}
+        onClose={() => setNotificationModalOpen(false)}
+      />
+
+      <ChatShareMessageModal
+        isOpen={Boolean(shareModalTarget)}
+        lang={lang}
+        roomTitle={doc.title}
+        sourceChannel={shareModalTarget?.channel || null}
+        message={shareModalTarget?.message || null}
+        channels={data.channels}
+        canPostInChannel={canPostInChannel}
+        onConfirmShare={handleConfirmShareMessage}
+        onClose={() => setShareModalTarget(null)}
+      />
 
       <TemplatesModal
         isOpen={templatesModalOpen}

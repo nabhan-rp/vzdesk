@@ -234,6 +234,14 @@ export const FormStylePanel: React.FC<FormStylePanelProps> = ({
       title: lang === 'id' ? '1:1 Fokus (Typeform)' : '1:1 Focus (Typeform)',
       desc: lang === 'id' ? 'Satu pertanyaan per langkah.' : 'One question at a time.',
     },
+    {
+      id: 'chat_bubble',
+      title: lang === 'id' ? 'Gelembung Chat' : 'Chat Bubble',
+      desc:
+        lang === 'id'
+          ? 'Percakapan interaktif kiri-kanan dengan jeda mengetik.'
+          : 'Interactive left-right chat bubbles with typing indicator.',
+    },
   ];
 
   return (
@@ -244,26 +252,109 @@ export const FormStylePanel: React.FC<FormStylePanelProps> = ({
           <Layout className="w-4 h-4 text-blue-600" />
           <span>{lang === 'id' ? 'Tata Letak & Mode Visualisasi' : 'Layout & Visualization Mode'}</span>
         </div>
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
           {visualizationOptions.map((opt) => {
             const active = settings.visualizationMode === opt.id;
             return (
               <button
                 key={opt.id}
                 type="button"
+                data-testid={`forms-viz-mode-${opt.id}`}
                 onClick={() => onUpdateSettings({ visualizationMode: opt.id })}
-                className={`text-left p-3.5 rounded-xl border transition-colors ${
+                className={`text-left p-3.5 rounded-xl border transition-colors cursor-pointer ${
                   active
                     ? 'border-blue-600 bg-blue-50/70 dark:bg-blue-950/40 dark:border-blue-500'
                     : 'border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/50'
                 }`}
               >
                 <div className="text-xs font-bold text-slate-900 dark:text-slate-100">{opt.title}</div>
-                <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">{opt.desc}</div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">
+                  {opt.desc}
+                </div>
               </button>
             );
           })}
         </div>
+
+        {settings.visualizationMode === 'chat_bubble' && (
+          <div
+            data-testid="forms-chat-bubble-style-config"
+            className="rounded-xl border border-blue-200/80 dark:border-blue-900/60 bg-blue-50/50 dark:bg-blue-950/25 p-3.5 space-y-3"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="text-xs font-bold text-slate-900 dark:text-slate-100">
+                  {lang === 'id'
+                    ? 'Jeda Animasi Mengetik Percakapan Chat'
+                    : 'Chat Typing Indicator Delay'}
+                </div>
+                <p className="text-[11px] text-slate-600 dark:text-slate-400 mt-0.5">
+                  {lang === 'id'
+                    ? 'Pertanyaan tampil di sisi kiri dan jawaban di sisi kanan. Responden wajib mengirim balasan (minimal "." atau "-" untuk pertanyaan opsional) agar pertanyaan berikutnya muncul.'
+                    : 'Questions appear on the left and replies on the right. Respondents must send a reply (at least "." or "-" for optional questions) to reveal the next question.'}
+                </p>
+              </div>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="space-y-1">
+                <label className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+                  {lang === 'id' ? 'Mode Durasi Mengetik' : 'Typing Delay Mode'}
+                </label>
+                <select
+                  data-testid="forms-chat-typing-mode-select"
+                  value={settings.chatTypingDelayMode}
+                  onChange={(e) =>
+                    onUpdateSettings({
+                      chatTypingDelayMode: e.target.value as FormSettingsConfig['chatTypingDelayMode'],
+                    })
+                  }
+                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs text-slate-800 dark:text-slate-200"
+                >
+                  <option value="auto">
+                    {lang === 'id'
+                      ? 'Otomatis (Menyesuaikan panjang teks pertanyaan)'
+                      : 'Auto (Scales with question text length)'}
+                  </option>
+                  <option value="short">
+                    {lang === 'id' ? 'Singkat (~0,8 detik)' : 'Short (~0.8 seconds)'}
+                  </option>
+                  <option value="normal">
+                    {lang === 'id' ? 'Normal (~1,5 detik)' : 'Normal (~1.5 seconds)'}
+                  </option>
+                  <option value="custom">
+                    {lang === 'id' ? 'Kustom (Atur milidetik sendiri)' : 'Custom (Set duration)'}
+                  </option>
+                </select>
+              </div>
+              {settings.chatTypingDelayMode === 'custom' && (
+                <div className="space-y-1">
+                  <label className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+                    {lang === 'id'
+                      ? `Durasi Kustom (${(settings.chatTypingDelayMs / 1000).toFixed(1)} dtk)`
+                      : `Custom Duration (${(settings.chatTypingDelayMs / 1000).toFixed(1)}s)`}
+                  </label>
+                  <input
+                    type="number"
+                    min={300}
+                    max={5000}
+                    step={100}
+                    data-testid="forms-chat-typing-ms-input"
+                    value={settings.chatTypingDelayMs}
+                    onChange={(e) =>
+                      onUpdateSettings({
+                        chatTypingDelayMs: Math.max(
+                          300,
+                          Math.min(5000, Number(e.target.value) || 1200)
+                        ),
+                      })
+                    }
+                    className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs tabular-nums"
+                  />
+                </div>
+              )}
+            </div>
+          </div>
+        )}
 
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-2 border-t border-slate-100 dark:border-slate-800">
           <div className="space-y-1.5">

@@ -27,6 +27,7 @@ import type {
   FormResponseRecord,
 } from '../../types/desk';
 import { MarkdownRenderer } from './MarkdownRenderer';
+import { FormChatBubbleRespondent } from './FormChatBubbleRespondent';
 import {
   computeFormResponseAnalytics,
   evaluateFormAcceptanceGate,
@@ -226,7 +227,7 @@ export const FormRespondentView: React.FC<FormRespondentViewProps> = ({
   }, [orderedFields, values, attachments]);
 
   const progressPct =
-    settings.visualizationMode === 'single_page'
+    settings.visualizationMode === 'single_page' || settings.visualizationMode === 'chat_bubble'
       ? totalAnswerable > 0
         ? Math.round((answeredCount / totalAnswerable) * 100)
         : 0
@@ -374,12 +375,7 @@ export const FormRespondentView: React.FC<FormRespondentViewProps> = ({
     }
   };
 
-  const handleFormSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!isLastPage) {
-      handleNextPage();
-      return;
-    }
+  const submitCurrentForm = async () => {
     setErrorMsg(null);
 
     if (settings.collectEmail) {
@@ -460,6 +456,15 @@ export const FormRespondentView: React.FC<FormRespondentViewProps> = ({
     } finally {
       setSubmitting(false);
     }
+  };
+
+  const handleFormSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isLastPage) {
+      handleNextPage();
+      return;
+    }
+    await submitCurrentForm();
   };
 
   const resetForAnotherResponse = () => {
@@ -1274,7 +1279,8 @@ export const FormRespondentView: React.FC<FormRespondentViewProps> = ({
               <div className="pt-2 space-y-1.5">
                 <div className="flex items-center justify-between text-xs text-slate-500">
                   <span className="tabular-nums font-medium">
-                    {settings.visualizationMode === 'single_page'
+                    {settings.visualizationMode === 'single_page' ||
+                    settings.visualizationMode === 'chat_bubble'
                       ? `${answeredCount} / ${totalAnswerable} ${
                           lang === 'id' ? 'terjawab' : 'answered'
                         }`
@@ -1307,7 +1313,30 @@ export const FormRespondentView: React.FC<FormRespondentViewProps> = ({
           </div>
         </div>
 
-        {/* Form Body */}
+        {/* Form Body — Interactive Chat Bubble Mode vs Classic/Paged/Typeform */}
+        {settings.visualizationMode === 'chat_bubble' ? (
+          <FormChatBubbleRespondent
+            title={title}
+            form={form}
+            orderedFields={orderedFields}
+            fieldNumberMap={fieldNumberMap}
+            settings={settings}
+            theme={theme}
+            lang={lang}
+            values={values}
+            setValues={setValues}
+            attachments={attachments}
+            setAttachments={setAttachments}
+            respondentEmail={respondentEmail}
+            setRespondentEmail={setRespondentEmail}
+            submitting={submitting}
+            isEditingSubmitted={isEditingSubmitted}
+            secondsLeft={secondsLeft}
+            errorMsg={errorMsg}
+            setErrorMsg={setErrorMsg}
+            onTriggerFinalSubmit={() => void submitCurrentForm()}
+          />
+        ) : (
         <form onSubmit={handleFormSubmit} className="space-y-4">
           {/* Email collection card ONLY rendered when collectEmail is enabled */}
           {settings.collectEmail && pageIdx === 0 && (
@@ -1486,6 +1515,7 @@ export const FormRespondentView: React.FC<FormRespondentViewProps> = ({
             </div>
           </div>
         </form>
+        )}
 
         {/* Custom Footer Surface */}
         {theme.footerMode && theme.footerMode !== 'none' && (

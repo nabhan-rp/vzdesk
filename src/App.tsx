@@ -121,6 +121,7 @@ import {
   setWorkspaceAssetUserScope,
   syncWorkspaceAssetsFromServer,
 } from './utils/workspaceAssets';
+import { setFormPreferencesAuthTokenProvider } from './utils/formEngine';
 import {
   ALL_DESK_DOC_TYPES,
   buildLegalOrChangelogPath,
@@ -524,6 +525,7 @@ export default function App() {
     setWorkspaceAssetAuthTokenProvider(tokenProvider);
     setCustomFontAuthTokenProvider(tokenProvider);
     setVzEcosystemAuthTokenProvider(() => tokenProvider(false));
+    setFormPreferencesAuthTokenProvider(tokenProvider);
     if (auth0Authenticated && user) {
       void syncWorkspaceAssetsFromServer();
       void syncCustomFontsFromServer();
@@ -532,6 +534,7 @@ export default function App() {
       setWorkspaceAssetAuthTokenProvider(null);
       setCustomFontAuthTokenProvider(null);
       setVzEcosystemAuthTokenProvider(null);
+      setFormPreferencesAuthTokenProvider(null);
     };
   }, [activeUserScope, auth0Authenticated, bearerToken, getAuth0AccessToken, user]);
 

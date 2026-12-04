@@ -573,11 +573,14 @@ export interface FormPersonalKey {
   usedByResponseId?: string;
 }
 
-export type FormVisualizationMode = 'single_page' | 'paged' | 'one_by_one';
+export type FormVisualizationMode = 'single_page' | 'paged' | 'one_by_one' | 'chat_bubble';
+export type FormChatTypingDelayMode = 'auto' | 'short' | 'normal' | 'custom';
 export type FormQuizResultFormat = 'points_out_of_max' | 'percentage' | 'segments_only';
 
 export interface FormSettingsConfig {
   visualizationMode: FormVisualizationMode;
+  chatTypingDelayMode: FormChatTypingDelayMode;
+  chatTypingDelayMs: number;
   collectEmail: boolean;
   requireLogin: boolean;
   limitOneResponse: boolean;
@@ -621,6 +624,8 @@ export interface FormPreferencesConfig {
   defaultQuizPoints: number;
   defaultShowQuestionDescription: boolean;
   defaultVisualizationMode: FormVisualizationMode;
+  defaultChatTypingDelayMode: FormChatTypingDelayMode;
+  defaultChatTypingDelayMs: number;
 }
 
 export interface FormDataModel {
@@ -1028,6 +1033,40 @@ export interface ChatMediaAttachment {
   ownerName?: string;
 }
 
+export interface ChatMessageSharedFrom {
+  channelId: string;
+  channelName: string;
+  originalMessageId: string;
+  originalSenderName: string;
+  originalSenderEmail: string;
+  originalSentAt: string;
+  sharedByName: string;
+  sharedByEmail: string;
+  comment?: string;
+}
+
+export type ChatNotificationTriggerMode = 'all' | 'mentions' | 'muted';
+
+export type ChatChannelNotificationRule = 'default' | ChatNotificationTriggerMode;
+
+export interface ChatUserNotificationSettings {
+  /** Strictly false by default: never prompts for browser notification permission until explicitly toggled */
+  enabled: boolean;
+  /** Default room trigger mode when enabled */
+  triggerMode: ChatNotificationTriggerMode;
+  /** Browser/OS Web Notification API opt-in (only requests permission on direct user click) */
+  browserNotifications: boolean;
+  /** Short Web Audio API notification chime */
+  soundEnabled: boolean;
+  /** Unread message count badge on channel rail */
+  unreadBadgeEnabled: boolean;
+  /** Privacy mode: hides message body & sender details in desktop/lockscreen pop-up */
+  hideMessagePreview: boolean;
+  /** Per-channel trigger overrides */
+  channelRules: Record<string, ChatChannelNotificationRule>;
+  updatedAt: string;
+}
+
 export interface ChatMessage {
   id: string;
   senderName: string;
@@ -1037,6 +1076,8 @@ export interface ChatMessage {
   attachedDocId?: string;
   /** Image or file attachments stored in sender's /assets (R2 content-addressed) */
   attachments?: ChatMediaAttachment[];
+  /** Intra-room cross-channel forwarded/shared message metadata */
+  sharedFrom?: ChatMessageSharedFrom;
   /** Zero-zombie deletion metadata: original text/attachments are permanently scrubbed */
   isDeleted?: boolean;
   deletedByRole?: 'creator' | 'sender';
@@ -1055,6 +1096,8 @@ export interface ChatChannel {
 
 export interface ChatData {
   channels: ChatChannel[];
+  /** DB-synced per-user notification preferences (keyed by normalized user email or sub) */
+  notificationSettingsByUser?: Record<string, ChatUserNotificationSettings>;
   /** Runtime server-computed hint when viewer only has access to specific channels */
   scopedAccess?: {
     isChannelRestricted: boolean;

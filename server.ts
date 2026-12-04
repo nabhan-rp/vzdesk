@@ -74,8 +74,10 @@ import {
   validateFormResponseFields,
 } from './src/utils/securityPolicy';
 import {
+  applyUserFormPreferencesToNewForm,
   evaluateFormAcceptanceGate,
   gradeFormSubmission,
+  normalizeFormPreferences,
   normalizeFormSettings,
   sanitizeEmbeddedFormAttachments,
   sanitizeFormDataForPublic,
@@ -158,6 +160,7 @@ import type {
   EcosystemMailPacket,
   EcosystemShortlink,
   EcosystemSyncResponse,
+  FormPreferencesConfig,
   FormResponseRecord,
   PlatformBanRecord,
   SharedBucket,
@@ -197,6 +200,7 @@ const PLATFORM_BANS_FILE = path.join(DATA_DIR, 'platform-bans.store');
 const VAULT_BACKUPS_FILE = path.join(DATA_DIR, 'vault-backups.store');
 const WORKSPACE_ASSETS_META_FILE = path.join(DATA_DIR, 'workspace-assets.store');
 const WORKSPACE_FONTS_META_FILE = path.join(DATA_DIR, 'workspace-fonts.store');
+const USER_FORM_PREFERENCES_FILE = path.join(DATA_DIR, 'user-form-preferences.store');
 const R2_ASSETS_DIR = path.resolve(DATA_DIR, 'r2-assets');
 const R2_FONTS_DIR = path.resolve(DATA_DIR, 'r2-fonts');
 const R2_OBJECT_ID_PATTERN = /^(ast|fnt)_[a-zA-Z0-9_-]{8,72}$/;
@@ -546,6 +550,40 @@ function savePlatformBans(bans: PlatformBanRecord[]): void {
   }
 }
 
+function loadUserFormPreferencesStore(): Record<string, FormPreferencesConfig> {
+  try {
+    if (fs.existsSync(USER_FORM_PREFERENCES_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(USER_FORM_PREFERENCES_FILE, 'utf8'));
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const out: Record<string, FormPreferencesConfig> = {};
+        for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+          out[k] = normalizeFormPreferences(v as Partial<FormPreferencesConfig>);
+        }
+        return out;
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return {};
+}
+
+function saveUserFormPreferencesStore(store: Record<string, FormPreferencesConfig>): void {
+  try {
+    if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
+    fs.writeFileSync(USER_FORM_PREFERENCES_FILE, JSON.stringify(store, null, 2), 'utf8');
+  } catch {
+    // ignore
+  }
+}
+
+function resolveUserFormPreferencesKey(caller: { sub?: string; email?: string }): string {
+  const email = normalizeSsoEmail(caller.email || '');
+  if (email) return `email:${email}`;
+  const sub = String(caller.sub || '').trim().toLowerCase();
+  return sub ? `sub:${sub}` : 'anonymous';
+}
+
 const documentsStore = loadDocumentsFromStore();
 const r2AssetsStore = loadStoredR2Assets();
 const r2FontsStore = loadStoredR2Fonts();
@@ -559,6 +597,7 @@ const bugReportsStore = loadBugReports();
 let sharedBucketsStore = loadSharedBuckets();
 let userBlocksStore: UserBlockRecord[] = loadUserBlocks();
 let platformBansStore: PlatformBanRecord[] = loadPlatformBans();
+const userFormPreferencesStore: Record<string, FormPreferencesConfig> = loadUserFormPreferencesStore();
 const unifiedLogStore = new LocalUnifiedLogStore(DATA_DIR);
 const abuseRateWindow = new Map<string, number[]>();
 const formRateWindow = new Map<string, number[]>();
@@ -1796,6 +1835,16 @@ async function startServer() {
     const id = `${type.slice(0, 4)}-${crypto.randomUUID().slice(0, 8)}`;
     const defaults = createDefaultPayloadForType(type, title);
 
+    // For brand-new VZ Forms documents (not duplicating/importing an existing form payload),
+    // automatically apply the user's DB-synced future-form default preferences.
+    if (type === 'forms' && defaults.formData && !body.formData) {
+      const prefKey = resolveUserFormPreferencesKey(caller);
+      const savedPrefs = userFormPreferencesStore[prefKey];
+      if (savedPrefs) {
+        defaults.formData = applyUserFormPreferencesToNewForm(defaults.formData, savedPrefs);
+      }
+    }
+
     const doc: DeskDocument = {
       id,
       type,
@@ -1850,6 +1899,41 @@ async function startServer() {
       metaDelta: { folder: saved.folder, docType: saved.type },
     });
     res.status(201).json({ document: saved });
+  });
+
+  // Account-level DB-synced default preferences applied to all newly created VZ Forms documents going forward
+  app.get('/api/forms/user-preferences', authGuard, async (req, res) => {
+    const caller = await resolveCallerFromRequest(req);
+    if (caller.provider !== 'auth0' || !caller.sub) {
+      res.status(401).json({ error: 'Auth0 SSO sign-in required.' });
+      return;
+    }
+    const key = resolveUserFormPreferencesKey(caller);
+    const prefs = normalizeFormPreferences(userFormPreferencesStore[key]);
+    res.json({ preferences: prefs });
+  });
+
+  app.put('/api/forms/user-preferences', authGuard, async (req, res) => {
+    const caller = await resolveCallerFromRequest(req);
+    if (caller.provider !== 'auth0' || !caller.sub) {
+      res.status(401).json({ error: 'Auth0 SSO sign-in required.' });
+      return;
+    }
+    const activeBan = getActiveBanForCaller(caller);
+    if (activeBan) {
+      res.status(403).json({ error: `Akun Anda dibatasi oleh tim moderasi VZ Desk: ${activeBan.reason}` });
+      return;
+    }
+    const key = resolveUserFormPreferencesKey(caller);
+    const existing = normalizeFormPreferences(userFormPreferencesStore[key]);
+    const body = (req.body || {}) as Partial<FormPreferencesConfig> & {
+      preferences?: Partial<FormPreferencesConfig>;
+    };
+    const patch = body.preferences && typeof body.preferences === 'object' ? body.preferences : body;
+    const nextPrefs = normalizeFormPreferences({ ...existing, ...patch });
+    userFormPreferencesStore[key] = nextPrefs;
+    saveUserFormPreferencesStore(userFormPreferencesStore);
+    res.json({ preferences: nextPrefs, savedAt: new Date().toISOString() });
   });
 
   app.put('/api/documents/:id', authGuard, async (req, res) => {

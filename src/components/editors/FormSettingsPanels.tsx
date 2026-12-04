@@ -12,6 +12,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import type {
+  FormChatTypingDelayMode,
   FormDataModel,
   FormPreferencesConfig,
   FormQuizResultFormat,
@@ -522,7 +523,67 @@ export const FormSettingsPanel: React.FC<FormSettingsPanelProps> = ({
                 <option value="one_by_one">
                   {lang === 'id' ? '1:1 Fokus (Satu Pertanyaan per Layar seperti Typeform)' : '1:1 Focus (Typeform style)'}
                 </option>
+                <option value="chat_bubble">
+                  {lang === 'id'
+                    ? 'Gelembung Chat Interaktif (Pertanyaan Kiri · Jawaban Kanan)'
+                    : 'Interactive Chat Bubble (Left Question · Right Reply)'}
+                </option>
               </select>
+
+              {settings.visualizationMode === 'chat_bubble' && (
+                <div className="pt-2 grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-semibold text-slate-600 dark:text-slate-400">
+                      {lang === 'id' ? 'Durasi Animasi Mengetik Chat' : 'Chat Typing Animation Delay'}
+                    </label>
+                    <select
+                      value={settings.chatTypingDelayMode}
+                      onChange={(e) =>
+                        onUpdateSettings({
+                          chatTypingDelayMode: e.target.value as FormChatTypingDelayMode,
+                        })
+                      }
+                      className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                    >
+                      <option value="auto">
+                        {lang === 'id' ? 'Otomatis (Ikut panjang teks)' : 'Auto (Follows text length)'}
+                      </option>
+                      <option value="short">
+                        {lang === 'id' ? 'Singkat (~0,8 dtk)' : 'Short (~0.8s)'}
+                      </option>
+                      <option value="normal">
+                        {lang === 'id' ? 'Normal (~1,5 dtk)' : 'Normal (~1.5s)'}
+                      </option>
+                      <option value="custom">
+                        {lang === 'id' ? 'Kustom (ms)' : 'Custom (ms)'}
+                      </option>
+                    </select>
+                  </div>
+                  {settings.chatTypingDelayMode === 'custom' && (
+                    <div className="space-y-1">
+                      <label className="text-[11px] font-semibold text-slate-600 dark:text-slate-400">
+                        {lang === 'id' ? 'Jeda Kustom (300–5000 ms)' : 'Custom Delay (300–5000 ms)'}
+                      </label>
+                      <input
+                        type="number"
+                        min={300}
+                        max={5000}
+                        step={100}
+                        value={settings.chatTypingDelayMs}
+                        onChange={(e) =>
+                          onUpdateSettings({
+                            chatTypingDelayMs: Math.max(
+                              300,
+                              Math.min(5000, Number(e.target.value) || 1200)
+                            ),
+                          })
+                        }
+                        className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs tabular-nums"
+                      />
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
 
             <div className="pt-2 space-y-1">
@@ -840,11 +901,13 @@ export const FormSettingsPanel: React.FC<FormSettingsPanelProps> = ({
 };
 
 // ============================================================================
-// DB-Synced Per-Document Preferences Panel (NO localStorage!)
+// Account-Level DB-Synced Future-Form Preferences Panel (NO localStorage!)
 // ============================================================================
 
 interface FormPreferencesPanelProps {
   form: FormDataModel;
+  accountPreferences?: FormPreferencesConfig;
+  syncState?: 'idle' | 'loading' | 'saving' | 'saved' | 'error';
   lang: 'id' | 'en';
   onUpdatePreferences: (patch: Partial<FormPreferencesConfig>) => void;
   onApplyDefaultsToCurrentForm: () => void;
@@ -852,40 +915,72 @@ interface FormPreferencesPanelProps {
 
 export const FormPreferencesPanel: React.FC<FormPreferencesPanelProps> = ({
   form,
+  accountPreferences,
+  syncState = 'saved',
   lang,
   onUpdatePreferences,
   onApplyDefaultsToCurrentForm,
 }) => {
-  const prefs = normalizeFormPreferences(form);
+  const prefs = accountPreferences || normalizeFormPreferences(form);
   const [appliedToast, setAppliedToast] = useState(false);
 
   return (
-    <div className="max-w-3xl mx-auto p-4 sm:p-6 space-y-5">
-      <div className="rounded-xl border border-blue-200 dark:border-blue-900/60 bg-blue-50/70 dark:bg-blue-950/30 p-4 flex items-start gap-3">
-        <Database className="w-5 h-5 text-blue-600 dark:text-blue-400 shrink-0 mt-0.5" />
-        <div className="space-y-0.5">
-          <div className="text-xs font-bold text-slate-900 dark:text-slate-100">
-            {lang === 'id'
-              ? 'Preferensi Tersinkronisasi ke Basis Data Dokumen'
-              : 'Database-Synced Document Preferences'}
+    <div className="max-w-3xl mx-auto p-4 sm:p-6 space-y-5" data-testid="form-preferences-panel">
+      <div className="rounded-xl border border-blue-200 dark:border-blue-900/60 bg-blue-50/70 dark:bg-blue-950/30 p-4 flex items-start justify-between gap-3">
+        <div className="flex items-start gap-3 min-w-0">
+          <Database className="w-5 h-5 text-blue-600 dark:text-blue-400 shrink-0 mt-0.5" />
+          <div className="space-y-0.5">
+            <div className="text-xs font-bold text-slate-900 dark:text-slate-100">
+              {lang === 'id'
+                ? 'Preferensi Default Formulir Baru ke Depannya (Tersinkron di Basis Data Akun)'
+                : 'Future New-Form Default Preferences (Synced to Account Database)'}
+            </div>
+            <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+              {lang === 'id'
+                ? 'Semua konfigurasi di tab ini disimpan di basis data akun Anda (bukan localStorage) dan otomatis diterapkan untuk setiap formulir baru yang dibuat setelah perubahan ini, serta setiap pertanyaan baru yang Anda tambahkan. Formulir lama yang sudah ada tidak diubah secara otomatis.'
+                : 'Preferences here are stored in your account database (never localStorage) and automatically apply to every new form created going forward plus every new question you add. Existing forms remain unchanged unless you apply manually.'}
+            </p>
           </div>
-          <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-            {lang === 'id'
-              ? 'Semua preferensi di tab ini disimpan langsung di dalam dokumen formulir pada server database (bukan localStorage), sehingga otomatis tersinkron di semua perangkat Anda.'
-              : 'All preferences here are saved inside this form document in the database (never localStorage), syncing seamlessly across all your devices.'}
-          </p>
         </div>
+        <span
+          data-testid="form-preferences-sync-badge"
+          className={`shrink-0 text-[11px] font-semibold px-2.5 py-1 rounded-md border ${
+            syncState === 'saving' || syncState === 'loading'
+              ? 'border-blue-300 text-blue-700 bg-white dark:bg-slate-900 dark:border-blue-800 dark:text-blue-300'
+              : syncState === 'error'
+                ? 'border-amber-300 text-amber-700 bg-amber-50 dark:bg-amber-950/40 dark:border-amber-800 dark:text-amber-300'
+                : 'border-emerald-300 text-emerald-700 bg-emerald-50 dark:bg-emerald-950/40 dark:border-emerald-800 dark:text-emerald-300'
+          }`}
+        >
+          {syncState === 'loading'
+            ? lang === 'id'
+              ? 'Memuat...'
+              : 'Loading...'
+            : syncState === 'saving'
+              ? lang === 'id'
+                ? 'Menyimpan...'
+                : 'Saving...'
+              : syncState === 'error'
+                ? lang === 'id'
+                  ? 'Gagal Sinkron'
+                  : 'Sync Issue'
+                : lang === 'id'
+                  ? 'Tersinkron ke DB'
+                  : 'Synced to DB'}
+        </span>
       </div>
 
       <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6 space-y-5 divide-y divide-slate-100 dark:divide-slate-800">
         <div className="space-y-1">
           <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">
-            {lang === 'id' ? 'Default Formulir & Pertanyaan Baru' : 'Form & New Question Defaults'}
+            {lang === 'id'
+              ? 'Default untuk Formulir Baru & Pertanyaan Baru'
+              : 'Defaults for New Forms & New Questions'}
           </h3>
           <p className="text-xs text-slate-500">
             {lang === 'id'
-              ? 'Nilai bawaan ini diterapkan otomatis setiap kali Anda menambahkan pertanyaan baru pada formulir ini.'
-              : 'These defaults apply automatically whenever you add a new question to this form.'}
+              ? 'Berlaku untuk setiap formulir baru yang dibuat setelah pengaturan ini diubah, serta untuk setiap pertanyaan baru yang ditambahkan.'
+              : 'Applies to every newly created form after changing these defaults, as well as newly added questions.'}
           </p>
         </div>
 
@@ -893,13 +988,13 @@ export const FormPreferencesPanel: React.FC<FormPreferencesPanelProps> = ({
           <ToggleRow
             label={
               lang === 'id'
-                ? 'Kumpulkan alamat email secara default'
-                : 'Collect email addresses by default'
+                ? 'Kumpulkan alamat email secara default (formulir baru)'
+                : 'Collect email addresses by default (new forms)'
             }
             description={
               lang === 'id'
-                ? 'Menentukan apakah kolom pengumpulan email aktif secara default pada formulir ini.'
-                : 'Sets the default email collection state for this form.'
+                ? 'Setiap formulir baru yang dibuat ke depannya akan mengaktifkan kolom pengumpulan email secara otomatis.'
+                : 'Every new form created going forward will enable email collection automatically.'
             }
             checked={prefs.defaultCollectEmail}
             onChange={(v) => onUpdatePreferences({ defaultCollectEmail: v })}
@@ -945,6 +1040,7 @@ export const FormPreferencesPanel: React.FC<FormPreferencesPanelProps> = ({
               type="number"
               min={0}
               max={1000}
+              data-testid="form-pref-default-points"
               value={prefs.defaultQuizPoints}
               onChange={(e) =>
                 onUpdatePreferences({
@@ -957,9 +1053,10 @@ export const FormPreferencesPanel: React.FC<FormPreferencesPanelProps> = ({
 
           <div className="space-y-1.5">
             <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-              {lang === 'id' ? 'Mode Visualisasi Default' : 'Default Visualization Mode'}
+              {lang === 'id' ? 'Mode Visualisasi Default (Formulir Baru)' : 'Default Visualization Mode (New Forms)'}
             </label>
             <select
+              data-testid="form-pref-default-viz-mode"
               value={prefs.defaultVisualizationMode}
               onChange={(e) =>
                 onUpdatePreferences({
@@ -977,24 +1074,87 @@ export const FormPreferencesPanel: React.FC<FormPreferencesPanelProps> = ({
               <option value="one_by_one">
                 {lang === 'id' ? '1:1 Fokus (Typeform)' : '1:1 Focus (Typeform)'}
               </option>
+              <option value="chat_bubble">
+                {lang === 'id' ? 'Gelembung Chat Interaktif' : 'Interactive Chat Bubble'}
+              </option>
             </select>
           </div>
         </div>
 
-        <div className="pt-4 flex items-center justify-between gap-3">
+        {prefs.defaultVisualizationMode === 'chat_bubble' && (
+          <div className="pt-4 grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div className="space-y-1.5">
+              <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                {lang === 'id'
+                  ? 'Mode Jeda Mengetik Chat Default'
+                  : 'Default Chat Typing Delay Mode'}
+              </label>
+              <select
+                data-testid="form-pref-default-chat-delay-mode"
+                value={prefs.defaultChatTypingDelayMode}
+                onChange={(e) =>
+                  onUpdatePreferences({
+                    defaultChatTypingDelayMode: e.target.value as FormChatTypingDelayMode,
+                  })
+                }
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+              >
+                <option value="auto">
+                  {lang === 'id' ? 'Otomatis (Ikut panjang teks)' : 'Auto (Follows text length)'}
+                </option>
+                <option value="short">
+                  {lang === 'id' ? 'Singkat (~0,8 dtk)' : 'Short (~0.8s)'}
+                </option>
+                <option value="normal">
+                  {lang === 'id' ? 'Normal (~1,5 dtk)' : 'Normal (~1.5s)'}
+                </option>
+                <option value="custom">
+                  {lang === 'id' ? 'Kustom (ms)' : 'Custom (ms)'}
+                </option>
+              </select>
+            </div>
+            {prefs.defaultChatTypingDelayMode === 'custom' && (
+              <div className="space-y-1.5">
+                <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  {lang === 'id' ? 'Durasi Jeda Kustom (ms)' : 'Custom Delay (ms)'}
+                </label>
+                <input
+                  type="number"
+                  min={300}
+                  max={5000}
+                  step={100}
+                  data-testid="form-pref-default-chat-delay-ms"
+                  value={prefs.defaultChatTypingDelayMs}
+                  onChange={(e) =>
+                    onUpdatePreferences({
+                      defaultChatTypingDelayMs: Math.max(
+                        300,
+                        Math.min(5000, Number(e.target.value) || 1200)
+                      ),
+                    })
+                  }
+                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs tabular-nums"
+                />
+              </div>
+            )}
+          </div>
+        )}
+
+        <div className="pt-4 flex flex-wrap items-center justify-between gap-3">
           <p className="text-[11px] text-slate-500">
             {lang === 'id'
-              ? 'Ingin langsung menyelaraskan setelan email & visualisasi aktif dengan default di atas?'
-              : 'Want to immediately apply email & visualization defaults to the active form settings?'}
+              ? 'Default di atas otomatis berlaku untuk formulir baru ke depannya. Ingin menerapkannya juga ke formulir yang sedang dibuka saat ini?'
+              : 'Defaults above apply automatically to newly created forms going forward. Apply them to the currently open form as well?'}
           </p>
           <button
             type="button"
+            data-testid="form-pref-apply-current-btn"
             onClick={() => {
               onApplyDefaultsToCurrentForm();
               setAppliedToast(true);
               window.setTimeout(() => setAppliedToast(false), 2000);
             }}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-xs font-semibold shrink-0 hover:opacity-90"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-xs font-semibold shrink-0 hover:opacity-90 cursor-pointer"
           >
             {appliedToast ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : null}
             <span>

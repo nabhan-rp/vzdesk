@@ -233,6 +233,7 @@ export function filterChatDocForCaller(
     },
     chatData: {
       channels: filteredChannels,
+      notificationSettingsByUser: doc.chatData.notificationSettingsByUser,
       scopedAccess: {
         isChannelRestricted: true,
         allowedChannelIds: access.allowedChannelIds,
@@ -254,13 +255,26 @@ export function mergeChannelScopedChatUpdate(
 ): ChatData {
   const existingChannels = existingChatData?.channels || [];
   const incomingChannels = incomingChatData?.channels || [];
+  const mergedNotifSettings =
+    existingChatData?.notificationSettingsByUser || incomingChatData?.notificationSettingsByUser
+      ? {
+          ...(existingChatData?.notificationSettingsByUser || {}),
+          ...(incomingChatData?.notificationSettingsByUser || {}),
+        }
+      : undefined;
 
   if (access.isFullRoomAccess) {
     const canPostAny = Object.values(access.channelRoles).some((r) => r === 'post');
     if (!canPostAny) {
-      return { channels: existingChannels };
+      return {
+        channels: existingChannels,
+        ...(mergedNotifSettings ? { notificationSettingsByUser: mergedNotifSettings } : {}),
+      };
     }
-    return { channels: incomingChannels };
+    return {
+      channels: incomingChannels,
+      ...(mergedNotifSettings ? { notificationSettingsByUser: mergedNotifSettings } : {}),
+    };
   }
 
   const incomingById = new Map(incomingChannels.map((c) => [c.id, c]));
@@ -277,7 +291,10 @@ export function mergeChannelScopedChatUpdate(
     };
   });
 
-  return { channels: merged };
+  return {
+    channels: merged,
+    ...(mergedNotifSettings ? { notificationSettingsByUser: mergedNotifSettings } : {}),
+  };
 }
 
 /**

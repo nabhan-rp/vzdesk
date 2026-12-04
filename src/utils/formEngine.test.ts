@@ -2,8 +2,11 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { FormDataModel, FormField } from '../types/desk';
 import {
+  applyUserFormPreferencesToNewForm,
+  computeChatBubbleTypingDelayMs,
   computeFormResponseAnalytics,
   evaluateFormAcceptanceGate,
+  formatChatBubbleAnswerDisplay,
   generatePersonalLinkKeys,
   gradeFormSubmission,
   normalizeFormPreferences,
@@ -13,6 +16,7 @@ import {
   sanitizeEmbeddedFormAttachments,
   sanitizeFormDataForPublic,
   splitFieldsIntoPages,
+  validateChatBubbleStepAnswer,
 } from './formEngine';
 import { reorderFormFieldsByInsertion } from './formFieldOrder';
 import { parseInlineTokens } from './markdownEngine';
@@ -296,3 +300,82 @@ test('DB-synced preferences normalization & response analytics summary', () => {
   assert.equal(normalizeFormTheme({ theme: { accentColor: '#2563eb', headerTitleAlign: 'center' } }).headerTitleAlign, 'center');
   assert.equal(normalizeFormTheme({ theme: { accentColor: '#2563eb', headerTitleAlign: 'right' } }).headerTitleAlign, 'right');
 });
+
+test('applyUserFormPreferencesToNewForm applies future-form defaults cleanly including chat_bubble', () => {
+  const base: FormDataModel = {
+    description: '',
+    submitLabel: 'Kirim Respons',
+    fields: [],
+    responses: [],
+  };
+  const created = applyUserFormPreferencesToNewForm(base, {
+    defaultCollectEmail: true,
+    defaultQuestionRequired: false,
+    defaultQuizPoints: 20,
+    defaultShowQuestionDescription: true,
+    defaultVisualizationMode: 'chat_bubble',
+    defaultChatTypingDelayMode: 'custom',
+    defaultChatTypingDelayMs: 1800,
+  });
+
+  const normSettings = normalizeFormSettings(created);
+  const normPrefs = normalizeFormPreferences(created);
+  assert.equal(normSettings.collectEmail, true);
+  assert.equal(normSettings.visualizationMode, 'chat_bubble');
+  assert.equal(normSettings.chatTypingDelayMode, 'custom');
+  assert.equal(normSettings.chatTypingDelayMs, 1800);
+  assert.equal(normPrefs.defaultQuestionRequired, false);
+  assert.equal(normPrefs.defaultQuizPoints, 20);
+  assert.equal(normPrefs.defaultShowQuestionDescription, true);
+});
+
+test('chat_bubble typing delay scaling, optional-question minimal "." / "-" validation, and answer formatting', () => {
+  const shortQ: FormField = { id: 'q1', label: 'Nama?', type: 'text', required: true };
+  const longQ: FormField = {
+    id: 'q2',
+    label: 'Ceritakan pengalaman lengkap Anda selama mengikuti kegiatan pelatihan Gender 1 tahun ini beserta saran perbaikan untuk sesi berikutnya.',
+    type: 'textarea',
+    required: false,
+  };
+
+  const autoShort = computeChatBubbleTypingDelayMs(shortQ, {
+    chatTypingDelayMode: 'auto',
+    chatTypingDelayMs: 1200,
+  });
+  const autoLong = computeChatBubbleTypingDelayMs(longQ, {
+    chatTypingDelayMode: 'auto',
+    chatTypingDelayMs: 1200,
+  });
+  assert.ok(autoLong > autoShort, 'Auto typing delay should increase for longer questions');
+  assert.equal(
+    computeChatBubbleTypingDelayMs(shortQ, { chatTypingDelayMode: 'short', chatTypingDelayMs: 1200 }),
+    800
+  );
+  assert.equal(
+    computeChatBubbleTypingDelayMs(shortQ, { chatTypingDelayMode: 'normal', chatTypingDelayMs: 1200 }),
+    1500
+  );
+  assert.equal(
+    computeChatBubbleTypingDelayMs(shortQ, { chatTypingDelayMode: 'custom', chatTypingDelayMs: 2400 }),
+    2400
+  );
+
+  // Even optional questions require at least "." or "-" in chat_bubble mode
+  const emptyOpt = validateChatBubbleStepAnswer(longQ, '', undefined, 'id');
+  assert.equal(emptyOpt.ok, false, 'Empty reply must be rejected even on optional question in chat mode');
+
+  const dotOpt = validateChatBubbleStepAnswer(longQ, '.', undefined, 'id');
+  assert.equal(dotOpt.ok, true, 'Minimal "." reply must advance optional question');
+
+  const dashOpt = validateChatBubbleStepAnswer(longQ, '-', undefined, 'id');
+  assert.equal(dashOpt.ok, true, 'Minimal "-" reply must advance optional question');
+
+  const optEmail: FormField = { id: 'q3', label: 'Email Opsional', type: 'email', required: false };
+  assert.equal(validateChatBubbleStepAnswer(optEmail, '-', undefined, 'id').ok, true);
+  assert.equal(validateChatBubbleStepAnswer(optEmail, 'invalid-email', undefined, 'id').ok, false);
+
+  const starField: FormField = { id: 'q4', label: 'Rating', type: 'rating', required: true, scaleMax: 5 };
+  assert.equal(formatChatBubbleAnswerDisplay(starField, '4', undefined, 'id'), '★★★★ (4/5)');
+  assert.equal(formatChatBubbleAnswerDisplay(longQ, '-', undefined, 'id'), '- (dilewati)');
+});
+

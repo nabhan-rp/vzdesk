@@ -51,11 +51,13 @@ import { downloadRowsOds, sanitizeCsvCell } from '../../utils/exportFormats';
 import {
   computeFormResponseAnalytics,
   createDefaultFormField,
+  fetchUserFormPreferencesFromServer,
   FORM_FIELD_CATALOG,
   isAnswerableFormField,
   normalizeFormPreferences,
   normalizeFormSettings,
   normalizeFormTheme,
+  saveUserFormPreferencesToServer,
 } from '../../utils/formEngine';
 import {
   moveFormFieldByOffset,
@@ -171,8 +173,30 @@ export function FormsEditor({
   };
 
   const settings = useMemo(() => normalizeFormSettings(form), [form]);
-  const preferences = useMemo(() => normalizeFormPreferences(form), [form]);
+  const [accountPreferences, setAccountPreferences] = useState<FormPreferencesConfig>(() =>
+    normalizeFormPreferences(form)
+  );
+  const [prefsSyncState, setPrefsSyncState] = useState<'idle' | 'loading' | 'saving' | 'saved' | 'error'>('loading');
+  const preferences = accountPreferences;
   const formTheme = useMemo(() => normalizeFormTheme(form), [form]);
+
+  useEffect(() => {
+    let cancelled = false;
+    setPrefsSyncState('loading');
+    void fetchUserFormPreferencesFromServer().then((serverPrefs) => {
+      if (cancelled) return;
+      if (serverPrefs) {
+        setAccountPreferences(serverPrefs);
+        setPrefsSyncState('saved');
+      } else {
+        setAccountPreferences(normalizeFormPreferences(form));
+        setPrefsSyncState('idle');
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [doc.id]);
 
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const [tab, setTab] = useState<FormTab>('builder');
@@ -209,16 +233,29 @@ export function FormsEditor({
   };
 
   const updatePreferences = (patch: Partial<FormPreferencesConfig>) => {
-    onChangeForm({ ...form, preferences: { ...preferences, ...patch } });
+    const nextPrefs = normalizeFormPreferences({ ...accountPreferences, ...patch });
+    setAccountPreferences(nextPrefs);
+    setPrefsSyncState('saving');
+    void saveUserFormPreferencesToServer(nextPrefs).then((saved) => {
+      if (saved) {
+        setAccountPreferences(saved);
+        setPrefsSyncState('saved');
+      } else {
+        setPrefsSyncState('error');
+      }
+    });
   };
 
   const applyPreferencesToCurrentForm = () => {
     onChangeForm({
       ...form,
+      preferences: { ...accountPreferences },
       settings: {
         ...settings,
-        collectEmail: preferences.defaultCollectEmail,
-        visualizationMode: preferences.defaultVisualizationMode,
+        collectEmail: accountPreferences.defaultCollectEmail,
+        visualizationMode: accountPreferences.defaultVisualizationMode,
+        chatTypingDelayMode: accountPreferences.defaultChatTypingDelayMode,
+        chatTypingDelayMs: accountPreferences.defaultChatTypingDelayMs,
       },
     });
   };
@@ -1620,6 +1657,8 @@ export function FormsEditor({
         {tab === 'preferences' && (
           <FormPreferencesPanel
             form={form}
+            accountPreferences={accountPreferences}
+            syncState={prefsSyncState}
             lang={lang}
             onUpdatePreferences={updatePreferences}
             onApplyDefaultsToCurrentForm={applyPreferencesToCurrentForm}

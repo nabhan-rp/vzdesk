@@ -1,6 +1,7 @@
 import type { CSSProperties } from 'react';
 import type {
   FormAttachedFilePayload,
+  FormChatTypingDelayMode,
   FormDataModel,
   FormField,
   FormFieldType,
@@ -25,10 +26,14 @@ export const DEFAULT_FORM_PREFERENCES: FormPreferencesConfig = {
   defaultQuizPoints: 10,
   defaultShowQuestionDescription: false,
   defaultVisualizationMode: 'single_page',
+  defaultChatTypingDelayMode: 'auto',
+  defaultChatTypingDelayMs: 1200,
 };
 
 export const DEFAULT_FORM_SETTINGS: FormSettingsConfig = {
   visualizationMode: 'single_page',
+  chatTypingDelayMode: 'auto',
+  chatTypingDelayMs: 1200,
   collectEmail: false,
   requireLogin: false,
   limitOneResponse: false,
@@ -100,8 +105,43 @@ export const DEFAULT_FORM_THEME: FormThemeConfig = {
   bgTextureId: 'tex_grid',
 };
 
-export function normalizeFormPreferences(form?: Partial<FormDataModel> | null): FormPreferencesConfig {
-  const raw = form?.preferences || {};
+function normalizeVisualizationMode(raw: unknown, fallback: FormVisualizationMode): FormVisualizationMode {
+  if (
+    raw === 'single_page' ||
+    raw === 'paged' ||
+    raw === 'one_by_one' ||
+    raw === 'chat_bubble'
+  ) {
+    return raw;
+  }
+  return fallback;
+}
+
+function normalizeChatTypingDelayMode(
+  raw: unknown,
+  fallback: FormChatTypingDelayMode
+): FormChatTypingDelayMode {
+  if (raw === 'auto' || raw === 'short' || raw === 'normal' || raw === 'custom') {
+    return raw;
+  }
+  return fallback;
+}
+
+function normalizeChatTypingDelayMs(raw: unknown, fallback: number): number {
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    return Math.max(300, Math.min(5000, Math.round(raw)));
+  }
+  return fallback;
+}
+
+export function normalizeFormPreferences(
+  formOrPrefs?: Partial<FormDataModel> | Partial<FormPreferencesConfig> | null
+): FormPreferencesConfig {
+  const maybeModel = formOrPrefs as Partial<FormDataModel> | null | undefined;
+  const raw: Partial<FormPreferencesConfig> =
+    maybeModel && typeof maybeModel === 'object' && 'preferences' in maybeModel
+      ? maybeModel.preferences || {}
+      : ((formOrPrefs as Partial<FormPreferencesConfig>) || {});
   return {
     defaultCollectEmail: Boolean(raw.defaultCollectEmail ?? DEFAULT_FORM_PREFERENCES.defaultCollectEmail),
     defaultQuestionRequired:
@@ -115,29 +155,56 @@ export function normalizeFormPreferences(form?: Partial<FormDataModel> | null): 
     defaultShowQuestionDescription: Boolean(
       raw.defaultShowQuestionDescription ?? DEFAULT_FORM_PREFERENCES.defaultShowQuestionDescription
     ),
-    defaultVisualizationMode:
-      raw.defaultVisualizationMode === 'paged' ||
-      raw.defaultVisualizationMode === 'one_by_one' ||
-      raw.defaultVisualizationMode === 'single_page'
-        ? raw.defaultVisualizationMode
-        : DEFAULT_FORM_PREFERENCES.defaultVisualizationMode,
+    defaultVisualizationMode: normalizeVisualizationMode(
+      raw.defaultVisualizationMode,
+      DEFAULT_FORM_PREFERENCES.defaultVisualizationMode
+    ),
+    defaultChatTypingDelayMode: normalizeChatTypingDelayMode(
+      raw.defaultChatTypingDelayMode,
+      DEFAULT_FORM_PREFERENCES.defaultChatTypingDelayMode
+    ),
+    defaultChatTypingDelayMs: normalizeChatTypingDelayMs(
+      raw.defaultChatTypingDelayMs,
+      DEFAULT_FORM_PREFERENCES.defaultChatTypingDelayMs
+    ),
+  };
+}
+
+export function applyUserFormPreferencesToNewForm(
+  baseForm: FormDataModel,
+  userPrefs?: Partial<FormPreferencesConfig> | null
+): FormDataModel {
+  const prefs = normalizeFormPreferences(userPrefs);
+  return {
+    ...baseForm,
+    preferences: { ...prefs },
+    settings: {
+      ...(baseForm.settings || {}),
+      collectEmail: prefs.defaultCollectEmail,
+      visualizationMode: prefs.defaultVisualizationMode,
+      chatTypingDelayMode: prefs.defaultChatTypingDelayMode,
+      chatTypingDelayMs: prefs.defaultChatTypingDelayMs,
+    },
   };
 }
 
 export function normalizeFormSettings(form?: Partial<FormDataModel> | null): FormSettingsConfig {
   const prefs = normalizeFormPreferences(form);
   const raw = form?.settings || {};
-  const mode =
-    raw.visualizationMode === 'paged' ||
-    raw.visualizationMode === 'one_by_one' ||
-    raw.visualizationMode === 'single_page'
-      ? raw.visualizationMode
-      : prefs.defaultVisualizationMode;
+  const mode = normalizeVisualizationMode(raw.visualizationMode, prefs.defaultVisualizationMode);
 
   return {
     ...DEFAULT_FORM_SETTINGS,
     ...raw,
     visualizationMode: mode,
+    chatTypingDelayMode: normalizeChatTypingDelayMode(
+      raw.chatTypingDelayMode,
+      prefs.defaultChatTypingDelayMode
+    ),
+    chatTypingDelayMs: normalizeChatTypingDelayMs(
+      raw.chatTypingDelayMs,
+      prefs.defaultChatTypingDelayMs
+    ),
     collectEmail:
       typeof raw.collectEmail === 'boolean' ? raw.collectEmail : prefs.defaultCollectEmail,
     acceptResponses:
@@ -352,7 +419,7 @@ export function splitFieldsIntoPages(
     ];
   }
 
-  if (mode === 'one_by_one') {
+  if (mode === 'one_by_one' || mode === 'chat_bubble') {
     const pages: FormPageGroup[] = [];
     let pendingContext: FormField[] = [];
     for (const f of fields) {
@@ -395,6 +462,191 @@ export function splitFieldsIntoPages(
     pages.push(current);
   }
   return pages;
+}
+
+// ============================================================================
+// Interactive Chat Bubble Helpers (Typing Delay & Step Validation)
+// ============================================================================
+
+export function computeChatBubbleTypingDelayMs(
+  field: Pick<FormField, 'label' | 'description'> | null | undefined,
+  settings: Pick<FormSettingsConfig, 'chatTypingDelayMode' | 'chatTypingDelayMs'>
+): number {
+  const mode = normalizeChatTypingDelayMode(settings.chatTypingDelayMode, 'auto');
+  if (mode === 'short') return 800;
+  if (mode === 'normal') return 1500;
+  if (mode === 'custom') {
+    return normalizeChatTypingDelayMs(settings.chatTypingDelayMs, 1200);
+  }
+  // Auto mode scales naturally with the length of the next question text
+  const plain = `${stripFormRichTextToPlain(field?.label)} ${stripFormRichTextToPlain(field?.description)}`.trim();
+  const computed = Math.round(620 + plain.length * 14);
+  return Math.max(650, Math.min(2200, computed));
+}
+
+export function isMinimalChatSkipToken(value: string): boolean {
+  const trimmed = String(value || '').trim();
+  return trimmed === '.' || trimmed === '-';
+}
+
+/**
+ * Validates a respondent's answer for a single step in Interactive Chat Bubble mode.
+ * Because the chat UI reveals the next question only after the respondent sends a reply,
+ * even optional (non-required) questions require at least a minimal reply such as "." or "-".
+ */
+export function validateChatBubbleStepAnswer(
+  field: FormField,
+  rawValue: string | undefined,
+  attachment: FormAttachedFilePayload | undefined,
+  lang: 'id' | 'en'
+): { ok: true; value: string } | { ok: false; error: string } {
+  const trimmed = String(rawValue || '').trim();
+
+  if (field.type === 'file') {
+    if (attachment) {
+      return { ok: true, value: trimmed || attachment.fileName };
+    }
+    if (!field.required && isMinimalChatSkipToken(trimmed)) {
+      return { ok: true, value: trimmed };
+    }
+    return {
+      ok: false,
+      error: field.required
+        ? lang === 'id'
+          ? 'Unggah berkas terlebih dahulu sebelum mengirim jawaban.'
+          : 'Please attach a file before sending your reply.'
+        : lang === 'id'
+          ? 'Unggah berkas atau ketik "." / "-" untuk melewati pertanyaan opsional ini.'
+          : 'Attach a file or send "." / "-" to skip this optional question.',
+    };
+  }
+
+  if (field.type === 'mc_grid' || field.type === 'checkbox_grid') {
+    if (!field.required && isMinimalChatSkipToken(trimmed)) {
+      return { ok: true, value: trimmed };
+    }
+    const rows = field.gridRows || [];
+    let parsed: Record<string, string | string[]> = {};
+    try {
+      const obj = JSON.parse(trimmed || '{}');
+      if (obj && typeof obj === 'object') parsed = obj;
+    } catch {
+      parsed = {};
+    }
+    const answeredRows = rows.filter((row) => {
+      const cell = parsed[row];
+      return Array.isArray(cell) ? cell.length > 0 : Boolean(String(cell || '').trim());
+    });
+    if (field.required && rows.length > 0 && answeredRows.length < rows.length) {
+      return {
+        ok: false,
+        error:
+          lang === 'id'
+            ? 'Mohon pilih jawaban untuk setiap baris pernyataan.'
+            : 'Please select an answer for every row.',
+      };
+    }
+    if (answeredRows.length === 0) {
+      return {
+        ok: false,
+        error:
+          lang === 'id'
+            ? 'Pilih minimal satu baris atau ketik "." / "-" untuk melanjutkan percakapan.'
+            : 'Select at least one row or send "." / "-" to continue the conversation.',
+      };
+    }
+    return { ok: true, value: trimmed };
+  }
+
+  if (!trimmed) {
+    return {
+      ok: false,
+      error: field.required
+        ? lang === 'id'
+          ? 'Pertanyaan ini wajib diisi sebelum melanjutkan percakapan.'
+          : 'This question is required before continuing.'
+        : lang === 'id'
+          ? 'Ketik jawaban Anda (atau ketik minimal "." / "-" jika ingin melewati pertanyaan opsional) agar pertanyaan berikutnya muncul.'
+          : 'Enter a reply (or at least "." / "-" for an optional question) to reveal the next question.',
+    };
+  }
+
+  if (!field.required && isMinimalChatSkipToken(trimmed)) {
+    return { ok: true, value: trimmed };
+  }
+
+  if (field.type === 'email' && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed)) {
+    return {
+      ok: false,
+      error: lang === 'id' ? 'Format alamat email tidak valid.' : 'Invalid email address format.',
+    };
+  }
+
+  if (field.type === 'url' && !/^https?:\/\/\S+$/i.test(trimmed)) {
+    return {
+      ok: false,
+      error:
+        lang === 'id'
+          ? 'URL harus diawali dengan http:// atau https://'
+          : 'URL must start with http:// or https://',
+    };
+  }
+
+  if (field.type === 'number' && Number.isNaN(Number(trimmed))) {
+    return {
+      ok: false,
+      error: lang === 'id' ? 'Masukkan angka yang valid.' : 'Please enter a valid number.',
+    };
+  }
+
+  if (field.type === 'integer' && !/^-?\d+$/.test(trimmed)) {
+    return {
+      ok: false,
+      error: lang === 'id' ? 'Masukkan bilangan bulat yang valid.' : 'Please enter a valid integer.',
+    };
+  }
+
+  return { ok: true, value: trimmed };
+}
+
+export function formatChatBubbleAnswerDisplay(
+  field: FormField,
+  rawValue: string,
+  attachment?: FormAttachedFilePayload,
+  lang: 'id' | 'en' = 'id'
+): string {
+  const trimmed = String(rawValue || '').trim();
+  if (field.type === 'file' && attachment) {
+    return `📎 ${attachment.fileName} (${Math.max(1, Math.round(attachment.sizeBytes / 1024))} KB)`;
+  }
+  if ((field.type === 'mc_grid' || field.type === 'checkbox_grid') && trimmed.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(trimmed) as Record<string, string | string[]>;
+      const lines = Object.entries(parsed)
+        .map(([row, val]) => {
+          const text = Array.isArray(val) ? val.join(', ') : String(val || '');
+          return text ? `${row}: ${text}` : '';
+        })
+        .filter(Boolean);
+      if (lines.length > 0) return lines.join('\n');
+    } catch {
+      // fall through
+    }
+  }
+  if (field.type === 'rating' && /^\d+$/.test(trimmed)) {
+    const count = Math.min(10, Math.max(0, Number(trimmed)));
+    return `${'★'.repeat(count)} (${count}/${field.scaleMax ?? 5})`;
+  }
+  if (field.type === 'linear_scale' && /^\d+$/.test(trimmed)) {
+    return `${trimmed} / ${field.scaleMax ?? 5}`;
+  }
+  if (field.type === 'nps' && /^\d+$/.test(trimmed)) {
+    return `${trimmed} / 10`;
+  }
+  if (isMinimalChatSkipToken(trimmed) && !field.required) {
+    return `${trimmed} (${lang === 'id' ? 'dilewati' : 'skipped'})`;
+  }
+  return trimmed || '—';
 }
 
 // ============================================================================
@@ -1052,4 +1304,67 @@ export function sanitizeFormDataForPublic(
     },
   };
 }
+
+// ============================================================================
+// Account-Level DB-Synced VZ Forms Preferences Client (NO localStorage!)
+// ============================================================================
+
+let formPreferencesAuthTokenProvider: ((forceRefresh?: boolean) => Promise<string | null>) | null =
+  null;
+
+export function setFormPreferencesAuthTokenProvider(
+  provider: ((forceRefresh?: boolean) => Promise<string | null>) | null
+): void {
+  formPreferencesAuthTokenProvider = provider;
+}
+
+async function buildFormPreferencesHeaders(json = false): Promise<Record<string, string>> {
+  const headers: Record<string, string> = {};
+  if (json) headers['Content-Type'] = 'application/json';
+  if (formPreferencesAuthTokenProvider) {
+    try {
+      const token = await formPreferencesAuthTokenProvider(false);
+      if (token) headers.Authorization = `Bearer ${token}`;
+    } catch {
+      // ignore token refresh failure
+    }
+  }
+  return headers;
+}
+
+export async function fetchUserFormPreferencesFromServer(): Promise<FormPreferencesConfig | null> {
+  try {
+    const headers = await buildFormPreferencesHeaders(false);
+    const res = await fetch('/api/forms/user-preferences', { headers });
+    if (!res.ok) return null;
+    const data = (await res.json().catch(() => ({}))) as {
+      preferences?: Partial<FormPreferencesConfig>;
+    };
+    if (!data.preferences) return null;
+    return normalizeFormPreferences(data.preferences);
+  } catch {
+    return null;
+  }
+}
+
+export async function saveUserFormPreferencesToServer(
+  patch: Partial<FormPreferencesConfig>
+): Promise<FormPreferencesConfig | null> {
+  try {
+    const headers = await buildFormPreferencesHeaders(true);
+    const res = await fetch('/api/forms/user-preferences', {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify({ preferences: patch }),
+    });
+    if (!res.ok) return null;
+    const data = (await res.json().catch(() => ({}))) as {
+      preferences?: Partial<FormPreferencesConfig>;
+    };
+    return data.preferences ? normalizeFormPreferences(data.preferences) : null;
+  } catch {
+    return null;
+  }
+}
+
 
