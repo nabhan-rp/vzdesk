@@ -509,15 +509,15 @@ export function FormsEditor({
         testIdPrefix="forms-ribbon"
         defaultTabId="home"
         rightSlot={
-          <div className="flex items-center gap-1.5">
-            <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-[#1C202B] overflow-x-auto max-w-[60vw]">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <div className="inline-flex flex-wrap items-center gap-0.5 p-0.5 rounded-lg bg-slate-100 dark:bg-[#1C202B]">
               {topTabs.map((item) => (
                 <button
                   key={item.id}
                   type="button"
                   data-testid={`forms-tab-${item.id}`}
                   onClick={() => setTab(item.id)}
-                  className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                  className={`px-2 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                     tab === item.id
                       ? 'bg-white dark:bg-[#262C3B] text-slate-900 dark:text-white shadow-xs'
                       : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
@@ -531,7 +531,7 @@ export function FormsEditor({
               type="button"
               data-testid="forms-present-btn"
               onClick={() => setPresentModalOpen(true)}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-900 dark:bg-sky-600 text-white text-[11px] font-semibold hover:opacity-90 cursor-pointer whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-900 dark:bg-sky-600 text-white text-[11px] font-semibold hover:opacity-90 cursor-pointer whitespace-nowrap shrink-0"
             >
               <MonitorPlay className="w-3.5 h-3.5" />
               <span>{lang === 'id' ? 'Presentasi' : 'Present'}</span>

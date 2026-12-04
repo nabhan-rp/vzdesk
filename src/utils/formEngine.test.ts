@@ -9,6 +9,7 @@ import {
   normalizeFormPreferences,
   normalizeFormRichText,
   normalizeFormSettings,
+  normalizeFormTheme,
   sanitizeEmbeddedFormAttachments,
   sanitizeFormDataForPublic,
   splitFieldsIntoPages,
@@ -290,4 +291,8 @@ test('DB-synced preferences normalization & response analytics summary', () => {
     ]
   );
   assert.equal(analytics[0].averageNumeric, 4.5);
+
+  assert.equal(normalizeFormTheme({ theme: { accentColor: '#2563eb', headerTitleAlign: 'left' } }).headerTitleAlign, 'left');
+  assert.equal(normalizeFormTheme({ theme: { accentColor: '#2563eb', headerTitleAlign: 'center' } }).headerTitleAlign, 'center');
+  assert.equal(normalizeFormTheme({ theme: { accentColor: '#2563eb', headerTitleAlign: 'right' } }).headerTitleAlign, 'right');
 });

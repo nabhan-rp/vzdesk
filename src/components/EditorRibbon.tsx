@@ -68,11 +68,11 @@ export function EditorRibbon({
       className="no-print border-b border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] shrink-0"
     >
       {/* Tab Bar + Always-Pinned Right Collapse Toggle */}
-      <div className="px-2 sm:px-3 pt-1.5 flex items-center justify-between gap-2 border-b border-slate-100 dark:border-[#1E222D]">
+      <div className="px-2 sm:px-3 pt-1.5 pb-1 flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border-b border-slate-100 dark:border-[#1E222D]">
         <div
           role="tablist"
           aria-label={isId ? 'Grup toolbar editor' : 'Editor toolbar groups'}
-          className="flex items-center gap-0.5 overflow-x-auto no-scrollbar min-w-0 flex-1"
+          className="flex items-center gap-0.5 overflow-x-auto no-scrollbar max-w-full shrink-0"
         >
           {tabs.map((tab) => {
             const isActive = !collapsed && activeTab?.id === tab.id;
@@ -97,9 +97,13 @@ export function EditorRibbon({
           })}
         </div>
 
-        {/* Always-visible pinned controls on right (never scrolled off-screen on mobile) */}
-        <div className="flex items-center gap-1.5 pb-1 shrink-0">
-          {rightSlot && <div className="hidden sm:flex items-center gap-1.5">{rightSlot}</div>}
+        {/* Always-visible pinned controls on right (auto-wraps to second line when sidebar narrows viewport) */}
+        <div className="flex flex-wrap items-center justify-end gap-1.5 ml-auto max-w-full shrink-0">
+          {rightSlot && (
+            <div className="hidden sm:flex flex-wrap items-center gap-1.5 max-w-full">
+              {rightSlot}
+            </div>
+          )}
           <button
             type="button"
             data-testid={`${testIdPrefix}-collapse-toggle`}

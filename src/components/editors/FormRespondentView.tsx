@@ -1229,7 +1229,11 @@ export const FormRespondentView: React.FC<FormRespondentViewProps> = ({
               <div className="absolute inset-0 bg-gradient-to-t from-slate-950/65 via-slate-950/20 to-transparent" />
               <div
                 className={`relative z-10 w-full ${
-                  theme.headerTitleAlign === 'center' ? 'text-center' : 'text-left'
+                  theme.headerTitleAlign === 'center'
+                    ? 'text-center'
+                    : theme.headerTitleAlign === 'right'
+                      ? 'text-right'
+                      : 'text-left'
                 }`}
               >
                 <h1 className="text-2xl sm:text-3xl font-extrabold text-white tracking-tight">
@@ -1243,7 +1247,11 @@ export const FormRespondentView: React.FC<FormRespondentViewProps> = ({
 
           <div
             className={`p-6 sm:p-7 space-y-3 ${
-              theme.headerTitleAlign === 'center' ? 'text-center' : 'text-left'
+              theme.headerTitleAlign === 'center'
+                ? 'text-center'
+                : theme.headerTitleAlign === 'right'
+                  ? 'text-right'
+                  : 'text-left'
             }`}
           >
             {!headerIsRichVisual && (

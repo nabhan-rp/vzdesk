@@ -542,7 +542,7 @@ export interface FormThemeConfig {
   headerColor?: string;
   headerArtId?: string;
   headerTextureId?: string;
-  headerTitleAlign?: 'left' | 'center';
+  headerTitleAlign?: 'left' | 'center' | 'right';
   // Footer surface customization
   footerMode?: FormSurfaceMode;
   footerText?: string;

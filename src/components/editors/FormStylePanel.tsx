@@ -315,25 +315,30 @@ export const FormStylePanel: React.FC<FormStylePanelProps> = ({
             <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
               {lang === 'id' ? 'Perataan Judul Header' : 'Header Title Alignment'}
             </label>
-            <div className="grid grid-cols-2 gap-2">
-              {(['left', 'center'] as const).map((align) => (
+            <div className="grid grid-cols-3 gap-1.5">
+              {(['left', 'center', 'right'] as const).map((align) => (
                 <button
                   key={align}
                   type="button"
+                  data-testid={`forms-header-align-${align}`}
                   onClick={() => onUpdateTheme({ headerTitleAlign: align })}
-                  className={`py-2 rounded-lg border text-xs font-semibold ${
+                  className={`px-1.5 py-2 rounded-lg border text-[11px] font-semibold text-center whitespace-nowrap cursor-pointer transition-colors ${
                     (theme.headerTitleAlign || 'left') === align
                       ? 'border-blue-600 bg-blue-50 text-blue-700 dark:bg-blue-950/40 dark:text-blue-300'
-                      : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                      : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800/60'
                   }`}
                 >
                   {align === 'left'
                     ? lang === 'id'
                       ? 'Rata Kiri'
                       : 'Left'
-                    : lang === 'id'
-                      ? 'Rata Tengah'
-                      : 'Center'}
+                    : align === 'center'
+                      ? lang === 'id'
+                        ? 'Rata Tengah'
+                        : 'Center'
+                      : lang === 'id'
+                        ? 'Rata Kanan'
+                        : 'Right'}
                 </button>
               ))}
             </div>

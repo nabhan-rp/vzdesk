@@ -171,6 +171,10 @@ export function normalizeFormTheme(form?: Partial<FormDataModel> | null): FormTh
     backgroundColor: bgColor,
     headerMode: raw.bannerImageUrl && !raw.headerMode ? 'image' : raw.headerMode || 'color',
     headerColor: raw.headerColor || accent,
+    headerTitleAlign:
+      raw.headerTitleAlign === 'center' || raw.headerTitleAlign === 'right'
+        ? raw.headerTitleAlign
+        : 'left',
     bgMode: raw.bgImageUrl && !raw.bgMode ? 'image' : raw.bgMode || 'color',
     footerMode: raw.footerMode || 'none',
   };
