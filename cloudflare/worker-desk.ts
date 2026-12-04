@@ -3201,17 +3201,25 @@ export default {
     }
 
     // 4a. Empty Recycle Bin permanently (requires explicit typed phrase HAPUS SEMUA / DELETE ALL)
-    if (pathname === '/api/trash/empty' && request.method === 'DELETE') {
+    if (pathname === '/api/trash/empty' && (request.method === 'DELETE' || request.method === 'POST')) {
       const auth = await verifyAuth0Bearer(request, env);
       const user = auth.user;
       if (!auth.authenticated || !user) return buildWorkerUnauthorizedResponse(auth);
-      let body: { confirmText?: string } = {};
+      let body: { confirmText?: unknown; confirmation?: unknown } = {};
       try {
-        body = (await request.json()) as { confirmText?: string };
+        const rawText = await request.text();
+        if (rawText.trim()) {
+          body = JSON.parse(rawText) as { confirmText?: unknown; confirmation?: unknown };
+        }
       } catch {
-        return jsonRes({ error: 'Konfirmasi teks wajib disertakan.' }, 400);
+        // Fallback to query parameter if DELETE body is empty/non-JSON
       }
-      if (!isValidEmptyTrashConfirmation(body.confirmText || '')) {
+      const queryConfirm = url.searchParams.get('confirmText') || '';
+      const phrase =
+        (typeof body.confirmText === 'string' && body.confirmText.trim()) ||
+        (typeof body.confirmation === 'string' && body.confirmation.trim()) ||
+        queryConfirm.trim();
+      if (!isValidEmptyTrashConfirmation(phrase)) {
         return jsonRes(
           { error: 'Ketik "HAPUS SEMUA" atau "DELETE ALL" untuk menghapus permanen seluruh berkas di Recycle Bin.' },
           400

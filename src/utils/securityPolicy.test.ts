@@ -8,6 +8,7 @@ import {
   decryptCommPayloadAtRest,
   encryptCommPayloadAtRest,
   evaluateSharePermissionsMatrix,
+  extractEmptyTrashConfirmation,
   getRecycleBinDaysRemaining,
   isEncryptedCommEnvelope,
   isExpiredRecycleBinItem,
@@ -188,8 +189,27 @@ describe('VZ Desk Security Policy & Access Control', () => {
 
     assert.equal(isValidEmptyTrashConfirmation('HAPUS SEMUA'), true);
     assert.equal(isValidEmptyTrashConfirmation('delete all'), true);
+    assert.equal(isValidEmptyTrashConfirmation('HAPUS  SEMUA'), false);
     assert.equal(isValidEmptyTrashConfirmation('hapus'), false);
     assert.equal(isValidEmptyTrashConfirmation(''), false);
+
+    // Payload extraction supports confirmText, legacy confirmation, and query fallback
+    assert.equal(
+      isValidEmptyTrashConfirmation(extractEmptyTrashConfirmation({ confirmText: 'HAPUS SEMUA' }, null)),
+      true
+    );
+    assert.equal(
+      isValidEmptyTrashConfirmation(extractEmptyTrashConfirmation({ confirmation: 'DELETE ALL' }, null)),
+      true
+    );
+    assert.equal(
+      isValidEmptyTrashConfirmation(extractEmptyTrashConfirmation({}, 'HAPUS SEMUA')),
+      true
+    );
+    assert.equal(
+      isValidEmptyTrashConfirmation(extractEmptyTrashConfirmation({ confirmText: 'HAPUS  SEMUA' }, null)),
+      false
+    );
   });
 
   it('authorizes Shared Bucket (Ember Bersama) access via direct email or owner-scoped groups only', () => {

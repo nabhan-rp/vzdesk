@@ -2641,13 +2641,14 @@ export default function App() {
   };
 
   const handleEmptyTrash = async (confirmation: string) => {
+    const trimmed = confirmation.trim();
     const token = bearerToken || (await getAuth0AccessToken());
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
     if (token) headers.Authorization = `Bearer ${token}`;
-    const res = await fetch('/api/trash/empty', {
+    const res = await fetch(`/api/trash/empty?confirmText=${encodeURIComponent(trimmed)}`, {
       method: 'DELETE',
       headers,
-      body: JSON.stringify({ confirmation }),
+      body: JSON.stringify({ confirmText: trimmed, confirmation: trimmed }),
     });
     if (!res.ok) {
       const err = (await res.json().catch(() => ({}))) as { error?: string };

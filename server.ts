@@ -1422,8 +1422,13 @@ async function startServer() {
       res.status(401).json({ error: 'Auth0 SSO sign-in required.' });
       return;
     }
-    const body = (req.body || {}) as { confirmText?: string };
-    if (!isValidEmptyTrashConfirmation(body.confirmText || '')) {
+    const body = (req.body || {}) as { confirmText?: unknown; confirmation?: unknown };
+    const queryConfirm = typeof req.query.confirmText === 'string' ? req.query.confirmText : '';
+    const phrase =
+      (typeof body.confirmText === 'string' && body.confirmText.trim()) ||
+      (typeof body.confirmation === 'string' && body.confirmation.trim()) ||
+      queryConfirm.trim();
+    if (!isValidEmptyTrashConfirmation(phrase)) {
       res.status(400).json({
         error: 'Ketik "HAPUS SEMUA" atau "DELETE ALL" untuk menghapus permanen seluruh berkas di Recycle Bin.',
       });

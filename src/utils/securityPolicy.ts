@@ -209,6 +209,26 @@ export function isValidEmptyTrashConfirmation(phrase: string): boolean {
   return normalized === 'HAPUS SEMUA' || normalized === 'DELETE ALL';
 }
 
+/**
+ * Extracts typed empty-trash confirmation phrase from JSON body (`confirmText` or legacy `confirmation`)
+ * or URL query fallback (protects against HTTP proxies stripping DELETE request bodies).
+ */
+export function extractEmptyTrashConfirmation(
+  body?: { confirmText?: unknown; confirmation?: unknown } | null,
+  queryConfirmText?: string | null
+): string {
+  if (body && typeof body.confirmText === 'string' && body.confirmText.trim()) {
+    return body.confirmText.trim();
+  }
+  if (body && typeof body.confirmation === 'string' && body.confirmation.trim()) {
+    return body.confirmation.trim();
+  }
+  if (typeof queryConfirmText === 'string' && queryConfirmText.trim()) {
+    return queryConfirmText.trim();
+  }
+  return '';
+}
+
 // ============================================================================
 // VZ Forms Safe File Upload Guard (Size Cap + Injection & Polyglot Defense)
 // ============================================================================

@@ -99,12 +99,12 @@ export const RecycleBinView: React.FC<RecycleBinViewProps> = ({
     setBusy(true);
     setError(null);
     try {
+      if (trashedDocs.length > 0) {
+        await onEmptyTrash(confirmPhrase.trim());
+      }
       emptyTrashedWorkspaceAssets();
       emptyTrashedUserCustomFonts();
       syncLocalTrash();
-      if (trashedDocs.length > 0) {
-        await onEmptyTrash(confirmPhrase);
-      }
       setEmptyModalOpen(false);
       setConfirmPhrase('');
     } catch (err) {
@@ -142,12 +142,13 @@ export const RecycleBinView: React.FC<RecycleBinViewProps> = ({
         {totalItemsCount > 0 && (
           <button
             type="button"
+            data-testid="recycle-bin-empty-all-btn"
             onClick={() => {
               setEmptyModalOpen(true);
               setConfirmPhrase('');
               setError(null);
             }}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold shrink-0"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold shrink-0 cursor-pointer"
           >
             <Trash2 className="w-3.5 h-3.5" />
             <span>
@@ -474,15 +475,28 @@ export const RecycleBinView: React.FC<RecycleBinViewProps> = ({
               </label>
               <input
                 type="text"
+                data-testid="recycle-bin-confirm-input"
                 value={confirmPhrase}
-                onChange={(e) => setConfirmPhrase(e.target.value)}
+                onChange={(e) => {
+                  setConfirmPhrase(e.target.value);
+                  if (error) setError(null);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !busy && isValidEmptyTrashConfirmation(confirmPhrase)) {
+                    e.preventDefault();
+                    void handleEmptyAll();
+                  }
+                }}
                 placeholder={lang === 'id' ? 'HAPUS SEMUA' : 'DELETE ALL'}
                 className="w-full px-3 py-2 text-sm font-mono rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
               />
             </div>
 
             {error && (
-              <div className="flex items-center gap-1.5 text-xs text-rose-600 dark:text-rose-400">
+              <div
+                data-testid="recycle-bin-confirm-error"
+                className="flex items-center gap-1.5 text-xs text-rose-600 dark:text-rose-400"
+              >
                 <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
                 <span>{error}</span>
               </div>
@@ -491,16 +505,20 @@ export const RecycleBinView: React.FC<RecycleBinViewProps> = ({
             <div className="flex justify-end gap-2">
               <button
                 type="button"
-                onClick={() => setEmptyModalOpen(false)}
-                className="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold"
+                onClick={() => {
+                  setEmptyModalOpen(false);
+                  setError(null);
+                }}
+                className="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold cursor-pointer"
               >
                 {lang === 'id' ? 'Batal' : 'Cancel'}
               </button>
               <button
                 type="button"
+                data-testid="recycle-bin-confirm-submit-btn"
                 disabled={busy || !isValidEmptyTrashConfirmation(confirmPhrase)}
                 onClick={handleEmptyAll}
-                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-40 text-white text-xs font-semibold"
+                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-40 text-white text-xs font-semibold cursor-pointer disabled:cursor-not-allowed"
               >
                 {busy
                   ? 'Menghapus...'
