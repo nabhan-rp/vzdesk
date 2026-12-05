@@ -20,12 +20,14 @@ import {
   Palette,
   Paperclip,
   Plus,
+  Printer,
   RefreshCw,
   Settings2,
   Sliders,
   SpellCheck,
   Table2,
   Trash2,
+  User,
 } from 'lucide-react';
 import { DESK_COPY } from '../../data/i18n';
 import type {
@@ -36,6 +38,7 @@ import type {
   FormFieldType,
   FormPreferencesConfig,
   FormRegexPreset,
+  FormResponseRecord,
   FormSettingsConfig,
   FormThemeConfig,
   Language,
@@ -78,11 +81,13 @@ import { CustomFontManagerModal } from '../CustomFontManagerModal';
 import { EditorRibbon } from '../EditorRibbon';
 import { EditorTextStatusBar } from '../EditorTextStatusBar';
 import { PrintExportButtons } from '../PrintExportButtons';
+import { PrintPreviewModal } from '../PrintPreviewModal';
 import { TemplatesModal } from '../TemplatesModal';
 import {
   HunspellSpellCheckModal,
   InlineSpellErrorBar,
 } from './DocsAdvancedDrawers';
+import { FormIndividualResponseView } from './FormIndividualResponseView';
 import { FormPresentModal } from './FormPresentModal';
 import {
   FormRespondentView,
@@ -203,7 +208,9 @@ export function FormsEditor({
 
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const [tab, setTab] = useState<FormTab>('builder');
-  const [responsesViewMode, setResponsesViewMode] = useState<'table' | 'summary'>('table');
+  const [responsesViewMode, setResponsesViewMode] = useState<'table' | 'summary' | 'individual'>('table');
+  const [selectedResponseIndex, setSelectedResponseIndex] = useState(0);
+  const [localPrintPreviewOverrides, setLocalPrintPreviewOverrides] = useState<Partial<PrintExportOptions> | null>(null);
   const [copiedFormLink, setCopiedFormLink] = useState(false);
   const [activatingLink, setActivatingLink] = useState(false);
   const [templatesModalOpen, setTemplatesModalOpen] = useState(false);
@@ -224,6 +231,50 @@ export function FormsEditor({
   onRefreshResponsesRef.current = onRefreshResponses;
   formRef.current = form;
   onChangeFormRef.current = onChangeForm;
+
+  useEffect(() => {
+    if (form.responses.length === 0) {
+      if (selectedResponseIndex !== 0) setSelectedResponseIndex(0);
+    } else if (selectedResponseIndex >= form.responses.length) {
+      setSelectedResponseIndex(form.responses.length - 1);
+    }
+  }, [form.responses.length, selectedResponseIndex]);
+
+  const handlePrintSingleResponse = useCallback(
+    (resp: FormResponseRecord) => {
+      const overrides: Partial<PrintExportOptions> = {
+        singleFormResponseId: resp.id,
+      };
+      if (onOpenPrintPreview) {
+        onOpenPrintPreview(doc, overrides);
+      } else {
+        setLocalPrintPreviewOverrides(overrides);
+      }
+    },
+    [doc, onOpenPrintPreview]
+  );
+
+  const handleDeleteSingleResponse = useCallback(
+    async (resp: FormResponseRecord) => {
+      try {
+        await fetch(
+          `/api/documents/${encodeURIComponent(doc.id)}/responses/${encodeURIComponent(resp.id)}`,
+          { method: 'DELETE' }
+        );
+      } catch {
+        // Offline or preview fallback: still remove from local form state
+      }
+      const nextResponses = formRef.current.responses.filter((item) => item.id !== resp.id);
+      onChangeFormRef.current({
+        ...formRef.current,
+        responses: nextResponses,
+      });
+      setSelectedResponseIndex((prev) =>
+        nextResponses.length === 0 ? 0 : Math.min(prev, nextResponses.length - 1)
+      );
+    },
+    [doc.id]
+  );
 
   const handleRefreshResponses = useCallback(
     async (mode: 'auto' | 'manual' = 'manual') => {
@@ -820,6 +871,18 @@ export function FormsEditor({
                   <span>
                     {t.responsesTab} ({form.responses.length})
                   </span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="forms-ribbon-individual-responses-btn"
+                  onClick={() => {
+                    setTab('responses');
+                    setResponsesViewMode('individual');
+                  }}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-indigo-200 dark:border-indigo-500/30 bg-indigo-50/70 dark:bg-indigo-500/10 text-xs font-semibold text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-500/20 cursor-pointer whitespace-nowrap"
+                >
+                  <User className="w-3.5 h-3.5" />
+                  <span>{lang === 'id' ? 'Individual (1:1)' : 'Individual (1:1)'}</span>
                 </button>
                 <button
                   type="button"
@@ -1787,6 +1850,7 @@ export function FormsEditor({
               <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-[#1C202B]">
                 <button
                   type="button"
+                  data-testid="forms-responses-mode-table"
                   onClick={() => setResponsesViewMode('table')}
                   className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold cursor-pointer ${
                     responsesViewMode === 'table'
@@ -1799,6 +1863,7 @@ export function FormsEditor({
                 </button>
                 <button
                   type="button"
+                  data-testid="forms-responses-mode-summary"
                   onClick={() => setResponsesViewMode('summary')}
                   className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold cursor-pointer ${
                     responsesViewMode === 'summary'
@@ -1808,6 +1873,19 @@ export function FormsEditor({
                 >
                   <BarChart3 className="w-3.5 h-3.5" />
                   <span>{lang === 'id' ? 'Ringkasan Grafik' : 'Summary Charts'}</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="forms-responses-mode-individual"
+                  onClick={() => setResponsesViewMode('individual')}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold cursor-pointer ${
+                    responsesViewMode === 'individual'
+                      ? 'bg-white dark:bg-[#262C3B] text-slate-900 dark:text-white shadow-xs'
+                      : 'text-slate-600 dark:text-slate-400'
+                  }`}
+                >
+                  <User className="w-3.5 h-3.5" />
+                  <span>{lang === 'id' ? 'Individual' : 'Individual'}</span>
                 </button>
               </div>
               <div className="flex flex-wrap items-center gap-2">
@@ -1879,6 +1957,17 @@ export function FormsEditor({
                   </span>
                 </button>
               </div>
+            ) : responsesViewMode === 'individual' ? (
+              <FormIndividualResponseView
+                title={doc.title}
+                form={form}
+                lang={lang}
+                selectedIndex={selectedResponseIndex}
+                onSelectIndex={setSelectedResponseIndex}
+                onPrintSingleResponse={handlePrintSingleResponse}
+                onDeleteSingleResponse={handleDeleteSingleResponse}
+                onDownloadAttachment={downloadEmbeddedAttachment}
+              />
             ) : responsesViewMode === 'summary' ? (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 {responseAnalytics.map((stat) => (
@@ -1943,6 +2032,9 @@ export function FormsEditor({
                 <table className="w-full text-left border-collapse text-xs sm:text-sm">
                   <thead>
                     <tr className="bg-slate-50 dark:bg-[#191E28] border-b border-slate-200 dark:border-[#232732]">
+                      <th className="px-3 py-3 font-semibold text-slate-700 dark:text-slate-200 whitespace-nowrap w-12">
+                        #
+                      </th>
                       <th className="px-4 py-3 font-semibold text-slate-700 dark:text-slate-200 whitespace-nowrap">
                         {lang === 'id' ? 'Waktu' : 'Time'}
                       </th>
@@ -1962,14 +2054,30 @@ export function FormsEditor({
                           {f.label}
                         </th>
                       ))}
+                      <th className="px-4 py-3 font-semibold text-slate-700 dark:text-slate-200 whitespace-nowrap text-right">
+                        {lang === 'id' ? 'Aksi' : 'Actions'}
+                      </th>
                     </tr>
                   </thead>
                   <tbody>
-                    {form.responses.map((resp) => (
+                    {form.responses.map((resp, rowIdx) => (
                       <tr
                         key={resp.id}
-                        className="border-b border-slate-100 dark:border-[#1E232D] last:border-b-0 hover:bg-slate-50/70 dark:hover:bg-[#181C25]"
+                        data-testid={`forms-response-table-row-${resp.id}`}
+                        onClick={() => {
+                          setSelectedResponseIndex(rowIdx);
+                          setResponsesViewMode('individual');
+                        }}
+                        title={
+                          lang === 'id'
+                            ? 'Klik untuk membuka tampilan Individual (1:1)'
+                            : 'Click to open Individual (1:1) view'
+                        }
+                        className="border-b border-slate-100 dark:border-[#1E232D] last:border-b-0 hover:bg-blue-50/40 dark:hover:bg-[#181C25] cursor-pointer transition-colors"
                       >
+                        <td className="px-3 py-3 font-mono text-xs font-bold tabular-nums text-blue-600 dark:text-blue-400 whitespace-nowrap">
+                          #{rowIdx + 1}
+                        </td>
                         <td className="px-4 py-3 font-mono text-xs tabular-nums text-slate-500 whitespace-nowrap">
                           {new Date(resp.submittedAt).toLocaleString()}
                         </td>
@@ -2005,7 +2113,10 @@ export function FormsEditor({
                                 <button
                                   type="button"
                                   data-testid={`download-response-attachment-${resp.id}-${f.id}`}
-                                  onClick={() => downloadEmbeddedAttachment(att)}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    downloadEmbeddedAttachment(att);
+                                  }}
                                   className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 text-blue-700 dark:text-blue-300 text-xs font-semibold hover:bg-blue-100 cursor-pointer"
                                 >
                                   <Paperclip className="w-3.5 h-3.5 shrink-0" />
@@ -2018,6 +2129,34 @@ export function FormsEditor({
                             </td>
                           );
                         })}
+                        <td
+                          className="px-4 py-3 whitespace-nowrap text-right"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              data-testid={`forms-response-row-open-individual-${resp.id}`}
+                              onClick={() => {
+                                setSelectedResponseIndex(rowIdx);
+                                setResponsesViewMode('individual');
+                              }}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-slate-200 dark:border-[#232732] bg-slate-50 dark:bg-[#191E28] hover:bg-slate-100 dark:hover:bg-[#222836] text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
+                            >
+                              <User className="w-3 h-3" />
+                              <span>1:1</span>
+                            </button>
+                            <button
+                              type="button"
+                              data-testid={`forms-response-row-print-${resp.id}`}
+                              onClick={() => handlePrintSingleResponse(resp)}
+                              title={lang === 'id' ? 'Cetak Satuan' : 'Print Response'}
+                              className="inline-flex items-center justify-center p-1.5 rounded-md border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] hover:bg-slate-100 dark:hover:bg-[#1C202B] text-slate-700 dark:text-slate-200 cursor-pointer"
+                            >
+                              <Printer className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </td>
                       </tr>
                     ))}
                   </tbody>
@@ -2086,6 +2225,16 @@ export function FormsEditor({
           publicUrl={formSubdomainShareUrl}
           lang={lang}
           onClose={() => setPresentModalOpen(false)}
+        />
+      )}
+
+      {localPrintPreviewOverrides !== null && (
+        <PrintPreviewModal
+          open
+          doc={doc}
+          lang={lang}
+          initialOverrides={localPrintPreviewOverrides}
+          onClose={() => setLocalPrintPreviewOverrides(null)}
         />
       )}
     </div>

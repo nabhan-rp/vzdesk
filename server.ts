@@ -3577,6 +3577,98 @@ async function startServer() {
     });
   });
 
+  // Allow form owners/editors to permanently delete an individual form response
+  app.delete('/api/documents/:id/responses/:responseId', authGuard, async (req, res) => {
+    const { id, responseId } = req.params;
+    if (!ID_PATTERN.test(id) || !ID_PATTERN.test(responseId)) {
+      res.status(400).json({ error: 'Invalid document or response ID.' });
+      return;
+    }
+    const caller = await resolveCallerFromRequest(req);
+    if (caller.provider !== 'auth0' || !caller.sub) {
+      res.status(401).json({ error: 'Auth0 SSO sign-in required.' });
+      return;
+    }
+    const existing = documentsStore.get(id);
+    if (!existing || existing.deletedAt || existing.type !== 'forms' || !existing.formData) {
+      res.status(404).json({ error: 'Form document not found.' });
+      return;
+    }
+    if (!canCallerWriteDoc(existing, caller)) {
+      res.status(403).json({ error: 'Forbidden — insufficient permission to delete responses.' });
+      return;
+    }
+    const target = existing.formData.responses.find((r) => r.id === responseId);
+    if (!target) {
+      res.status(404).json({ error: 'Respons tidak ditemukan.' });
+      return;
+    }
+
+    const nextResponses = existing.formData.responses.filter((r) => r.id !== responseId);
+    const nowIso = new Date().toISOString();
+    const nextVersion = existing.version + 1;
+    const actorName = caller.name || caller.email || existing.ownerName;
+    const nextLog = appendActivityEntry(
+      ensureInitialActivityLog(existing),
+      {
+        id: createActivityId(),
+        action: 'edited',
+        summary: `Deleted form response from ${target.respondentEmail || target.respondent}`,
+        detail: `${nextResponses.length} total responses remaining`,
+        actorName,
+        actorEmail: caller.email || existing.ownerEmail,
+        actorColor: '#DC2626',
+        version: nextVersion,
+        timestamp: nowIso,
+      },
+      { coalesceEdits: false }
+    );
+
+    const updated: DeskDocument = {
+      ...existing,
+      version: nextVersion,
+      updatedAt: nowIso,
+      activityLog: nextLog,
+      formData: {
+        ...existing.formData,
+        responses: nextResponses,
+      },
+      storageMeta: existing.storageMeta
+        ? {
+            ...existing.storageMeta,
+            totalFormResponses: nextResponses.length,
+          }
+        : undefined,
+    };
+
+    const saved = await saveDocumentTieredLocal(updated);
+    unifiedLogStore.recordEvent({
+      ownerSub: saved.ownerSub || caller.sub,
+      entityType: 'document',
+      entityId: id,
+      docType: 'forms',
+      title: saved.title,
+      domain: 'forms',
+      actionCode: 'deleted',
+      storageStrategy: 'metadata_only',
+      recordCount: nextResponses.length,
+      summaryNote: `Deleted individual response (${target.respondentEmail || target.respondent})`,
+      metaDelta: { responseId, respondent: target.respondentEmail || target.respondent },
+      actorSub: caller.sub,
+      actorName,
+      actorEmail: caller.email || existing.ownerEmail,
+      createdAt: nowIso,
+    });
+    broadcastDocSyncToRoom(id, saved);
+
+    res.json({
+      deleted: true,
+      responseId,
+      totalResponses: nextResponses.length,
+      document: sanitizeDocumentForCaller(saved, caller),
+    });
+  });
+
   // ============================================================================
   // ECOSYSTEM SYNC BRIDGE (VZ Links, VZ Files, VZ Mail) — Hybrid Proxy + Fallback
   // ============================================================================

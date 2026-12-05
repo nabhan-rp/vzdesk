@@ -59,6 +59,7 @@ export interface PrintExportOptions {
   diaryScope: 'all' | 'active';
   activeDiaryEntryId?: string;
   includeFormResponses: boolean;
+  singleFormResponseId?: string;
   visualSnapshotDataUrl?: string;
   resolvedImages?: Record<string, ResolvedPdfImage>;
   pdfTemplate?: PdfTemplateConfig;
@@ -2143,8 +2144,203 @@ export function buildDocumentPdfBytes(
 
     case 'forms': {
       const form = doc.formData;
-      writer.writeSectionHeader(doc.title, form?.description || 'VZ Forms');
       const fields = form?.fields || [];
+      const singleRespIdx = options.singleFormResponseId
+        ? (form?.responses || []).findIndex((r) => r.id === options.singleFormResponseId)
+        : -1;
+      const singleResp = singleRespIdx >= 0 ? form?.responses?.[singleRespIdx] : undefined;
+
+      if (singleResp) {
+        const respondentName = singleResp.respondentEmail || singleResp.respondent || (lang === 'id' ? 'Anonim' : 'Anonymous');
+        const submittedLabel = singleResp.submittedAt.slice(0, 16).replace('T', ' ');
+        const scoreBadge =
+          singleResp.quizScore !== undefined
+            ? ` · ${lang === 'id' ? 'Skor' : 'Score'}: ${singleResp.quizScore}/${singleResp.quizMaxScore ?? 0}${
+                singleResp.resultSegmentName ? ` (${singleResp.resultSegmentName})` : ''
+              }`
+            : '';
+
+        writer.writeSectionHeader(
+          doc.title,
+          `${lang === 'id' ? 'Respons Individual' : 'Individual Response'} #${singleRespIdx + 1}/${form?.responses.length || 1} · ${respondentName} · ${submittedLabel}${scoreBadge}`
+        );
+
+        if (form?.description) {
+          writer.writeParagraph(form.description, {
+            fontSize: 9.8,
+            color: [71, 85, 105],
+            spacingAfterMm: 3,
+          });
+        }
+
+        writer.writeParagraph(
+          lang === 'id' ? 'Jawaban tidak dapat diedit (Arsip Respons 1:1)' : 'Responses cannot be edited (1:1 Response Archive)',
+          {
+            fontSize: 8.8,
+            italic: true,
+            color: [100, 116, 139],
+            spacingAfterMm: 4,
+          }
+        );
+
+        let qNum = 0;
+        fields.forEach((field) => {
+          if (field.type === 'page_break' || field.type === 'section_text') {
+            writer.ensureSpace(14);
+            writer.writeDivider();
+            writer.writeParagraph(field.label, {
+              fontSize: 12,
+              bold: true,
+              color: [30, 64, 175],
+              spacingAfterMm: 1.5,
+            });
+            if (field.description) {
+              writer.writeParagraph(field.description, {
+                fontSize: 9.5,
+                color: [100, 116, 139],
+                spacingAfterMm: 2.5,
+              });
+            }
+            return;
+          }
+          if (field.type === 'image') {
+            writer.ensureSpace(12);
+            writer.writeParagraph(`[${lang === 'id' ? 'Blok Gambar' : 'Image Block'}] ${field.label}`, {
+              fontSize: 9.5,
+              italic: true,
+              color: [100, 116, 139],
+              spacingAfterMm: 2.5,
+            });
+            return;
+          }
+
+          qNum += 1;
+          writer.ensureSpace(18);
+          const req = field.required ? ' *' : '';
+          const ptsLabel =
+            form?.settings?.quizMode && field.points
+              ? ` (${field.points} ${lang === 'id' ? 'poin' : 'pts'})`
+              : '';
+          writer.writeParagraph(`${qNum}. ${field.label}${req}${ptsLabel}`, {
+            fontSize: 10.8,
+            bold: true,
+            spacingAfterMm: 1.2,
+          });
+          if (field.description) {
+            writer.writeParagraph(field.description, {
+              fontSize: 9,
+              color: [100, 116, 139],
+              spacingAfterMm: 1.5,
+            });
+          }
+
+          const rawAns = (singleResp.values[field.id] ?? '').trim();
+          const att = singleResp.attachments?.[field.id];
+
+          if (
+            (field.type === 'radio' || field.type === 'select' || field.type === 'yesno') &&
+            field.options?.length
+          ) {
+            let matchedOption = false;
+            for (const opt of field.options) {
+              const isSelected = rawAns === opt;
+              if (isSelected) matchedOption = true;
+              writer.writeParagraph(`${isSelected ? '[X]' : '[  ]'}  ${opt}`, {
+                fontSize: 9.8,
+                bold: isSelected,
+                color: isSelected ? [29, 78, 216] : [71, 85, 105],
+                indentMm: 5,
+                spacingAfterMm: 1,
+              });
+            }
+            if (rawAns && !matchedOption) {
+              writer.writeParagraph(
+                `[X]  ${lang === 'id' ? 'Lainnya' : 'Other'}: ${rawAns}`,
+                {
+                  fontSize: 9.8,
+                  bold: true,
+                  color: [29, 78, 216],
+                  indentMm: 5,
+                  spacingAfterMm: 1.2,
+                }
+              );
+            }
+            writer.y += 1.5;
+          } else if (field.type === 'checkbox' && field.options?.length) {
+            const pickedSet = new Set(
+              rawAns
+                .split(',')
+                .map((s) => s.trim())
+                .filter(Boolean)
+            );
+            for (const opt of field.options) {
+              const isSelected = pickedSet.has(opt);
+              if (isSelected) pickedSet.delete(opt);
+              writer.writeParagraph(`${isSelected ? '[X]' : '[  ]'}  ${opt}`, {
+                fontSize: 9.8,
+                bold: isSelected,
+                color: isSelected ? [29, 78, 216] : [71, 85, 105],
+                indentMm: 5,
+                spacingAfterMm: 1,
+              });
+            }
+            if (pickedSet.size > 0) {
+              writer.writeParagraph(
+                `[X]  ${lang === 'id' ? 'Lainnya' : 'Other'}: ${Array.from(pickedSet).join(', ')}`,
+                {
+                  fontSize: 9.8,
+                  bold: true,
+                  color: [29, 78, 216],
+                  indentMm: 5,
+                  spacingAfterMm: 1.2,
+                }
+              );
+            }
+            writer.y += 1.5;
+          } else if (field.type === 'file' && att) {
+            writer.writeParagraph(
+              `${lang === 'id' ? 'Berkas Terlampir' : 'Attached File'}: ${att.fileName} (${Math.max(1, Math.round(att.sizeBytes / 1024))} KB)`,
+              {
+                fontSize: 9.8,
+                bold: true,
+                color: [29, 78, 216],
+                indentMm: 5,
+                spacingAfterMm: 2.5,
+              }
+            );
+          } else {
+            const displayAns =
+              rawAns || (lang === 'id' ? '— (Tidak dijawab)' : '— (No answer provided)');
+            writer.writeParagraph(displayAns, {
+              fontSize: 10,
+              bold: Boolean(rawAns),
+              italic: !rawAns,
+              color: rawAns ? [15, 23, 42] : [148, 163, 184],
+              indentMm: 5,
+              spacingAfterMm: 2.8,
+            });
+          }
+
+          if (form?.settings?.quizMode && field.correctAnswer) {
+            const isCorrect =
+              rawAns.toLowerCase() === field.correctAnswer.trim().toLowerCase();
+            writer.writeParagraph(
+              `${isCorrect ? (lang === 'id' ? 'Benar' : 'Correct') : lang === 'id' ? 'Kunci Jawaban' : 'Answer Key'}: ${field.correctAnswer}${
+                field.answerFeedback ? ` — ${field.answerFeedback}` : ''
+              }`,
+              {
+                fontSize: 8.8,
+                color: isCorrect ? [21, 128, 61] : [180, 83, 9],
+                indentMm: 5,
+                spacingAfterMm: 2.5,
+              }
+            );
+          }
+        });
+        break;
+      }
+
+      writer.writeSectionHeader(doc.title, form?.description || 'VZ Forms');
       fields.forEach((field, idx) => {
         writer.ensureSpace(18);
         const req = field.required ? ' *' : '';
@@ -2585,10 +2781,19 @@ export function buildDocumentPdfBytes(
       : undefined
   );
   const arrayBuffer = pdf.output('arraybuffer');
+  const singleFormRespIdx =
+    doc.type === 'forms' && options.singleFormResponseId
+      ? (doc.formData?.responses || []).findIndex((r) => r.id === options.singleFormResponseId)
+      : -1;
+  const singleFormResp =
+    singleFormRespIdx >= 0 ? doc.formData?.responses?.[singleFormRespIdx] : undefined;
+  const pdfBaseName = singleFormResp
+    ? `${doc.title || 'forms'}-respons-${singleFormRespIdx + 1}-${singleFormResp.respondentEmail || singleFormResp.respondent || 'anonim'}`
+    : doc.title || doc.type;
   return {
     bytes: new Uint8Array(arrayBuffer),
     pageCount: pdf.getNumberOfPages(),
-    fileName: slugifyFilename(doc.title || doc.type, 'pdf'),
+    fileName: slugifyFilename(pdfBaseName, 'pdf'),
   };
 }
 
@@ -2866,51 +3071,221 @@ export function buildIsolatedPrintDocument(
   } else if (doc.type === 'forms') {
     const form = doc.formData;
     const fields = form?.fields || [];
-    const fieldsHtml = fields
-      .map((f, idx) => {
-        const answerArea =
-          f.type === 'select' && f.options?.length
-            ? `<ul class="choice-list">${f.options
-                .map((o) => `<li>☐ ${escapeHtmlStrict(o)}</li>`)
-                .join('')}</ul>`
-            : f.type === 'rating'
-            ? `<div class="rating-row">① &nbsp; ② &nbsp; ③ &nbsp; ④ &nbsp; ⑤</div>`
-            : `<div class="answer-line ${f.type === 'textarea' ? 'tall' : ''}"></div>`;
-        return `<div class="form-item"><div class="form-q">${idx + 1}. ${escapeHtmlStrict(f.label)}${f.required ? ' <span class="req">*</span>' : ''}</div>${answerArea}</div>`;
-      })
-      .join('');
-    let respHtml = '';
-    const fieldsPages = Math.max(1, Math.ceil(fields.length / 8));
-    if (options.includeFormResponses && form?.responses?.length) {
-      estimatedPages = fieldsPages + Math.max(1, Math.ceil(form.responses.length / 16));
-      respHtml = `
-        <section class="page-break-before">
-          <h2>${lang === 'id' ? 'Ringkasan Respons Formulir' : 'Form Responses Summary'} (${form.responses.length})</h2>
-          ${buildHtmlTable(
-            [
-              lang === 'id' ? 'Responden' : 'Respondent',
-              lang === 'id' ? 'Waktu' : 'Submitted',
-              ...fields.slice(0, 4).map((f) => f.label),
-            ],
-            form.responses.map((r) => [
-              r.respondent || '-',
-              r.submittedAt.slice(0, 16).replace('T', ' '),
-              ...fields.slice(0, 4).map((f) => r.values[f.id] || '-'),
-            ])
-          )}
-        </section>
+    const singleRespIdx = options.singleFormResponseId
+      ? (form?.responses || []).findIndex((r) => r.id === options.singleFormResponseId)
+      : -1;
+    const singleResp = singleRespIdx >= 0 ? form?.responses?.[singleRespIdx] : undefined;
+
+    if (singleResp) {
+      const respondentName =
+        singleResp.respondentEmail ||
+        singleResp.respondent ||
+        (lang === 'id' ? 'Anonim' : 'Anonymous');
+      const submittedTime = new Date(singleResp.submittedAt).toLocaleString(
+        lang === 'id' ? 'id-ID' : 'en-US'
+      );
+      let qCounter = 0;
+      const singleFieldsHtml = fields
+        .map((f) => {
+          if (f.type === 'page_break' || f.type === 'section_text') {
+            return `<div class="form-item" style="border-top:2px solid #cbd5e1;padding-top:10pt;margin-top:12pt">
+              <div class="form-q" style="font-size:12pt;color:#1e40af">${escapeHtmlStrict(f.label)}</div>
+              ${f.description ? `<p class="doc-meta">${escapeHtmlStrict(f.description)}</p>` : ''}
+            </div>`;
+          }
+          if (f.type === 'image') {
+            return `<div class="form-item">
+              <div class="form-q">${escapeHtmlStrict(f.label)}</div>
+              ${isSafePrintImageUri(f.imageUrl) ? renderSafeVisualImgHtml(f.imageUrl, f.label) : ''}
+            </div>`;
+          }
+
+          qCounter += 1;
+          const rawVal = (singleResp.values[f.id] ?? '').trim();
+          const att = singleResp.attachments?.[f.id];
+          const ptsTag =
+            form?.settings?.quizMode && f.points
+              ? ` <span style="font-size:8.5pt;font-weight:500;color:#64748b">(${f.points} ${lang === 'id' ? 'poin' : 'pts'})</span>`
+              : '';
+
+          let answerHtml = '';
+          if (
+            (f.type === 'radio' || f.type === 'select' || f.type === 'yesno') &&
+            f.options?.length
+          ) {
+            let matched = false;
+            const items = f.options.map((opt) => {
+              const selected = rawVal === opt;
+              if (selected) matched = true;
+              return `<li style="${selected ? 'font-weight:700;color:#1d4ed8' : 'color:#475569'}">${
+                selected ? '◉' : '○'
+              } ${escapeHtmlStrict(opt)}</li>`;
+            });
+            if (rawVal && !matched) {
+              items.push(
+                `<li style="font-weight:700;color:#1d4ed8">◉ ${
+                  lang === 'id' ? 'Lainnya' : 'Other'
+                }: ${escapeHtmlStrict(rawVal)}</li>`
+              );
+            }
+            answerHtml = `<ul class="choice-list">${items.join('')}</ul>`;
+          } else if (f.type === 'checkbox' && f.options?.length) {
+            const picked = new Set(
+              rawVal
+                .split(',')
+                .map((s) => s.trim())
+                .filter(Boolean)
+            );
+            const items = f.options.map((opt) => {
+              const selected = picked.has(opt);
+              if (selected) picked.delete(opt);
+              return `<li style="${selected ? 'font-weight:700;color:#1d4ed8' : 'color:#475569'}">${
+                selected ? '☑' : '☐'
+              } ${escapeHtmlStrict(opt)}</li>`;
+            });
+            if (picked.size > 0) {
+              items.push(
+                `<li style="font-weight:700;color:#1d4ed8">☑ ${
+                  lang === 'id' ? 'Lainnya' : 'Other'
+                }: ${escapeHtmlStrict(Array.from(picked).join(', '))}</li>`
+              );
+            }
+            answerHtml = `<ul class="choice-list">${items.join('')}</ul>`;
+          } else if (f.type === 'rating' || f.type === 'linear_scale' || f.type === 'nps') {
+            const min = f.scaleMin ?? (f.type === 'nps' ? 0 : 1);
+            const max = f.scaleMax ?? (f.type === 'nps' ? 10 : 5);
+            const pills: string[] = [];
+            for (let n = min; n <= max; n++) {
+              const active = rawVal === String(n);
+              pills.push(
+                `<span style="display:inline-block;padding:2pt 7pt;margin-right:4pt;border-radius:4px;border:1px solid ${
+                  active ? '#1d4ed8' : '#cbd5e1'
+                };background:${active ? '#dbeafe' : '#f8fafc'};color:${
+                  active ? '#1e3a8a' : '#475569'
+                };font-weight:${active ? '700' : '400'}">${n}</span>`
+              );
+            }
+            answerHtml = `<div class="rating-row">${
+              f.scaleMinLabel ? `<span style="font-size:8.5pt;color:#64748b;margin-right:6pt">${escapeHtmlStrict(f.scaleMinLabel)}</span>` : ''
+            }${pills.join('')}${
+              f.scaleMaxLabel ? `<span style="font-size:8.5pt;color:#64748b;margin-left:4pt">${escapeHtmlStrict(f.scaleMaxLabel)}</span>` : ''
+            }</div>`;
+          } else if (f.type === 'file' && att) {
+            answerHtml = `<div style="padding:6pt 10pt;border:1px solid #bfdbfe;background:#eff6ff;border-radius:6px;font-size:9.5pt;color:#1e40af;font-weight:600">📎 ${escapeHtmlStrict(
+              att.fileName
+            )} (${Math.max(1, Math.round(att.sizeBytes / 1024))} KB)</div>`;
+          } else {
+            answerHtml = `<div style="padding:6pt 10pt;border:1px solid #cbd5e1;background:#f8fafc;border-radius:6px;font-size:10pt;color:${
+              rawVal ? '#0f172a' : '#94a3b8'
+            };font-style:${rawVal ? 'normal' : 'italic'};white-space:pre-wrap;word-break:break-word">${
+              rawVal
+                ? escapeHtmlStrict(rawVal)
+                : lang === 'id'
+                ? '— Tidak dijawab —'
+                : '— No answer provided —'
+            }</div>`;
+          }
+
+          let quizFeedbackHtml = '';
+          if (form?.settings?.quizMode && f.correctAnswer) {
+            const isCorrect = rawVal.toLowerCase() === f.correctAnswer.trim().toLowerCase();
+            quizFeedbackHtml = `<div style="margin-top:4pt;font-size:8.8pt;color:${
+              isCorrect ? '#15803d' : '#b45309'
+            }"><strong>${
+              isCorrect
+                ? lang === 'id'
+                  ? '✓ Jawaban Benar'
+                  : '✓ Correct'
+                : lang === 'id'
+                ? 'Kunci Jawaban'
+                : 'Answer Key'
+            }:</strong> ${escapeHtmlStrict(f.correctAnswer)}${
+              f.answerFeedback ? ` · ${escapeHtmlStrict(f.answerFeedback)}` : ''
+            }</div>`;
+          }
+
+          return `<div class="form-item" style="padding:8pt 10pt;border:1px solid #e2e8f0;border-radius:8px;margin-bottom:10pt">
+            <div class="form-q">${qCounter}. ${escapeHtmlStrict(f.label)}${f.required ? ' <span class="req">*</span>' : ''}${ptsTag}</div>
+            ${f.description ? `<p class="doc-meta" style="margin-bottom:6pt">${escapeHtmlStrict(f.description)}</p>` : ''}
+            ${answerHtml}
+            ${quizFeedbackHtml}
+          </div>`;
+        })
+        .join('');
+
+      estimatedPages = Math.max(1, Math.ceil(fields.length / 6));
+      bodyHtml = `
+        <header class="doc-header">
+          <div style="font-size:8.5pt;font-weight:700;text-transform:uppercase;letter-spacing:0.06em;color:#2563eb;margin-bottom:4pt">
+            ${
+              lang === 'id'
+                ? `LEMBAR JAWABAN INDIVIDUAL (${singleRespIdx + 1} DARI ${form?.responses.length || 1}) · JAWABAN TIDAK DAPAT DIEDIT`
+                : `INDIVIDUAL RESPONSE SHEET (${singleRespIdx + 1} OF ${form?.responses.length || 1}) · RESPONSES CANNOT BE EDITED`
+            }
+          </div>
+          <h1>${escapeHtmlStrict(doc.title)}</h1>
+          ${form?.description ? `<p class="doc-meta">${escapeHtmlStrict(form.description)}</p>` : ''}
+          <div style="margin-top:8pt;padding:7pt 10pt;background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;font-size:9.2pt;color:#334155;display:flex;flex-wrap:wrap;gap:12pt">
+            <span><strong>${lang === 'id' ? 'Responden' : 'Respondent'}:</strong> ${escapeHtmlStrict(respondentName)}</span>
+            <span><strong>${lang === 'id' ? 'Waktu Kirim' : 'Submitted'}:</strong> ${escapeHtmlStrict(submittedTime)}</span>
+            ${
+              singleResp.quizScore !== undefined
+                ? `<span><strong>${lang === 'id' ? 'Skor Kuis' : 'Quiz Score'}:</strong> ${singleResp.quizScore} / ${singleResp.quizMaxScore ?? 0}${
+                    singleResp.resultSegmentName ? ` (${escapeHtmlStrict(singleResp.resultSegmentName)})` : ''
+                  }</span>`
+                : ''
+            }
+          </div>
+        </header>
+        ${singleFieldsHtml}
       `;
     } else {
-      estimatedPages = fieldsPages;
+      const fieldsHtml = fields
+        .map((f, idx) => {
+          const answerArea =
+            f.type === 'select' && f.options?.length
+              ? `<ul class="choice-list">${f.options
+                  .map((o) => `<li>☐ ${escapeHtmlStrict(o)}</li>`)
+                  .join('')}</ul>`
+              : f.type === 'rating'
+              ? `<div class="rating-row">① &nbsp; ② &nbsp; ③ &nbsp; ④ &nbsp; ⑤</div>`
+              : `<div class="answer-line ${f.type === 'textarea' ? 'tall' : ''}"></div>`;
+          return `<div class="form-item"><div class="form-q">${idx + 1}. ${escapeHtmlStrict(f.label)}${f.required ? ' <span class="req">*</span>' : ''}</div>${answerArea}</div>`;
+        })
+        .join('');
+      let respHtml = '';
+      const fieldsPages = Math.max(1, Math.ceil(fields.length / 8));
+      if (options.includeFormResponses && form?.responses?.length) {
+        estimatedPages = fieldsPages + Math.max(1, Math.ceil(form.responses.length / 16));
+        respHtml = `
+          <section class="page-break-before">
+            <h2>${lang === 'id' ? 'Ringkasan Respons Formulir' : 'Form Responses Summary'} (${form.responses.length})</h2>
+            ${buildHtmlTable(
+              [
+                lang === 'id' ? 'Responden' : 'Respondent',
+                lang === 'id' ? 'Waktu' : 'Submitted',
+                ...fields.slice(0, 4).map((f) => f.label),
+              ],
+              form.responses.map((r) => [
+                r.respondent || '-',
+                r.submittedAt.slice(0, 16).replace('T', ' '),
+                ...fields.slice(0, 4).map((f) => r.values[f.id] || '-'),
+              ])
+            )}
+          </section>
+        `;
+      } else {
+        estimatedPages = fieldsPages;
+      }
+      bodyHtml = `
+        <header class="doc-header">
+          <h1>${escapeHtmlStrict(doc.title)}</h1>
+          ${form?.description ? `<p class="doc-meta">${escapeHtmlStrict(form.description)}</p>` : ''}
+        </header>
+        ${fieldsHtml}
+        ${respHtml}
+      `;
     }
-    bodyHtml = `
-      <header class="doc-header">
-        <h1>${escapeHtmlStrict(doc.title)}</h1>
-        ${form?.description ? `<p class="doc-meta">${escapeHtmlStrict(form.description)}</p>` : ''}
-      </header>
-      ${fieldsHtml}
-      ${respHtml}
-    `;
   } else if (doc.type === 'diary') {
     const diary = doc.diaryData;
     const allEntries = diary?.entries || [];

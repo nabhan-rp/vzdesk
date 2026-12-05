@@ -3886,6 +3886,114 @@ export default {
       });
     }
 
+    // DELETE /api/documents/:id/responses/:responseId (owner/editor permanent single-response delete)
+    if (editRespMatch && request.method === 'DELETE') {
+      const docId = editRespMatch[1];
+      const responseId = editRespMatch[2];
+      const auth = await verifyAuth0Bearer(request, env);
+      const user = auth.user;
+      if (!auth.authenticated || !user) {
+        return buildWorkerUnauthorizedResponse(auth);
+      }
+      const activeBan = await getActiveBanForWorkerUser(env, user);
+      if (activeBan) {
+        return jsonRes(
+          { error: `Akun Anda dibatasi oleh tim moderasi VZ Desk: ${activeBan.reason}` },
+          403
+        );
+      }
+
+      // Remove from D1 `form_responses` first so loadDocumentById does not re-hydrate the deleted row
+      if (env.DESK_DB) {
+        try {
+          await ensureTieredStorageTables(env);
+          await env.DESK_DB.prepare(
+            `DELETE FROM form_responses WHERE document_id = ? AND id = ?`
+          )
+            .bind(docId, responseId)
+            .run();
+        } catch {
+          // Non-fatal if secondary table is absent
+        }
+      }
+
+      const existing = await loadDocumentById(env, docId);
+      if (!existing || existing.deletedAt || existing.type !== 'forms' || !existing.formData) {
+        return jsonRes({ error: 'Form document not found.' }, 404);
+      }
+      const [allDocs, buckets] = await Promise.all([
+        loadAllDocuments(env, { summaryOnly: true }),
+        loadAllSharedBuckets(env),
+      ]);
+      if (!canUserWriteDoc(existing, user, allDocs, env, buckets)) {
+        return jsonRes(
+          { error: 'Forbidden — insufficient permission to delete responses.' },
+          403
+        );
+      }
+
+      const target = existing.formData.responses.find((r) => r.id === responseId);
+      const nextResponses = existing.formData.responses.filter((r) => r.id !== responseId);
+      const nowIso = new Date().toISOString();
+      const nextVersion = existing.version + 1;
+      const actorName = user.name || getTrustedAuthEmail(user) || existing.ownerName;
+      const nextLog = appendActivityEntry(
+        ensureInitialActivityLog(existing),
+        {
+          id: createActivityId(),
+          action: 'edited',
+          summary: `Deleted form response from ${target?.respondentEmail || target?.respondent || responseId}`,
+          detail: `${nextResponses.length} total responses remaining`,
+          actorName,
+          actorEmail: getTrustedAuthEmail(user) || existing.ownerEmail,
+          actorColor: '#DC2626',
+          version: nextVersion,
+          timestamp: nowIso,
+        },
+        { coalesceEdits: false }
+      );
+
+      if (env.DESK_R2) {
+        const archiveKey = buildFormResponsesArchiveR2Key(docId);
+        if (nextResponses.length > FORM_RESPONSES_R2_ARCHIVE_THRESHOLD) {
+          const archiveBytes = await gzipCompressUtf8(JSON.stringify(nextResponses));
+          await env.DESK_R2.put(archiveKey, archiveBytes, {
+            httpMetadata: { contentType: 'application/gzip' },
+            customMetadata: { documentId: docId, count: String(nextResponses.length) },
+          }).catch(() => {});
+        } else {
+          await env.DESK_R2.delete(archiveKey).catch(() => {});
+        }
+      }
+
+      const updated: DeskDocument = {
+        ...existing,
+        version: nextVersion,
+        updatedAt: nowIso,
+        activityLog: nextLog,
+        formData: {
+          ...existing.formData,
+          responses: nextResponses,
+        },
+        storageMeta: existing.storageMeta
+          ? {
+              ...existing.storageMeta,
+              totalFormResponses: nextResponses.length,
+            }
+          : undefined,
+      };
+
+      const saved = await saveDocument(env, updated);
+      await syncDocumentToRoom(env, saved);
+
+      return jsonRes({
+        deleted: true,
+        responseId,
+        totalResponses: nextResponses.length,
+        document: sanitizeDocumentForCaller(saved, user, allDocs, env, buckets),
+      });
+    }
+
     // Sub-routes under /api/documents/:id...
     const docMatch = pathname.match(
       /^\/api\/documents\/([a-zA-Z0-9_-]{1,64})(?:\/(snapshot|sharing|responses|restore|copy|shortcut|transfer-ownership))?$/

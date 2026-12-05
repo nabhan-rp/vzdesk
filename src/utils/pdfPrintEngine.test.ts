@@ -440,4 +440,144 @@ describe('VZ Desk PDF & Isolated Print Engine', () => {
     assert.equal(modalSrc.includes('sandbox="allow-same-origin"'), true);
     assert.equal(modalSrc.includes('allow-scripts'), false);
   });
+
+  it('renders 1:1 single-response PDF and Print Preview HTML when singleFormResponseId is specified', () => {
+    const baseFormDoc = seedDocs.find((d) => d.type === 'forms')!;
+    const formDoc: DeskDocument = {
+      ...baseFormDoc,
+      title: 'Survei Kepuasan Layanan',
+      formData: {
+        description: 'Evaluasi layanan akademik semester ganjil.',
+        submitLabel: 'Kirim',
+        settings: {
+          quizMode: true,
+        },
+        fields: [
+          {
+            id: 'q_role',
+            label: 'Peran Anda di Kampus',
+            type: 'radio',
+            required: true,
+            options: ['Mahasiswa', 'Dosen', 'Staf'],
+            points: 10,
+            correctAnswer: 'Mahasiswa',
+            answerFeedback: 'Tepat sekali!',
+          },
+          {
+            id: 'q_scale',
+            label: 'Tingkat Kepuasan',
+            type: 'linear_scale',
+            required: true,
+            scaleMin: 1,
+            scaleMax: 5,
+            scaleMinLabel: 'Buruk',
+            scaleMaxLabel: 'Sangat Baik',
+          },
+          {
+            id: 'q_note',
+            label: 'Saran Perbaikan',
+            type: 'textarea',
+            required: false,
+          },
+        ],
+        responses: [
+          {
+            id: 'resp_001',
+            respondent: 'Nadia Putri',
+            respondentEmail: 'nadia@kampus.ac.id',
+            submittedAt: '2026-12-01T08:30:00.000Z',
+            quizScore: 10,
+            quizMaxScore: 10,
+            resultSegmentName: 'Sangat Memuaskan',
+            values: {
+              q_role: 'Mahasiswa',
+              q_scale: '5',
+              q_note: 'Pelayanan cepat dan ramah.',
+            },
+          },
+          {
+            id: 'resp_002',
+            respondent: 'Budi Santoso',
+            respondentEmail: 'budi@kampus.ac.id',
+            submittedAt: '2026-12-02T09:15:00.000Z',
+            quizScore: 0,
+            quizMaxScore: 10,
+            values: {
+              q_role: 'Dosen',
+              q_scale: '4',
+              q_note: 'Perlu tambahan loket layanan.',
+            },
+          },
+        ],
+      },
+    };
+
+    const singlePdf = buildDocumentPdfBytes(
+      formDoc,
+      { singleFormResponseId: 'resp_002' },
+      'id'
+    );
+    assert.ok(decodePdfHeader(singlePdf.bytes).startsWith('%PDF-'));
+    assert.ok(singlePdf.bytes.byteLength > 500);
+    assert.ok(singlePdf.pageCount >= 1);
+    assert.ok(
+      singlePdf.fileName.includes('respons-2') && singlePdf.fileName.includes('budi'),
+      `Expected single-response filename to include respons-2 and budi, got ${singlePdf.fileName}`
+    );
+
+    const singleHtml = buildIsolatedPrintDocument(
+      formDoc,
+      { singleFormResponseId: 'resp_001' },
+      'id'
+    );
+    assert.ok(singleHtml.html.includes('JAWABAN TIDAK DAPAT DIEDIT'));
+    assert.ok(singleHtml.html.includes('nadia@kampus.ac.id'));
+    assert.ok(singleHtml.html.includes('Pelayanan cepat dan ramah.'));
+    assert.ok(singleHtml.html.includes('Sangat Memuaskan'));
+    assert.equal(
+      singleHtml.html.includes('Perlu tambahan loket layanan.'),
+      false,
+      'Single-response Print Preview HTML must only show the selected respondent'
+    );
+  });
+
+  it('wires VZ Forms 1:1 Individual response tab, pager, print button, delete confirmation modal, clickable table rows, and permanent D1 delete route', () => {
+    const individualSrc = readFileSync(
+      new URL('../components/editors/FormIndividualResponseView.tsx', import.meta.url),
+      'utf8'
+    );
+    assert.equal(individualSrc.includes('data-testid="forms-individual-response-view"'), true);
+    assert.equal(individualSrc.includes('data-testid="forms-individual-respondent-select"'), true);
+    assert.equal(individualSrc.includes('data-testid="forms-individual-prev-btn"'), true);
+    assert.equal(individualSrc.includes('data-testid="forms-individual-next-btn"'), true);
+    assert.equal(individualSrc.includes('data-testid="forms-individual-print-btn"'), true);
+    assert.equal(individualSrc.includes('data-testid="forms-individual-delete-btn"'), true);
+    assert.equal(individualSrc.includes('data-testid="forms-individual-delete-confirm-modal"'), true);
+    assert.equal(individualSrc.includes('Jawaban tidak dapat diedit'), true);
+
+    const formsEditorSrc = readFileSync(
+      new URL('../components/editors/FormsEditor.tsx', import.meta.url),
+      'utf8'
+    );
+    assert.equal(formsEditorSrc.includes('data-testid="forms-responses-mode-individual"'), true);
+    assert.equal(formsEditorSrc.includes('FormIndividualResponseView'), true);
+    assert.equal(formsEditorSrc.includes('forms-response-table-row-'), true);
+    assert.equal(formsEditorSrc.includes('singleFormResponseId: resp.id'), true);
+
+    const serverSrc = readFileSync(new URL('../../server.ts', import.meta.url), 'utf8');
+    assert.equal(
+      serverSrc.includes("app.delete('/api/documents/:id/responses/:responseId'"),
+      true
+    );
+
+    const workerSrc = readFileSync(
+      new URL('../../cloudflare/worker-desk.ts', import.meta.url),
+      'utf8'
+    );
+    assert.equal(
+      workerSrc.includes('DELETE FROM form_responses WHERE document_id = ? AND id = ?'),
+      true
+    );
+  });
 });
+

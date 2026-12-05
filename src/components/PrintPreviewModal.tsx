@@ -882,21 +882,62 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
             )}
 
             {isForms && (
-              <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-200 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={options.includeFormResponses}
-                  onChange={(e) =>
-                    setOptions((prev) => ({ ...prev, includeFormResponses: e.target.checked }))
-                  }
-                  className="rounded border-slate-300"
-                />
-                <span>
-                  {lang === 'id'
-                    ? 'Sertakan ringkasan respons'
-                    : 'Include response summary'}
-                </span>
-              </label>
+              <div className="space-y-2">
+                {options.singleFormResponseId ? (
+                  <div
+                    data-testid="print-preview-single-response-box"
+                    className="p-2.5 rounded-lg border border-blue-200 dark:border-blue-500/30 bg-blue-50/70 dark:bg-blue-500/10 space-y-1.5"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-semibold text-blue-800 dark:text-blue-200">
+                        {lang === 'id' ? 'Mode Cetak Respons Satuan (1:1)' : 'Single Response Print Mode (1:1)'}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setOptions((prev) => ({ ...prev, singleFormResponseId: undefined }))}
+                        className="text-[10px] font-medium text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+                      >
+                        {lang === 'id' ? 'Cetak Semua' : 'Print Full Form'}
+                      </button>
+                    </div>
+                    {doc.formData?.responses && doc.formData.responses.length > 0 && (
+                      <select
+                        data-testid="print-preview-single-response-select"
+                        value={options.singleFormResponseId}
+                        onChange={(e) =>
+                          setOptions((prev) => ({
+                            ...prev,
+                            singleFormResponseId: e.target.value || undefined,
+                          }))
+                        }
+                        className="w-full px-2 py-1 rounded border border-blue-200 dark:border-blue-500/40 bg-white dark:bg-[#13161C] text-xs text-slate-900 dark:text-slate-100"
+                      >
+                        {doc.formData.responses.map((r, i) => (
+                          <option key={r.id} value={r.id}>
+                            #{i + 1} — {r.respondentEmail || r.respondent} ({new Date(r.submittedAt).toLocaleDateString(lang === 'id' ? 'id-ID' : 'en-US')})
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                  </div>
+                ) : (
+                  <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-200 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={options.includeFormResponses}
+                      onChange={(e) =>
+                        setOptions((prev) => ({ ...prev, includeFormResponses: e.target.checked }))
+                      }
+                      className="rounded border-slate-300"
+                    />
+                    <span>
+                      {lang === 'id'
+                        ? 'Sertakan ringkasan respons'
+                        : 'Include response summary'}
+                    </span>
+                  </label>
+                )}
+              </div>
             )}
 
             {!isPresentation && (
