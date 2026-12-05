@@ -1020,8 +1020,8 @@ export function AnfVaultView({
           <p className="text-sm text-slate-600 dark:text-slate-400 max-w-3xl">
             {isDedicatedAnfHost
               ? isId
-                ? 'Subdomain khusus internal VZ Desk (anf.vz.gay) — terpisah dari vault.vz.gay yang beroperasi di luar ekosistem VZ Desk. Enkripsi AES-256-GCM + PBKDF2-SHA256 lokal di peramban dengan cadangan cloud modular pada database vz_anf_db.'
-                : 'Dedicated internal VZ Desk subdomain (anf.vz.gay) — distinct from external vault.vz.gay outside the VZ Desk ecosystem. Local AES-256-GCM + PBKDF2-SHA256 encryption with modular cloud backups on vz_anf_db.'
+                ? 'ANF (Advanced/Archival Neural File) adalah format kontainer enkripsi kriptografis internal ekosistem VZ Desk di anf.vz.gay — terpisah dari vault.vz.gay yang beroperasi di luar VZ Desk. Enkripsi AES-256-GCM + PBKDF2-SHA256 (200.000 iterasi) berjalan lokal di peramban (mode Standar, Polyglot Stealth, dan arsip ZIP ganda) dengan cadangan cloud modular pada vz_anf_db serta mendukung dekripsi .cvp dan .enc lama.'
+                : "ANF (Advanced/Archival Neural File) is VZ Desk's internal cryptographic container format at anf.vz.gay — distinct from external vault.vz.gay outside the VZ Desk ecosystem. Client-side AES-256-GCM + PBKDF2-SHA256 (200,000 iterations) encryption across Standard, Polyglot Stealth, and double-encrypted ZIP modes with modular cloud backups on vz_anf_db and legacy .cvp/.enc decryption support."
               : isId
               ? 'Standar kontainer Advanced/Archival Neural File (.anf) berbasis AES-256-GCM + PBKDF2-SHA256 (200.000 iterasi) langsung di perangkat Anda untuk seluruh 17 jenis dokumen VZ Desk, arsip ZIP ganda, dan mode Polyglot. Tetap kompatibel mendekripsi .cvp dan .enc lama.'
               : 'Client-side Advanced/Archival Neural File (.anf) standard powered by AES-256-GCM + PBKDF2-SHA256 (200,000 iterations) for all 17 VZ Desk apps, double-encrypted ZIP archives, and Polyglot stealth containers. Fully decrypts legacy .cvp and .enc files.'}

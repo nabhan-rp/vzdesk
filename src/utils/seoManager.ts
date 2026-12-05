@@ -396,15 +396,17 @@ export function buildSubdomainSeoMeta(
       : 'Universal .anf Vault — Client-Side AES-256-GCM File Encryption · VZ Desk';
     const description =
       lang === 'id'
-        ? 'Brankas enkripsi .anf internal ekosistem VZ Desk di anf.vz.gay (terpisah dari vault.vz.gay eksternal). Enkripsi & dekripsi AES-256-GCM lokal, cadangan cloud terenkripsi, dan kunci PBKDF2/Passkey.'
-        : 'Internal VZ Desk .anf encryption vault at anf.vz.gay (distinct from external vault.vz.gay). Client-side AES-256-GCM encryption/decryption, encrypted cloud backups, and PBKDF2/Passkey key management.';
+        ? 'Brankas enkripsi .anf (Advanced/Archival Neural File) internal ekosistem VZ Desk di anf.vz.gay (terpisah dari vault.vz.gay eksternal). Enkripsi & dekripsi AES-256-GCM lokal, cadangan cloud terenkripsi, dan kunci PBKDF2/Passkey.'
+        : 'Internal VZ Desk .anf (Advanced/Archival Neural File) encryption vault at anf.vz.gay (distinct from external vault.vz.gay). Client-side AES-256-GCM encryption/decryption, encrypted cloud backups, and PBKDF2/Passkey key management.';
     const canonicalUrl = isDedicatedAnfHost
       ? `https://${ANF_SUBDOMAIN_HOST}/`
       : `https://${DESK_HUB_HOST}/vault`;
     const assets = buildBrandAssetUrls(
       'anf',
       isDedicatedAnfHost ? 'VZ ANF Internal' : 'Brankas .anf VZ Desk',
-      isDedicatedAnfHost ? 'Brankas Internal VZ Desk · anf.vz.gay' : 'Enkripsi AES-256-GCM · desk.vz.gay/vault'
+      isDedicatedAnfHost
+        ? 'Advanced/Archival Neural File · anf.vz.gay'
+        : 'Advanced/Archival Neural File · desk.vz.gay/vault'
     );
     return {
       title,
@@ -414,7 +416,7 @@ export function buildSubdomainSeoMeta(
       ogType: 'website',
       robots: 'index, follow',
       keywords:
-        'anf.vz.gay, vz anf, brankas anf internal vz desk, enkripsi aes-256-gcm, passkey biometrik, keamanan berkas, desk.vz.gay',
+        'anf.vz.gay, vz anf, advanced archival neural file, brankas anf internal vz desk, enkripsi aes-256-gcm, passkey biometrik, keamanan berkas, desk.vz.gay',
       ...assets,
       jsonLd: {
         '@context': 'https://schema.org',

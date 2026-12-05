@@ -196,8 +196,8 @@ export function getScopedServiceIdentity(
       domain: ANF_SUBDOMAIN_HOST,
       tagline:
         lang === 'id'
-          ? 'Brankas Enkripsi .anf Internal VZ Desk (AES-256-GCM)'
-          : 'Internal VZ Desk .anf Encryption Vault (AES-256-GCM)',
+          ? 'Brankas Enkripsi .anf (Advanced/Archival Neural File) Internal VZ Desk'
+          : 'Internal VZ Desk .anf (Advanced/Archival Neural File) Vault',
       dbShardName: 'vz_anf_db',
       accentBgClass: style.bg,
       accentTextClass: style.text,
@@ -215,8 +215,8 @@ export function getScopedServiceIdentity(
           : 'Encrypted .anf files are unlocked locally with your key. Open desk.vz.gay Hub to view shared documents across apps.',
       ecosystemNote:
         lang === 'id'
-          ? 'Subdomain internal ekosistem VZ Desk (anf.vz.gay) — terpisah dari vault.vz.gay yang melayani brankas publik di luar VZ Desk.'
-          : 'Internal VZ Desk ecosystem subdomain (anf.vz.gay) — separate from external vault.vz.gay outside VZ Desk.',
+          ? 'ANF adalah singkatan dari Advanced/Archival Neural File. Subdomain internal VZ Desk (anf.vz.gay) ini terpisah dari vault.vz.gay yang melayani brankas publik di luar VZ Desk.'
+          : 'ANF stands for Advanced/Archival Neural File. This internal VZ Desk subdomain (anf.vz.gay) is separate from external vault.vz.gay outside VZ Desk.',
     };
   }
 
