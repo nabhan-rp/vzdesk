@@ -16,11 +16,21 @@ export type AutoMigrationSchemaProfile =
   | 'service_anf'
   | 'service_data';
 
+// Bump this integer only when adding new tables, columns, or indexes so existing DBs re-run DDL once.
+export const CURRENT_AUTO_DDL_VERSION = 2;
+
 // Per-isolate idempotent cache so DDL runs automatically once per D1 binding without CLI migrations.
 const bootstrappedSchemas = new Set<string>();
 const inFlightBootstraps = new Map<string, Promise<boolean>>();
 
+const SCHEMA_STATE_TABLE_SQL = `CREATE TABLE IF NOT EXISTS _vz_schema_state (
+  profile TEXT PRIMARY KEY,
+  version INTEGER NOT NULL,
+  updated_at TEXT NOT NULL
+)`;
+
 const CORE_DOCUMENTS_DDL: readonly string[] = [
+  SCHEMA_STATE_TABLE_SQL,
   `CREATE TABLE IF NOT EXISTS documents (
     id TEXT PRIMARY KEY,
     type TEXT NOT NULL,
@@ -39,6 +49,7 @@ const CORE_DOCUMENTS_DDL: readonly string[] = [
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
   )`,
+  `CREATE INDEX IF NOT EXISTS idx_documents_updated_at ON documents (updated_at DESC)`,
   `CREATE INDEX IF NOT EXISTS idx_documents_owner_updated ON documents (owner_sub, updated_at DESC)`,
   `CREATE INDEX IF NOT EXISTS idx_documents_type_updated ON documents (type, updated_at DESC)`,
   `CREATE INDEX IF NOT EXISTS idx_documents_unlisted_token ON documents (unlisted_token)`,
@@ -349,13 +360,13 @@ export function getDdlStatementsForProfile(profile: AutoMigrationSchemaProfile):
     case 'app_chat':
       return [...CORE_DOCUMENTS_DDL, ...CHAT_EXTRA_DDL];
     case 'service_cite':
-      return [...CITE_SERVICE_DDL];
+      return [SCHEMA_STATE_TABLE_SQL, ...CITE_SERVICE_DDL];
     case 'service_pub':
-      return [...PUB_SERVICE_DDL];
+      return [SCHEMA_STATE_TABLE_SQL, ...PUB_SERVICE_DDL];
     case 'service_anf':
-      return [...ANF_SERVICE_DDL];
+      return [SCHEMA_STATE_TABLE_SQL, ...ANF_SERVICE_DDL];
     case 'service_data':
-      return [...DATA_SERVICE_DDL];
+      return [SCHEMA_STATE_TABLE_SQL, ...DATA_SERVICE_DDL];
     case 'master':
       // Master DB keeps backward-compatible legacy tables + global registry/config + moderation
       return [
@@ -437,12 +448,30 @@ async function applySafeColumnAlterations(
   db: D1Database,
   profile: AutoMigrationSchemaProfile
 ): Promise<void> {
-  const alterCandidates: string[] = [];
+  const alterCandidates: Array<{ table: string; column: string; sql: string }> = [];
   if (profile === 'master' || profile === 'service_pub') {
-    alterCandidates.push(`ALTER TABLE document_publications ADD COLUMN doc_type TEXT NOT NULL DEFAULT 'docs'`);
-    alterCandidates.push(`ALTER TABLE document_publications ADD COLUMN canonical_host TEXT NOT NULL DEFAULT 'view.vz.gay'`);
-    alterCandidates.push(`ALTER TABLE document_publications ADD COLUMN alias_host TEXT NOT NULL DEFAULT 'pub.vz.gay'`);
-    alterCandidates.push(`ALTER TABLE document_publications ADD COLUMN shortlink_url TEXT`);
+    alterCandidates.push(
+      {
+        table: 'document_publications',
+        column: 'doc_type',
+        sql: `ALTER TABLE document_publications ADD COLUMN doc_type TEXT NOT NULL DEFAULT 'docs'`,
+      },
+      {
+        table: 'document_publications',
+        column: 'canonical_host',
+        sql: `ALTER TABLE document_publications ADD COLUMN canonical_host TEXT NOT NULL DEFAULT 'view.vz.gay'`,
+      },
+      {
+        table: 'document_publications',
+        column: 'alias_host',
+        sql: `ALTER TABLE document_publications ADD COLUMN alias_host TEXT NOT NULL DEFAULT 'pub.vz.gay'`,
+      },
+      {
+        table: 'document_publications',
+        column: 'shortlink_url',
+        sql: `ALTER TABLE document_publications ADD COLUMN shortlink_url TEXT`,
+      }
+    );
   }
   if (
     profile === 'master' ||
@@ -450,27 +479,127 @@ async function applySafeColumnAlterations(
     profile === 'app_forms' ||
     profile === 'app_chat'
   ) {
-    alterCandidates.push(`ALTER TABLE documents ADD COLUMN r2_object_key TEXT`);
-    alterCandidates.push(`ALTER TABLE documents ADD COLUMN unlisted_can_edit INTEGER NOT NULL DEFAULT 0`);
-    alterCandidates.push(`ALTER TABLE document_revisions ADD COLUMN r2_object_key TEXT`);
-    alterCandidates.push(`ALTER TABLE document_revisions ADD COLUMN encoding TEXT NOT NULL DEFAULT 'json'`);
+    alterCandidates.push(
+      {
+        table: 'documents',
+        column: 'r2_object_key',
+        sql: `ALTER TABLE documents ADD COLUMN r2_object_key TEXT`,
+      },
+      {
+        table: 'documents',
+        column: 'unlisted_can_edit',
+        sql: `ALTER TABLE documents ADD COLUMN unlisted_can_edit INTEGER NOT NULL DEFAULT 0`,
+      },
+      {
+        table: 'document_revisions',
+        column: 'r2_object_key',
+        sql: `ALTER TABLE document_revisions ADD COLUMN r2_object_key TEXT`,
+      },
+      {
+        table: 'document_revisions',
+        column: 'encoding',
+        sql: `ALTER TABLE document_revisions ADD COLUMN encoding TEXT NOT NULL DEFAULT 'json'`,
+      }
+    );
   }
   if (profile === 'master' || profile === 'service_anf') {
-    alterCandidates.push(`ALTER TABLE log_masters ADD COLUMN doc_type TEXT`);
-    alterCandidates.push(`ALTER TABLE unified_audit_logs ADD COLUMN doc_type TEXT`);
-    alterCandidates.push(`ALTER TABLE cow_master_blobs ADD COLUMN storage_tier TEXT NOT NULL DEFAULT 'd1_hot'`);
-    alterCandidates.push(`ALTER TABLE cow_master_blobs ADD COLUMN archive_key TEXT`);
-    alterCandidates.push(`ALTER TABLE cow_master_blobs ADD COLUMN compressed_bytes INTEGER`);
-    alterCandidates.push(`ALTER TABLE cow_revision_deltas ADD COLUMN is_named_snapshot INTEGER NOT NULL DEFAULT 0`);
-    alterCandidates.push(`ALTER TABLE cow_revision_deltas ADD COLUMN snapshot_note TEXT`);
-    alterCandidates.push(`ALTER TABLE cow_revision_deltas ADD COLUMN storage_tier TEXT NOT NULL DEFAULT 'd1_hot'`);
-    alterCandidates.push(`ALTER TABLE cow_revision_deltas ADD COLUMN archive_key TEXT`);
-    alterCandidates.push(`ALTER TABLE cow_revision_deltas ADD COLUMN compressed_bytes INTEGER`);
+    alterCandidates.push(
+      {
+        table: 'log_masters',
+        column: 'doc_type',
+        sql: `ALTER TABLE log_masters ADD COLUMN doc_type TEXT`,
+      },
+      {
+        table: 'unified_audit_logs',
+        column: 'doc_type',
+        sql: `ALTER TABLE unified_audit_logs ADD COLUMN doc_type TEXT`,
+      },
+      {
+        table: 'cow_master_blobs',
+        column: 'storage_tier',
+        sql: `ALTER TABLE cow_master_blobs ADD COLUMN storage_tier TEXT NOT NULL DEFAULT 'd1_hot'`,
+      },
+      {
+        table: 'cow_master_blobs',
+        column: 'archive_key',
+        sql: `ALTER TABLE cow_master_blobs ADD COLUMN archive_key TEXT`,
+      },
+      {
+        table: 'cow_master_blobs',
+        column: 'compressed_bytes',
+        sql: `ALTER TABLE cow_master_blobs ADD COLUMN compressed_bytes INTEGER`,
+      },
+      {
+        table: 'cow_revision_deltas',
+        column: 'is_named_snapshot',
+        sql: `ALTER TABLE cow_revision_deltas ADD COLUMN is_named_snapshot INTEGER NOT NULL DEFAULT 0`,
+      },
+      {
+        table: 'cow_revision_deltas',
+        column: 'snapshot_note',
+        sql: `ALTER TABLE cow_revision_deltas ADD COLUMN snapshot_note TEXT`,
+      },
+      {
+        table: 'cow_revision_deltas',
+        column: 'storage_tier',
+        sql: `ALTER TABLE cow_revision_deltas ADD COLUMN storage_tier TEXT NOT NULL DEFAULT 'd1_hot'`,
+      },
+      {
+        table: 'cow_revision_deltas',
+        column: 'archive_key',
+        sql: `ALTER TABLE cow_revision_deltas ADD COLUMN archive_key TEXT`,
+      },
+      {
+        table: 'cow_revision_deltas',
+        column: 'compressed_bytes',
+        sql: `ALTER TABLE cow_revision_deltas ADD COLUMN compressed_bytes INTEGER`,
+      }
+    );
   }
 
-  for (const sql of alterCandidates) {
+  if (alterCandidates.length === 0) return;
+
+  // Read-only column inspection avoids firing up to 18 failing ALTER TABLE write RPCs per DB
+  // when tables already have the required columns (all fresh per-app shards & already-migrated DESK_DB).
+  const existingColumnsByTable = new Map<string, Set<string>>();
+  const uniqueTables = Array.from(new Set(alterCandidates.map((c) => c.table)));
+  try {
+    if (typeof db.batch === 'function') {
+      const pragmaResults = await db.batch(
+        uniqueTables.map((table) => db.prepare(`PRAGMA table_info(${table})`))
+      );
+      uniqueTables.forEach((table, idx) => {
+        const rows = (pragmaResults[idx] as { results?: Array<{ name?: string }> } | undefined)
+          ?.results;
+        if (Array.isArray(rows) && rows.length > 0) {
+          existingColumnsByTable.set(
+            table,
+            new Set(rows.map((r) => String(r.name || '').toLowerCase()).filter(Boolean))
+          );
+        }
+      });
+    } else {
+      for (const table of uniqueTables) {
+        const res = await db.prepare(`PRAGMA table_info(${table})`).all<{ name?: string }>();
+        if (Array.isArray(res.results) && res.results.length > 0) {
+          existingColumnsByTable.set(
+            table,
+            new Set(res.results.map((r) => String(r.name || '').toLowerCase()).filter(Boolean))
+          );
+        }
+      }
+    }
+  } catch {
+    // If PRAGMA inspection is unavailable, fall through and run ALTER TABLE safely per candidate
+  }
+
+  for (const candidate of alterCandidates) {
+    const knownCols = existingColumnsByTable.get(candidate.table);
+    if (knownCols && knownCols.has(candidate.column.toLowerCase())) {
+      continue;
+    }
     try {
-      await db.prepare(sql).run();
+      await db.prepare(candidate.sql).run();
     } catch {
       // Column already exists or table is not present in this profile — safe no-op
     }
@@ -546,6 +675,22 @@ export async function ensureD1SchemaReady(
 
   const runPromise = (async () => {
     try {
+      // Phase 0 (Zero-Write Cold-Start Fast Path):
+      // A single tiny SELECT avoids running 150+ DDL/ALTER writes across 18 D1 shards on every
+      // cold Worker isolate start, eliminating SQLite write-lock contention & D1 overload errors.
+      try {
+        const stateRow = await db
+          .prepare(`SELECT version FROM _vz_schema_state WHERE profile = ?`)
+          .bind(profile)
+          .first<{ version: number }>();
+        if (stateRow && Number(stateRow.version) >= CURRENT_AUTO_DDL_VERSION) {
+          bootstrappedSchemas.add(cacheKey);
+          return true;
+        }
+      } catch {
+        // `_vz_schema_state` does not exist yet on this shard — proceed to one-time Auto-DDL
+      }
+
       const statements = getDdlStatementsForProfile(profile);
       const { tableStatements, indexStatements } = partitionDdlByPhase(statements);
 
@@ -566,6 +711,19 @@ export async function ensureD1SchemaReady(
       // Only fail if literally every single table DDL failed (indicating an unreachable DB binding)
       if (tableStatements.length > 0 && tableResult.succeeded === 0) {
         return false;
+      }
+
+      // Phase 5: Persist schema version marker so future cold isolates take the 0-write fast path
+      try {
+        await db
+          .prepare(
+            `INSERT INTO _vz_schema_state (profile, version, updated_at) VALUES (?, ?, ?)
+             ON CONFLICT(profile) DO UPDATE SET version = excluded.version, updated_at = excluded.updated_at`
+          )
+          .bind(profile, CURRENT_AUTO_DDL_VERSION, new Date().toISOString())
+          .run();
+      } catch {
+        // Non-fatal — isolate cache still prevents redundant DDL for this isolate's lifetime
       }
 
       bootstrappedSchemas.add(cacheKey);

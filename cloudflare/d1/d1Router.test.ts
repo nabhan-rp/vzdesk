@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { ALL_DESK_DOC_TYPES, type DeskDocument } from '../../src/types/desk';
 import {
+  CURRENT_AUTO_DDL_VERSION,
   ensureD1SchemaReady,
   getDdlStatementsForProfile,
   partitionDdlByPhase,
@@ -13,6 +14,7 @@ import {
   getReadyReadTargets,
   mapWithConcurrency,
   mergeDeduplicatedShardDocuments,
+  queryDocumentsFromD1Target,
   resolveAllDocumentReadDbs,
   resolveAppReadDbs,
   resolveAppWriteDb,
@@ -216,10 +218,10 @@ test('REGRESSION: legacy DESK_DB without document_publications.doc_type runs ALT
     env[APP_D1_BINDING_MAP[dt]] = createMockD1(APP_D1_BINDING_MAP[dt]).db;
   }
 
-  // Hub read (`filterDocType === undefined`) MUST include all 17 app DBs + DESK_DB (18 total)
+  // Hub read (`filterDocType === undefined`) MUST include DESK_DB FIRST + all 17 app DBs (18 total)
   const hubTargets = resolveAllDocumentReadDbs(env);
   assert.equal(hubTargets.length, 18);
-  assert.equal(hubTargets[17].bindingName, 'DESK_DB');
+  assert.equal(hubTargets[0].bindingName, 'DESK_DB');
 
   const readyTargets = await getReadyReadTargets(hubTargets);
   assert.equal(readyTargets.length, 18);
@@ -270,10 +272,10 @@ test('REGRESSION: Auto-DDL uses db.batch() when available and getReadyReadTarget
 
   const ok = await ensureD1SchemaReady(batchedDb, 'DB_DOCS', 'app_standard');
   assert.equal(ok, true);
-  // Phase 1 (tables) + Phase 3 (indexes) = 2 batch calls instead of 11 sequential RPCs
-  assert.equal(batchCalls, 2);
-  // Only Phase 2 (ALTER TABLE candidates) uses individual safe runs
-  assert.ok(individualRunCalls <= 4);
+  // Phase 1 (tables) + Phase 2 (PRAGMA table_info) + Phase 3 (indexes) = 3 batch calls
+  assert.equal(batchCalls, 3);
+  // Only Phase 2 (ALTER TABLE candidates when PRAGMA returned empty) + Phase 5 (_vz_schema_state upsert) use individual runs
+  assert.ok(individualRunCalls <= 5);
 
   // Even if DESK_DB fails every DDL statement on a weird legacy schema, getReadyReadTargets MUST NOT drop DESK_DB
   resetAutoMigratorCacheForTests();
@@ -318,6 +320,165 @@ test('mapWithConcurrency bounds parallel D1 shard operations to Cloudflare Worke
 
   assert.equal(output.length, 18);
   assert.equal(output[17], 34);
+  assert.ok(DEFAULT_D1_CONCURRENCY <= 4, `Expected concurrency headroom <= 4, got ${DEFAULT_D1_CONCURRENCY}`);
   assert.ok(maxActive <= DEFAULT_D1_CONCURRENCY, `Expected <= ${DEFAULT_D1_CONCURRENCY}, got ${maxActive}`);
   assert.ok(maxActive >= 2, 'Should still run concurrently across shards');
+});
+
+test('REGRESSION: Cold Worker isolate skips all DDL writes (0 writes) when _vz_schema_state is at current version', async () => {
+  resetAutoMigratorCacheForTests();
+  let selectCalls = 0;
+  let writeOrBatchCalls = 0;
+
+  const alreadyMigratedDb: D1Database = {
+    prepare(query: string) {
+      return {
+        bind() {
+          return this;
+        },
+        async all<T>() {
+          return { results: [] as T[] };
+        },
+        async first<T>() {
+          if (query.includes('FROM _vz_schema_state')) {
+            selectCalls += 1;
+            return { version: CURRENT_AUTO_DDL_VERSION } as T;
+          }
+          return null as T | null;
+        },
+        async run() {
+          writeOrBatchCalls += 1;
+          return { success: true };
+        },
+      };
+    },
+    async batch(stmts) {
+      writeOrBatchCalls += 1;
+      return stmts.map(() => ({ success: true }));
+    },
+  };
+
+  const ok = await ensureD1SchemaReady(alreadyMigratedDb, 'DESK_DB', 'master');
+  assert.equal(ok, true);
+  assert.equal(selectCalls, 1);
+  assert.equal(writeOrBatchCalls, 0, 'Cold-start fast path must execute 0 DDL/write queries on migrated DB');
+});
+
+test('REGRESSION: PRAGMA table_info skips ALTER TABLE writes when columns already exist on fresh shards', async () => {
+  resetAutoMigratorCacheForTests();
+  const alterQueries: string[] = [];
+
+  const upToDateShardDb: D1Database = {
+    prepare(query: string) {
+      return {
+        bind() {
+          return this;
+        },
+        async all<T>() {
+          if (query.includes('PRAGMA table_info(documents)')) {
+            return { results: [{ name: 'r2_object_key' }, { name: 'unlisted_can_edit' }] as T[] };
+          }
+          if (query.includes('PRAGMA table_info(document_revisions)')) {
+            return { results: [{ name: 'r2_object_key' }, { name: 'encoding' }] as T[] };
+          }
+          return { results: [] as T[] };
+        },
+        async first<T>() {
+          return null as T | null;
+        },
+        async run() {
+          if (query.startsWith('ALTER TABLE')) {
+            alterQueries.push(query);
+          }
+          return { success: true };
+        },
+      };
+    },
+  };
+
+  const ok = await ensureD1SchemaReady(upToDateShardDb, 'DB_PRESS', 'app_standard');
+  assert.equal(ok, true);
+  assert.equal(alterQueries.length, 0, 'No ALTER TABLE writes should run when PRAGMA confirms columns exist');
+});
+
+test('REGRESSION: queryDocumentsFromD1Target recovers via Tier 2 unsorted retry and Tier 3 chunked + single-ID fallback', async () => {
+  // Tier 2 recovery: ORDER BY updated_at DESC throws SQLITE_BUSY / temp sort OOM, unsorted succeeds
+  const busySortDb: D1Database = {
+    prepare(query: string) {
+      return {
+        bind() {
+          return this;
+        },
+        async all<T>() {
+          if (query.includes('ORDER BY updated_at DESC')) {
+            throw new Error('D1_ERROR: SQLITE_BUSY temporary sort memory exceeded');
+          }
+          return { results: [{ payload_json: '{"id":"legacy-1"}' }] as T[] };
+        },
+        async first<T>() {
+          return null as T | null;
+        },
+        async run() {
+          return { success: true };
+        },
+      };
+    },
+  };
+
+  const tier2 = await queryDocumentsFromD1Target(
+    { db: busySortDb, bindingName: 'DESK_DB', profile: 'master', isDedicated: false },
+    { retryDelayMs: 0 }
+  );
+  assert.equal(tier2.ok, true);
+  assert.equal(tier2.strategy, 'unsorted_retry');
+  assert.equal(tier2.rows.length, 1);
+
+  // Tier 3 recovery: both bulk SELECT payload_json queries fail (response size limit),
+  // chunked IN (...) fails on chunk containing 'doc-huge', single-ID fallback recovers all healthy rows
+  const hugePayloadDb: D1Database = {
+    prepare(query: string) {
+      let boundArgs: unknown[] = [];
+      return {
+        bind(...args: unknown[]) {
+          boundArgs = args;
+          return this;
+        },
+        async all<T>() {
+          if (query.includes('SELECT id FROM documents')) {
+            return { results: [{ id: 'doc-a' }, { id: 'doc-huge' }, { id: 'doc-b' }] as T[] };
+          }
+          if (query.includes('WHERE id IN (')) {
+            if (boundArgs.includes('doc-huge')) {
+              throw new Error('D1_ERROR: response size exceeded');
+            }
+            return { results: boundArgs.map((id) => ({ payload_json: `{"id":"${id}"}` })) as T[] };
+          }
+          throw new Error('D1_ERROR: bulk payload query exceeded memory limit');
+        },
+        async first<T>() {
+          if (query.includes('WHERE id = ?')) {
+            if (boundArgs[0] === 'doc-huge') {
+              throw new Error('D1_ERROR: single row corrupted');
+            }
+            return { payload_json: `{"id":"${boundArgs[0]}"}` } as T;
+          }
+          return null as T | null;
+        },
+        async run() {
+          return { success: true };
+        },
+      };
+    },
+  };
+
+  const tier3 = await queryDocumentsFromD1Target(
+    { db: hugePayloadDb, bindingName: 'DESK_DB', profile: 'master', isDedicated: false },
+    { retryDelayMs: 0, chunkSize: 2 }
+  );
+  assert.equal(tier3.ok, true);
+  assert.equal(tier3.strategy, 'chunked_ids');
+  assert.deepEqual(
+    tier3.rows.map((r) => r.payload_json),
+    ['{"id":"doc-a"}', '{"id":"doc-b"}']
+  );
 });

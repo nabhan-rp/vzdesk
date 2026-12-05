@@ -211,6 +211,7 @@ import {
   getReadyServiceWriteDb,
   mapWithConcurrency,
   mergeDeduplicatedShardDocuments,
+  queryDocumentsFromD1Target,
   resolveAllDocumentReadDbs,
   resolveAppReadDbs,
   resolveServiceReadDbs,
@@ -2233,18 +2234,20 @@ async function ensureD1Seeded(env: DeskWorkerEnv): Promise<void> {
   }
   try {
     await ensureD1SchemaReady(masterDb, 'DESK_DB', 'master');
-    const countRow = await masterDb.prepare(`SELECT COUNT(*) AS cnt FROM documents`).first<{ cnt: number }>();
-    if (countRow && Number(countRow.cnt) > 0) {
+    const hasMasterDoc = await masterDb
+      .prepare(`SELECT 1 AS has_any FROM documents LIMIT 1`)
+      .first<{ has_any: number }>();
+    if (hasMasterDoc) {
       d1SeedCheckedInIsolate = true;
       return;
     }
     // Also check if the dedicated docs shard already contains seeded or user-created documents
     if (env.DB_DOCS) {
       await ensureD1SchemaReady(env.DB_DOCS, 'DB_DOCS', 'app_standard');
-      const docsCount = await env.DB_DOCS.prepare(`SELECT COUNT(*) AS cnt FROM documents`)
-        .first<{ cnt: number }>()
+      const hasDocsRow = await env.DB_DOCS.prepare(`SELECT 1 AS has_any FROM documents LIMIT 1`)
+        .first<{ has_any: number }>()
         .catch(() => null);
-      if (docsCount && Number(docsCount.cnt) > 0) {
+      if (hasDocsRow) {
         d1SeedCheckedInIsolate = true;
         return;
       }
@@ -2470,7 +2473,11 @@ async function deleteSharedBucketById(env: DeskWorkerEnv, id: string): Promise<v
 
 async function loadAllDocuments(
   env: DeskWorkerEnv,
-  options?: { summaryOnly?: boolean; filterDocType?: DeskDocType }
+  options?: {
+    summaryOnly?: boolean;
+    filterDocType?: DeskDocType;
+    diagnostics?: { failedBindings: string[] };
+  }
 ): Promise<DeskDocument[]> {
   const summaryOnly = Boolean(options?.summaryOnly);
   const filterDocType = options?.filterDocType;
@@ -2485,53 +2492,13 @@ async function loadAllDocuments(
     const queryResults = await mapWithConcurrency(
       candidateTargets,
       DEFAULT_D1_CONCURRENCY,
-      async (target) => {
-        try {
-          const rows =
-            filterDocType && !target.isDedicated
-              ? await target.db
-                  .prepare(
-                    `SELECT payload_json FROM documents
-                     WHERE type = ?
-                     ORDER BY updated_at DESC LIMIT 500`
-                  )
-                  .bind(filterDocType)
-                  .all<{ payload_json: string }>()
-              : await target.db
-                  .prepare(
-                    `SELECT payload_json FROM documents
-                     WHERE type NOT IN ('anf_cloud_backup', 'shared_bucket')
-                     ORDER BY updated_at DESC LIMIT 500`
-                  )
-                  .all<{ payload_json: string }>();
-          return {
-            target,
-            rows: rows.results || [],
-          };
-        } catch {
-          // Legacy fallback: retry without ORDER BY in case an older shard lacks an index or updated_at column
-          try {
-            const fallbackRows =
-              filterDocType && !target.isDedicated
-                ? await target.db
-                    .prepare(`SELECT payload_json FROM documents WHERE type = ? LIMIT 500`)
-                    .bind(filterDocType)
-                    .all<{ payload_json: string }>()
-                : await target.db
-                    .prepare(`SELECT payload_json FROM documents LIMIT 500`)
-                    .all<{ payload_json: string }>();
-            return {
-              target,
-              rows: fallbackRows.results || [],
-            };
-          } catch {
-            return { target, rows: [] as Array<{ payload_json: string }> };
-          }
-        }
-      }
+      (target) => queryDocumentsFromD1Target(target, { filterDocType })
     );
 
-    for (const { target, rows } of queryResults) {
+    for (const { target, rows, ok } of queryResults) {
+      if (!ok) {
+        options?.diagnostics?.failedBindings.push(target.bindingName);
+      }
       for (const r of rows) {
         if (r.payload_json) {
           rawPayloads.push({
@@ -3669,13 +3636,28 @@ export default {
       const includeTrash = url.searchParams.get('includeTrash') === 'true';
       const summaryOnly = url.searchParams.get('summary') !== '0';
 
-      const [allDocs, buckets] = await Promise.all([
-        loadAllDocuments(env, {
-          summaryOnly,
-          filterDocType: isValidDocType(typeFilter) ? typeFilter : undefined,
-        }),
-        loadAllSharedBuckets(env),
-      ]);
+      const allowPartial = url.searchParams.get('allowPartial') === '1';
+      const diagnostics = { failedBindings: [] as string[] };
+      // Run document shard fanout first, then shared buckets sequentially so we never stack
+      // simultaneous D1 connections past Cloudflare Workers' 6-connection ceiling on cold starts.
+      const allDocs = await loadAllDocuments(env, {
+        summaryOnly,
+        filterDocType: isValidDocType(typeFilter) ? typeFilter : undefined,
+        diagnostics,
+      });
+      const masterFailed = Boolean(env.DESK_DB) && diagnostics.failedBindings.includes('DESK_DB');
+      const anyShardFailed = diagnostics.failedBindings.length > 0;
+      if (masterFailed || (anyShardFailed && !allowPartial)) {
+        return jsonRes(
+          {
+            error: 'Sinkronisasi basis data sedang sibuk. Memuat ulang otomatis...',
+            retryable: true,
+            degradedShards: diagnostics.failedBindings,
+          },
+          503
+        );
+      }
+      const buckets = await loadAllSharedBuckets(env);
       const trustedEmail = getTrustedAuthEmail(user);
       const normalizedCallerEmail = normalizeSsoEmail(trustedEmail || '');
       let list = allDocs.filter((d) => {

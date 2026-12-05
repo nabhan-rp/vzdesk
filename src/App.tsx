@@ -1554,10 +1554,31 @@ export default function App() {
       if (prevUserScopeRef.current !== requestScope) return;
       const headers: Record<string, string> = {};
       if (token) headers.Authorization = `Bearer ${token}`;
-      const [docsRes, bucketsRes] = await Promise.all([
-        fetch('/api/documents?includeTrash=true&summary=1', { headers, cache: 'no-store' }),
-        fetch('/api/buckets', { headers, cache: 'no-store' }).catch(() => null),
-      ]);
+      const bucketsPromise = fetch('/api/buckets', { headers, cache: 'no-store' }).catch(() => null);
+
+      const retryDelaysMs = [450, 1100, 2000];
+      let docsRes: Response | null = null;
+      for (let attempt = 0; attempt <= retryDelaysMs.length; attempt += 1) {
+        if (prevUserScopeRef.current !== requestScope) return;
+        const allowPartialParam = attempt === retryDelaysMs.length ? '&allowPartial=1' : '';
+        try {
+          docsRes = await fetch(
+            `/api/documents?includeTrash=true&summary=1${allowPartialParam}`,
+            { headers, cache: 'no-store' }
+          );
+        } catch {
+          docsRes = null;
+        }
+        if (docsRes && docsRes.ok) break;
+        const isRetryableStatus =
+          !docsRes || docsRes.status === 502 || docsRes.status === 503 || docsRes.status === 504;
+        if (!isRetryableStatus || attempt >= retryDelaysMs.length) {
+          break;
+        }
+        await new Promise((resolve) => window.setTimeout(resolve, retryDelaysMs[attempt]));
+      }
+
+      const bucketsRes = await bucketsPromise;
       if (prevUserScopeRef.current !== requestScope) return;
       if (bucketsRes && bucketsRes.ok) {
         const bData = (await bucketsRes.json()) as { buckets?: SharedBucket[] };
@@ -1565,7 +1586,9 @@ export default function App() {
           setSharedBuckets(bData.buckets || []);
         }
       }
-      if (!docsRes.ok) return;
+      if (!docsRes || !docsRes.ok) {
+        throw new Error(`Documents fetch unavailable (${docsRes?.status ?? 'network'})`);
+      }
       const data = (await docsRes.json()) as {
         documents: DeskDocument[];
         activeCollaborators?: Record<string, number>;

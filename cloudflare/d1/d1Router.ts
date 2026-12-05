@@ -177,6 +177,19 @@ export function resolveAllDocumentReadDbs(
   const seen = new Set<D1Database>();
   const targets: ResolvedD1Target[] = [];
 
+  // Put DESK_DB (Master DB) FIRST on unfiltered Hub reads so legacy pre-migration documents
+  // are never starved at the tail of an 18-shard queue. `mergeDeduplicatedShardDocuments`
+  // still gives dedicated per-app shards (`isDedicated: true`) strict precedence over Master DB.
+  if (env.DESK_DB && !seen.has(env.DESK_DB)) {
+    seen.add(env.DESK_DB);
+    targets.push({
+      db: env.DESK_DB,
+      bindingName: 'DESK_DB',
+      profile: 'master',
+      isDedicated: false,
+    });
+  }
+
   for (const dt of ALL_DESK_DOC_TYPES) {
     const bindingName = APP_D1_BINDING_MAP[dt];
     const db = env[bindingName];
@@ -189,16 +202,6 @@ export function resolveAllDocumentReadDbs(
         isDedicated: true,
       });
     }
-  }
-
-  if (env.DESK_DB && !seen.has(env.DESK_DB)) {
-    seen.add(env.DESK_DB);
-    targets.push({
-      db: env.DESK_DB,
-      bindingName: 'DESK_DB',
-      profile: 'master',
-      isDedicated: false,
-    });
   }
 
   return targets;
@@ -227,11 +230,12 @@ export async function getReadyServiceWriteDb(
   return ok ? target : null;
 }
 
-export const DEFAULT_D1_CONCURRENCY = 6;
+// Keep safe headroom below Cloudflare Workers' 6-simultaneous-connection ceiling per invocation
+export const DEFAULT_D1_CONCURRENCY = 4;
 
 /**
- * Runs async work over items with bounded concurrency (default 6 to stay cleanly inside
- * Cloudflare Workers' simultaneous outgoing I/O connection limit when fanning out across 18+ D1 shards).
+ * Runs async work over items with bounded concurrency (default 4 to stay safely inside
+ * Cloudflare Workers' 6-connection outgoing I/O ceiling when fanning out across 18+ D1 shards).
  */
 export async function mapWithConcurrency<T, R>(
   items: readonly T[],
@@ -269,6 +273,132 @@ export async function getReadyReadTargets(
     return null;
   });
   return results.filter((t): t is ResolvedD1Target => t !== null);
+}
+
+export interface ShardDocumentQueryResult {
+  target: ResolvedD1Target;
+  rows: Array<{ payload_json: string }>;
+  ok: boolean;
+  strategy: 'primary' | 'unsorted_retry' | 'chunked_ids' | 'failed';
+}
+
+function delayMs(ms: number): Promise<void> {
+  if (ms <= 0) return Promise.resolve();
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/**
+ * Resilient 3-tier document reader for any D1 shard (especially large legacy `DESK_DB`):
+ * 1. Primary indexed query (`ORDER BY updated_at DESC LIMIT 500`)
+ * 2. Backoff retry without `ORDER BY` (avoids SQLite temp-sort memory & recovers from `SQLITE_BUSY` / D1 overload)
+ * 3. ID-Chunked safe pagination (`SELECT id` -> fetch `payload_json` in 12-ID chunks, with 1-by-1 fallback)
+ *    so a shard with large document payloads can never hit D1's single-query response size ceiling.
+ */
+export async function queryDocumentsFromD1Target(
+  target: ResolvedD1Target,
+  options?: {
+    filterDocType?: DeskDocType;
+    retryDelayMs?: number;
+    chunkSize?: number;
+  }
+): Promise<ShardDocumentQueryResult> {
+  const filterDocType = options?.filterDocType;
+  const retryDelay = options?.retryDelayMs ?? 120;
+  const chunkSize = Math.max(1, Math.min(25, options?.chunkSize ?? 12));
+  const useTypeFilter = Boolean(filterDocType && !target.isDedicated);
+
+  // Tier 1: Fast primary query
+  try {
+    const res = useTypeFilter
+      ? await target.db
+          .prepare(
+            `SELECT payload_json FROM documents
+             WHERE type = ?
+             ORDER BY updated_at DESC LIMIT 500`
+          )
+          .bind(filterDocType)
+          .all<{ payload_json: string }>()
+      : await target.db
+          .prepare(
+            `SELECT payload_json FROM documents
+             WHERE type NOT IN ('anf_cloud_backup', 'shared_bucket')
+             ORDER BY updated_at DESC LIMIT 500`
+          )
+          .all<{ payload_json: string }>();
+    return { target, rows: res.results || [], ok: true, strategy: 'primary' };
+  } catch {
+    // Fall through to Tier 2
+  }
+
+  // Tier 2: Short backoff + unsorted query (eliminates SQLite temp-sort memory and handles transient busy lock)
+  await delayMs(retryDelay);
+  try {
+    const res = useTypeFilter
+      ? await target.db
+          .prepare(`SELECT payload_json FROM documents WHERE type = ? LIMIT 500`)
+          .bind(filterDocType)
+          .all<{ payload_json: string }>()
+      : await target.db
+          .prepare(
+            `SELECT payload_json FROM documents WHERE type NOT IN ('anf_cloud_backup', 'shared_bucket') LIMIT 500`
+          )
+          .all<{ payload_json: string }>();
+    return { target, rows: res.results || [], ok: true, strategy: 'unsorted_retry' };
+  } catch {
+    // Fall through to Tier 3
+  }
+
+  // Tier 3: ID-chunked safe pagination (never exceeds D1 single-query response/memory limits)
+  await delayMs(retryDelay * 2);
+  try {
+    const idRes = useTypeFilter
+      ? await target.db
+          .prepare(`SELECT id FROM documents WHERE type = ? LIMIT 500`)
+          .bind(filterDocType)
+          .all<{ id: string }>()
+      : await target.db
+          .prepare(
+            `SELECT id FROM documents WHERE type NOT IN ('anf_cloud_backup', 'shared_bucket') LIMIT 500`
+          )
+          .all<{ id: string }>();
+
+    const ids = (idRes.results || []).map((r) => r.id).filter(Boolean);
+    if (ids.length === 0) {
+      return { target, rows: [], ok: true, strategy: 'chunked_ids' };
+    }
+
+    const collected: Array<{ payload_json: string }> = [];
+    for (let i = 0; i < ids.length; i += chunkSize) {
+      const slice = ids.slice(i, i + chunkSize);
+      const placeholders = slice.map(() => '?').join(', ');
+      try {
+        const chunkRes = await target.db
+          .prepare(`SELECT payload_json FROM documents WHERE id IN (${placeholders})`)
+          .bind(...slice)
+          .all<{ payload_json: string }>();
+        for (const row of chunkRes.results || []) {
+          if (row.payload_json) collected.push(row);
+        }
+      } catch {
+        // One oversized row in this chunk — fetch each ID individually so every healthy document still loads
+        for (const singleId of slice) {
+          try {
+            const one = await target.db
+              .prepare(`SELECT payload_json FROM documents WHERE id = ?`)
+              .bind(singleId)
+              .first<{ payload_json: string }>();
+            if (one?.payload_json) collected.push(one);
+          } catch {
+            // Skip only the single unreadable row
+          }
+        }
+      }
+    }
+
+    return { target, rows: collected, ok: true, strategy: 'chunked_ids' };
+  } catch {
+    return { target, rows: [], ok: false, strategy: 'failed' };
+  }
 }
 
 /**
