@@ -8,11 +8,7 @@ compatibility_flags = ["nodejs_compat"]
 # Specific <app>.vz.gay/* routes automatically take precedence over catch-all *.vz.gay/* on vz-wildcard-proxy.
 workers_dev = true
 
-# Cloudflare Workers Paid — Upgraded CPU budget (was 10ms on Free tier)
-[limits]
-cpu_ms = 30000
-
-# Hybrid Multi-Subdomain Zone Routes on Cloudflare Workers (comment out during workers.dev-only staging if desired)
+# Hybrid Multi-Subdomain Zone Routes on Cloudflare Workers (MUST stay at top-level before any [table] headers like [limits]!)
 # Hub (desk.vz.gay) + 17 Dedicated App Subdomains + VZ Data + VZ Cite + Internal VZ ANF Vault + UGC Publishing (view/pub)
 routes = [
   { pattern = "desk.vz.gay/*", zone_name = "vz.gay" },
@@ -39,6 +35,10 @@ routes = [
   { pattern = "groups.vz.gay/*", zone_name = "vz.gay" },
   { pattern = "contacts.vz.gay/*", zone_name = "vz.gay" }
 ]
+
+# Cloudflare Workers Paid — Upgraded CPU budget (was 10ms on Free tier)
+[limits]
+cpu_ms = 30000
 
 [assets]
 directory = "./dist"
