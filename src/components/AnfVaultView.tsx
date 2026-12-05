@@ -77,6 +77,9 @@ interface AnfVaultViewProps {
   vault: VaultHandle;
   bearerToken?: string | null;
   getAuth0AccessToken?: () => Promise<string | null>;
+  externalTab?: VaultViewTab;
+  onTabChange?: (tab: VaultViewTab) => void;
+  isDedicatedAnfHost?: boolean;
   onRestoreDeskDocument: (restored: RestoredDeskDocument) => Promise<void>;
   onBackWorkspace: () => void;
 }
@@ -108,13 +111,29 @@ export function AnfVaultView({
   vault,
   bearerToken,
   getAuth0AccessToken,
+  externalTab,
+  onTabChange,
+  isDedicatedAnfHost = false,
   onRestoreDeskDocument,
   onBackWorkspace,
 }: AnfVaultViewProps) {
   const docCopy = DESK_COPY[lang].docTypes;
   const isId = lang === 'id';
 
-  const [activeTab, setActiveTab] = useState<VaultViewTab>('encrypt');
+  const [activeTab, setActiveTabState] = useState<VaultViewTab>(externalTab || 'encrypt');
+  const setActiveTab = useCallback(
+    (next: VaultViewTab) => {
+      setActiveTabState(next);
+      onTabChange?.(next);
+    },
+    [onTabChange]
+  );
+
+  useEffect(() => {
+    if (externalTab && externalTab !== activeTab) {
+      setActiveTabState(externalTab);
+    }
+  }, [externalTab, activeTab]);
 
   // --- Cloud .anf Zero-Knowledge Backups State ---
   const [cloudBackups, setCloudBackups] = useState<CloudAnfBackupItem[]>([]);
@@ -966,21 +985,44 @@ export function AnfVaultView({
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-4 pb-6 border-b border-slate-200 dark:border-[#232732]">
         <div className="space-y-1.5">
-          <button
-            type="button"
-            onClick={onBackWorkspace}
-            className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white cursor-pointer"
-          >
-            <ArrowLeft className="w-3.5 h-3.5" />
-            <span>{isId ? 'Kembali ke Ruang Kerja' : 'Back to Workspace'}</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={onBackWorkspace}
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span>
+                {isDedicatedAnfHost
+                  ? isId
+                    ? 'Kembali ke Hub (desk.vz.gay)'
+                    : 'Back to Hub (desk.vz.gay)'
+                  : isId
+                  ? 'Kembali ke Ruang Kerja'
+                  : 'Back to Workspace'}
+              </span>
+            </button>
+            {isDedicatedAnfHost && (
+              <span className="font-mono text-[11px] text-amber-700 dark:text-amber-300">
+                · anf.vz.gay · vz_anf_db (Internal VZ Desk)
+              </span>
+            )}
+          </div>
           <h1 className="font-display text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
-            {isId
+            {isDedicatedAnfHost
+              ? isId
+                ? 'VZ ANF — Brankas Enkripsi .anf Internal VZ Desk'
+                : 'VZ ANF — Internal VZ Desk .anf Cryptographic Vault'
+              : isId
               ? 'Brankas Enkripsi Universal .anf'
               : 'Universal .anf Cryptographic Vault'}
           </h1>
           <p className="text-sm text-slate-600 dark:text-slate-400 max-w-3xl">
-            {isId
+            {isDedicatedAnfHost
+              ? isId
+                ? 'Subdomain khusus internal VZ Desk (anf.vz.gay) — terpisah dari vault.vz.gay yang beroperasi di luar ekosistem VZ Desk. Enkripsi AES-256-GCM + PBKDF2-SHA256 lokal di peramban dengan cadangan cloud modular pada database vz_anf_db.'
+                : 'Dedicated internal VZ Desk subdomain (anf.vz.gay) — distinct from external vault.vz.gay outside the VZ Desk ecosystem. Local AES-256-GCM + PBKDF2-SHA256 encryption with modular cloud backups on vz_anf_db.'
+              : isId
               ? 'Standar kontainer Advanced/Archival Neural File (.anf) berbasis AES-256-GCM + PBKDF2-SHA256 (200.000 iterasi) langsung di perangkat Anda untuk seluruh 17 jenis dokumen VZ Desk, arsip ZIP ganda, dan mode Polyglot. Tetap kompatibel mendekripsi .cvp dan .enc lama.'
               : 'Client-side Advanced/Archival Neural File (.anf) standard powered by AES-256-GCM + PBKDF2-SHA256 (200,000 iterations) for all 17 VZ Desk apps, double-encrypted ZIP archives, and Polyglot stealth containers. Fully decrypts legacy .cvp and .enc files.'}
           </p>

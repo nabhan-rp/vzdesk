@@ -1502,7 +1502,7 @@ export interface VzDeskSuiteApp {
   formatNote: { id: string; en: string };
 }
 
-export type HostRouteMode = 'hub' | 'app' | 'ugc' | 'unlisted' | 'cite' | 'data';
+export type HostRouteMode = 'hub' | 'app' | 'ugc' | 'unlisted' | 'cite' | 'data' | 'anf';
 
 export interface HostContext {
   mode: HostRouteMode;

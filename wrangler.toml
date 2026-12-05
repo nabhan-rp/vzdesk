@@ -8,12 +8,17 @@ compatibility_flags = ["nodejs_compat"]
 # Specific <app>.vz.gay/* routes automatically take precedence over catch-all *.vz.gay/* on vz-wildcard-proxy.
 workers_dev = true
 
+# Cloudflare Workers Paid — Upgraded CPU budget (was 10ms on Free tier)
+[limits]
+cpu_ms = 30000
+
 # Hybrid Multi-Subdomain Zone Routes on Cloudflare Workers (comment out during workers.dev-only staging if desired)
-# Hub (desk.vz.gay) + 17 Dedicated App Subdomains + UGC Publishing (view.vz.gay & pub.vz.gay alias)
+# Hub (desk.vz.gay) + 17 Dedicated App Subdomains + VZ Data + VZ Cite + Internal VZ ANF Vault + UGC Publishing (view/pub)
 routes = [
   { pattern = "desk.vz.gay/*", zone_name = "vz.gay" },
   { pattern = "data.vz.gay/*", zone_name = "vz.gay" },
   { pattern = "cite.vz.gay/*", zone_name = "vz.gay" },
+  { pattern = "anf.vz.gay/*", zone_name = "vz.gay" },
   { pattern = "view.vz.gay/*", zone_name = "vz.gay" },
   { pattern = "pub.vz.gay/*", zone_name = "vz.gay" },
   { pattern = "docs.vz.gay/*", zone_name = "vz.gay" },
@@ -53,6 +58,7 @@ head_sampling_rate = 1
 APP_DOMAIN = "desk.vz.gay"
 APP_URL = "https://desk.vz.gay"
 PORTAL_URL = "https://vz.gay"
+ANF_INTERNAL_HOST = "anf.vz.gay"
 UGC_CANONICAL_HOST = "view.vz.gay"
 UGC_ALIAS_HOST = "pub.vz.gay"
 AUTH0_DOMAIN = "accounts.vz.gay"
@@ -69,13 +75,125 @@ BREVO_MODERATION_RECIPIENTS = "abuse@imy.li,legal@vz.gay"
 # npx wrangler secret put GEMINI_API_KEY
 # npx wrangler secret put BREVO_API_KEY
 
-# 1. VZ Desk Dedicated D1 SQLite Database (17-App Documents, ACLs, UGC Slugs, Forms)
-# Run: npx wrangler d1 create vz_desk_db
-# Run: npx wrangler d1 execute vz_desk_db --remote --file=cloudflare/schema.sql
- [[d1_databases]]
- binding = "DESK_DB"
- database_name = "vz_desk_db"
- database_id = "3ed8d9c9-684d-4b0d-b7f7-e377a721e565"
+# =============================================================================
+# 1. MODULAR 22-DATABASE CLOUDFLARE D1 TOPOLOGY (22 × 10 GB = 220 GB · Zero-CLI Auto-DDL)
+#    All tables & indexes are bootstrapped automatically in-Worker on first access.
+#    No manual `wrangler d1 execute` or Cloudflare Dashboard SQL migration is required!
+#    See docs/05-multi-d1-22db-workers-paid.md to create & bind the 21 modular shard DBs.
+# =============================================================================
+
+# 1a. Master DB (Preserved intact — global config, shard registry, bans/blocks & legacy read-fallback)
+[[d1_databases]]
+binding = "DESK_DB"
+database_name = "vz_desk_db"
+database_id = "3ed8d9c9-684d-4b0d-b7f7-e377a721e565"
+
+# 1b. 17 Dedicated Per-App D1 Databases (Active on Workers Paid — auto-migrated via Zero-CLI Auto-DDL on first access)
+[[d1_databases]]
+binding = "DB_DOCS"
+database_name = "vz_docs_db"
+database_id = "f6270c2f-f26e-4b72-99f9-4c328e5a0ce7"
+
+[[d1_databases]]
+binding = "DB_SHEETS"
+database_name = "vz_sheets_db"
+database_id = "99540fda-d342-4b8a-b16d-73dfc3105099"
+
+[[d1_databases]]
+binding = "DB_PRESENTATIONS"
+database_name = "vz_presentations_db"
+database_id = "195d27ed-8894-4bb1-b89e-71601761f441"
+
+[[d1_databases]]
+binding = "DB_FORMS"
+database_name = "vz_forms_db"
+database_id = "cc0b0d9c-be2d-4279-a1d6-087c0d47f1eb"
+
+[[d1_databases]]
+binding = "DB_DIARY"
+database_name = "vz_diary_db"
+database_id = "7556ba60-bde3-4f50-93cb-47bebd2e419d"
+
+[[d1_databases]]
+binding = "DB_PRESS"
+database_name = "vz_press_db"
+database_id = "3010a143-71c6-4f41-8e25-1333800818ce"
+
+[[d1_databases]]
+binding = "DB_FLOWCHARTS"
+database_name = "vz_flowcharts_db"
+database_id = "3cbfcb3a-179a-450b-94d4-8404eacad1fc"
+
+[[d1_databases]]
+binding = "DB_DRAW"
+database_name = "vz_draw_db"
+database_id = "e170ed55-e389-434a-b58d-fa315f6daed8"
+
+[[d1_databases]]
+binding = "DB_CRAFT"
+database_name = "vz_craft_db"
+database_id = "5ec4af67-4fca-418d-ab38-d2e7f5db8fc5"
+
+[[d1_databases]]
+binding = "DB_DESIGN"
+database_name = "vz_design_db"
+database_id = "94d3b246-07d6-400f-934d-a6145e85a8b0"
+
+[[d1_databases]]
+binding = "DB_MOTION"
+database_name = "vz_motion_db"
+database_id = "a1423d52-d4e3-44fa-9945-28b725e03c21"
+
+[[d1_databases]]
+binding = "DB_MATH"
+database_name = "vz_math_db"
+database_id = "430fd430-4455-4ef3-a311-dc6ff60c6d11"
+
+[[d1_databases]]
+binding = "DB_EKONOMETRICS"
+database_name = "vz_ekonometrics_db"
+database_id = "c8968be6-c406-4b8c-9433-b5fd85c4a7b2"
+
+[[d1_databases]]
+binding = "DB_METRICS"
+database_name = "vz_metrics_db"
+database_id = "268375a7-0964-4a69-9442-64e675759e14"
+
+[[d1_databases]]
+binding = "DB_CHAT"
+database_name = "vz_chat_db"
+database_id = "e323805e-d701-440b-963c-a974a3673d3e"
+
+[[d1_databases]]
+binding = "DB_GROUPS"
+database_name = "vz_groups_db"
+database_id = "ce206863-58ff-4c93-bc20-1aba34f3376b"
+
+[[d1_databases]]
+binding = "DB_CONTACTS"
+database_name = "vz_contacts_db"
+database_id = "e2175e3a-3a94-4682-bd08-53be8ae8ce7c"
+
+# 1c. 4 Dedicated Modular Service Databases (VZ Cite, UGC Publications view/pub, Internal ANF/CoW Logs, VZ Data R2/Buckets)
+[[d1_databases]]
+binding = "DB_CITE"
+database_name = "vz_cite_db"
+database_id = "38c053eb-0c39-410a-b49d-4bd653986d6e"
+
+[[d1_databases]]
+binding = "DB_PUB"
+database_name = "vz_pub_db"
+database_id = "ec6278e9-e902-431d-98d1-aee22df51329"
+
+[[d1_databases]]
+binding = "DB_ANF"
+database_name = "vz_anf_db"
+database_id = "7481c9ed-a5d3-414b-92a5-f92bda5d3a6f"
+
+[[d1_databases]]
+binding = "DB_DATA"
+database_name = "vz_data_db"
+database_id = "8f99a8a9-4090-4181-b054-4aa5c875cc94"
 
 # 2. Existing Galbay Ecosystem D1 & KV Bindings (Zero code merge — preserves all existing links & files!)
 [[d1_databases]]
@@ -97,14 +215,14 @@ id = "9fb255e46c7b4501922aa6881c806493"
 binding = "VZMAIL_SERVICE"
 service = "vzmail"
 
-# 4. VZ Desk Dedicated Edge Cache KV & R2 Storage (uncomment after creation)
- [[kv_namespaces]]
- binding = "DESK_KV"
- id = "942110ffb8cc4cd683891d080f8a41c8"
-#
- [[r2_buckets]]
- binding = "DESK_R2"
- bucket_name = "vz-desk-assets"
+# 4. VZ Desk Dedicated Edge Cache KV & R2 Storage
+[[kv_namespaces]]
+binding = "DESK_KV"
+id = "942110ffb8cc4cd683891d080f8a41c8"
+
+[[r2_buckets]]
+binding = "DESK_R2"
+bucket_name = "vz-desk-assets"
 
 # 5. Built-in Durable Object for Real-time Collaboration & VZ Chat (same Worker deployment!)
 [[durable_objects.bindings]]
@@ -114,7 +232,3 @@ class_name = "DeskRoomDO"
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["DeskRoomDO"]
-
-
-
-

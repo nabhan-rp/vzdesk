@@ -1,15 +1,18 @@
 import React, { useEffect, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowUpRight,
   Clock,
   FileImage,
   FileText,
+  Info,
   RotateCcw,
   ShieldAlert,
   Trash2,
   Type,
 } from 'lucide-react';
 import type {
+  DeskDocType,
   DeskDocument,
   Language,
   UserCustomFont,
@@ -37,9 +40,14 @@ import {
 interface RecycleBinViewProps {
   trashedDocs: DeskDocument[];
   lang: Language;
+  scopedAppType?: DeskDocType | null;
+  scopedAppLabel?: string;
+  scopedDisclaimer?: string;
+  otherAppsTrashCount?: number;
+  onOpenHubRecycleBin?: () => void;
   onRestore: (id: string) => Promise<void>;
   onDeletePermanent: (id: string) => Promise<void>;
-  onEmptyTrash: (confirmText: string) => Promise<void>;
+  onEmptyTrash: (confirmText: string, scopedDocType?: DeskDocType) => Promise<void>;
 }
 
 function computeDaysLeftFromIso(iso?: string): number {
@@ -53,10 +61,16 @@ function computeDaysLeftFromIso(iso?: string): number {
 export const RecycleBinView: React.FC<RecycleBinViewProps> = ({
   trashedDocs,
   lang,
+  scopedAppType = null,
+  scopedAppLabel,
+  scopedDisclaimer,
+  otherAppsTrashCount = 0,
+  onOpenHubRecycleBin,
   onRestore,
   onDeletePermanent,
   onEmptyTrash,
 }) => {
+  const isScoped = Boolean(scopedAppType);
   const [activeCategory, setActiveCategory] = useState<'all' | 'docs' | 'assets' | 'fonts'>('all');
   const [trashedAssets, setTrashedAssets] = useState<WorkspaceAssetItem[]>(() =>
     loadTrashedWorkspaceAssets()
@@ -85,7 +99,12 @@ export const RecycleBinView: React.FC<RecycleBinViewProps> = ({
     };
   }, []);
 
-  const totalItemsCount = trashedDocs.length + trashedAssets.length + trashedFonts.length;
+  const visibleTrashedDocs = isScoped
+    ? trashedDocs.filter((doc) => doc.type === scopedAppType)
+    : trashedDocs;
+  const totalItemsCount = isScoped
+    ? visibleTrashedDocs.length
+    : visibleTrashedDocs.length + trashedAssets.length + trashedFonts.length;
 
   const handleEmptyAll = async () => {
     if (!isValidEmptyTrashConfirmation(confirmPhrase)) {
@@ -99,12 +118,14 @@ export const RecycleBinView: React.FC<RecycleBinViewProps> = ({
     setBusy(true);
     setError(null);
     try {
-      if (trashedDocs.length > 0) {
-        await onEmptyTrash(confirmPhrase.trim());
+      if (visibleTrashedDocs.length > 0) {
+        await onEmptyTrash(confirmPhrase.trim(), scopedAppType || undefined);
       }
-      emptyTrashedWorkspaceAssets();
-      emptyTrashedUserCustomFonts();
-      syncLocalTrash();
+      if (!isScoped) {
+        emptyTrashedWorkspaceAssets();
+        emptyTrashedUserCustomFonts();
+        syncLocalTrash();
+      }
       setEmptyModalOpen(false);
       setConfirmPhrase('');
     } catch (err) {
@@ -114,9 +135,10 @@ export const RecycleBinView: React.FC<RecycleBinViewProps> = ({
     }
   };
 
-  const showDocs = activeCategory === 'all' || activeCategory === 'docs';
-  const showAssets = activeCategory === 'all' || activeCategory === 'assets';
-  const showFonts = activeCategory === 'all' || activeCategory === 'fonts';
+  const showDocs = isScoped || activeCategory === 'all' || activeCategory === 'docs';
+  const showAssets = !isScoped && (activeCategory === 'all' || activeCategory === 'assets');
+  const showFonts = !isScoped && (activeCategory === 'all' || activeCategory === 'fonts');
+  const appLabel = scopedAppLabel || (scopedAppType ? `VZ ${scopedAppType}` : 'VZ Desk');
 
   return (
     <div className="max-w-5xl mx-auto p-4 sm:p-6 space-y-5">
@@ -127,12 +149,21 @@ export const RecycleBinView: React.FC<RecycleBinViewProps> = ({
           </div>
           <div>
             <h1 className="text-lg font-bold text-slate-900 dark:text-white">
-              {lang === 'id'
+              {isScoped
+                ? lang === 'id'
+                  ? `Tempat Sampah ${appLabel} (Retensi ${RECYCLE_BIN_RETENTION_DAYS} Hari)`
+                  : `${appLabel} Recycle Bin (${RECYCLE_BIN_RETENTION_DAYS}-Day Retention)`
+                : lang === 'id'
                 ? 'Recycle Bin Terpadu — Dokumen, Aset Gambar & Font Kustom (Retensi 14 Hari)'
                 : 'Unified Recycle Bin — Documents, Image Assets & Custom Fonts (14-Day Retention)'}
             </h1>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              {lang === 'id'
+              {isScoped
+                ? scopedDisclaimer ||
+                  (lang === 'id'
+                    ? `Tempat Sampah ini hanya menampilkan file ${appLabel} yang dihapus. File yang dihapus dari aplikasi lain tersimpan terpisah di Hub desk.vz.gay.`
+                    : `This Recycle Bin only displays deleted ${appLabel} files. Deleted files from other apps remain separate in the desk.vz.gay Hub.`)
+                : lang === 'id'
                 ? `Semua operasi hapus (dokumen, aset gambar /assets, maupun font kustom /fonts) disimpan selama ${RECYCLE_BIN_RETENTION_DAYS} hari sebelum dihapus permanen untuk mencegah kehilangan data.`
                 : `All deleted documents, image assets, and custom fonts are kept for ${RECYCLE_BIN_RETENTION_DAYS} days before permanent purge.`}
             </p>
@@ -152,77 +183,140 @@ export const RecycleBinView: React.FC<RecycleBinViewProps> = ({
           >
             <Trash2 className="w-3.5 h-3.5" />
             <span>
-              {lang === 'id' ? 'Kosongkan Permanen' : 'Empty Permanently'} ({totalItemsCount})
+              {isScoped
+                ? lang === 'id'
+                  ? `Kosongkan ${appLabel}`
+                  : `Empty ${appLabel} Bin`
+                : lang === 'id'
+                ? 'Kosongkan Permanen'
+                : 'Empty Permanently'}{' '}
+              ({totalItemsCount})
             </span>
           </button>
         )}
       </div>
 
-      {/* Filter Tabs */}
-      <div className="flex flex-wrap items-center gap-1.5 p-1 rounded-xl bg-slate-100 dark:bg-slate-800/80 w-fit">
-        <button
-          type="button"
-          onClick={() => setActiveCategory('all')}
-          className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
-            activeCategory === 'all'
-              ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
-              : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
-          }`}
+      {/* Explicit Per-App Scope Disclaimer Banner */}
+      {isScoped && (
+        <div
+          data-testid="scoped-trash-disclaimer"
+          className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border border-blue-200/80 dark:border-blue-500/30 bg-blue-50/60 dark:bg-blue-950/25 px-4 py-3 text-xs text-blue-900 dark:text-blue-200"
         >
-          {lang === 'id' ? 'Semua' : 'All'} ({totalItemsCount})
-        </button>
-        <button
-          type="button"
-          onClick={() => setActiveCategory('docs')}
-          className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
-            activeCategory === 'docs'
-              ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
-              : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
-          }`}
-        >
-          <FileText className="w-3.5 h-3.5 text-blue-600" />
-          <span>
-            {lang === 'id' ? 'Dokumen' : 'Documents'} ({trashedDocs.length})
-          </span>
-        </button>
-        <button
-          type="button"
-          onClick={() => setActiveCategory('assets')}
-          className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
-            activeCategory === 'assets'
-              ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
-              : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
-          }`}
-        >
-          <FileImage className="w-3.5 h-3.5 text-emerald-600" />
-          <span>
-            {lang === 'id' ? 'Aset Gambar' : 'Image Assets'} ({trashedAssets.length})
-          </span>
-        </button>
-        <button
-          type="button"
-          onClick={() => setActiveCategory('fonts')}
-          className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
-            activeCategory === 'fonts'
-              ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
-              : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
-          }`}
-        >
-          <Type className="w-3.5 h-3.5 text-indigo-600" />
-          <span>
-            {lang === 'id' ? 'Font Kustom' : 'Custom Fonts'} ({trashedFonts.length})
-          </span>
-        </button>
-      </div>
+          <div className="flex items-start gap-2.5 min-w-0">
+            <Info className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0 mt-0.5" />
+            <div className="space-y-0.5">
+              <p className="font-semibold">
+                {lang === 'id'
+                  ? `Isolasi Subdomain Aktif: Hanya menampilkan file ${appLabel} yang dihapus`
+                  : `Subdomain Isolation Active: Showing deleted ${appLabel} files only`}
+              </p>
+              <p className="text-blue-800/85 dark:text-blue-300/85 leading-relaxed">
+                {otherAppsTrashCount > 0
+                  ? lang === 'id'
+                    ? `Terdapat ${otherAppsTrashCount} berkas terhapus milik aplikasi lain yang disembunyikan di sini agar ruang kerja ${appLabel} tetap bersih.`
+                    : `There are ${otherAppsTrashCount} deleted file(s) from other apps hidden here to keep your ${appLabel} workspace focused.`
+                  : lang === 'id'
+                  ? `Berkas yang dihapus dari 16 aplikasi VZ Desk lainnya tidak dicampur di sini dan dapat dikelola melalui Hub desk.vz.gay.`
+                  : `Deleted files from the other 16 VZ Desk apps are not mixed here and can be managed from the desk.vz.gay Hub.`}
+              </p>
+            </div>
+          </div>
+          {onOpenHubRecycleBin && (
+            <button
+              type="button"
+              data-testid="open-hub-recycle-bin-btn"
+              onClick={onOpenHubRecycleBin}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-blue-200 dark:border-blue-500/40 text-blue-700 dark:text-blue-300 font-semibold hover:bg-blue-50 dark:hover:bg-blue-500/10 shrink-0 cursor-pointer whitespace-nowrap"
+            >
+              <span>
+                {lang === 'id' ? 'Buka Tempat Sampah Hub (desk.vz.gay)' : 'Open Hub Recycle Bin (desk.vz.gay)'}
+              </span>
+              <ArrowUpRight className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Filter Tabs (Hub / VZ Data only) */}
+      {!isScoped && (
+        <div className="flex flex-wrap items-center gap-1.5 p-1 rounded-xl bg-slate-100 dark:bg-slate-800/80 w-fit">
+          <button
+            type="button"
+            onClick={() => setActiveCategory('all')}
+            className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              activeCategory === 'all'
+                ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
+            }`}
+          >
+            {lang === 'id' ? 'Semua' : 'All'} ({totalItemsCount})
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveCategory('docs')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              activeCategory === 'docs'
+                ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
+            }`}
+          >
+            <FileText className="w-3.5 h-3.5 text-blue-600" />
+            <span>
+              {lang === 'id' ? 'Dokumen' : 'Documents'} ({visibleTrashedDocs.length})
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveCategory('assets')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              activeCategory === 'assets'
+                ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
+            }`}
+          >
+            <FileImage className="w-3.5 h-3.5 text-emerald-600" />
+            <span>
+              {lang === 'id' ? 'Aset Gambar' : 'Image Assets'} ({trashedAssets.length})
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveCategory('fonts')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              activeCategory === 'fonts'
+                ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
+            }`}
+          >
+            <Type className="w-3.5 h-3.5 text-indigo-600" />
+            <span>
+              {lang === 'id' ? 'Font Kustom' : 'Custom Fonts'} ({trashedFonts.length})
+            </span>
+          </button>
+        </div>
+      )}
 
       {totalItemsCount === 0 ? (
-        <div className="rounded-2xl border border-dashed border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 p-12 text-center space-y-2">
+        <div
+          data-testid="recycle-bin-empty-state"
+          className="rounded-2xl border border-dashed border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 p-12 text-center space-y-2.5"
+        >
           <Trash2 className="w-8 h-8 text-slate-300 dark:text-slate-600 mx-auto" />
           <p className="text-sm font-semibold text-slate-700 dark:text-slate-200">
-            {lang === 'id' ? 'Recycle Bin kosong' : 'Recycle Bin is empty'}
+            {isScoped
+              ? lang === 'id'
+                ? `Tempat Sampah ${appLabel} kosong`
+                : `${appLabel} Recycle Bin is empty`
+              : lang === 'id'
+              ? 'Recycle Bin kosong'
+              : 'Recycle Bin is empty'}
           </p>
-          <p className="text-xs text-slate-500">
-            {lang === 'id'
+          <p className="text-xs text-slate-500 max-w-lg mx-auto leading-relaxed">
+            {isScoped
+              ? lang === 'id'
+                ? `Tempat Sampah ini hanya menampilkan file ${appLabel} yang dihapus. File yang dihapus dari aplikasi lain tidak tampil di sini.`
+                : `This Recycle Bin only displays deleted ${appLabel} files. Deleted files from other applications are not shown here.`
+              : lang === 'id'
               ? 'Dokumen, aset gambar (/assets), atau font kustom (/fonts) yang Anda hapus akan muncul di sini selama 14 hari.'
               : 'Documents, image assets (/assets), or custom fonts (/fonts) you delete will stay here for 14 days before permanent removal.'}
           </p>
@@ -231,7 +325,7 @@ export const RecycleBinView: React.FC<RecycleBinViewProps> = ({
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl divide-y divide-slate-100 dark:divide-slate-800 overflow-hidden">
           {/* 1. TRASHED DOCUMENTS */}
           {showDocs &&
-            trashedDocs.map((doc) => {
+            visibleTrashedDocs.map((doc) => {
               const daysLeft = getRecycleBinDaysRemaining(doc);
               const sizeBytes = estimateDocumentStorageBytes(doc);
               return (

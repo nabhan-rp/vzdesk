@@ -8,6 +8,7 @@ import type {
   WorkspaceView,
 } from '../types/desk';
 import {
+  ANF_SUBDOMAIN_HOST,
   APP_SUBDOMAIN_MAP,
   buildUgcSeoMeta,
   CITE_SUBDOMAIN_HOST,
@@ -34,6 +35,7 @@ const APP_BRAND_COLORS: Record<string, string> = {
   hub: '#2563eb',
   data: '#0284c7',
   cite: '#7c3aed',
+  anf: '#d97706',
   ugc: '#0f766e',
   docs: '#2563eb',
   sheets: '#16a34a',
@@ -362,26 +364,37 @@ export function buildSubdomainSeoMeta(
     };
   }
 
-  // 4. Special public routes (/vault, /legal/*, /changelog)
-  if (activeView === 'vault') {
-    const title =
-      lang === 'id'
-        ? 'Brankas Universal .anf — Enkripsi Berkas AES-256-GCM · VZ Desk'
-        : 'Universal .anf Vault — Client-Side AES-256-GCM File Encryption · VZ Desk';
+  // 4. Dedicated Internal VZ ANF Vault (anf.vz.gay) & Hub /vault route
+  if (hostContext.mode === 'anf' || activeView === 'vault') {
+    const isDedicatedAnfHost = hostContext.mode === 'anf';
+    const title = isDedicatedAnfHost
+      ? lang === 'id'
+        ? 'VZ ANF — Brankas Enkripsi .anf Internal VZ Desk (AES-256-GCM) · anf.vz.gay'
+        : 'VZ ANF — Internal VZ Desk .anf Encryption Vault (AES-256-GCM) · anf.vz.gay'
+      : lang === 'id'
+      ? 'Brankas Universal .anf — Enkripsi Berkas AES-256-GCM · VZ Desk'
+      : 'Universal .anf Vault — Client-Side AES-256-GCM File Encryption · VZ Desk';
     const description =
       lang === 'id'
-        ? 'Enkripsi dan dekripsi berkas dokumen, foto, dan arsip secara lokal di peramban dengan standar AES-256-GCM, Biometrik/Passkeys opsional, dan frasa pemulihan 12 kata.'
-        : 'Encrypt and decrypt documents, photos, and archives locally in your browser with AES-256-GCM, opt-in Passkeys/Biometrics, and a 12-word recovery phrase.';
-    const canonicalUrl = `https://${DESK_HUB_HOST}/vault`;
-    const assets = buildBrandAssetUrls('hub', 'Brankas .anf VZ Desk', 'Enkripsi AES-256-GCM · desk.vz.gay/vault');
+        ? 'Brankas enkripsi .anf internal ekosistem VZ Desk di anf.vz.gay (terpisah dari vault.vz.gay eksternal). Enkripsi & dekripsi AES-256-GCM lokal, cadangan cloud DB_ANF, dan kunci PBKDF2/Passkey.'
+        : 'Internal VZ Desk .anf encryption vault at anf.vz.gay (distinct from external vault.vz.gay). Client-side AES-256-GCM encryption/decryption, DB_ANF cloud backups, and PBKDF2/Passkey key management.';
+    const canonicalUrl = isDedicatedAnfHost
+      ? `https://${ANF_SUBDOMAIN_HOST}/`
+      : `https://${DESK_HUB_HOST}/vault`;
+    const assets = buildBrandAssetUrls(
+      'anf',
+      isDedicatedAnfHost ? 'VZ ANF Internal' : 'Brankas .anf VZ Desk',
+      isDedicatedAnfHost ? 'Brankas Internal VZ Desk · anf.vz.gay' : 'Enkripsi AES-256-GCM · desk.vz.gay/vault'
+    );
     return {
       title,
       description,
       canonicalUrl,
-      siteName: `VZ Desk · ${DESK_HUB_HOST}`,
+      siteName: isDedicatedAnfHost ? `VZ ANF · ${ANF_SUBDOMAIN_HOST}` : `VZ Desk · ${DESK_HUB_HOST}`,
       ogType: 'website',
       robots: 'index, follow',
-      keywords: 'brankas anf, enkripsi aes-256, passkey biometrik, keamanan berkas, desk.vz.gay',
+      keywords:
+        'anf.vz.gay, vz anf, brankas anf internal vz desk, enkripsi aes-256-gcm, passkey biometrik, keamanan berkas, desk.vz.gay',
       ...assets,
       jsonLd: {
         '@context': 'https://schema.org',
@@ -390,7 +403,13 @@ export function buildSubdomainSeoMeta(
         description,
         url: canonicalUrl,
         applicationCategory: 'SecurityApplication',
+        applicationSuite: 'VZ Desk (desk.vz.gay)',
         operatingSystem: 'All',
+        publisher: {
+          '@type': 'Organization',
+          name: 'PT Galeri Langkah Bahagia Yuwana (galbay)',
+          url: 'https://vz.gay',
+        },
       },
     };
   }

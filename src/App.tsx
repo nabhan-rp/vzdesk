@@ -27,7 +27,6 @@ import { LegalCenterView } from './components/LegalCenterView';
 import { MetricsDashboardGrid } from './components/MetricsDashboardGrid';
 import { MobileBottomNav } from './components/MobileBottomNav';
 import { NewDocumentModal } from './components/NewDocumentModal';
-import { OfflineIndicator } from './components/PWAInstallControl';
 import { PrintPreviewModal } from './components/PrintPreviewModal';
 import { PublicViewerPage } from './components/PublicViewerPage';
 import { RecycleBinView } from './components/RecycleBinView';
@@ -47,8 +46,10 @@ import {
   type VzImportActionChoice,
   type VzPendingImportRequest,
 } from './components/VzImportResolutionModal';
+import { WorkspaceGlobalOverlays } from './components/WorkspaceGlobalOverlays';
 import { WorkspaceHome } from './components/WorkspaceHome';
 import { VersionHistoryModal } from './components/VersionHistoryModal';
+import type { AppSidebarToolAction } from './data/appSidebarTools';
 import { DESK_COPY } from './data/i18n';
 import { createDefaultPayloadForType } from './data/seedDocuments';
 import { useAnfVault } from './hooks/useAnfVault';
@@ -173,6 +174,13 @@ import { applyClientSeoMeta, buildSubdomainSeoMeta } from './utils/seoManager';
 import { formatCellRef } from './utils/sheetEngine';
 import { formatComboInline } from './utils/shortcuts';
 import { isStarterWorkspaceSeed } from './utils/storageMeter';
+import {
+  filterDocumentsForHostContext,
+  filterSharedDocumentsForHostContext,
+  filterTrashedDocumentsForHostContext,
+  getScopedServiceIdentity,
+  isIsolatedSubdomainMode,
+} from './utils/subdomainScope';
 import type { RestoredDeskDocument } from './utils/vaultCrypto';
 
 function readCurrentHostContext(): HostContext {
@@ -225,6 +233,7 @@ export default function App() {
     const initialHost = readCurrentHostContext();
     if (initialHost.mode === 'cite') return 'cite';
     if (initialHost.mode === 'data') return 'data';
+    if (initialHost.mode === 'anf') return 'vault';
     return 'home';
   });
   const [legalTab, setLegalTab] = useState<LegalTab>(() => {
@@ -344,6 +353,10 @@ export default function App() {
   const [newDocModalOpen, setNewDocModalOpen] = useState(false);
   const [docsProfilePickerOpen, setDocsProfilePickerOpen] = useState(false);
   const [globalTemplatesOpen, setGlobalTemplatesOpen] = useState(false);
+  const [activeAnfTab, setActiveAnfTab] = useState<'encrypt' | 'decrypt' | 'cloud' | 'keys'>('encrypt');
+  const [homeTemplatesNonce, setHomeTemplatesNonce] = useState(0);
+  const [homeCitationsNonce, setHomeCitationsNonce] = useState(0);
+  const [homeOfficeImportNonce, setHomeOfficeImportNonce] = useState(0);
   const [vaultState, setVaultState] = useState<{ open: boolean; tab: 'encrypt' | 'decrypt' }>({
     open: false,
     tab: 'encrypt',
@@ -799,6 +812,8 @@ export default function App() {
         setActiveView('cite');
       } else if (next.mode === 'data') {
         setActiveView('data');
+      } else if (next.mode === 'anf') {
+        setActiveView('vault');
       } else if (next.mode === 'app' && next.appType) {
         setHomeFilter(next.appType);
         setActiveView('home');
@@ -820,8 +835,8 @@ export default function App() {
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
 
-  // Switch between desk.vz.gay, cite.vz.gay, 17 <app>.vz.gay subdomains, view.vz.gay, and pub.vz.gay
-  const navigateToHost = useCallback((targetHost: string) => {
+  // Switch between desk.vz.gay, cite.vz.gay, data.vz.gay, anf.vz.gay, 17 <app>.vz.gay subdomains, view.vz.gay, and pub.vz.gay
+  const navigateToHost = useCallback((targetHost: string, hubViewOverride?: WorkspaceView) => {
     const clean = targetHost.trim().toLowerCase();
     const isLocalOrPreview =
       window.location.hostname === 'localhost' ||
@@ -851,13 +866,17 @@ export default function App() {
     } else if (next.mode === 'data') {
       setActiveView('data');
       setActiveDocId(null);
+    } else if (next.mode === 'anf') {
+      setActiveView('vault');
+      setActiveDocId(null);
     } else if (next.mode === 'app' && next.appType) {
       setHomeFilter(next.appType);
-      setActiveView('home');
+      setActiveView(hubViewOverride ?? 'home');
       setActiveDocId(null);
     } else if (next.mode === 'hub') {
       setHomeFilter('all');
-      setActiveView('home');
+      setActiveView(hubViewOverride ?? 'home');
+      setActiveDocId(null);
     }
   }, []);
 
@@ -2782,9 +2801,36 @@ export default function App() {
     showActionToast(lang === 'id' ? 'Dokumen dihapus secara permanen.' : 'Document permanently deleted.');
   };
 
-  const handleEmptyTrash = async (confirmation: string) => {
+  const handleEmptyTrash = async (confirmation: string, scopedDocType?: DeskDocType) => {
     const trimmed = confirmation.trim();
     const token = bearerToken || (await getAuth0AccessToken());
+
+    if (scopedDocType) {
+      const targetDocs = trashedDocuments.filter((d) => d.type === scopedDocType);
+      const authHeaders: Record<string, string> = {};
+      if (token) authHeaders.Authorization = `Bearer ${token}`;
+      for (const target of targetDocs) {
+        const res = await fetch(`/api/documents/${target.id}?permanent=true`, {
+          method: 'DELETE',
+          headers: authHeaders,
+        });
+        if (!res.ok) {
+          throw new Error(
+            lang === 'id'
+              ? `Gagal menghapus permanen berkas ${target.title}.`
+              : `Failed to permanently delete ${target.title}.`
+          );
+        }
+      }
+      setTrashedDocuments((prev) => prev.filter((d) => d.type !== scopedDocType));
+      showActionToast(
+        lang === 'id'
+          ? 'Tempat Sampah layanan ini telah dikosongkan.'
+          : 'Recycle Bin for this app has been emptied.'
+      );
+      return;
+    }
+
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
     if (token) headers.Authorization = `Bearer ${token}`;
     const res = await fetch(`/api/trash/empty?confirmText=${encodeURIComponent(trimmed)}`, {
@@ -3810,6 +3856,105 @@ export default function App() {
     });
   }, [documents, user?.email, user?.sub]);
 
+  // Strict per-subdomain scoping (isolates file list, Recycle Bin, and Shared With Me per app subdomain)
+  const isIsolatedSubdomain = useMemo(() => isIsolatedSubdomainMode(hostContext), [hostContext]);
+  const scopedServiceIdentity = useMemo(
+    () => getScopedServiceIdentity(hostContext, lang),
+    [hostContext, lang]
+  );
+  const scopedDocsResult = useMemo(
+    () => filterDocumentsForHostContext(documents, hostContext),
+    [documents, hostContext]
+  );
+  const scopedTrashResult = useMemo(
+    () => filterTrashedDocumentsForHostContext(trashedDocuments, hostContext),
+    [trashedDocuments, hostContext]
+  );
+  const scopedSharedResult = useMemo(
+    () => filterSharedDocumentsForHostContext(sharedWithMeDocs, hostContext),
+    [sharedWithMeDocs, hostContext]
+  );
+  const sidebarCounts = useMemo(() => {
+    if (!isIsolatedSubdomain || !scopedDocsResult.scopedDocType) return counts;
+    return {
+      ...counts,
+      all: scopedDocsResult.scoped.length,
+      starred: scopedDocsResult.scoped.filter((d) => d.starred).length,
+    };
+  }, [counts, isIsolatedSubdomain, scopedDocsResult]);
+
+  const handleRunAppTool = useCallback(
+    (action: AppSidebarToolAction) => {
+      clearSpecialPathIfNeeded();
+      switch (action.type) {
+        case 'create_doc':
+          void handleCreateDocumentWithProfile(
+            action.docType,
+            undefined,
+            undefined,
+            action.presetTitle
+          );
+          break;
+        case 'open_templates':
+          if (activeView === 'home') {
+            setHomeTemplatesNonce((n) => n + 1);
+          } else {
+            setGlobalTemplatesOpen(true);
+          }
+          break;
+        case 'import_vz':
+          vzEcosystemImportInputRef.current?.click();
+          break;
+        case 'import_office':
+          if (activeView === 'home') {
+            setHomeOfficeImportNonce((n) => n + 1);
+          } else {
+            officeImportInputRef.current?.click();
+          }
+          break;
+        case 'open_citations':
+          if (activeView === 'home') {
+            setHomeCitationsNonce((n) => n + 1);
+          } else {
+            navigateToCite();
+          }
+          break;
+        case 'open_custom_fonts':
+          setCustomFontsModalOpen(true);
+          break;
+        case 'open_export_history':
+          setActiveView('export_history');
+          break;
+        case 'open_help':
+          setHelpGuideApp(hostContext.appType || 'docs');
+          setHelpGuideOpen(true);
+          break;
+        case 'open_anf_tab':
+          setActiveAnfTab(action.tab);
+          setActiveView('vault');
+          break;
+        case 'navigate_host':
+          navigateToHost(action.host);
+          break;
+        case 'open_view':
+          if (action.view === 'starred') {
+            setHomeFilter('starred');
+            setActiveView('home');
+          } else {
+            setActiveView(action.view);
+          }
+          break;
+      }
+    },
+    [
+      activeView,
+      clearSpecialPathIfNeeded,
+      hostContext.appType,
+      navigateToCite,
+      navigateToHost,
+    ]
+  );
+
   // Aggregate VZ Contacts & VZ Groups for the SharePublishModal SSO email picker
   const allContacts: ContactEntry[] = useMemo(() => {
     const seen = new Map<string, ContactEntry>();
@@ -4061,12 +4206,13 @@ export default function App() {
         activeView={activeView}
         activeEcosystemTab={activeEcosystemTab}
         homeFilter={homeFilter}
-        counts={counts}
+        counts={sidebarCounts}
         publishedCount={publishedDocs.length}
-        sharedWithMeCount={sharedWithMeDocs.length}
+        sharedWithMeCount={scopedSharedResult.scoped.length}
         sharedBucketsCount={sharedBuckets.length}
         exportHistoryCount={Math.max(unifiedLogs.length, exportHistory.length)}
-        trashCount={trashedDocuments.length}
+        trashCount={scopedTrashResult.scoped.length}
+        activeAnfTab={activeAnfTab}
         collapsed={sidebarCollapsed}
         mobileOpen={mobileMenuOpen}
         onCloseMobile={() => setMobileMenuOpen(false)}
@@ -4085,15 +4231,27 @@ export default function App() {
             return;
           }
           if (view === 'vault') {
-            navigateToVault();
+            if (hostContext.mode === 'anf') {
+              setActiveView('vault');
+            } else {
+              navigateToVault();
+            }
             return;
           }
           if (view === 'cite') {
-            navigateToCite();
+            if (hostContext.mode === 'cite') {
+              setActiveView('cite');
+            } else {
+              navigateToCite();
+            }
             return;
           }
           if (view === 'data') {
-            navigateToDataDrive();
+            if (hostContext.mode === 'data') {
+              setActiveView('data');
+            } else {
+              navigateToDataDrive();
+            }
             return;
           }
           if (view === 'moderation') {
@@ -4119,6 +4277,7 @@ export default function App() {
         onOpenAuthPanel={() => setAuthModalOpen(true)}
         onOpenCustomFonts={() => setCustomFontsModalOpen(true)}
         onOpenBugReport={() => setBugReportModalOpen(true)}
+        onRunAppTool={handleRunAppTool}
         isOwner={isOwner}
       />
 
@@ -4228,7 +4387,11 @@ export default function App() {
                 lang={lang}
                 mode={activeView === 'shared_with_me' ? 'shared_with_me' : 'all'}
                 hostContext={hostContext}
-                documents={activeView === 'shared_with_me' ? sharedWithMeDocs : documents}
+                documents={
+                  activeView === 'shared_with_me'
+                    ? scopedSharedResult.scoped
+                    : scopedDocsResult.scoped
+                }
                 user={user}
                 loading={loading}
                 filter={activeView === 'shared_with_me' ? 'all' : homeFilter}
@@ -4282,6 +4445,11 @@ export default function App() {
                 }
                 onBlockUser={(target) => setBlockModalTarget(target)}
                 searchInputRef={homeSearchInputRef}
+                otherAppsSharedCount={scopedSharedResult.otherAppsCount}
+                onOpenHubSharedWithMe={() => navigateToHost(DESK_HUB_HOST, 'shared_with_me')}
+                externalOpenTemplatesNonce={homeTemplatesNonce}
+                externalOpenCitationsNonce={homeCitationsNonce}
+                externalTriggerOfficeImportNonce={homeOfficeImportNonce}
               />
             ))}
 
@@ -4324,8 +4492,13 @@ export default function App() {
 
           {activeView === 'trash' && (
             <RecycleBinView
-              trashedDocs={trashedDocuments}
+              trashedDocs={scopedTrashResult.scoped}
               lang={lang}
+              scopedAppType={scopedTrashResult.scopedDocType}
+              scopedAppLabel={scopedServiceIdentity.name}
+              scopedDisclaimer={scopedServiceIdentity.trashDisclaimer}
+              otherAppsTrashCount={scopedTrashResult.otherAppsCount}
+              onOpenHubRecycleBin={() => navigateToHost(DESK_HUB_HOST, 'trash')}
               onRestore={handleRestoreTrashedDoc}
               onDeletePermanent={handlePermanentDeleteDoc}
               onEmptyTrash={handleEmptyTrash}
@@ -4496,10 +4669,17 @@ export default function App() {
               vault={anfVault}
               bearerToken={bearerToken}
               getAuth0AccessToken={getAuth0AccessToken}
+              externalTab={activeAnfTab}
+              onTabChange={setActiveAnfTab}
+              isDedicatedAnfHost={hostContext.mode === 'anf'}
               onRestoreDeskDocument={handleRestoreDecryptedDocument}
               onBackWorkspace={() => {
-                clearSpecialPathIfNeeded();
-                setActiveView('home');
+                if (hostContext.mode === 'anf') {
+                  navigateToHost(DESK_HUB_HOST);
+                } else {
+                  clearSpecialPathIfNeeded();
+                  setActiveView('home');
+                }
               }}
             />
           )}
@@ -4819,6 +4999,7 @@ export default function App() {
       <TemplatesModal
         isOpen={globalTemplatesOpen}
         lang={lang}
+        lockedDocType={hostContext.mode === 'app' ? hostContext.appType ?? null : null}
         onClose={() => setGlobalTemplatesOpen(false)}
         onSelectTemplate={(tpl) => {
           clearSpecialPathIfNeeded();
@@ -4989,99 +5170,13 @@ export default function App() {
         onClose={() => setOnboardingTourOpen(false)}
       />
 
-      <OfflineIndicator lang={lang} />
-      {vzDragActive && (
-        <div
-          data-testid="vz-global-drop-overlay"
-          className="no-print fixed inset-0 z-50 bg-sky-950/50 backdrop-blur-[2px] flex items-center justify-center p-6 pointer-events-none"
-        >
-          <div className="max-w-md w-full rounded-2xl border-2 border-dashed border-sky-400 bg-white dark:bg-[#13161C] p-6 text-center shadow-2xl space-y-2">
-            <div className="font-mono text-xs font-semibold text-sky-600 dark:text-sky-400">
-              .vzdoc · .vzsheet · .vzslide · .vzcite · .vzdiary · .vzdesk · .vzdoc.json
-            </div>
-            <div className="font-display text-base font-bold text-slate-900 dark:text-white">
-              {lang === 'id'
-                ? 'Lepas Berkas Ekosistem VZ Desk di Sini'
-                : 'Drop VZ Desk Ecosystem Files Here'}
-            </div>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              {lang === 'id'
-                ? 'Otomatis memverifikasi SHA-256, memulihkan aset tertanam, dan membuka editor yang sesuai.'
-                : 'Automatically verifies SHA-256, restores embedded assets, and opens the matching editor.'}
-            </p>
-          </div>
-        </div>
-      )}
-      {vzShortcutPrompt && (
-        <div
-          role="dialog"
-          data-testid="vz-shortcut-launcher-banner"
-          className="no-print fixed bottom-nav-safe lg:bottom-5 left-4 z-50 max-w-md rounded-xl border border-emerald-200 dark:border-emerald-500/40 bg-white dark:bg-[#13161C] p-4 shadow-2xl space-y-2.5"
-        >
-          <div className="flex items-start justify-between gap-2">
-            <div className="min-w-0">
-              <div className="font-mono text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
-                Pintasan Cloud .vzdesk · {vzShortcutPrompt.subdomain}
-              </div>
-              <div className="text-xs font-bold text-slate-900 dark:text-white truncate mt-0.5">
-                {vzShortcutPrompt.title}
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={() => setVzShortcutPrompt(null)}
-              aria-label="Close shortcut launcher"
-              className="text-slate-400 hover:text-slate-700 dark:hover:text-white text-xs px-1 cursor-pointer"
-            >
-              ✕
-            </button>
-          </div>
-          <p className="text-[11px] text-slate-600 dark:text-slate-300">
-            {lang === 'id'
-              ? `Dokumen ini berada di subdomain khusus ${vzShortcutPrompt.subdomain}. Klik tombol di bawah untuk membukanya langsung di browser.`
-              : `This cloud shortcut points to dedicated subdomain ${vzShortcutPrompt.subdomain}. Click below to open it directly.`}
-          </p>
-          <div className="flex items-center gap-2">
-            <a
-              href={vzShortcutPrompt.url}
-              target="_blank"
-              rel="noopener noreferrer"
-              onClick={() => setVzShortcutPrompt(null)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition-colors"
-            >
-              <span>
-                {lang === 'id' ? `Buka di ${vzShortcutPrompt.subdomain}` : `Open on ${vzShortcutPrompt.subdomain}`}
-              </span>
-            </a>
-            {vzShortcutPrompt.publicUrl && (
-              <a
-                href={vzShortcutPrompt.publicUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#1C202B]"
-              >
-                <span>view.vz.gay</span>
-              </a>
-            )}
-          </div>
-        </div>
-      )}
-      {actionToast && (
-        <div
-          role="status"
-          aria-live="polite"
-          data-testid="global-action-toast"
-          className={`no-print fixed bottom-nav-safe lg:bottom-5 right-4 z-[60] max-w-md rounded-xl border px-4 py-3 text-xs font-medium shadow-xl ${
-            /^(gagal|failed|error|tidak dapat|dibatasi)/i.test(actionToast.trim())
-              ? 'border-rose-200 dark:border-rose-500/40 bg-rose-50 dark:bg-[#1E1419] text-rose-800 dark:text-rose-200'
-              : /^(pengaturan akses|tersimpan|berhasil)/i.test(actionToast.trim())
-                ? 'border-emerald-300 dark:border-emerald-500/50 bg-emerald-600 text-white'
-                : 'border-slate-200 dark:border-[#2A3040] bg-slate-900 dark:bg-white text-white dark:text-slate-900'
-          }`}
-        >
-          {actionToast}
-        </div>
-      )}
+      <WorkspaceGlobalOverlays
+        lang={lang}
+        vzDragActive={vzDragActive}
+        vzShortcutPrompt={vzShortcutPrompt}
+        onDismissShortcutPrompt={() => setVzShortcutPrompt(null)}
+        actionToast={actionToast}
+      />
     </div>
   );
 }

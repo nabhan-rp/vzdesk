@@ -14,6 +14,7 @@ export const UGC_CANONICAL_HOST = 'view.vz.gay';
 export const UGC_ALIAS_HOST = 'pub.vz.gay';
 export const CITE_SUBDOMAIN_HOST = 'cite.vz.gay';
 export const DATA_SUBDOMAIN_HOST = 'data.vz.gay';
+export const ANF_SUBDOMAIN_HOST = 'anf.vz.gay';
 
 export const APP_SUBDOMAIN_MAP: Record<DeskDocType, string> = {
   docs: 'docs.vz.gay',
@@ -202,6 +203,18 @@ export function resolveHostContext(
       hostname: DATA_SUBDOMAIN_HOST,
       isAliasHost: hostname === 'drive.vz.gay',
       canonicalHost: DATA_SUBDOMAIN_HOST,
+      simulatedHost: simulatedHostParam || undefined,
+    };
+  }
+
+  // 3d. Dedicated Internal VZ Desk .anf Vault subdomain: anf.vz.gay
+  //     Distinct from external vault.vz.gay (outside VZ Desk ecosystem)
+  if (hostname === ANF_SUBDOMAIN_HOST) {
+    return {
+      mode: 'anf',
+      hostname: ANF_SUBDOMAIN_HOST,
+      isAliasHost: false,
+      canonicalHost: ANF_SUBDOMAIN_HOST,
       simulatedHost: simulatedHostParam || undefined,
     };
   }
@@ -449,6 +462,7 @@ export function buildSitemapXml(docs: DeskDocument[]): string {
     `  <url>\n    <loc>https://${DESK_HUB_HOST}/</loc>\n    <changefreq>daily</changefreq>\n    <priority>1.0</priority>\n  </url>`,
     `  <url>\n    <loc>https://${DATA_SUBDOMAIN_HOST}/</loc>\n    <changefreq>daily</changefreq>\n    <priority>0.95</priority>\n  </url>`,
     `  <url>\n    <loc>https://${CITE_SUBDOMAIN_HOST}/</loc>\n    <changefreq>weekly</changefreq>\n    <priority>0.95</priority>\n  </url>`,
+    `  <url>\n    <loc>https://${ANF_SUBDOMAIN_HOST}/</loc>\n    <changefreq>weekly</changefreq>\n    <priority>0.9</priority>\n  </url>`,
     `  <url>\n    <loc>https://${UGC_CANONICAL_HOST}/</loc>\n    <changefreq>daily</changefreq>\n    <priority>0.95</priority>\n  </url>`,
     ...appSubdomainUrls,
     ...published.map((d) => {

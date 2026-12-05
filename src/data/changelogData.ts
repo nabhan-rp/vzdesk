@@ -19,9 +19,39 @@ export interface RoadmapItem {
   detail: Record<Language, string>;
 }
 
-export const CURRENT_DEV_VERSION = 'v0.9.0-dev';
+export const CURRENT_DEV_VERSION = 'v0.9.5-dev';
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
+  {
+    version: 'v0.9.5-dev',
+    date: '2026-12-05',
+    stage: 'under_development',
+    category: 'legal_infra',
+    title: {
+      id: 'Arsitektur Multi-D1 Modular (22 Database · 220 GB · Workers Paid), Auto-DDL Tanpa CLI, Isolasi Penuh UI/UX Per Subdomain & Brankas Internal anf.vz.gay',
+      en: 'Modular Multi-D1 Architecture (22 Databases · 220 GB · Workers Paid), Zero-CLI Auto-DDL, Strict Per-Subdomain UI/UX Isolation & Internal anf.vz.gay Vault',
+    },
+    summary: {
+      id: 'Upgrade infrastruktur skala besar ke Cloudflare Workers Paid (batas CPU 30.000 ms) yang memisahkan penyimpanan menjadi 22 database D1 modular (1 Master DB vz_desk_db + 17 DB aplikasi dokumen + 4 DB layanan khusus vz_cite_db, vz_pub_db, vz_anf_db, vz_data_db disamping 2 DB ekosistem vzlinks-db & vzfiles_db) dengan mekanisme Auto-DDL otomatis saat runtime tanpa migrasi CLI manual serta fallback baca transparan ke Master DB. Di sisi frontend, setiap subdomain aplikasi kini terisolasi penuh seperti ekosistem Microsoft 365 / Copilot Cloud (daftar berkas, sidebar alat khusus per aplikasi, Tempat Sampah, dan Dibagikan ke Saya tidak lagi bercampur lintas aplikasi), sementara Hub desk.vz.gay tetap utuh 100% dan brankas internal mendapat subdomain khusus anf.vz.gay.',
+      en: 'Major infrastructure upgrade to Cloudflare Workers Paid (30,000 ms CPU budget) partitioning persistence across 22 modular D1 databases (1 Master DB vz_desk_db + 17 per-app document DBs + 4 dedicated service DBs vz_cite_db, vz_pub_db, vz_anf_db, vz_data_db alongside 2 ecosystem DBs vzlinks-db & vzfiles_db) with zero-CLI runtime Auto-DDL and transparent Master DB read-fallback. On the frontend, each service subdomain is strictly isolated (file lists, app-specific contextual sidebar tools, Recycle Bin, and Shared with Me never mix across apps), while the desk.vz.gay Hub remains 100% intact and internal .anf encryption gains its own anf.vz.gay subdomain.',
+    },
+    changes: {
+      id: [
+        'Arsitektur 22 Database D1 Modular (Total Kapasitas 220 GB) & Workers Paid (CPU 30.000 ms): Memisahkan beban penyimpanan dari satu database monolitik menjadi 1 Master DB (DESK_DB / vz_desk_db untuk konfigurasi global, registri shard, moderasi, dan fallback baca pra-migrasi), 17 DB khusus per aplikasi dokumen (DB_DOCS s.d. DB_CONTACTS -> vz_<app>_db), serta 4 DB layanan khusus: DB_CITE (vz_cite_db untuk pustaka referensi VZ Cite), DB_PUB (vz_pub_db untuk direktori publikasi UGC view.vz.gay & pub.vz.gay serta komentar publik), DB_ANF (vz_anf_db untuk cadangan cloud .anf, delta CoW, dan log audit terpusat), dan DB_DATA (vz_data_db untuk indeks objek R2 /assets, /fonts, dan Ember Bersama).',
+        'Auto-DDL Otomatis Tanpa Migrasi CLI/GUI Manual & Auto-Fallback Baca dari Master DB: Setiap kali Worker pertama kali mengakses salah satu dari 22 binding D1 di dalam isolate, modul autoMigrator menjalankan inisialisasi skema (CREATE TABLE IF NOT EXISTS & CREATE INDEX IF NOT EXISTS) secara idempoten. Seluruh berkas baru maupun pembaruan otomatis ditulis langsung ke database per aplikasi masing-masing, sementara operasi baca memeriksa database per aplikasi terlebih dahulu lalu menggabungkan data lama dari Master DB tanpa duplikasi.',
+        'Isolasi Penuh UI/UX & Sidebar Kontekstual Per Subdomain Layanan (20 Set Alat Khusus): Saat membuka subdomain khusus (misalnya sheets.vz.gay, docs.vz.gay, forms.vz.gay, cite.vz.gay, data.vz.gay, atau anf.vz.gay), daftar berkas utama hanya menampilkan berkas milik layanan tersebut dan menyembunyikan filter lintas aplikasi. Navigasi 16 aplikasi lain di sidebar disembunyikan dan digantikan oleh Alat Khusus kontekstual yang berbeda di tiap aplikasi (20 toolset berbeda) beserta tombol kembali ke Hub desk.vz.gay.',
+        'Tempat Sampah & Dibagikan ke Saya Terfilter Per Jenis File dengan Disclaimer Eksplisit: Menu Tempat Sampah dan Dibagikan ke Saya tetap tersedia di sidebar setiap subdomain aplikasi, namun difilter ketat hanya untuk jenis berkas aplikasi yang sedang dibuka. Jika ada berkas aplikasi lain di Tempat Sampah atau Berbagi, berkas tersebut tidak dicampur dan halaman menampilkan banner penjelasan ("Tempat Sampah ini hanya menampilkan file VZ [Nama App] yang dihapus...") lengkap dengan tombol satu klik menuju Hub desk.vz.gay.',
+        'Subdomain Khusus Brankas Internal anf.vz.gay (Terpisah dari vault.vz.gay) & Dekomposisi Kode Modular: Menambahkan rute dan mode host khusus anf.vz.gay untuk pengelolaan brankas enkripsi .anf internal ekosistem VZ Desk (Enkripsi, Dekripsi, Cadangan Cloud DB_ANF, Kunci PBKDF2 12-Kata, dan Log Audit CoW) agar terpisah tegas dari vault.vz.gay yang melayani brankas publik di luar ekosistem VZ Desk. Selain itu, kode monolitik berukuran ribuan baris telah dipecah menjadi modul-modul terfokus di sisi Worker maupun komponen React.',
+      ],
+      en: [
+        '22-Database Modular D1 Architecture (220 GB Total Capacity) & Workers Paid (30,000 ms CPU): Partitions storage into 1 Master DB (DESK_DB / vz_desk_db for global config, shard registry, moderation, and legacy read-fallback), 17 dedicated per-app document databases (DB_DOCS through DB_CONTACTS -> vz_<app>_db), and 4 dedicated service databases: DB_CITE (vz_cite_db for VZ Cite reference libraries), DB_PUB (vz_pub_db for view.vz.gay & pub.vz.gay UGC directory and public comments), DB_ANF (vz_anf_db for .anf cloud backups, CoW revision deltas, and unified audit logs), and DB_DATA (vz_data_db for R2 /assets, /fonts object indices, and Shared Buckets).',
+        'Zero-CLI Runtime Auto-DDL & Automatic Master DB Read-Fallback: On first isolate access to any of the 22 D1 bindings, the Worker runs idempotent schema initialization (CREATE TABLE IF NOT EXISTS & CREATE INDEX IF NOT EXISTS) automatically with zero manual Wrangler CLI or Dashboard SQL migration steps. New and updated files write directly to their dedicated per-app database, while reads query the dedicated shard first and seamlessly merge legacy Master DB records.',
+        'Strict Per-Subdomain UI/UX Isolation & 20 Contextual Sidebar Toolsets: Visiting any dedicated service subdomain (e.g., sheets.vz.gay, docs.vz.gay, forms.vz.gay, cite.vz.gay, data.vz.gay, or anf.vz.gay) strictly scopes the file list to that service and hides cross-app filter bars. Cross-app links to the other 16 apps are replaced in the sidebar by 20 service-specific contextual toolsets plus a prominent return link to the desk.vz.gay Hub.',
+        'Per-App Scoped Recycle Bin & Shared with Me with Explicit Disclaimers: Recycle Bin and Shared with Me remain accessible in every dedicated app sidebar but strictly filter items to the active app type. Files from other apps are never mixed in, and an explicit banner explains the per-app scope alongside a one-click button to view all apps in the desk.vz.gay Hub.',
+        'Dedicated Internal anf.vz.gay Subdomain (Distinct from External vault.vz.gay) & Modular Code Decomposition: Adds first-class routing and host context for anf.vz.gay as the internal VZ Desk .anf encryption vault (Encrypt, Decrypt, DB_ANF Cloud Backups, 12-Word PBKDF2 Keys, and CoW Audit Logs), clearly separated from external vault.vz.gay. Decomposed monolithic Worker and frontend files into focused, maintainable TypeScript and React modules.',
+      ],
+    },
+  },
   {
     version: 'v0.9.0-dev',
     date: '2026-11-30',
@@ -313,14 +343,14 @@ export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
 export const ACTIVE_ROADMAP: RoadmapItem[] = [
   {
     id: 'prod-launch',
-    status: { id: 'Dalam Persiapan', en: 'In Preparation' },
+    status: { id: '22 D1 Aktif · Tahap Staging', en: '22 D1 Active · Staging' },
     title: {
-      id: 'Peluncuran Produksi Penuh (17 Subdomain + view.vz.gay)',
-      en: 'Full Production Launch (17 Subdomains + view.vz.gay)',
+      id: 'Peluncuran Produksi Penuh (22 D1 Modular + 17 Subdomain + anf.vz.gay + view.vz.gay)',
+      en: 'Full Production Launch (22 Modular D1 + 17 Subdomains + anf.vz.gay + view.vz.gay)',
     },
     detail: {
-      id: 'Aktivasi domain penuh untuk desk.vz.gay, 17 subdomain aplikasi, view.vz.gay, dan pub.vz.gay setelah tahap uji staging selesai.',
-      en: 'Full custom-domain activation for desk.vz.gay, all 17 app subdomains, view.vz.gay, and pub.vz.gay following staging verification.',
+      id: 'Seluruh 22 database D1 modular (220 GB) telah terhubung dengan Auto-DDL di Workers Paid; aktivasi rute penuh untuk desk.vz.gay, 17 subdomain aplikasi, cite.vz.gay, data.vz.gay, anf.vz.gay, view.vz.gay, dan pub.vz.gay.',
+      en: 'All 22 modular D1 databases (220 GB) are bound with Auto-DDL on Workers Paid; full custom-domain routing for desk.vz.gay, 17 app subdomains, cite.vz.gay, data.vz.gay, anf.vz.gay, view.vz.gay, and pub.vz.gay.',
     },
   },
   {

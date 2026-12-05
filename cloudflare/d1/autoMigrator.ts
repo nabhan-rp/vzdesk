@@ -1,0 +1,492 @@
+import type { DeskDocType } from '../../src/types/desk';
+import {
+  ALL_22_D1_SHARDS,
+  type AnyDeskD1BindingName,
+  type D1Database,
+  type ServiceDbKey,
+} from './types';
+
+export type AutoMigrationSchemaProfile =
+  | 'master'
+  | 'app_standard'
+  | 'app_forms'
+  | 'app_chat'
+  | 'service_cite'
+  | 'service_pub'
+  | 'service_anf'
+  | 'service_data';
+
+// Per-isolate idempotent cache so DDL runs automatically once per D1 binding without CLI migrations.
+const bootstrappedSchemas = new Set<string>();
+const inFlightBootstraps = new Map<string, Promise<boolean>>();
+
+const CORE_DOCUMENTS_DDL: readonly string[] = [
+  `CREATE TABLE IF NOT EXISTS documents (
+    id TEXT PRIMARY KEY,
+    type TEXT NOT NULL,
+    title TEXT NOT NULL,
+    folder TEXT NOT NULL DEFAULT 'Workspace',
+    starred INTEGER NOT NULL DEFAULT 0,
+    version INTEGER NOT NULL DEFAULT 1,
+    owner_sub TEXT NOT NULL,
+    owner_name TEXT NOT NULL,
+    owner_email TEXT NOT NULL,
+    visibility TEXT NOT NULL DEFAULT 'private',
+    unlisted_token TEXT UNIQUE,
+    unlisted_can_edit INTEGER NOT NULL DEFAULT 0,
+    payload_json TEXT NOT NULL,
+    r2_object_key TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_documents_owner_updated ON documents (owner_sub, updated_at DESC)`,
+  `CREATE INDEX IF NOT EXISTS idx_documents_type_updated ON documents (type, updated_at DESC)`,
+  `CREATE INDEX IF NOT EXISTS idx_documents_unlisted_token ON documents (unlisted_token)`,
+  `CREATE TABLE IF NOT EXISTS document_acl_emails (
+    id TEXT PRIMARY KEY,
+    document_id TEXT NOT NULL,
+    sso_email TEXT NOT NULL,
+    role TEXT NOT NULL,
+    added_at TEXT NOT NULL,
+    UNIQUE (document_id, sso_email)
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_acl_email_lookup ON document_acl_emails (sso_email, document_id)`,
+  `CREATE TABLE IF NOT EXISTS document_acl_groups (
+    document_id TEXT NOT NULL,
+    group_id TEXT NOT NULL,
+    added_at TEXT NOT NULL,
+    PRIMARY KEY (document_id, group_id)
+  )`,
+  `CREATE TABLE IF NOT EXISTS document_revisions (
+    id TEXT PRIMARY KEY,
+    document_id TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    author_sub TEXT NOT NULL,
+    author_name TEXT NOT NULL,
+    snapshot_json TEXT NOT NULL,
+    r2_object_key TEXT,
+    encoding TEXT NOT NULL DEFAULT 'json',
+    created_at TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_revisions_doc_version ON document_revisions (document_id, version DESC)`,
+  `CREATE TABLE IF NOT EXISTS document_payload_chunks (
+    document_id TEXT NOT NULL,
+    chunk_index INTEGER NOT NULL,
+    total_chunks INTEGER NOT NULL,
+    encoding TEXT NOT NULL DEFAULT 'gzip+base64',
+    sha256 TEXT NOT NULL,
+    chunk_data TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (document_id, chunk_index)
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_payload_chunks_doc ON document_payload_chunks (document_id, chunk_index ASC)`,
+];
+
+const FORMS_EXTRA_DDL: readonly string[] = [
+  `CREATE TABLE IF NOT EXISTS form_responses (
+    id TEXT PRIMARY KEY,
+    document_id TEXT NOT NULL,
+    respondent TEXT NOT NULL DEFAULT 'Anonymous',
+    values_json TEXT NOT NULL,
+    submitted_at TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_form_responses_doc ON form_responses (document_id, submitted_at DESC)`,
+  `CREATE TABLE IF NOT EXISTS user_form_preferences (
+    user_key TEXT PRIMARY KEY,
+    preferences_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )`,
+];
+
+const CHAT_EXTRA_DDL: readonly string[] = [
+  `CREATE TABLE IF NOT EXISTS chat_message_events (
+    id TEXT PRIMARY KEY,
+    document_id TEXT NOT NULL,
+    channel_id TEXT NOT NULL,
+    channel_name TEXT NOT NULL,
+    seq_id INTEGER NOT NULL,
+    sender_sub TEXT,
+    sender_name TEXT NOT NULL,
+    sender_email TEXT NOT NULL,
+    message_text TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_chat_events_doc_channel_seq ON chat_message_events (document_id, channel_id, seq_id DESC)`,
+];
+
+const PUB_SERVICE_DDL: readonly string[] = [
+  `CREATE TABLE IF NOT EXISTS document_publications (
+    document_id TEXT PRIMARY KEY,
+    doc_type TEXT NOT NULL DEFAULT 'docs',
+    slug TEXT NOT NULL UNIQUE,
+    seo_title TEXT NOT NULL,
+    seo_description TEXT NOT NULL,
+    category TEXT NOT NULL DEFAULT 'General',
+    canonical_host TEXT NOT NULL DEFAULT 'view.vz.gay',
+    alias_host TEXT NOT NULL DEFAULT 'pub.vz.gay',
+    shortlink_url TEXT,
+    view_count INTEGER NOT NULL DEFAULT 0,
+    published_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_publications_slug ON document_publications (slug)`,
+  `CREATE INDEX IF NOT EXISTS idx_publications_type ON document_publications (doc_type, updated_at DESC)`,
+  `CREATE TABLE IF NOT EXISTS ugc_public_comments (
+    id TEXT PRIMARY KEY,
+    document_id TEXT NOT NULL,
+    author_name TEXT NOT NULL,
+    author_email TEXT,
+    body TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_ugc_comments_doc ON ugc_public_comments (document_id, created_at DESC)`,
+];
+
+const CITE_SERVICE_DDL: readonly string[] = [
+  `CREATE TABLE IF NOT EXISTS cite_libraries (
+    id TEXT PRIMARY KEY,
+    owner_sub TEXT NOT NULL,
+    owner_email TEXT NOT NULL,
+    name TEXT NOT NULL,
+    default_style TEXT NOT NULL DEFAULT 'apa7',
+    items_json TEXT NOT NULL DEFAULT '[]',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_cite_libraries_owner ON cite_libraries (owner_sub, updated_at DESC)`,
+  `CREATE TABLE IF NOT EXISTS cite_items (
+    id TEXT PRIMARY KEY,
+    library_id TEXT NOT NULL,
+    owner_sub TEXT NOT NULL,
+    doi TEXT,
+    title TEXT NOT NULL,
+    authors_json TEXT NOT NULL DEFAULT '[]',
+    year TEXT,
+    source_type TEXT NOT NULL DEFAULT 'article',
+    payload_json TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_cite_items_owner ON cite_items (owner_sub, updated_at DESC)`,
+];
+
+const ANF_SERVICE_DDL: readonly string[] = [
+  `CREATE TABLE IF NOT EXISTS anf_cloud_backups (
+    id TEXT PRIMARY KEY,
+    owner_sub TEXT NOT NULL,
+    owner_name TEXT NOT NULL,
+    owner_email TEXT NOT NULL,
+    title TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    size_bytes INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_anf_backups_owner ON anf_cloud_backups (owner_sub, updated_at DESC)`,
+  `CREATE TABLE IF NOT EXISTS log_masters (
+    master_id TEXT PRIMARY KEY,
+    entity_type TEXT NOT NULL,
+    entity_id TEXT NOT NULL,
+    doc_type TEXT,
+    owner_sub TEXT NOT NULL,
+    title TEXT NOT NULL,
+    latest_rev_id TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_log_masters_owner ON log_masters (owner_sub, updated_at DESC)`,
+  `CREATE TABLE IF NOT EXISTS cow_master_blobs (
+    blob_hash TEXT PRIMARY KEY,
+    owner_sub TEXT NOT NULL,
+    encoding TEXT NOT NULL DEFAULT 'json',
+    payload_text TEXT NOT NULL,
+    byte_size INTEGER NOT NULL,
+    ref_count INTEGER NOT NULL DEFAULT 1,
+    storage_tier TEXT NOT NULL DEFAULT 'd1_hot',
+    archive_key TEXT,
+    compressed_bytes INTEGER,
+    created_at TEXT NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS cow_revision_deltas (
+    rev_id TEXT PRIMARY KEY,
+    master_id TEXT NOT NULL,
+    doc_id TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    base_blob_hash TEXT NOT NULL,
+    parent_rev_id TEXT,
+    chain_depth INTEGER NOT NULL DEFAULT 0,
+    strategy TEXT NOT NULL,
+    delta_json TEXT NOT NULL,
+    changed_keys_json TEXT NOT NULL DEFAULT '[]',
+    delta_bytes INTEGER NOT NULL DEFAULT 0,
+    logical_full_bytes INTEGER NOT NULL DEFAULT 0,
+    is_named_snapshot INTEGER NOT NULL DEFAULT 0,
+    snapshot_note TEXT,
+    storage_tier TEXT NOT NULL DEFAULT 'd1_hot',
+    archive_key TEXT,
+    compressed_bytes INTEGER,
+    actor_sub TEXT NOT NULL,
+    actor_name TEXT NOT NULL,
+    summary_label TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_cow_revs_doc_created ON cow_revision_deltas (doc_id, created_at DESC)`,
+  `CREATE TABLE IF NOT EXISTS unified_audit_logs (
+    id TEXT PRIMARY KEY,
+    master_id TEXT NOT NULL,
+    owner_sub TEXT NOT NULL,
+    domain TEXT NOT NULL,
+    action_code TEXT NOT NULL,
+    storage_strategy TEXT NOT NULL DEFAULT 'metadata_only',
+    entity_id TEXT,
+    doc_type TEXT,
+    title TEXT NOT NULL,
+    category TEXT,
+    format TEXT,
+    file_name TEXT,
+    mime_type TEXT,
+    size_bytes INTEGER,
+    delta_bytes INTEGER DEFAULT 0,
+    logical_full_bytes INTEGER,
+    cow_rev_id TEXT,
+    record_count INTEGER,
+    summary_note TEXT,
+    meta_delta_json TEXT,
+    actor_sub TEXT,
+    actor_name TEXT NOT NULL,
+    actor_email TEXT,
+    created_at TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_unified_logs_owner_created ON unified_audit_logs (owner_sub, created_at DESC)`,
+  `CREATE INDEX IF NOT EXISTS idx_unified_logs_domain_created ON unified_audit_logs (domain, created_at DESC)`,
+  `CREATE INDEX IF NOT EXISTS idx_unified_logs_entity ON unified_audit_logs (entity_id, created_at DESC)`,
+];
+
+const DATA_SERVICE_DDL: readonly string[] = [
+  `CREATE TABLE IF NOT EXISTS workspace_r2_objects (
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    owner_sub TEXT NOT NULL,
+    r2_key TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_r2_objects_owner_kind ON workspace_r2_objects (owner_sub, kind, updated_at DESC)`,
+  `CREATE TABLE IF NOT EXISTS shared_buckets (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    owner_sub TEXT NOT NULL,
+    owner_name TEXT NOT NULL,
+    owner_email TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_shared_buckets_owner ON shared_buckets (owner_sub, updated_at DESC)`,
+];
+
+const MASTER_EXTRA_DDL: readonly string[] = [
+  `CREATE TABLE IF NOT EXISTS global_config (
+    config_key TEXT PRIMARY KEY,
+    config_value TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS db_shards (
+    shard_key TEXT PRIMARY KEY,
+    binding_name TEXT NOT NULL,
+    database_name TEXT NOT NULL,
+    subdomain TEXT NOT NULL,
+    role TEXT NOT NULL,
+    max_capacity_gb INTEGER NOT NULL DEFAULT 10,
+    status TEXT NOT NULL DEFAULT 'active',
+    updated_at TEXT NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS user_blocks (
+    id TEXT PRIMARY KEY,
+    blocker_sub TEXT NOT NULL,
+    blocker_email TEXT NOT NULL,
+    blocked_email TEXT NOT NULL,
+    blocked_name TEXT,
+    reason TEXT,
+    created_at TEXT NOT NULL,
+    UNIQUE (blocker_sub, blocked_email)
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_user_blocks_blocker ON user_blocks (blocker_sub, created_at DESC)`,
+  `CREATE INDEX IF NOT EXISTS idx_user_blocks_target_email ON user_blocks (blocked_email, blocker_email)`,
+  `CREATE TABLE IF NOT EXISTS platform_bans (
+    id TEXT PRIMARY KEY,
+    banned_email TEXT NOT NULL UNIQUE,
+    banned_sub TEXT,
+    reason TEXT NOT NULL,
+    related_ticket_id TEXT,
+    banned_by_email TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_platform_bans_email ON platform_bans (banned_email)`,
+];
+
+export function resolveSchemaProfileForApp(docType: DeskDocType): AutoMigrationSchemaProfile {
+  if (docType === 'forms') return 'app_forms';
+  if (docType === 'chat') return 'app_chat';
+  return 'app_standard';
+}
+
+export function resolveSchemaProfileForService(service: ServiceDbKey): AutoMigrationSchemaProfile {
+  if (service === 'cite') return 'service_cite';
+  if (service === 'pub') return 'service_pub';
+  if (service === 'anf') return 'service_anf';
+  if (service === 'data') return 'service_data';
+  return 'master';
+}
+
+export function getDdlStatementsForProfile(profile: AutoMigrationSchemaProfile): string[] {
+  switch (profile) {
+    case 'app_standard':
+      return [...CORE_DOCUMENTS_DDL];
+    case 'app_forms':
+      return [...CORE_DOCUMENTS_DDL, ...FORMS_EXTRA_DDL];
+    case 'app_chat':
+      return [...CORE_DOCUMENTS_DDL, ...CHAT_EXTRA_DDL];
+    case 'service_cite':
+      return [...CITE_SERVICE_DDL];
+    case 'service_pub':
+      return [...PUB_SERVICE_DDL];
+    case 'service_anf':
+      return [...ANF_SERVICE_DDL];
+    case 'service_data':
+      return [...DATA_SERVICE_DDL];
+    case 'master':
+      // Master DB keeps backward-compatible legacy tables + global registry/config + moderation
+      return [
+        ...MASTER_EXTRA_DDL,
+        ...CORE_DOCUMENTS_DDL,
+        ...FORMS_EXTRA_DDL,
+        ...CHAT_EXTRA_DDL,
+        ...PUB_SERVICE_DDL,
+        ...CITE_SERVICE_DDL,
+        ...ANF_SERVICE_DDL,
+        ...DATA_SERVICE_DDL,
+      ];
+  }
+}
+
+/**
+ * Safe incremental column migrations for pre-existing tables (e.g. legacy `vz_desk_db` Master DB).
+ */
+async function applySafeColumnAlterations(
+  db: D1Database,
+  profile: AutoMigrationSchemaProfile
+): Promise<void> {
+  const alterCandidates: string[] = [];
+  if (profile === 'master' || profile === 'service_pub') {
+    alterCandidates.push(`ALTER TABLE document_publications ADD COLUMN doc_type TEXT NOT NULL DEFAULT 'docs'`);
+  }
+  if (
+    profile === 'master' ||
+    profile === 'app_standard' ||
+    profile === 'app_forms' ||
+    profile === 'app_chat'
+  ) {
+    alterCandidates.push(`ALTER TABLE document_revisions ADD COLUMN r2_object_key TEXT`);
+    alterCandidates.push(`ALTER TABLE document_revisions ADD COLUMN encoding TEXT NOT NULL DEFAULT 'json'`);
+  }
+  if (profile === 'master' || profile === 'service_anf') {
+    alterCandidates.push(`ALTER TABLE cow_master_blobs ADD COLUMN storage_tier TEXT NOT NULL DEFAULT 'd1_hot'`);
+    alterCandidates.push(`ALTER TABLE cow_master_blobs ADD COLUMN archive_key TEXT`);
+    alterCandidates.push(`ALTER TABLE cow_master_blobs ADD COLUMN compressed_bytes INTEGER`);
+    alterCandidates.push(`ALTER TABLE cow_revision_deltas ADD COLUMN is_named_snapshot INTEGER NOT NULL DEFAULT 0`);
+    alterCandidates.push(`ALTER TABLE cow_revision_deltas ADD COLUMN snapshot_note TEXT`);
+    alterCandidates.push(`ALTER TABLE cow_revision_deltas ADD COLUMN storage_tier TEXT NOT NULL DEFAULT 'd1_hot'`);
+    alterCandidates.push(`ALTER TABLE cow_revision_deltas ADD COLUMN archive_key TEXT`);
+    alterCandidates.push(`ALTER TABLE cow_revision_deltas ADD COLUMN compressed_bytes INTEGER`);
+  }
+
+  for (const sql of alterCandidates) {
+    try {
+      await db.prepare(sql).run();
+    } catch {
+      // Column already exists — safe no-op
+    }
+  }
+}
+
+async function seedMasterShardRegistry(db: D1Database): Promise<void> {
+  const now = new Date().toISOString();
+  for (const shard of ALL_22_D1_SHARDS) {
+    try {
+      await db
+        .prepare(
+          `INSERT INTO db_shards (
+            shard_key, binding_name, database_name, subdomain, role, max_capacity_gb, status, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, 'active', ?)
+          ON CONFLICT(shard_key) DO UPDATE SET
+            binding_name = excluded.binding_name,
+            database_name = excluded.database_name,
+            subdomain = excluded.subdomain,
+            role = excluded.role,
+            max_capacity_gb = excluded.max_capacity_gb,
+            updated_at = excluded.updated_at`
+        )
+        .bind(
+          shard.key,
+          shard.bindingName,
+          shard.databaseName,
+          shard.subdomain,
+          shard.role,
+          shard.maxCapacityGb,
+          now
+        )
+        .run();
+    } catch {
+      // Non-fatal registry sync
+    }
+  }
+}
+
+/**
+ * Automatically creates required tables & indexes inside any Cloudflare D1 binding
+ * the first time an isolate accesses it — eliminating manual `wrangler d1 execute` or Dashboard GUI steps.
+ */
+export async function ensureD1SchemaReady(
+  db: D1Database | undefined,
+  bindingName: AnyDeskD1BindingName,
+  profile: AutoMigrationSchemaProfile
+): Promise<boolean> {
+  if (!db) return false;
+  const cacheKey = `${bindingName}:${profile}`;
+  if (bootstrappedSchemas.has(cacheKey)) return true;
+
+  const existingPromise = inFlightBootstraps.get(cacheKey);
+  if (existingPromise) return existingPromise;
+
+  const runPromise = (async () => {
+    try {
+      const statements = getDdlStatementsForProfile(profile);
+      for (const sql of statements) {
+        await db.prepare(sql).run();
+      }
+      await applySafeColumnAlterations(db, profile);
+      if (profile === 'master') {
+        await seedMasterShardRegistry(db);
+      }
+      bootstrappedSchemas.add(cacheKey);
+      return true;
+    } catch {
+      return false;
+    } finally {
+      inFlightBootstraps.delete(cacheKey);
+    }
+  })();
+
+  inFlightBootstraps.set(cacheKey, runPromise);
+  return runPromise;
+}
+
+/**
+ * Reset in-memory isolate bootstrap cache (used by automated tests).
+ */
+export function resetAutoMigratorCacheForTests(): void {
+  bootstrappedSchemas.clear();
+  inFlightBootstraps.clear();
+}

@@ -1,0 +1,308 @@
+import { ALL_DESK_DOC_TYPES, type DeskDocType, type DeskDocument } from '../../src/types/desk';
+import {
+  ensureD1SchemaReady,
+  resolveSchemaProfileForApp,
+  resolveSchemaProfileForService,
+  type AutoMigrationSchemaProfile,
+} from './autoMigrator';
+import {
+  ALL_22_D1_SHARDS,
+  APP_D1_BINDING_MAP,
+  SERVICE_D1_BINDING_MAP,
+  type AnyDeskD1BindingName,
+  type D1Database,
+  type DeskMultiD1Bindings,
+  type ServiceDbKey,
+} from './types';
+
+export interface ResolvedD1Target {
+  db: D1Database;
+  bindingName: AnyDeskD1BindingName;
+  profile: AutoMigrationSchemaProfile;
+  isDedicated: boolean;
+}
+
+export interface D1TopologyStatus {
+  totalConfiguredShards: number;
+  totalProvisionedBindings: number;
+  nominalCapacityGb: number;
+  provisionedCapacityGb: number;
+  autoDdlEnabled: true;
+  masterFallbackEnabled: boolean;
+  shards: Array<{
+    key: string;
+    bindingName: AnyDeskD1BindingName;
+    databaseName: string;
+    subdomain: string;
+    role: 'master' | 'app' | 'service';
+    bound: boolean;
+    fallbackToMaster: boolean;
+  }>;
+}
+
+/**
+ * Resolves the primary WRITE database for any of the 17 document types.
+ * Writes ALWAYS target the dedicated per-app D1 DB (`DB_DOCS`, `DB_SHEETS`, etc.) when bound,
+ * and gracefully fall back to `DESK_DB` (Master DB) only if that per-app DB is not yet bound in Wrangler.
+ */
+export function resolveAppWriteDb(
+  env: DeskMultiD1Bindings,
+  docType: DeskDocType
+): ResolvedD1Target | null {
+  const bindingName = APP_D1_BINDING_MAP[docType];
+  const dedicatedDb = env[bindingName];
+  if (dedicatedDb) {
+    return {
+      db: dedicatedDb,
+      bindingName,
+      profile: resolveSchemaProfileForApp(docType),
+      isDedicated: true,
+    };
+  }
+  if (env.DESK_DB) {
+    return {
+      db: env.DESK_DB,
+      bindingName: 'DESK_DB',
+      profile: 'master',
+      isDedicated: false,
+    };
+  }
+  return null;
+}
+
+/**
+ * Resolves the primary database for a dedicated service (`cite`, `pub`, `anf`, `data`, or `master`).
+ * Falls back transparently to `DESK_DB` (Master DB) if the dedicated service DB is not yet bound.
+ */
+export function resolveServiceWriteDb(
+  env: DeskMultiD1Bindings,
+  service: ServiceDbKey
+): ResolvedD1Target | null {
+  const bindingName = SERVICE_D1_BINDING_MAP[service];
+  const dedicatedDb = env[bindingName];
+  if (dedicatedDb) {
+    return {
+      db: dedicatedDb,
+      bindingName,
+      profile: resolveSchemaProfileForService(service),
+      isDedicated: service !== 'master',
+    };
+  }
+  if (env.DESK_DB) {
+    return {
+      db: env.DESK_DB,
+      bindingName: 'DESK_DB',
+      profile: 'master',
+      isDedicated: false,
+    };
+  }
+  return null;
+}
+
+/**
+ * Resolves ordered READ candidates for a given document type:
+ * 1. Dedicated per-app DB first (authoritative for all new/updated files)
+ * 2. Master DB (`DESK_DB`) second as automatic read-fallback for pre-migration legacy data
+ */
+export function resolveAppReadDbs(
+  env: DeskMultiD1Bindings,
+  docType: DeskDocType
+): ResolvedD1Target[] {
+  const targets: ResolvedD1Target[] = [];
+  const bindingName = APP_D1_BINDING_MAP[docType];
+  const dedicatedDb = env[bindingName];
+  if (dedicatedDb) {
+    targets.push({
+      db: dedicatedDb,
+      bindingName,
+      profile: resolveSchemaProfileForApp(docType),
+      isDedicated: true,
+    });
+  }
+  if (env.DESK_DB && env.DESK_DB !== dedicatedDb) {
+    targets.push({
+      db: env.DESK_DB,
+      bindingName: 'DESK_DB',
+      profile: 'master',
+      isDedicated: false,
+    });
+  }
+  return targets;
+}
+
+/**
+ * Resolves ordered READ candidates for a dedicated service (`cite`, `pub`, `anf`, `data`):
+ * 1. Dedicated service DB first
+ * 2. Master DB (`DESK_DB`) second as read-fallback for legacy rows
+ */
+export function resolveServiceReadDbs(
+  env: DeskMultiD1Bindings,
+  service: ServiceDbKey
+): ResolvedD1Target[] {
+  const targets: ResolvedD1Target[] = [];
+  const bindingName = SERVICE_D1_BINDING_MAP[service];
+  const dedicatedDb = env[bindingName];
+  if (dedicatedDb) {
+    targets.push({
+      db: dedicatedDb,
+      bindingName,
+      profile: resolveSchemaProfileForService(service),
+      isDedicated: service !== 'master',
+    });
+  }
+  if (service !== 'master' && env.DESK_DB && env.DESK_DB !== dedicatedDb) {
+    targets.push({
+      db: env.DESK_DB,
+      bindingName: 'DESK_DB',
+      profile: 'master',
+      isDedicated: false,
+    });
+  }
+  return targets;
+}
+
+/**
+ * Returns all unique D1 targets that may contain documents.
+ * - When `filterDocType` is provided (e.g. `sheets.vz.gay`), returns at most 2 targets: `[DB_SHEETS, DESK_DB]`.
+ * - When omitted (Hub `desk.vz.gay`), returns all bound per-app DBs first followed by `DESK_DB` fallback.
+ */
+export function resolveAllDocumentReadDbs(
+  env: DeskMultiD1Bindings,
+  filterDocType?: DeskDocType
+): ResolvedD1Target[] {
+  if (filterDocType) {
+    return resolveAppReadDbs(env, filterDocType);
+  }
+
+  const seen = new Set<D1Database>();
+  const targets: ResolvedD1Target[] = [];
+
+  for (const dt of ALL_DESK_DOC_TYPES) {
+    const bindingName = APP_D1_BINDING_MAP[dt];
+    const db = env[bindingName];
+    if (db && !seen.has(db)) {
+      seen.add(db);
+      targets.push({
+        db,
+        bindingName,
+        profile: resolveSchemaProfileForApp(dt),
+        isDedicated: true,
+      });
+    }
+  }
+
+  if (env.DESK_DB && !seen.has(env.DESK_DB)) {
+    seen.add(env.DESK_DB);
+    targets.push({
+      db: env.DESK_DB,
+      bindingName: 'DESK_DB',
+      profile: 'master',
+      isDedicated: false,
+    });
+  }
+
+  return targets;
+}
+
+/**
+ * Ensures the target DB's schema is auto-bootstrapped (Zero-CLI Auto-DDL) and returns the ready target.
+ */
+export async function getReadyAppWriteDb(
+  env: DeskMultiD1Bindings,
+  docType: DeskDocType
+): Promise<ResolvedD1Target | null> {
+  const target = resolveAppWriteDb(env, docType);
+  if (!target) return null;
+  const ok = await ensureD1SchemaReady(target.db, target.bindingName, target.profile);
+  return ok ? target : null;
+}
+
+export async function getReadyServiceWriteDb(
+  env: DeskMultiD1Bindings,
+  service: ServiceDbKey
+): Promise<ResolvedD1Target | null> {
+  const target = resolveServiceWriteDb(env, service);
+  if (!target) return null;
+  const ok = await ensureD1SchemaReady(target.db, target.bindingName, target.profile);
+  return ok ? target : null;
+}
+
+export async function getReadyReadTargets(
+  targets: ResolvedD1Target[]
+): Promise<ResolvedD1Target[]> {
+  const results = await Promise.all(
+    targets.map(async (target) => {
+      const ok = await ensureD1SchemaReady(target.db, target.bindingName, target.profile);
+      return ok ? target : null;
+    })
+  );
+  return results.filter((t): t is ResolvedD1Target => t !== null);
+}
+
+/**
+ * Merges documents read from per-app shards and Master DB fallback.
+ * Dedicated shard rows ALWAYS take precedence over stale legacy rows in Master DB
+ * (or higher `version` / newer `updatedAt` wins if both come from equal priority).
+ */
+export function mergeDeduplicatedShardDocuments(
+  entries: Array<{ doc: DeskDocument; fromDedicatedShard: boolean }>
+): DeskDocument[] {
+  const byId = new Map<string, { doc: DeskDocument; fromDedicatedShard: boolean }>();
+
+  for (const entry of entries) {
+    const existing = byId.get(entry.doc.id);
+    if (!existing) {
+      byId.set(entry.doc.id, entry);
+      continue;
+    }
+    // Prefer dedicated shard over legacy Master fallback
+    if (entry.fromDedicatedShard && !existing.fromDedicatedShard) {
+      byId.set(entry.doc.id, entry);
+      continue;
+    }
+    if (!entry.fromDedicatedShard && existing.fromDedicatedShard) {
+      continue;
+    }
+    // Same priority: pick higher version or newer updatedAt
+    const entryUpdated = Date.parse(entry.doc.updatedAt || '') || 0;
+    const existingUpdated = Date.parse(existing.doc.updatedAt || '') || 0;
+    if (
+      (entry.doc.version || 0) > (existing.doc.version || 0) ||
+      entryUpdated > existingUpdated
+    ) {
+      byId.set(entry.doc.id, entry);
+    }
+  }
+
+  return Array.from(byId.values())
+    .map((e) => e.doc)
+    .sort((a, b) => (Date.parse(b.updatedAt || '') || 0) - (Date.parse(a.updatedAt || '') || 0));
+}
+
+export function buildD1TopologySummary(env: DeskMultiD1Bindings): D1TopologyStatus {
+  const hasMaster = Boolean(env.DESK_DB);
+  let provisionedCount = 0;
+  const shards = ALL_22_D1_SHARDS.map((shard) => {
+    const bound = Boolean(env[shard.bindingName]);
+    if (bound) provisionedCount += 1;
+    return {
+      key: shard.key,
+      bindingName: shard.bindingName,
+      databaseName: shard.databaseName,
+      subdomain: shard.subdomain,
+      role: shard.role,
+      bound,
+      fallbackToMaster: !bound && hasMaster && shard.role !== 'master',
+    };
+  });
+
+  return {
+    totalConfiguredShards: ALL_22_D1_SHARDS.length,
+    totalProvisionedBindings: provisionedCount,
+    nominalCapacityGb: ALL_22_D1_SHARDS.reduce((sum, s) => sum + s.maxCapacityGb, 0),
+    provisionedCapacityGb: provisionedCount * 10,
+    autoDdlEnabled: true,
+    masterFallbackEnabled: hasMaster,
+    shards,
+  };
+}

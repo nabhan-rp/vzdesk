@@ -68,6 +68,7 @@ import {
 } from '../utils/ownershipAndTags';
 import { evaluateSharePermissionsMatrix } from '../utils/securityPolicy';
 import { computeUserStorageSummary, formatBytesHuman } from '../utils/storageMeter';
+import { getScopedServiceIdentity } from '../utils/subdomainScope';
 import { getVzFileInputAcceptString } from '../utils/vzFileEcosystem';
 import { CitationManagerModal } from './CitationManagerModal';
 import { DocsProfilePickerModal } from './DocsProfilePickerModal';
@@ -109,6 +110,11 @@ interface WorkspaceHomeProps {
   onReportDocument?: (doc: DeskDocument) => void;
   onBlockUser?: (target: { email: string; name?: string }) => void;
   searchInputRef?: RefObject<HTMLInputElement | null>;
+  otherAppsSharedCount?: number;
+  onOpenHubSharedWithMe?: () => void;
+  externalOpenTemplatesNonce?: number;
+  externalOpenCitationsNonce?: number;
+  externalTriggerOfficeImportNonce?: number;
 }
 
 const APP_ICON_MAP: Record<DeskDocType, string> = Object.fromEntries(
@@ -156,6 +162,11 @@ export function WorkspaceHome({
   onReportDocument,
   onBlockUser,
   searchInputRef,
+  otherAppsSharedCount = 0,
+  onOpenHubSharedWithMe,
+  externalOpenTemplatesNonce = 0,
+  externalOpenCitationsNonce = 0,
+  externalTriggerOfficeImportNonce = 0,
 }: WorkspaceHomeProps) {
   const t = DESK_COPY[lang];
   const [launchCategory, setLaunchCategory] = useState<VzDeskGroupId>('documents_publishing');
@@ -230,6 +241,30 @@ export function WorkspaceHome({
   const dedicatedAppSpec = dedicatedType
     ? VZ_DESK_SUITE_APPS.find((a) => a.docType === dedicatedType)
     : null;
+  const scopedIdentity = useMemo(
+    () => getScopedServiceIdentity(hostContext, lang),
+    [hostContext, lang]
+  );
+
+  useEffect(() => {
+    if (externalOpenTemplatesNonce > 0) setTemplatesModalOpen(true);
+  }, [externalOpenTemplatesNonce]);
+
+  useEffect(() => {
+    if (externalOpenCitationsNonce > 0) setCitationModalOpen(true);
+  }, [externalOpenCitationsNonce]);
+
+  useEffect(() => {
+    if (externalTriggerOfficeImportNonce > 0) {
+      officeFileInputRef.current?.click();
+    }
+  }, [externalTriggerOfficeImportNonce]);
+
+  useEffect(() => {
+    if (isDedicatedApp && fileManagerTab !== 'documents') {
+      setFileManagerTab('documents');
+    }
+  }, [isDedicatedApp, fileManagerTab]);
 
   const effectiveFilter = isDedicatedApp && filter === 'all' && dedicatedType ? dedicatedType : filter;
 
@@ -950,14 +985,20 @@ export function WorkspaceHome({
         <div className="max-w-2xl min-w-0">
           <p className="font-mono text-[11px] sm:text-xs text-blue-600 dark:text-blue-400 truncate">
             {mode === 'shared_with_me'
-              ? 'desk.vz.gay · Kolaborasi & Berkas Dibagikan'
+              ? isDedicatedApp && dedicatedMeta
+                ? `${dedicatedMeta.domain} · ${dedicatedMeta.label} · Dibagikan ke Saya`
+                : 'desk.vz.gay · Kolaborasi & Berkas Dibagikan'
               : isDedicatedApp && dedicatedMeta
-              ? `${dedicatedMeta.domain} · Dedicated Subdomain · Hybrid VZ Desk`
-              : 'desk.vz.gay · 17 Hybrid Subdomains · cite.vz.gay · view.vz.gay'}
+              ? `${dedicatedMeta.domain} · Dedicated App Subdomain · vz_${dedicatedType}_db`
+              : 'desk.vz.gay · 17 Hybrid Subdomains · cite.vz.gay · anf.vz.gay · view.vz.gay'}
           </p>
           <h1 className="mt-1.5 font-display text-xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white text-balance">
             {mode === 'shared_with_me'
-              ? lang === 'id'
+              ? isDedicatedApp && dedicatedMeta
+                ? lang === 'id'
+                  ? `${dedicatedMeta.label} Dibagikan ke Saya`
+                  : `${dedicatedMeta.label} Shared with Me`
+                : lang === 'id'
                 ? 'Dibagikan kepada Saya'
                 : 'Shared with Me'
               : isDedicatedApp && dedicatedMeta
@@ -966,7 +1007,11 @@ export function WorkspaceHome({
           </h1>
           <p className="mt-1.5 text-xs sm:text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
             {mode === 'shared_with_me'
-              ? lang === 'id'
+              ? isDedicatedApp && dedicatedMeta
+                ? lang === 'id'
+                  ? `Halaman Dibagikan ke Saya ini hanya menampilkan berkas ${dedicatedMeta.label} yang dibagikan kepada akun SSO Anda.`
+                  : `This Shared with Me view only displays ${dedicatedMeta.label} files shared with your SSO account.`
+                : lang === 'id'
                 ? 'Dokumen dari rekan tim atau grup VZ Groups yang dibagikan kepada akun SSO Anda. Izin unduh, salin, dan pintasan mengikuti matriks pemilik.'
                 : 'Documents shared with your SSO account by teammates or VZ Groups. Download, copy, and shortcut actions follow owner permissions.'
               : isDedicatedApp && dedicatedAppSpec
@@ -977,7 +1022,13 @@ export function WorkspaceHome({
 
         <div className="grid grid-cols-3 sm:flex items-center gap-3 sm:gap-6 text-xs text-slate-500 dark:text-slate-400 border-t md:border-t-0 pt-3 md:pt-0 border-slate-200 dark:border-[#232732] shrink-0">
           <div>
-            <div className="truncate">{t.home.statTotalFiles}</div>
+            <div className="truncate">
+              {isDedicatedApp && dedicatedMeta
+                ? lang === 'id'
+                  ? `Berkas ${dedicatedMeta.short}`
+                  : `${dedicatedMeta.short} Files`
+                : t.home.statTotalFiles}
+            </div>
             <div className="mt-0.5 font-mono text-sm sm:text-base font-semibold text-slate-900 dark:text-white tabular-nums">
               {visibleDocs.length}
             </div>
@@ -999,9 +1050,63 @@ export function WorkspaceHome({
         </div>
       </div>
 
+      {/* Explicit Scoped Shared With Me Disclaimer Banner on Dedicated Subdomains */}
+      {mode === 'shared_with_me' && isDedicatedApp && dedicatedMeta && (
+        <div
+          data-testid="scoped-shared-disclaimer"
+          className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border border-blue-200/80 dark:border-blue-500/30 bg-blue-50/60 dark:bg-blue-950/25 px-4 py-3 text-xs text-blue-900 dark:text-blue-200"
+        >
+          <div className="flex items-start gap-2.5 min-w-0">
+            <Users className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0 mt-0.5" />
+            <div className="space-y-0.5">
+              <p className="font-semibold">
+                {lang === 'id'
+                  ? `Isolasi Subdomain Aktif: Hanya menampilkan file ${dedicatedMeta.label} yang dibagikan`
+                  : `Subdomain Isolation Active: Showing shared ${dedicatedMeta.label} files only`}
+              </p>
+              <p className="text-blue-800/85 dark:text-blue-300/85 leading-relaxed">
+                {otherAppsSharedCount > 0
+                  ? lang === 'id'
+                    ? `Terdapat ${otherAppsSharedCount} berkas bersama dari aplikasi lain yang disembunyikan di subdomain ini. Buka Hub desk.vz.gay untuk melihat semuanya.`
+                    : `There are ${otherAppsSharedCount} shared file(s) from other apps hidden on this subdomain. Open the desk.vz.gay Hub to view all of them.`
+                  : lang === 'id'
+                  ? `Halaman Dibagikan ke Saya ini hanya menampilkan berkas ${dedicatedMeta.label}. Untuk berkas kolaborasi dari aplikasi lain, buka Hub desk.vz.gay.`
+                  : `This Shared with Me list only displays ${dedicatedMeta.label} files. Open desk.vz.gay Hub to view shared files from other apps.`}
+              </p>
+            </div>
+          </div>
+          {onOpenHubSharedWithMe && (
+            <button
+              type="button"
+              data-testid="open-hub-shared-btn"
+              onClick={onOpenHubSharedWithMe}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-[#13161C] border border-blue-200 dark:border-blue-500/40 text-blue-700 dark:text-blue-300 font-semibold hover:bg-blue-50 dark:hover:bg-blue-500/10 shrink-0 cursor-pointer whitespace-nowrap"
+            >
+              <span>
+                {lang === 'id' ? 'Buka Berbagi Hub (desk.vz.gay)' : 'Open Hub Shared (desk.vz.gay)'}
+              </span>
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Always-mounted Office Auto-Convert hidden input (also triggered from Dedicated Sidebar Tools) */}
+      <input
+        ref={officeFileInputRef}
+        type="file"
+        accept={OFFICE_AUTO_CONVERT_ACCEPT}
+        className="hidden"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          if (file) void handleOpenAndConvertOfficeFile(file);
+          e.target.value = '';
+        }}
+      />
+
       {mode === 'all' && (
         <>
-          {/* Dedicated Action Strip */}
+          {/* Hub-Only 3-Card Ecosystem Strip (Hidden on Dedicated App Subdomains!) */}
+          {!isDedicatedApp && (
           <section
             aria-label={lang === 'id' ? 'Tab Template, Konversi Otomatis & Sitasi' : 'Templates Tab, Auto-Convert & Citations'}
             className="grid grid-cols-1 md:grid-cols-3 gap-3"
@@ -1038,17 +1143,6 @@ export function WorkspaceHome({
             </button>
 
             <div className="p-4 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] hover:border-emerald-500 transition-colors flex flex-col justify-between gap-2">
-              <input
-                ref={officeFileInputRef}
-                type="file"
-                accept={OFFICE_AUTO_CONVERT_ACCEPT}
-                className="hidden"
-                onChange={(e) => {
-                  const file = e.target.files?.[0];
-                  if (file) void handleOpenAndConvertOfficeFile(file);
-                  e.target.value = '';
-                }}
-              />
               <button
                 type="button"
                 disabled={convertingOffice}
@@ -1113,6 +1207,7 @@ export function WorkspaceHome({
               </span>
             </button>
           </section>
+          )}
 
           {conversionFeedback && (
             <div
@@ -1138,7 +1233,7 @@ export function WorkspaceHome({
           {isDedicatedApp && dedicatedType && dedicatedMeta ? (
             <section className="p-4 sm:p-5 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] flex flex-wrap items-center justify-between gap-4">
               <div className="flex items-center gap-3 min-w-0">
-                <div className="w-10 h-10 rounded-lg bg-blue-600 text-white flex items-center justify-center shrink-0">
+                <div className={`w-10 h-10 rounded-lg ${scopedIdentity.accentBgClass} text-white flex items-center justify-center shrink-0`}>
                   <ServiceIcon name={APP_ICON_MAP[dedicatedType]} className="w-5 h-5" />
                 </div>
                 <div className="min-w-0">
@@ -1156,7 +1251,7 @@ export function WorkspaceHome({
                 <button
                   type="button"
                   onClick={() => setTemplatesModalOpen(true)}
-                  className="flex-1 sm:flex-initial justify-center px-3.5 py-2 rounded-lg border border-blue-200 dark:border-blue-500/30 bg-blue-50/70 dark:bg-blue-500/10 text-blue-700 dark:text-blue-300 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                  className="flex-1 sm:flex-initial justify-center px-3.5 py-2 rounded-lg border border-slate-200 dark:border-[#2A3040] bg-slate-50 dark:bg-[#191D26] hover:bg-slate-100 dark:hover:bg-[#232836] text-slate-700 dark:text-slate-200 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors"
                 >
                   <LayoutTemplate className="w-3.5 h-3.5" />
                   <span>{lang === 'id' ? 'Galeri Template' : 'Templates'}</span>
@@ -1164,7 +1259,7 @@ export function WorkspaceHome({
                 <button
                   type="button"
                   onClick={() => handleRequestCreateDoc(dedicatedType)}
-                  className="flex-1 sm:flex-initial justify-center px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                  className={`flex-1 sm:flex-initial justify-center px-4 py-2 rounded-lg ${scopedIdentity.accentBgClass} hover:opacity-95 text-white text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-opacity`}
                 >
                   <Plus className="w-4 h-4" />
                   <span>
@@ -1292,65 +1387,67 @@ export function WorkspaceHome({
         </>
       )}
 
-      {/* Unified File Manager Primary Tabs: Documents vs Assets Gallery (/assets) vs Custom Fonts (/fonts) */}
+      {/* Unified File Manager Primary Tabs (Hub Only — Hidden on Dedicated App Subdomains!) */}
       <section aria-label={t.home.recentFiles} className="space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 dark:border-[#232732] pb-3">
-          <div className="flex items-center gap-1.5 p-1 rounded-xl bg-slate-100 dark:bg-[#161A23] overflow-x-auto no-scrollbar max-w-full">
-            <button
-              type="button"
-              data-testid="file-manager-tab-documents"
-              onClick={() => setFileManagerTab('documents')}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                fileManagerTab === 'documents'
-                  ? 'bg-white dark:bg-[#242A37] text-slate-900 dark:text-white shadow-xs'
-                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-              }`}
-            >
-              <Folder className="w-3.5 h-3.5 text-blue-600" />
-              <span>
-                {lang === 'id' ? 'Berkas Dokumen' : 'Document Files'} ({visibleDocs.length})
-              </span>
-            </button>
-            <button
-              type="button"
-              data-testid="file-manager-tab-assets"
-              onClick={() => setFileManagerTab('assets')}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                fileManagerTab === 'assets'
-                  ? 'bg-white dark:bg-[#242A37] text-slate-900 dark:text-white shadow-xs'
-                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-              }`}
-            >
-              <ImageIcon className="w-3.5 h-3.5 text-emerald-600" />
-              <span>{lang === 'id' ? 'Galeri Aset (/assets)' : 'Assets Gallery (/assets)'}</span>
-            </button>
-            <button
-              type="button"
-              data-testid="file-manager-tab-fonts"
-              onClick={() => setFileManagerTab('fonts')}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                fileManagerTab === 'fonts'
-                  ? 'bg-white dark:bg-[#242A37] text-slate-900 dark:text-white shadow-xs'
-                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-              }`}
-            >
-              <Type className="w-3.5 h-3.5 text-indigo-600" />
-              <span>{lang === 'id' ? 'Koleksi Font (/fonts)' : 'Custom Fonts (/fonts)'}</span>
-            </button>
+        {!isDedicatedApp && (
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 dark:border-[#232732] pb-3">
+            <div className="flex items-center gap-1.5 p-1 rounded-xl bg-slate-100 dark:bg-[#161A23] overflow-x-auto no-scrollbar max-w-full">
+              <button
+                type="button"
+                data-testid="file-manager-tab-documents"
+                onClick={() => setFileManagerTab('documents')}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  fileManagerTab === 'documents'
+                    ? 'bg-white dark:bg-[#242A37] text-slate-900 dark:text-white shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                }`}
+              >
+                <Folder className="w-3.5 h-3.5 text-blue-600" />
+                <span>
+                  {lang === 'id' ? 'Berkas Dokumen' : 'Document Files'} ({visibleDocs.length})
+                </span>
+              </button>
+              <button
+                type="button"
+                data-testid="file-manager-tab-assets"
+                onClick={() => setFileManagerTab('assets')}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  fileManagerTab === 'assets'
+                    ? 'bg-white dark:bg-[#242A37] text-slate-900 dark:text-white shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                }`}
+              >
+                <ImageIcon className="w-3.5 h-3.5 text-emerald-600" />
+                <span>{lang === 'id' ? 'Galeri Aset (/assets)' : 'Assets Gallery (/assets)'}</span>
+              </button>
+              <button
+                type="button"
+                data-testid="file-manager-tab-fonts"
+                onClick={() => setFileManagerTab('fonts')}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  fileManagerTab === 'fonts'
+                    ? 'bg-white dark:bg-[#242A37] text-slate-900 dark:text-white shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                }`}
+              >
+                <Type className="w-3.5 h-3.5 text-indigo-600" />
+                <span>{lang === 'id' ? 'Koleksi Font (/fonts)' : 'Custom Fonts (/fonts)'}</span>
+              </button>
+            </div>
+
+            <span className="text-xs text-slate-500 dark:text-slate-400 font-mono">
+              {hiddenBlockedCount > 0
+                ? lang === 'id'
+                  ? `${hiddenBlockedCount} berkas dari akun diblokir disembunyikan`
+                  : `${hiddenBlockedCount} file(s) from blocked accounts hidden`
+                : lang === 'id'
+                ? 'File Manager Serverless · Deduplikasi SHA-256 · Recycle Bin 14 Hari'
+                : 'Serverless File Manager · SHA-256 Deduplication · 14-Day Recycle Bin'}
+            </span>
           </div>
+        )}
 
-          <span className="text-xs text-slate-500 dark:text-slate-400 font-mono">
-            {hiddenBlockedCount > 0
-              ? lang === 'id'
-                ? `${hiddenBlockedCount} berkas dari akun diblokir disembunyikan`
-                : `${hiddenBlockedCount} file(s) from blocked accounts hidden`
-              : lang === 'id'
-              ? 'File Manager Serverless · Deduplikasi SHA-256 · Recycle Bin 14 Hari'
-              : 'Serverless File Manager · SHA-256 Deduplication · 14-Day Recycle Bin'}
-          </span>
-        </div>
-
-        {fileManagerTab !== 'documents' ? (
+        {fileManagerTab !== 'documents' && !isDedicatedApp ? (
           <WorkspaceAssetsFontsPanel
             lang={lang}
             initialSubTab={fileManagerTab === 'fonts' ? 'fonts' : 'assets'}
@@ -1359,7 +1456,35 @@ export function WorkspaceHome({
         ) : (
           <>
             <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3">
-              {(() => {
+              {isDedicatedApp && dedicatedType && dedicatedMeta ? (
+                <div
+                  data-testid="dedicated-app-filter-bar"
+                  className="inline-flex items-center gap-1 p-1 rounded-lg bg-slate-100 dark:bg-[#161A23] w-fit"
+                >
+                  <button
+                    type="button"
+                    onClick={() => onFilterChange(dedicatedType)}
+                    className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                      effectiveFilter !== 'starred'
+                        ? 'bg-white dark:bg-[#242A37] text-slate-900 dark:text-white shadow-xs'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                    }`}
+                  >
+                    {lang === 'id' ? `Semua ${dedicatedMeta.label}` : `All ${dedicatedMeta.label}`}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onFilterChange('starred')}
+                    className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                      effectiveFilter === 'starred'
+                        ? 'bg-white dark:bg-[#242A37] text-slate-900 dark:text-white shadow-xs'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                    }`}
+                  >
+                    {t.nav.starred}
+                  </button>
+                </div>
+              ) : (() => {
                 const PRIMARY_FILTER_TABS = [
                   { id: 'all' as const, label: t.home.filterAll },
                   { id: 'docs' as const, label: t.docTypes.docs.short },
@@ -1944,6 +2069,7 @@ export function WorkspaceHome({
       <TemplatesModal
         isOpen={templatesModalOpen}
         lang={lang}
+        lockedDocType={isDedicatedApp && dedicatedType ? dedicatedType : null}
         initialDocType={
           effectiveFilter !== 'all' && effectiveFilter !== 'starred'
             ? effectiveFilter

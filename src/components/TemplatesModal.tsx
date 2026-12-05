@@ -33,6 +33,7 @@ interface TemplatesModalProps {
   lang: Language;
   initialFilter?: 'all' | DeskDocType;
   initialDocType?: 'all' | DeskDocType;
+  lockedDocType?: DeskDocType | null;
   activeDocTitle?: string;
   /**
    * When opened inside an active editor, applying a template updates the current document directly.
@@ -524,6 +525,7 @@ export function TemplatesModal({
   lang,
   initialFilter,
   initialDocType,
+  lockedDocType = null,
   onApplyToCurrentDoc,
   onSelectTemplate,
   onCreateNewFromTemplate,
@@ -532,12 +534,18 @@ export function TemplatesModal({
 }: TemplatesModalProps) {
   const t = DESK_COPY[lang];
   const [selectedType, setSelectedType] = useState<'all' | DeskDocType>(
-    initialDocType ?? initialFilter ?? 'all'
+    lockedDocType ?? initialDocType ?? initialFilter ?? 'all'
   );
   const [query, setQuery] = useState('');
   const [appliedFlashId, setAppliedFlashId] = useState<string | null>(null);
   const [expandedPreviewIds, setExpandedPreviewIds] = useState<string[]>([]);
   const [previewViewport, setPreviewViewport] = useState<'desktop' | 'mobile'>('desktop');
+
+  useEffect(() => {
+    if (isOpen) {
+      setSelectedType(lockedDocType ?? initialDocType ?? initialFilter ?? 'all');
+    }
+  }, [isOpen, lockedDocType, initialDocType, initialFilter]);
 
   useEffect(() => {
     if (!isOpen) {
@@ -559,10 +567,15 @@ export function TemplatesModal({
     );
   };
 
+  const effectiveType = lockedDocType ?? selectedType;
+  const lockedAppSpec = lockedDocType
+    ? VZ_DESK_SUITE_APPS.find((a) => a.docType === lockedDocType) || null
+    : null;
+
   const filteredTemplates = useMemo(() => {
     const q = query.trim().toLowerCase();
     return BUILT_IN_TEMPLATES.filter((tpl) => {
-      if (selectedType !== 'all' && tpl.docType !== selectedType) return false;
+      if (effectiveType !== 'all' && tpl.docType !== effectiveType) return false;
       if (!q) return true;
       return (
         tpl.name[lang].toLowerCase().includes(q) ||
@@ -572,7 +585,7 @@ export function TemplatesModal({
         tpl.docType.toLowerCase().includes(q)
       );
     });
-  }, [lang, query, selectedType]);
+  }, [lang, query, effectiveType]);
 
   if (!isOpen) return null;
 
@@ -595,12 +608,18 @@ export function TemplatesModal({
             </div>
             <div className="min-w-0">
               <h2 className="font-display text-base sm:text-lg font-bold text-slate-900 dark:text-white truncate">
-                {lang === 'id'
+                {lockedAppSpec
+                  ? lang === 'id'
+                    ? `Galeri Template ${lockedAppSpec.name[lang]}`
+                    : `${lockedAppSpec.name[lang]} Template Gallery`
+                  : lang === 'id'
                   ? 'Galeri Template Bawaan VZ Desk (17 Aplikasi)'
                   : 'VZ Desk Built-In Template Gallery (17 Apps)'}
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
-                {lang === 'id'
+                {lockedAppSpec
+                  ? `${lockedAppSpec.domain} · ${lockedAppSpec.reference[lang]}`
+                  : lang === 'id'
                   ? 'Standar Google Workspace, Microsoft Office, LibreOffice, Mendeley (cite.vz.gay) & OJS (journal.vz.gay)'
                   : 'Google Workspace, Microsoft Office, LibreOffice, Mendeley (cite.vz.gay) & OJS (journal.vz.gay) standards'}
               </p>
@@ -627,7 +646,11 @@ export function TemplatesModal({
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 placeholder={
-                  lang === 'id'
+                  lockedAppSpec
+                    ? lang === 'id'
+                      ? `Cari template ${lockedAppSpec.name[lang]}...`
+                      : `Search ${lockedAppSpec.name[lang]} templates...`
+                    : lang === 'id'
                     ? 'Cari template (Skripsi, Mail Merge, Invoice, OneNote, Jurnal OJS, 3D, OLS)...'
                     : 'Search templates (Thesis, Mail Merge, Invoice, OneNote, OJS Journal, 3D, OLS)...'
                 }
@@ -635,38 +658,40 @@ export function TemplatesModal({
               />
             </div>
             <span className="font-mono text-xs text-slate-500 dark:text-slate-400 tabular-nums shrink-0">
-              {filteredTemplates.length} / {BUILT_IN_TEMPLATES.length} templates
+              {filteredTemplates.length} templates
             </span>
           </div>
 
-          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
-            <button
-              type="button"
-              onClick={() => setSelectedType('all')}
-              className={`px-2.5 py-1 rounded-md text-xs font-medium whitespace-nowrap cursor-pointer transition-colors ${
-                selectedType === 'all'
-                  ? 'bg-blue-600 text-white'
-                  : 'bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] text-slate-600 dark:text-slate-300 hover:border-blue-500'
-              }`}
-            >
-              {lang === 'id' ? 'Semua Aplikasi (17)' : 'All Apps (17)'}
-            </button>
-            {VZ_DESK_SUITE_APPS.map((app) => (
+          {!lockedDocType && (
+            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
               <button
-                key={app.id}
                 type="button"
-                onClick={() => setSelectedType(app.docType)}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium whitespace-nowrap cursor-pointer transition-colors ${
-                  selectedType === app.docType
+                onClick={() => setSelectedType('all')}
+                className={`px-2.5 py-1 rounded-md text-xs font-medium whitespace-nowrap cursor-pointer transition-colors ${
+                  selectedType === 'all'
                     ? 'bg-blue-600 text-white'
                     : 'bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] text-slate-600 dark:text-slate-300 hover:border-blue-500'
                 }`}
               >
-                <ServiceIcon name={app.iconName} className="w-3.5 h-3.5" />
-                <span>{app.name[lang]}</span>
+                {lang === 'id' ? 'Semua Aplikasi (17)' : 'All Apps (17)'}
               </button>
-            ))}
-          </div>
+              {VZ_DESK_SUITE_APPS.map((app) => (
+                <button
+                  key={app.id}
+                  type="button"
+                  onClick={() => setSelectedType(app.docType)}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium whitespace-nowrap cursor-pointer transition-colors ${
+                    selectedType === app.docType
+                      ? 'bg-blue-600 text-white'
+                      : 'bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] text-slate-600 dark:text-slate-300 hover:border-blue-500'
+                  }`}
+                >
+                  <ServiceIcon name={app.iconName} className="w-3.5 h-3.5" />
+                  <span>{app.name[lang]}</span>
+                </button>
+              ))}
+            </div>
+          )}
         </div>
 
         {/* Template Grid */}

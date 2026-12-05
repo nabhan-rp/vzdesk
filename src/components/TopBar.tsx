@@ -41,6 +41,7 @@ import type {
 } from '../types/desk';
 import {
   ALL_DESK_DOC_TYPES,
+  ANF_SUBDOMAIN_HOST,
   APP_SUBDOMAIN_MAP,
   CITE_SUBDOMAIN_HOST,
   DATA_SUBDOMAIN_HOST,
@@ -262,6 +263,11 @@ export function TopBar({
     onChangeTheme(isDark ? 'light' : 'dark');
   };
 
+  const scopedAppLabel =
+    hostContext.mode === 'app' && hostContext.appType
+      ? t.docTypes[hostContext.appType]?.label
+      : null;
+
   const viewLabel =
     activeView === 'suite'
       ? t.nav.suiteHub
@@ -274,7 +280,9 @@ export function TopBar({
       : activeView === 'changelog'
       ? t.nav.changelog
       : activeView === 'vault'
-      ? t.nav.anfVault
+      ? hostContext.mode === 'anf'
+        ? 'VZ ANF (anf.vz.gay)'
+        : t.nav.anfVault
       : activeView === 'cite'
       ? 'VZ Cite (cite.vz.gay)'
       : activeView === 'data'
@@ -290,17 +298,29 @@ export function TopBar({
       : activeView === 'moderation'
       ? t.nav.abuseInbox
       : activeView === 'trash'
-      ? lang === 'id'
-        ? 'Recycle Bin'
+      ? scopedAppLabel
+        ? lang === 'id'
+          ? `Tempat Sampah ${scopedAppLabel}`
+          : `${scopedAppLabel} Recycle Bin`
+        : lang === 'id'
+        ? 'Tempat Sampah'
         : 'Recycle Bin'
       : activeView === 'shared_with_me'
-      ? lang === 'id'
+      ? scopedAppLabel
+        ? lang === 'id'
+          ? `${scopedAppLabel} Dibagikan ke Saya`
+          : `${scopedAppLabel} Shared with Me`
+        : lang === 'id'
         ? 'Dibagikan kepada Saya'
         : 'Shared with Me'
       : activeView === 'shared_buckets'
       ? lang === 'id'
         ? 'Ember Bersama'
         : 'Shared Buckets'
+      : scopedAppLabel
+      ? lang === 'id'
+        ? `Berkas ${scopedAppLabel}`
+        : `${scopedAppLabel} Files`
       : t.nav.allFiles;
 
   const isEditor = activeView === 'editor' && Boolean(activeDoc);
@@ -406,12 +426,15 @@ export function TopBar({
               className="px-2 py-1 rounded-md border border-slate-200 dark:border-[#232732] bg-[#FAFAFA] dark:bg-[#0B0D11] font-mono text-xs text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-600/40 cursor-pointer max-w-[180px]"
             >
               <option value={DESK_HUB_HOST}>{DESK_HUB_HOST} (Hub)</option>
-              <optgroup label="Manajer Berkas & Referensi">
+              <optgroup label="Layanan Modular & Brankas">
                 <option value={DATA_SUBDOMAIN_HOST}>
                   {DATA_SUBDOMAIN_HOST} (VZ Data · Drive)
                 </option>
                 <option value={CITE_SUBDOMAIN_HOST}>
                   {CITE_SUBDOMAIN_HOST} (VZ Cite · Mendeley)
+                </option>
+                <option value={ANF_SUBDOMAIN_HOST}>
+                  {ANF_SUBDOMAIN_HOST} (VZ ANF · Brankas Internal)
                 </option>
               </optgroup>
               <optgroup label="17 Subdomain Aplikasi">

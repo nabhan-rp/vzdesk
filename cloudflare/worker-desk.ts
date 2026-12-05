@@ -194,18 +194,23 @@ import type {
   WorkspaceAssetItem,
 } from '../src/types/desk';
 
+import {
+  ensureD1SchemaReady,
+} from './d1/autoMigrator';
+import {
+  buildD1TopologySummary,
+  getReadyAppWriteDb,
+  getReadyReadTargets,
+  getReadyServiceWriteDb,
+  mergeDeduplicatedShardDocuments,
+  resolveAllDocumentReadDbs,
+  resolveAppReadDbs,
+  resolveServiceReadDbs,
+} from './d1/d1Router';
+import { loadUserCiteLibrary, saveUserCiteLibrary } from './d1/citeStore';
+import type { D1Database, DeskMultiD1Bindings } from './d1/types';
+
 export { DeskRoomDO };
-
-interface D1PreparedStatement {
-  bind(...values: unknown[]): D1PreparedStatement;
-  all<T = Record<string, unknown>>(): Promise<{ results: T[] }>;
-  first<T = Record<string, unknown>>(): Promise<T | null>;
-  run(): Promise<{ success: boolean }>;
-}
-
-interface D1Database {
-  prepare(query: string): D1PreparedStatement;
-}
 
 interface KVNamespace {
   get(key: string, type?: 'text' | 'json'): Promise<unknown>;
@@ -256,9 +261,8 @@ interface R2BucketBinding {
   list?(options?: { prefix?: string; limit?: number }): Promise<{ objects: Array<{ key: string; size?: number }> }>;
 }
 
-export interface DeskWorkerEnv {
+export interface DeskWorkerEnv extends DeskMultiD1Bindings {
   ASSETS: Fetcher;
-  DESK_DB?: D1Database;
   DESK_KV?: KVNamespace;
   DESK_R2?: R2BucketBinding;
   DESK_ROOMS?: DurableObjectNamespace;
@@ -359,263 +363,47 @@ function assetExtForFormat(format: string): string {
   return format;
 }
 
-let workspaceR2TableEnsured = false;
+async function resolveDataObjectsDb(env: DeskWorkerEnv): Promise<D1Database | null> {
+  const target = await getReadyServiceWriteDb(env, 'data');
+  return target?.db || null;
+}
+
+async function resolveAnfLogDb(env: DeskWorkerEnv): Promise<D1Database | null> {
+  const target = await getReadyServiceWriteDb(env, 'anf');
+  return target?.db || null;
+}
+
+async function resolveChatEventsDb(env: DeskWorkerEnv): Promise<D1Database | null> {
+  const target = await getReadyAppWriteDb(env, 'chat');
+  return target?.db || null;
+}
 
 async function ensureWorkspaceR2Table(env: DeskWorkerEnv): Promise<boolean> {
-  if (!env.DESK_DB) return false;
-  if (workspaceR2TableEnsured) return true;
-  try {
-    await env.DESK_DB.prepare(
-      `CREATE TABLE IF NOT EXISTS workspace_r2_objects (
-        id TEXT PRIMARY KEY,
-        kind TEXT NOT NULL CHECK (kind IN ('asset', 'font')),
-        owner_sub TEXT NOT NULL,
-        r2_key TEXT NOT NULL,
-        payload_json TEXT NOT NULL,
-        created_at TEXT NOT NULL,
-        updated_at TEXT NOT NULL
-      )`
-    ).run();
-    await env.DESK_DB.prepare(
-      `CREATE INDEX IF NOT EXISTS idx_r2_objects_owner_kind
-        ON workspace_r2_objects (owner_sub, kind, updated_at DESC)`
-    ).run();
-    workspaceR2TableEnsured = true;
-    return true;
-  } catch {
-    return false;
+  const dataTarget = await getReadyServiceWriteDb(env, 'data');
+  if (env.DESK_DB) {
+    await ensureD1SchemaReady(env.DESK_DB, 'DESK_DB', 'master');
   }
+  return Boolean(dataTarget || env.DESK_DB);
 }
-
-let tieredStorageTablesEnsured = false;
 
 async function ensureTieredStorageTables(env: DeskWorkerEnv): Promise<boolean> {
-  if (!env.DESK_DB) return false;
-  if (tieredStorageTablesEnsured) return true;
-  try {
-    await env.DESK_DB.prepare(
-      `CREATE TABLE IF NOT EXISTS document_payload_chunks (
-        document_id TEXT NOT NULL,
-        chunk_index INTEGER NOT NULL,
-        total_chunks INTEGER NOT NULL,
-        encoding TEXT NOT NULL DEFAULT 'gzip+base64',
-        sha256 TEXT NOT NULL,
-        chunk_data TEXT NOT NULL,
-        updated_at TEXT NOT NULL,
-        PRIMARY KEY (document_id, chunk_index)
-      )`
-    ).run();
-    await env.DESK_DB.prepare(
-      `CREATE INDEX IF NOT EXISTS idx_doc_chunks_updated
-        ON document_payload_chunks (updated_at DESC)`
-    ).run();
-    await env.DESK_DB.prepare(
-      `CREATE TABLE IF NOT EXISTS form_responses (
-        id TEXT PRIMARY KEY,
-        document_id TEXT NOT NULL,
-        respondent TEXT NOT NULL,
-        values_json TEXT NOT NULL,
-        submitted_at TEXT NOT NULL
-      )`
-    ).run();
-    await env.DESK_DB.prepare(
-      `CREATE INDEX IF NOT EXISTS idx_form_responses_doc
-        ON form_responses (document_id, submitted_at DESC)`
-    ).run();
-    // Ensure r2_object_key & encoding columns exist on legacy document_revisions tables
-    await env.DESK_DB.prepare(`ALTER TABLE document_revisions ADD COLUMN r2_object_key TEXT`)
-      .run()
-      .catch(() => {});
-    await env.DESK_DB.prepare(
-      `ALTER TABLE document_revisions ADD COLUMN encoding TEXT NOT NULL DEFAULT 'json'`
-    )
-      .run()
-      .catch(() => {});
-    tieredStorageTablesEnsured = true;
-    return true;
-  } catch {
-    return false;
-  }
+  const formsTarget = await getReadyAppWriteDb(env, 'forms');
+  const masterOk = env.DESK_DB ? await ensureD1SchemaReady(env.DESK_DB, 'DESK_DB', 'master') : false;
+  return Boolean(formsTarget || masterOk);
 }
-
-let safetyTablesEnsured = false;
 
 async function ensureSafetyTables(env: DeskWorkerEnv): Promise<boolean> {
-  if (!env.DESK_DB) return false;
-  if (safetyTablesEnsured) return true;
-  try {
-    await env.DESK_DB.prepare(
-      `CREATE TABLE IF NOT EXISTS user_blocks (
-        id TEXT PRIMARY KEY,
-        blocker_sub TEXT NOT NULL,
-        blocker_email TEXT NOT NULL,
-        blocked_email TEXT NOT NULL,
-        blocked_name TEXT,
-        reason TEXT,
-        created_at TEXT NOT NULL
-      )`
-    ).run();
-    await env.DESK_DB.prepare(
-      `CREATE UNIQUE INDEX IF NOT EXISTS idx_user_blocks_pair
-        ON user_blocks (blocker_email, blocked_email)`
-    ).run();
-    await env.DESK_DB.prepare(
-      `CREATE INDEX IF NOT EXISTS idx_user_blocks_blocked
-        ON user_blocks (blocked_email)`
-    ).run();
-    await env.DESK_DB.prepare(
-      `CREATE TABLE IF NOT EXISTS platform_bans (
-        id TEXT PRIMARY KEY,
-        banned_email TEXT NOT NULL UNIQUE,
-        banned_sub TEXT,
-        reason TEXT NOT NULL,
-        banned_by_email TEXT NOT NULL,
-        ticket_id TEXT,
-        created_at TEXT NOT NULL
-      )`
-    ).run();
-    safetyTablesEnsured = true;
-    return true;
-  } catch {
-    return false;
-  }
+  return ensureD1SchemaReady(env.DESK_DB, 'DESK_DB', 'master');
 }
-
-let unifiedLogTablesEnsured = false;
 
 async function ensureUnifiedLogTables(env: DeskWorkerEnv): Promise<boolean> {
-  if (!env.DESK_DB) return false;
-  if (unifiedLogTablesEnsured) return true;
-  try {
-    await env.DESK_DB.prepare(
-      `CREATE TABLE IF NOT EXISTS log_masters (
-        master_id TEXT PRIMARY KEY,
-        entity_type TEXT NOT NULL,
-        entity_id TEXT NOT NULL,
-        doc_type TEXT,
-        owner_sub TEXT NOT NULL,
-        title TEXT NOT NULL,
-        latest_rev_id TEXT,
-        created_at TEXT NOT NULL,
-        updated_at TEXT NOT NULL
-      )`
-    ).run();
-    await env.DESK_DB.prepare(
-      `CREATE TABLE IF NOT EXISTS cow_master_blobs (
-        blob_hash TEXT PRIMARY KEY,
-        owner_sub TEXT NOT NULL,
-        encoding TEXT NOT NULL DEFAULT 'json',
-        payload_text TEXT NOT NULL,
-        byte_size INTEGER NOT NULL,
-        ref_count INTEGER NOT NULL DEFAULT 1,
-        storage_tier TEXT NOT NULL DEFAULT 'd1_hot',
-        archive_key TEXT,
-        compressed_bytes INTEGER,
-        created_at TEXT NOT NULL
-      )`
-    ).run();
-    await env.DESK_DB.prepare(
-      `CREATE TABLE IF NOT EXISTS cow_revision_deltas (
-        rev_id TEXT PRIMARY KEY,
-        master_id TEXT NOT NULL,
-        doc_id TEXT NOT NULL,
-        version INTEGER NOT NULL,
-        base_blob_hash TEXT NOT NULL,
-        parent_rev_id TEXT,
-        chain_depth INTEGER NOT NULL DEFAULT 0,
-        strategy TEXT NOT NULL,
-        delta_json TEXT NOT NULL,
-        changed_keys_json TEXT NOT NULL DEFAULT '[]',
-        delta_bytes INTEGER NOT NULL DEFAULT 0,
-        logical_full_bytes INTEGER NOT NULL DEFAULT 0,
-        is_named_snapshot INTEGER NOT NULL DEFAULT 0,
-        snapshot_note TEXT,
-        storage_tier TEXT NOT NULL DEFAULT 'd1_hot',
-        archive_key TEXT,
-        compressed_bytes INTEGER,
-        actor_sub TEXT NOT NULL,
-        actor_name TEXT NOT NULL,
-        summary_label TEXT NOT NULL,
-        created_at TEXT NOT NULL
-      )`
-    ).run();
-    // Idempotent schema migration guards for pre-existing production D1 databases
-    const alterStatements = [
-      `ALTER TABLE cow_master_blobs ADD COLUMN storage_tier TEXT NOT NULL DEFAULT 'd1_hot'`,
-      `ALTER TABLE cow_master_blobs ADD COLUMN archive_key TEXT`,
-      `ALTER TABLE cow_master_blobs ADD COLUMN compressed_bytes INTEGER`,
-      `ALTER TABLE cow_revision_deltas ADD COLUMN is_named_snapshot INTEGER NOT NULL DEFAULT 0`,
-      `ALTER TABLE cow_revision_deltas ADD COLUMN snapshot_note TEXT`,
-      `ALTER TABLE cow_revision_deltas ADD COLUMN storage_tier TEXT NOT NULL DEFAULT 'd1_hot'`,
-      `ALTER TABLE cow_revision_deltas ADD COLUMN archive_key TEXT`,
-      `ALTER TABLE cow_revision_deltas ADD COLUMN compressed_bytes INTEGER`,
-    ];
-    for (const stmt of alterStatements) {
-      try {
-        await env.DESK_DB.prepare(stmt).run();
-      } catch {
-        // Column already exists
-      }
-    }
-    await env.DESK_DB.prepare(
-      `CREATE INDEX IF NOT EXISTS idx_cow_revs_doc_created ON cow_revision_deltas (doc_id, created_at DESC)`
-    ).run();
-    await env.DESK_DB.prepare(
-      `CREATE TABLE IF NOT EXISTS unified_audit_logs (
-        id TEXT PRIMARY KEY,
-        master_id TEXT NOT NULL,
-        owner_sub TEXT NOT NULL,
-        domain TEXT NOT NULL,
-        action_code TEXT NOT NULL,
-        storage_strategy TEXT NOT NULL DEFAULT 'metadata_only',
-        entity_id TEXT,
-        doc_type TEXT,
-        title TEXT NOT NULL,
-        category TEXT,
-        format TEXT,
-        file_name TEXT,
-        mime_type TEXT,
-        size_bytes INTEGER,
-        delta_bytes INTEGER DEFAULT 0,
-        logical_full_bytes INTEGER,
-        cow_rev_id TEXT,
-        record_count INTEGER,
-        summary_note TEXT,
-        meta_delta_json TEXT,
-        actor_sub TEXT,
-        actor_name TEXT NOT NULL,
-        actor_email TEXT,
-        created_at TEXT NOT NULL
-      )`
-    ).run();
-    await env.DESK_DB.prepare(
-      `CREATE INDEX IF NOT EXISTS idx_unified_logs_owner_created ON unified_audit_logs (owner_sub, created_at DESC)`
-    ).run();
-    await env.DESK_DB.prepare(
-      `CREATE TABLE IF NOT EXISTS chat_message_events (
-        id TEXT PRIMARY KEY,
-        document_id TEXT NOT NULL,
-        channel_id TEXT NOT NULL,
-        channel_name TEXT NOT NULL,
-        seq_id INTEGER NOT NULL,
-        sender_sub TEXT,
-        sender_name TEXT NOT NULL,
-        sender_email TEXT NOT NULL,
-        message_text TEXT NOT NULL,
-        created_at TEXT NOT NULL
-      )`
-    ).run();
-    await env.DESK_DB.prepare(
-      `CREATE INDEX IF NOT EXISTS idx_chat_events_doc_channel_seq ON chat_message_events (document_id, channel_id, seq_id DESC)`
-    ).run();
-    unifiedLogTablesEnsured = true;
-    return true;
-  } catch {
-    return false;
-  }
+  const [anfTarget, chatTarget, masterOk] = await Promise.all([
+    getReadyServiceWriteDb(env, 'anf'),
+    getReadyAppWriteDb(env, 'chat'),
+    env.DESK_DB ? ensureD1SchemaReady(env.DESK_DB, 'DESK_DB', 'master') : Promise.resolve(false),
+  ]);
+  return Boolean(anfTarget || chatTarget || masterOk);
 }
-
-let userFormPrefsTableEnsured = false;
 
 function resolveWorkerUserFormPrefsKey(user: { sub?: string; email?: string }): string {
   const email = normalizeSsoEmail(user.email || '');
@@ -625,41 +413,32 @@ function resolveWorkerUserFormPrefsKey(user: { sub?: string; email?: string }): 
 }
 
 async function ensureUserFormPrefsTable(env: DeskWorkerEnv): Promise<boolean> {
-  if (!env.DESK_DB) return false;
-  if (userFormPrefsTableEnsured) return true;
-  try {
-    await env.DESK_DB.prepare(
-      `CREATE TABLE IF NOT EXISTS user_form_preferences (
-        user_key TEXT PRIMARY KEY,
-        preferences_json TEXT NOT NULL,
-        updated_at TEXT NOT NULL
-      )`
-    ).run();
-    userFormPrefsTableEnsured = true;
-    return true;
-  } catch {
-    return false;
-  }
+  const formsTarget = await getReadyAppWriteDb(env, 'forms');
+  const masterOk = env.DESK_DB ? await ensureD1SchemaReady(env.DESK_DB, 'DESK_DB', 'master') : false;
+  return Boolean(formsTarget || masterOk);
 }
 
 async function loadUserFormPreferencesD1(
   env: DeskWorkerEnv,
   user: { sub?: string; email?: string }
 ): Promise<FormPreferencesConfig | null> {
-  if (!(await ensureUserFormPrefsTable(env)) || !env.DESK_DB) return null;
+  const candidates = await getReadyReadTargets(resolveAppReadDbs(env, 'forms'));
   const key = resolveWorkerUserFormPrefsKey(user);
-  try {
-    const row = await env.DESK_DB.prepare(
-      `SELECT preferences_json FROM user_form_preferences WHERE user_key = ? LIMIT 1`
-    )
-      .bind(key)
-      .first<{ preferences_json?: string }>();
-    if (!row?.preferences_json) return null;
-    const parsed = JSON.parse(row.preferences_json) as Partial<FormPreferencesConfig>;
-    return normalizeFormPreferences(parsed);
-  } catch {
-    return null;
+  for (const target of candidates) {
+    try {
+      const row = await target.db
+        .prepare(`SELECT preferences_json FROM user_form_preferences WHERE user_key = ? LIMIT 1`)
+        .bind(key)
+        .first<{ preferences_json?: string }>();
+      if (row?.preferences_json) {
+        const parsed = JSON.parse(row.preferences_json) as Partial<FormPreferencesConfig>;
+        return normalizeFormPreferences(parsed);
+      }
+    } catch {
+      // Try Master fallback
+    }
   }
+  return null;
 }
 
 async function saveUserFormPreferencesD1(
@@ -667,16 +446,18 @@ async function saveUserFormPreferencesD1(
   user: { sub?: string; email?: string },
   prefs: FormPreferencesConfig
 ): Promise<void> {
-  if (!(await ensureUserFormPrefsTable(env)) || !env.DESK_DB) return;
+  const target = await getReadyAppWriteDb(env, 'forms');
+  if (!target) return;
   const key = resolveWorkerUserFormPrefsKey(user);
   const nowIso = new Date().toISOString();
-  await env.DESK_DB.prepare(
-    `INSERT INTO user_form_preferences (user_key, preferences_json, updated_at)
-     VALUES (?, ?, ?)
-     ON CONFLICT(user_key) DO UPDATE SET
-       preferences_json = excluded.preferences_json,
-       updated_at = excluded.updated_at`
-  )
+  await target.db
+    .prepare(
+      `INSERT INTO user_form_preferences (user_key, preferences_json, updated_at)
+       VALUES (?, ?, ?)
+       ON CONFLICT(user_key) DO UPDATE SET
+         preferences_json = excluded.preferences_json,
+         updated_at = excluded.updated_at`
+    )
     .bind(key, JSON.stringify(prefs), nowIso)
     .run();
 }
@@ -694,8 +475,9 @@ async function d1UpsertLogMaster(
   }
 ): Promise<string> {
   const masterId = `${input.entityType}:${input.entityId}`;
-  if (!env.DESK_DB || !(await ensureUnifiedLogTables(env))) return masterId;
-  await env.DESK_DB.prepare(
+  const logDb = await resolveAnfLogDb(env);
+  if (!logDb) return masterId;
+  await logDb.prepare(
     `INSERT INTO log_masters (master_id, entity_type, entity_id, doc_type, owner_sub, title, latest_rev_id, created_at, updated_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(master_id) DO UPDATE SET
@@ -748,7 +530,8 @@ async function d1RecordUnifiedEvent(
     createdAt?: string;
   }
 ): Promise<UnifiedAuditLogEvent | null> {
-  if (!env.DESK_DB || !(await ensureUnifiedLogTables(env))) return null;
+  const logDb = await resolveAnfLogDb(env);
+  if (!logDb) return null;
   const nowIso = input.createdAt || new Date().toISOString();
   const entityType: LogMasterRecord['entityType'] =
     input.entityType ||
@@ -783,7 +566,7 @@ async function d1RecordUnifiedEvent(
 
   let linkedCowRevId = input.cowRevId;
   if (!linkedCowRevId && input.domain === 'export' && input.entityId) {
-    const latest = await env.DESK_DB.prepare(
+    const latest = await logDb.prepare(
       `SELECT rev_id FROM cow_revision_deltas WHERE doc_id = ? ORDER BY created_at DESC LIMIT 1`
     )
       .bind(input.entityId)
@@ -829,7 +612,7 @@ async function d1RecordUnifiedEvent(
     syncStatus: 'synced',
   };
 
-  await env.DESK_DB.prepare(
+  await logDb.prepare(
     `INSERT OR REPLACE INTO unified_audit_logs (
        id, master_id, owner_sub, domain, action_code, storage_strategy,
        entity_id, doc_type, title, category, format, file_name, mime_type,
@@ -1266,6 +1049,7 @@ async function d1RecordDocumentCowChange(
   const ownerSub = params.doc.ownerSub || params.actorSub;
 
   if (isAppendOnlyDocType(params.doc.type)) {
+    const chatDb = await resolveChatEventsDb(env);
     let appended = 0;
     const prevIds = new Set<string>();
     for (const ch of params.previousDoc?.chatData?.channels || []) {
@@ -1273,14 +1057,14 @@ async function d1RecordDocumentCowChange(
     }
     for (const ch of params.doc.chatData?.channels || []) {
       for (const m of ch.messages) {
-        if (prevIds.has(m.id)) continue;
-        const seqRow = await env.DESK_DB.prepare(
+        if (prevIds.has(m.id) || !chatDb) continue;
+        const seqRow = await chatDb.prepare(
           `SELECT COALESCE(MAX(seq_id), 0) AS max_seq FROM chat_message_events WHERE document_id = ? AND channel_id = ?`
         )
           .bind(params.doc.id, ch.id)
           .first<{ max_seq: number }>();
         const nextSeq = Number(seqRow?.max_seq || 0) + 1;
-        await env.DESK_DB.prepare(
+        await chatDb.prepare(
           `INSERT OR IGNORE INTO chat_message_events
              (id, document_id, channel_id, channel_name, seq_id, sender_sub, sender_name, sender_email, message_text, created_at)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
@@ -1852,12 +1636,12 @@ async function offloadBase64AssetToR2(
   const sha256 = await sha256HexBytes(input.bytes);
   const effectiveOwner = ownerSub || 'auth0|workspace';
   const ownerHash = (await sha256Hex(effectiveOwner)).slice(0, 16);
-  const d1Ready = await ensureWorkspaceR2Table(env);
+  const dataDb = await resolveDataObjectsDb(env);
 
-  // Deduplicate by SHA-256 against owner's existing R2 assets
-  if (env.DESK_DB && d1Ready) {
+  // Deduplicate by SHA-256 against owner's existing R2 assets (DB_DATA with Master fallback)
+  if (dataDb) {
     try {
-      const existingRows = await env.DESK_DB.prepare(
+      const existingRows = await dataDb.prepare(
         `SELECT payload_json FROM workspace_r2_objects WHERE kind = 'asset' AND owner_sub = ? LIMIT 120`
       )
         .bind(effectiveOwner)
@@ -1915,8 +1699,8 @@ async function offloadBase64AssetToR2(
     uploadedAt: nowIso,
   };
 
-  if (env.DESK_DB && d1Ready) {
-    await env.DESK_DB.prepare(
+  if (dataDb) {
+    await dataDb.prepare(
       `INSERT INTO workspace_r2_objects (
         id, kind, owner_sub, r2_key, payload_json, created_at, updated_at
       ) VALUES (?, 'asset', ?, ?, ?, ?, ?)
@@ -2193,19 +1977,29 @@ async function verifyAuth0Bearer(
 
 async function loadChunksForDoc(
   env: DeskWorkerEnv,
-  docId: string
+  docId: string,
+  hintDocType?: DeskDocType
 ): Promise<DocumentPayloadChunkRow[]> {
-  if (!env.DESK_DB) return [];
-  await ensureTieredStorageTables(env);
-  const res = await env.DESK_DB.prepare(
-    `SELECT document_id, chunk_index, total_chunks, encoding, sha256, chunk_data, updated_at
-     FROM document_payload_chunks
-     WHERE document_id = ?
-     ORDER BY chunk_index ASC`
-  )
-    .bind(docId)
-    .all<DocumentPayloadChunkRow>();
-  return res.results || [];
+  const candidates = await getReadyReadTargets(resolveAllDocumentReadDbs(env, hintDocType));
+  for (const target of candidates) {
+    try {
+      const res = await target.db
+        .prepare(
+          `SELECT document_id, chunk_index, total_chunks, encoding, sha256, chunk_data, updated_at
+           FROM document_payload_chunks
+           WHERE document_id = ?
+           ORDER BY chunk_index ASC`
+        )
+        .bind(docId)
+        .all<DocumentPayloadChunkRow>();
+      if (res.results && res.results.length > 0) {
+        return res.results;
+      }
+    } catch {
+      // Try next shard / Master fallback
+    }
+  }
+  return [];
 }
 
 async function loadR2Bytes(env: DeskWorkerEnv, r2Key: string): Promise<Uint8Array | null> {
@@ -2219,18 +2013,23 @@ async function loadR2Bytes(env: DeskWorkerEnv, r2Key: string): Promise<Uint8Arra
 async function hydrateFullFormResponses(env: DeskWorkerEnv, doc: DeskDocument): Promise<DeskDocument> {
   if (doc.type !== 'forms' || !doc.formData) return doc;
   const tableRecords: FormResponseRecord[] = [];
-  if (env.DESK_DB) {
+  const seenResponseIds = new Set<string>();
+  const formCandidates = await getReadyReadTargets(resolveAppReadDbs(env, 'forms'));
+  for (const target of formCandidates) {
     try {
-      const rows = await env.DESK_DB.prepare(
-        `SELECT id, respondent, values_json, submitted_at
-         FROM form_responses
-         WHERE document_id = ?
-         ORDER BY submitted_at DESC
-         LIMIT 2000`
-      )
+      const rows = await target.db
+        .prepare(
+          `SELECT id, respondent, values_json, submitted_at
+           FROM form_responses
+           WHERE document_id = ?
+           ORDER BY submitted_at DESC
+           LIMIT 2000`
+        )
         .bind(doc.id)
         .all<{ id: string; respondent: string; values_json: string; submitted_at: string }>();
       for (const r of rows.results || []) {
+        if (seenResponseIds.has(r.id)) continue;
+        seenResponseIds.add(r.id);
         try {
           tableRecords.push({
             id: r.id,
@@ -2263,11 +2062,104 @@ async function hydrateFullFormResponses(env: DeskWorkerEnv, doc: DeskDocument): 
   return tableRecords.length > 0 ? mergeHydratedFormResponses(doc, tableRecords) : doc;
 }
 
+async function syncPublicationIndex(
+  env: DeskWorkerEnv,
+  doc: DeskDocument
+): Promise<void> {
+  const pubTarget = await getReadyServiceWriteDb(env, 'pub');
+  if (!pubTarget) return;
+
+  if (doc.sharing.visibility === 'published' && doc.sharing.publish?.slug) {
+    const pub = doc.sharing.publish;
+    try {
+      await pubTarget.db
+        .prepare(
+          `INSERT INTO document_publications (
+            document_id, doc_type, slug, seo_title, seo_description, category,
+            canonical_host, alias_host, shortlink_url, view_count, published_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(document_id) DO UPDATE SET
+            doc_type = excluded.doc_type,
+            slug = excluded.slug,
+            seo_title = excluded.seo_title,
+            seo_description = excluded.seo_description,
+            category = excluded.category,
+            canonical_host = excluded.canonical_host,
+            alias_host = excluded.alias_host,
+            shortlink_url = excluded.shortlink_url,
+            view_count = excluded.view_count,
+            updated_at = excluded.updated_at`
+        )
+        .bind(
+          doc.id,
+          doc.type,
+          pub.slug,
+          pub.seoTitle,
+          pub.seoDescription,
+          pub.category,
+          pub.canonicalHost || UGC_CANONICAL_HOST,
+          pub.aliasHost || UGC_ALIAS_HOST,
+          pub.shortlinkUrl || null,
+          pub.viewCount ?? 1,
+          pub.publishedAt || doc.updatedAt,
+          doc.updatedAt
+        )
+        .run();
+    } catch {
+      // Backward-compatible fallback if legacy schema lacks doc_type column
+      await pubTarget.db
+        .prepare(
+          `INSERT INTO document_publications (
+            document_id, slug, seo_title, seo_description, category,
+            canonical_host, alias_host, shortlink_url, view_count, published_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(document_id) DO UPDATE SET
+            slug = excluded.slug,
+            seo_title = excluded.seo_title,
+            seo_description = excluded.seo_description,
+            category = excluded.category,
+            canonical_host = excluded.canonical_host,
+            alias_host = excluded.alias_host,
+            shortlink_url = excluded.shortlink_url,
+            view_count = excluded.view_count,
+            updated_at = excluded.updated_at`
+        )
+        .bind(
+          doc.id,
+          pub.slug,
+          pub.seoTitle,
+          pub.seoDescription,
+          pub.category,
+          pub.canonicalHost || UGC_CANONICAL_HOST,
+          pub.aliasHost || UGC_ALIAS_HOST,
+          pub.shortlinkUrl || null,
+          pub.viewCount ?? 1,
+          pub.publishedAt || doc.updatedAt,
+          doc.updatedAt
+        )
+        .run()
+        .catch(() => {});
+    }
+  } else {
+    const pubReadTargets = await getReadyReadTargets(resolveServiceReadDbs(env, 'pub'));
+    await Promise.all(
+      pubReadTargets.map((t) =>
+        t.db
+          .prepare(`DELETE FROM document_publications WHERE document_id = ?`)
+          .bind(doc.id)
+          .run()
+          .catch(() => {})
+      )
+    );
+  }
+}
+
 async function upsertDocInD1(
   db: D1Database,
   doc: DeskDocument,
   serializedPayloadJson?: string,
-  r2ObjectKey?: string | null
+  r2ObjectKey?: string | null,
+  env?: DeskWorkerEnv
 ): Promise<void> {
   const hydrated: DeskDocument = {
     ...doc,
@@ -2317,51 +2209,23 @@ async function upsertDocInD1(
     )
     .run();
 
-  // Keep publication index synchronized for view.vz.gay / pub.vz.gay
-  if (hydrated.sharing.visibility === 'published' && hydrated.sharing.publish?.slug) {
-    const pub = hydrated.sharing.publish;
-    await db
-      .prepare(
-        `INSERT INTO document_publications (
-          document_id, slug, seo_title, seo_description, category,
-          canonical_host, alias_host, shortlink_url, view_count, published_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(document_id) DO UPDATE SET
-          slug = excluded.slug,
-          seo_title = excluded.seo_title,
-          seo_description = excluded.seo_description,
-          category = excluded.category,
-          canonical_host = excluded.canonical_host,
-          alias_host = excluded.alias_host,
-          shortlink_url = excluded.shortlink_url,
-          view_count = excluded.view_count,
-          updated_at = excluded.updated_at`
-      )
-      .bind(
-        hydrated.id,
-        pub.slug,
-        pub.seoTitle,
-        pub.seoDescription,
-        pub.category,
-        pub.canonicalHost || UGC_CANONICAL_HOST,
-        pub.aliasHost || UGC_ALIAS_HOST,
-        pub.shortlinkUrl || null,
-        pub.viewCount ?? 1,
-        pub.publishedAt || hydrated.updatedAt,
-        hydrated.updatedAt
-      )
-      .run();
-  } else {
-    await db.prepare(`DELETE FROM document_publications WHERE document_id = ?`).bind(hydrated.id).run();
+  if (env) {
+    await syncPublicationIndex(env, hydrated);
   }
 }
 
-async function ensureD1Seeded(db: D1Database): Promise<void> {
-  const countRow = await db.prepare(`SELECT COUNT(*) AS cnt FROM documents`).first<{ cnt: number }>();
+async function ensureD1Seeded(env: DeskWorkerEnv): Promise<void> {
+  const masterDb = env.DESK_DB;
+  if (!masterDb) return;
+  await ensureD1SchemaReady(masterDb, 'DESK_DB', 'master');
+  const countRow = await masterDb.prepare(`SELECT COUNT(*) AS cnt FROM documents`).first<{ cnt: number }>();
   if (countRow && Number(countRow.cnt) > 0) return;
   for (const seed of createSeedDocuments()) {
     try {
-      await upsertDocInD1(db, seed);
+      const target = await getReadyAppWriteDb(env, seed.type);
+      if (target) {
+        await upsertDocInD1(target.db, seed, undefined, null, env);
+      }
     } catch {
       // Ignore concurrent seed race
     }
@@ -2449,25 +2313,53 @@ async function flushIdleChunkedDocumentsToR2(env: DeskWorkerEnv): Promise<number
 }
 
 async function loadAllSharedBuckets(env: DeskWorkerEnv): Promise<SharedBucket[]> {
-  const buckets: SharedBucket[] = [];
-  if (env.DESK_DB) {
+  const byId = new Map<string, SharedBucket>();
+  const dataTargets = await getReadyReadTargets(resolveServiceReadDbs(env, 'data'));
+
+  for (const target of dataTargets) {
+    // 1. Dedicated `shared_buckets` table in DB_DATA (and Master auto-DDL)
     try {
-      await ensureD1Seeded(env.DESK_DB);
-      const rows = await env.DESK_DB.prepare(
-        `SELECT payload_json FROM documents WHERE type = 'shared_bucket' ORDER BY updated_at DESC LIMIT 200`
-      ).all<{ payload_json: string }>();
-      for (const r of rows.results) {
+      const rows = await target.db
+        .prepare(`SELECT payload_json FROM shared_buckets ORDER BY updated_at DESC LIMIT 200`)
+        .all<{ payload_json: string }>();
+      for (const r of rows.results || []) {
         try {
-          buckets.push(JSON.parse(r.payload_json) as SharedBucket);
+          const parsed = JSON.parse(r.payload_json) as SharedBucket;
+          if (parsed?.id && !byId.has(parsed.id)) byId.set(parsed.id, parsed);
         } catch {
           // skip
         }
       }
-      return buckets;
     } catch {
-      // fall through
+      // continue to legacy check
+    }
+
+    // 2. Legacy Master DB fallback (`documents` where type = 'shared_bucket')
+    if (target.bindingName === 'DESK_DB') {
+      try {
+        const legacyRows = await target.db
+          .prepare(
+            `SELECT payload_json FROM documents WHERE type = 'shared_bucket' ORDER BY updated_at DESC LIMIT 200`
+          )
+          .all<{ payload_json: string }>();
+        for (const r of legacyRows.results || []) {
+          try {
+            const parsed = JSON.parse(r.payload_json) as SharedBucket;
+            if (parsed?.id && !byId.has(parsed.id)) byId.set(parsed.id, parsed);
+          } catch {
+            // skip
+          }
+        }
+      } catch {
+        // ignore
+      }
     }
   }
+
+  if (byId.size > 0) {
+    return Array.from(byId.values());
+  }
+
   if (env.DESK_KV) {
     try {
       const listed = await env.DESK_KV.list({ prefix: 'bucket:', limit: 200 });
@@ -2475,7 +2367,8 @@ async function loadAllSharedBuckets(env: DeskWorkerEnv): Promise<SharedBucket[]>
       for (const v of vals) {
         if (typeof v === 'string' && v) {
           try {
-            buckets.push(JSON.parse(v) as SharedBucket);
+            const parsed = JSON.parse(v) as SharedBucket;
+            if (parsed?.id && !byId.has(parsed.id)) byId.set(parsed.id, parsed);
           } catch {
             // skip
           }
@@ -2485,23 +2378,23 @@ async function loadAllSharedBuckets(env: DeskWorkerEnv): Promise<SharedBucket[]>
       // ignore
     }
   }
-  return buckets;
+  return Array.from(byId.values());
 }
 
 async function saveSharedBucket(env: DeskWorkerEnv, bucket: SharedBucket): Promise<void> {
-  if (env.DESK_DB) {
+  const dataTarget = await getReadyServiceWriteDb(env, 'data');
+  if (dataTarget) {
     try {
-      await env.DESK_DB.prepare(
-        `INSERT INTO documents (
-          id, type, title, folder, starred, version,
-          owner_sub, owner_name, owner_email, visibility,
-          unlisted_token, unlisted_can_edit, payload_json, created_at, updated_at
-        ) VALUES (?, 'shared_bucket', ?, 'Ember Bersama', 0, 1, ?, ?, ?, 'restricted', NULL, 0, ?, ?, ?)
-        ON CONFLICT(id) DO UPDATE SET
-          title = excluded.title,
-          payload_json = excluded.payload_json,
-          updated_at = excluded.updated_at`
-      )
+      await dataTarget.db
+        .prepare(
+          `INSERT INTO shared_buckets (
+            id, name, owner_sub, owner_name, owner_email, payload_json, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(id) DO UPDATE SET
+            name = excluded.name,
+            payload_json = excluded.payload_json,
+            updated_at = excluded.updated_at`
+        )
         .bind(
           bucket.id,
           bucket.name,
@@ -2524,13 +2417,19 @@ async function saveSharedBucket(env: DeskWorkerEnv, bucket: SharedBucket): Promi
 }
 
 async function deleteSharedBucketById(env: DeskWorkerEnv, id: string): Promise<void> {
-  if (env.DESK_DB) {
-    try {
-      await env.DESK_DB.prepare(`DELETE FROM documents WHERE id = ? AND type = 'shared_bucket'`).bind(id).run();
-    } catch {
-      // ignore
-    }
-  }
+  const dataTargets = await getReadyReadTargets(resolveServiceReadDbs(env, 'data'));
+  await Promise.all(
+    dataTargets.map(async (target) => {
+      await target.db.prepare(`DELETE FROM shared_buckets WHERE id = ?`).bind(id).run().catch(() => {});
+      if (target.bindingName === 'DESK_DB') {
+        await target.db
+          .prepare(`DELETE FROM documents WHERE id = ? AND type = 'shared_bucket'`)
+          .bind(id)
+          .run()
+          .catch(() => {});
+      }
+    })
+  );
   if (env.DESK_KV) {
     await env.DESK_KV.delete(`bucket:${id}`);
   }
@@ -2538,28 +2437,62 @@ async function deleteSharedBucketById(env: DeskWorkerEnv, id: string): Promise<v
 
 async function loadAllDocuments(
   env: DeskWorkerEnv,
-  options?: { summaryOnly?: boolean }
+  options?: { summaryOnly?: boolean; filterDocType?: DeskDocType }
 ): Promise<DeskDocument[]> {
   const summaryOnly = Boolean(options?.summaryOnly);
+  const filterDocType = options?.filterDocType;
   const commSecret = resolveCommEncryptionSecret(env);
-  const rawPayloads: string[] = [];
+  const rawPayloads: Array<{ rawJson: string; fromDedicatedShard: boolean; hintDocType?: DeskDocType }> = [];
   let doDocs: DeskDocument[] = [];
 
-  if (env.DESK_DB) {
-    try {
-      await ensureD1Seeded(env.DESK_DB);
-      const rows = await env.DESK_DB.prepare(
-        `SELECT payload_json FROM documents WHERE type NOT IN ('anf_cloud_backup', 'shared_bucket') ORDER BY updated_at DESC LIMIT 500`
-      ).all<{ payload_json: string }>();
-      for (const r of rows.results) {
-        if (r.payload_json) rawPayloads.push(r.payload_json);
+  await ensureD1Seeded(env);
+  const candidateTargets = await getReadyReadTargets(resolveAllDocumentReadDbs(env, filterDocType));
+
+  if (candidateTargets.length > 0) {
+    const queryResults = await Promise.all(
+      candidateTargets.map(async (target) => {
+        try {
+          const rows =
+            filterDocType && !target.isDedicated
+              ? await target.db
+                  .prepare(
+                    `SELECT payload_json FROM documents
+                     WHERE type = ?
+                     ORDER BY updated_at DESC LIMIT 500`
+                  )
+                  .bind(filterDocType)
+                  .all<{ payload_json: string }>()
+              : await target.db
+                  .prepare(
+                    `SELECT payload_json FROM documents
+                     WHERE type NOT IN ('anf_cloud_backup', 'shared_bucket')
+                     ORDER BY updated_at DESC LIMIT 500`
+                  )
+                  .all<{ payload_json: string }>();
+          return {
+            target,
+            rows: rows.results || [],
+          };
+        } catch {
+          return { target, rows: [] as Array<{ payload_json: string }> };
+        }
+      })
+    );
+
+    for (const { target, rows } of queryResults) {
+      for (const r of rows) {
+        if (r.payload_json) {
+          rawPayloads.push({
+            rawJson: r.payload_json,
+            fromDedicatedShard: target.isDedicated,
+            hintDocType: filterDocType,
+          });
+        }
       }
-    } catch {
-      // Fall through to DO fallback if D1 tables aren't migrated yet
     }
   }
 
-  if (rawPayloads.length === 0 && !env.DESK_DB) {
+  if (rawPayloads.length === 0 && candidateTargets.length === 0) {
     const stub = getFallbackStoreStub(env);
     if (stub) {
       const res = await stub.fetch('https://desk-internal/__store/documents');
@@ -2571,40 +2504,50 @@ async function loadAllDocuments(
   }
 
   const nowMs = Date.now();
-  const activeOrTrash: DeskDocument[] = [];
-  const loaders = {
-    commSecret,
-    loadChunks: (docId: string) => loadChunksForDoc(env, docId),
-    loadR2Object: (r2Key: string) => loadR2Bytes(env, r2Key),
-  };
+  const collectedEntries: Array<{ doc: DeskDocument; fromDedicatedShard: boolean }> = [];
 
-  for (const rawJson of rawPayloads) {
+  for (const item of rawPayloads) {
     try {
-      const parsed = JSON.parse(rawJson) as DeskDocument | StoredDocumentStubEnvelope;
+      const parsed = JSON.parse(item.rawJson) as DeskDocument | StoredDocumentStubEnvelope;
       if (isExpiredRecycleBinItem(parsed as DeskDocument, nowMs)) {
-        void deleteDocumentById(env, parsed.id);
+        void deleteDocumentById(env, parsed.id, parsed.type as DeskDocType);
         continue;
       }
 
+      const loaders = {
+        commSecret,
+        loadChunks: (docId: string) => loadChunksForDoc(env, docId, parsed.type as DeskDocType),
+        loadR2Object: (r2Key: string) => loadR2Bytes(env, r2Key),
+      };
+
       if (summaryOnly) {
-        // Hydrate `groups` docs even in summary mode so owner-scoped group ACL resolution always works
         if (isTieredStorageStub(parsed)) {
           if (parsed.type === 'groups') {
-            const hydratedGroup = await rehydrateDocumentFromTieredStorage(rawJson, loaders);
-            activeOrTrash.push(hydratedGroup);
+            const hydratedGroup = await rehydrateDocumentFromTieredStorage(item.rawJson, loaders);
+            collectedEntries.push({ doc: hydratedGroup, fromDedicatedShard: item.fromDedicatedShard });
           } else {
-            activeOrTrash.push(buildDocumentSummaryForList(parsed));
+            collectedEntries.push({
+              doc: buildDocumentSummaryForList(parsed),
+              fromDedicatedShard: item.fromDedicatedShard,
+            });
           }
         } else {
           const decrypted = await unprotectCommDocumentFromStorage(parsed, commSecret);
           const withLog: DeskDocument = { ...decrypted, activityLog: ensureInitialActivityLog(decrypted) };
-          activeOrTrash.push(
-            withLog.type === 'groups' ? { ...withLog, payloadHydrated: true } : buildDocumentSummaryForList(withLog)
-          );
+          collectedEntries.push({
+            doc:
+              withLog.type === 'groups'
+                ? { ...withLog, payloadHydrated: true }
+                : buildDocumentSummaryForList(withLog),
+            fromDedicatedShard: item.fromDedicatedShard,
+          });
         }
       } else {
-        const fullDoc = await rehydrateDocumentFromTieredStorage(rawJson, loaders);
-        activeOrTrash.push({ ...fullDoc, activityLog: ensureInitialActivityLog(fullDoc) });
+        const fullDoc = await rehydrateDocumentFromTieredStorage(item.rawJson, loaders);
+        collectedEntries.push({
+          doc: { ...fullDoc, activityLog: ensureInitialActivityLog(fullDoc) },
+          fromDedicatedShard: item.fromDedicatedShard,
+        });
       }
     } catch {
       // skip malformed
@@ -2613,54 +2556,58 @@ async function loadAllDocuments(
 
   for (const d of doDocs) {
     if (isExpiredRecycleBinItem(d, nowMs)) {
-      void deleteDocumentById(env, d.id);
+      void deleteDocumentById(env, d.id, d.type);
       continue;
     }
     const decrypted = await unprotectCommDocumentFromStorage(d, commSecret);
-    activeOrTrash.push(
-      summaryOnly && decrypted.type !== 'groups'
-        ? buildDocumentSummaryForList(decrypted)
-        : { ...decrypted, payloadHydrated: true }
-    );
+    collectedEntries.push({
+      doc:
+        summaryOnly && decrypted.type !== 'groups'
+          ? buildDocumentSummaryForList(decrypted)
+          : { ...decrypted, payloadHydrated: true },
+      fromDedicatedShard: false,
+    });
   }
 
-  if (env.DESK_DB) {
+  const activeOrTrash = mergeDeduplicatedShardDocuments(collectedEntries);
+
+  const formDocsNeedingCheck = activeOrTrash.filter((d) => d.type === 'forms' && !d.deletedAt);
+  if (formDocsNeedingCheck.length > 0) {
     try {
-      const formDocsNeedingCheck = activeOrTrash.filter((d) => d.type === 'forms' && !d.deletedAt);
-      if (formDocsNeedingCheck.length > 0) {
-        const countRes = await env.DESK_DB.prepare(
-          `SELECT document_id, COUNT(*) AS cnt FROM form_responses GROUP BY document_id`
-        ).all<{ document_id: string; cnt: number }>();
-        const countByDoc = new Map<string, number>();
+      const formTargets = await getReadyReadTargets(resolveAppReadDbs(env, 'forms'));
+      const countByDoc = new Map<string, number>();
+      for (const target of formTargets) {
+        const countRes = await target.db
+          .prepare(`SELECT document_id, COUNT(*) AS cnt FROM form_responses GROUP BY document_id`)
+          .all<{ document_id: string; cnt: number }>();
         for (const row of countRes.results || []) {
           if (row.document_id && Number(row.cnt) > 0) {
-            countByDoc.set(row.document_id, Number(row.cnt));
+            countByDoc.set(row.document_id, Math.max(countByDoc.get(row.document_id) || 0, Number(row.cnt)));
           }
         }
-        for (let i = 0; i < activeOrTrash.length; i += 1) {
-          const item = activeOrTrash[i];
-          if (item.type !== 'forms' || item.deletedAt) continue;
-          const d1Count = countByDoc.get(item.id) || 0;
-          if (d1Count <= 0) continue;
-          const inlineLen = item.formData?.responses?.length ?? 0;
-          const metaLen = item.storageMeta?.totalFormResponses ?? inlineLen;
-          if (d1Count > Math.max(inlineLen, metaLen)) {
-            if (item.formData) {
-              const recovered = await hydrateFullFormResponses(env, item);
-              activeOrTrash[i] = recovered;
-              if ((recovered.formData?.responses?.length ?? 0) > Math.max(inlineLen, metaLen)) {
-                await saveDocument(env, recovered).catch(() => {});
-              }
-            } else {
-              // Summary stub: update reported count and force hydration on open
-              activeOrTrash[i] = {
-                ...item,
-                payloadHydrated: false,
-                storageMeta: item.storageMeta
-                  ? { ...item.storageMeta, totalFormResponses: d1Count }
-                  : undefined,
-              };
+      }
+      for (let i = 0; i < activeOrTrash.length; i += 1) {
+        const item = activeOrTrash[i];
+        if (item.type !== 'forms' || item.deletedAt) continue;
+        const d1Count = countByDoc.get(item.id) || 0;
+        if (d1Count <= 0) continue;
+        const inlineLen = item.formData?.responses?.length ?? 0;
+        const metaLen = item.storageMeta?.totalFormResponses ?? inlineLen;
+        if (d1Count > Math.max(inlineLen, metaLen)) {
+          if (item.formData) {
+            const recovered = await hydrateFullFormResponses(env, item);
+            activeOrTrash[i] = recovered;
+            if ((recovered.formData?.responses?.length ?? 0) > Math.max(inlineLen, metaLen)) {
+              await saveDocument(env, recovered).catch(() => {});
             }
+          } else {
+            activeOrTrash[i] = {
+              ...item,
+              payloadHydrated: false,
+              storageMeta: item.storageMeta
+                ? { ...item.storageMeta, totalFormResponses: d1Count }
+                : undefined,
+            };
           }
         }
       }
@@ -2672,31 +2619,60 @@ async function loadAllDocuments(
   return activeOrTrash;
 }
 
-async function loadDocumentById(env: DeskWorkerEnv, id: string): Promise<DeskDocument | null> {
+async function loadDocumentById(
+  env: DeskWorkerEnv,
+  id: string,
+  hintDocType?: DeskDocType
+): Promise<DeskDocument | null> {
   const commSecret = resolveCommEncryptionSecret(env);
   let found: DeskDocument | null = null;
-  if (env.DESK_DB) {
-    try {
-      await ensureD1Seeded(env.DESK_DB);
-      const row = await env.DESK_DB.prepare(
-        `SELECT payload_json FROM documents WHERE id = ? AND type NOT IN ('anf_cloud_backup', 'shared_bucket')`
-      )
-        .bind(id)
-        .first<{ payload_json: string }>();
-      if (row?.payload_json) {
-        const rehydrated = await rehydrateDocumentFromTieredStorage(row.payload_json, {
+  await ensureD1Seeded(env);
+  const candidates = await getReadyReadTargets(resolveAllDocumentReadDbs(env, hintDocType));
+
+  if (candidates.length > 0) {
+    // Check dedicated shard(s) first, then Master fallback
+    const dedicated = candidates.filter((c) => c.isDedicated);
+    const fallbacks = candidates.filter((c) => !c.isDedicated);
+
+    for (const group of [dedicated, fallbacks]) {
+      if (group.length === 0) continue;
+      const results = await Promise.all(
+        group.map(async (target) => {
+          try {
+            const row = await target.db
+              .prepare(
+                `SELECT payload_json FROM documents
+                 WHERE id = ? AND type NOT IN ('anf_cloud_backup', 'shared_bucket')`
+              )
+              .bind(id)
+              .first<{ payload_json: string }>();
+            return row?.payload_json || null;
+          } catch {
+            return null;
+          }
+        })
+      );
+      const raw = results.find((r): r is string => Boolean(r));
+      if (raw) {
+        const parsedHint = (() => {
+          try {
+            return (JSON.parse(raw) as { type?: DeskDocType }).type;
+          } catch {
+            return hintDocType;
+          }
+        })();
+        const rehydrated = await rehydrateDocumentFromTieredStorage(raw, {
           commSecret,
-          loadChunks: (docId) => loadChunksForDoc(env, docId),
+          loadChunks: (docId) => loadChunksForDoc(env, docId, parsedHint),
           loadR2Object: (r2Key) => loadR2Bytes(env, r2Key),
         });
         found = { ...rehydrated, activityLog: ensureInitialActivityLog(rehydrated) };
+        break;
       }
-    } catch {
-      // Fall through if schema not applied
     }
   }
 
-  if (!found && !env.DESK_DB) {
+  if (!found && candidates.length === 0) {
     const stub = getFallbackStoreStub(env);
     if (stub) {
       const res = await stub.fetch(`https://desk-internal/__store/documents/${encodeURIComponent(id)}`);
@@ -2712,18 +2688,16 @@ async function loadDocumentById(env: DeskWorkerEnv, id: string): Promise<DeskDoc
 
   if (!found) return null;
   if (isExpiredRecycleBinItem(found)) {
-    void deleteDocumentById(env, found.id);
+    void deleteDocumentById(env, found.id, found.type);
     return null;
   }
 
-  // Always hydrate & recover form responses from D1 `form_responses` table + R2 archive
   if (found.type === 'forms' && found.formData) {
     const inlineBefore = found.formData.responses?.length ?? 0;
     const metaBefore = found.storageMeta?.totalFormResponses ?? inlineBefore;
     const hydrated = await hydrateFullFormResponses(env, found);
     found = hydrated;
     const recoveredTotal = hydrated.formData?.responses?.length ?? 0;
-    // Automatically heal stored document payload if D1/R2 recovered missing responses
     if (recoveredTotal > Math.max(inlineBefore, metaBefore)) {
       await saveDocument(env, hydrated).catch(() => {});
     }
@@ -2747,7 +2721,7 @@ async function saveDocument(env: DeskWorkerEnv, doc: DeskDocument): Promise<Desk
     workingDoc = extracted.doc;
   }
 
-  // 2. Massive VZ Forms Responses Tiering: cap inline mirror to latest 50, persist overflow in D1 + R2 archive (>500)
+  // 2. Massive VZ Forms Responses Tiering -> writes directly to DB_FORMS (`vz_forms_db`) with Master fallback
   let fullFormResponsesForCaller: FormResponseRecord[] | null = null;
   let totalFormResponses: number | undefined;
   if (workingDoc.type === 'forms' && workingDoc.formData && Array.isArray(workingDoc.formData.responses)) {
@@ -2755,12 +2729,14 @@ async function saveDocument(env: DeskWorkerEnv, doc: DeskDocument): Promise<Desk
     totalFormResponses = trimmed.totalResponses;
     if (trimmed.overflowResponses.length > 0) {
       fullFormResponsesForCaller = workingDoc.formData.responses;
-      if (env.DESK_DB) {
+      const formsDb = await getReadyAppWriteDb(env, 'forms');
+      if (formsDb) {
         for (const r of trimmed.overflowResponses.slice(0, 200)) {
-          await env.DESK_DB.prepare(
-            `INSERT OR IGNORE INTO form_responses (id, document_id, respondent, values_json, submitted_at)
-             VALUES (?, ?, ?, ?, ?)`
-          )
+          await formsDb.db
+            .prepare(
+              `INSERT OR IGNORE INTO form_responses (id, document_id, respondent, values_json, submitted_at)
+               VALUES (?, ?, ?, ?, ?)`
+            )
             .bind(r.id, workingDoc.id, r.respondent, JSON.stringify(r.values), r.submittedAt)
             .run()
             .catch(() => {});
@@ -2785,11 +2761,11 @@ async function saveDocument(env: DeskWorkerEnv, doc: DeskDocument): Promise<Desk
     totalFormResponses,
   });
 
-  if (env.DESK_DB) {
+  // 4. Route write directly to the document's dedicated per-app D1 DB (`DB_DOCS`..`DB_CONTACTS`),
+  //    with automatic Zero-CLI Auto-DDL and transparent Master DB fallback when a shard isn't bound yet.
+  const writeTarget = await getReadyAppWriteDb(env, workingDoc.type);
+  if (writeTarget) {
     try {
-      await ensureTieredStorageTables(env);
-
-      // Write Tier 3 R2 object first so D1 stub never points to a missing R2 object
       if (plan.tier === 'r2_offload' && plan.r2ObjectKey && plan.r2Bytes && env.DESK_R2) {
         await env.DESK_R2.put(plan.r2ObjectKey, plan.r2Bytes, {
           httpMetadata: { contentType: 'application/gzip' },
@@ -2801,17 +2777,18 @@ async function saveDocument(env: DeskWorkerEnv, doc: DeskDocument): Promise<Desk
         });
       }
 
-      // Write Tier 2 chunks cleanly before pointing D1 stub at them
       if (plan.tier === 'd1_chunked' && plan.chunks.length > 0) {
-        await env.DESK_DB.prepare(`DELETE FROM document_payload_chunks WHERE document_id = ?`)
+        await writeTarget.db
+          .prepare(`DELETE FROM document_payload_chunks WHERE document_id = ?`)
           .bind(workingDoc.id)
           .run();
         for (const chunk of plan.chunks) {
-          await env.DESK_DB.prepare(
-            `INSERT INTO document_payload_chunks (
-              document_id, chunk_index, total_chunks, encoding, sha256, chunk_data, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?)`
-          )
+          await writeTarget.db
+            .prepare(
+              `INSERT INTO document_payload_chunks (
+                document_id, chunk_index, total_chunks, encoding, sha256, chunk_data, updated_at
+              ) VALUES (?, ?, ?, ?, ?, ?, ?)`
+            )
             .bind(
               chunk.document_id,
               chunk.chunk_index,
@@ -2825,10 +2802,11 @@ async function saveDocument(env: DeskWorkerEnv, doc: DeskDocument): Promise<Desk
         }
       }
 
-      await upsertDocInD1(env.DESK_DB, workingDoc, plan.d1PayloadJson, plan.r2ObjectKey);
+      await upsertDocInD1(writeTarget.db, workingDoc, plan.d1PayloadJson, plan.r2ObjectKey, env);
 
       if (plan.shouldClearChunks) {
-        await env.DESK_DB.prepare(`DELETE FROM document_payload_chunks WHERE document_id = ?`)
+        await writeTarget.db
+          .prepare(`DELETE FROM document_payload_chunks WHERE document_id = ?`)
           .bind(workingDoc.id)
           .run()
           .catch(() => {});
@@ -2845,7 +2823,7 @@ async function saveDocument(env: DeskWorkerEnv, doc: DeskDocument): Promise<Desk
       }
       return plan.cleanDoc;
     } catch {
-      // Fall through to DO fallback if D1 schema not yet applied
+      // Fall through to DO fallback if D1 write fails
     }
   }
 
@@ -2869,7 +2847,11 @@ async function saveDocument(env: DeskWorkerEnv, doc: DeskDocument): Promise<Desk
   throw new Error('Storage service temporarily unavailable.');
 }
 
-async function deleteDocumentById(env: DeskWorkerEnv, id: string): Promise<boolean> {
+async function deleteDocumentById(
+  env: DeskWorkerEnv,
+  id: string,
+  hintDocType?: DeskDocType
+): Promise<boolean> {
   await purgeR2AssetsForDoc(env, id);
   if (env.DESK_KV) {
     try {
@@ -2878,22 +2860,36 @@ async function deleteDocumentById(env: DeskWorkerEnv, id: string): Promise<boole
       // ignore
     }
   }
-  if (env.DESK_DB) {
+
+  const candidates = await getReadyReadTargets(resolveAllDocumentReadDbs(env, hintDocType));
+  const pubTargets = await getReadyReadTargets(resolveServiceReadDbs(env, 'pub'));
+  let deletedFromAnyD1 = false;
+
+  await Promise.all(
+    pubTargets.map((t) =>
+      t.db.prepare(`DELETE FROM document_publications WHERE document_id = ?`).bind(id).run().catch(() => {})
+    )
+  );
+
+  for (const target of candidates) {
     try {
-      const existing = await env.DESK_DB.prepare(`SELECT id FROM documents WHERE id = ?`)
+      const existing = await target.db
+        .prepare(`SELECT id FROM documents WHERE id = ?`)
         .bind(id)
         .first<{ id: string }>();
-      if (!existing) return false;
-      await env.DESK_DB.prepare(`DELETE FROM document_payload_chunks WHERE document_id = ?`).bind(id).run().catch(() => {});
-      await env.DESK_DB.prepare(`DELETE FROM document_revisions WHERE document_id = ?`).bind(id).run().catch(() => {});
-      await env.DESK_DB.prepare(`DELETE FROM document_publications WHERE document_id = ?`).bind(id).run().catch(() => {});
-      await env.DESK_DB.prepare(`DELETE FROM form_responses WHERE document_id = ?`).bind(id).run().catch(() => {});
-      await env.DESK_DB.prepare(`DELETE FROM documents WHERE id = ?`).bind(id).run();
-      return true;
+      if (!existing) continue;
+      await target.db.prepare(`DELETE FROM document_payload_chunks WHERE document_id = ?`).bind(id).run().catch(() => {});
+      await target.db.prepare(`DELETE FROM document_revisions WHERE document_id = ?`).bind(id).run().catch(() => {});
+      await target.db.prepare(`DELETE FROM document_publications WHERE document_id = ?`).bind(id).run().catch(() => {});
+      await target.db.prepare(`DELETE FROM form_responses WHERE document_id = ?`).bind(id).run().catch(() => {});
+      await target.db.prepare(`DELETE FROM documents WHERE id = ?`).bind(id).run();
+      deletedFromAnyD1 = true;
     } catch {
-      // Fall through
+      // continue across shards
     }
   }
+
+  if (deletedFromAnyD1) return true;
 
   const stub = getFallbackStoreStub(env);
   if (stub) {
@@ -2909,30 +2905,36 @@ async function deleteDocumentById(env: DeskWorkerEnv, id: string): Promise<boole
 }
 
 async function loadPublishedDocBySlug(env: DeskWorkerEnv, slug: string): Promise<DeskDocument | null> {
-  const commSecret = resolveCommEncryptionSecret(env);
-  if (env.DESK_DB) {
+  const pubTargets = await getReadyReadTargets(resolveServiceReadDbs(env, 'pub'));
+  for (const target of pubTargets) {
     try {
-      await ensureD1Seeded(env.DESK_DB);
-      const row = await env.DESK_DB.prepare(
-        `SELECT d.payload_json
-         FROM document_publications p
-         JOIN documents d ON d.id = p.document_id
-         WHERE p.slug = ? AND d.visibility = 'published'`
-      )
+      const pubRow = await target.db
+        .prepare(`SELECT document_id, doc_type FROM document_publications WHERE slug = ? LIMIT 1`)
         .bind(slug)
-        .first<{ payload_json: string }>();
-      if (row?.payload_json) {
-        const rehydrated = await rehydrateDocumentFromTieredStorage(row.payload_json, {
-          commSecret,
-          loadChunks: (docId) => loadChunksForDoc(env, docId),
-          loadR2Object: (r2Key) => loadR2Bytes(env, r2Key),
-        });
-        if (rehydrated.deletedAt || isExpiredRecycleBinItem(rehydrated)) return null;
-        return rehydrated;
+        .first<{ document_id: string; doc_type?: string }>();
+      if (pubRow?.document_id) {
+        const hintType = isValidDocType(pubRow.doc_type) ? pubRow.doc_type : undefined;
+        const doc = await loadDocumentById(env, pubRow.document_id, hintType);
+        if (doc && !doc.deletedAt && doc.sharing.visibility === 'published') {
+          return doc;
+        }
       }
-      return null;
     } catch {
-      // Fall through
+      // Legacy fallback without doc_type column
+      try {
+        const pubRow = await target.db
+          .prepare(`SELECT document_id FROM document_publications WHERE slug = ? LIMIT 1`)
+          .bind(slug)
+          .first<{ document_id: string }>();
+        if (pubRow?.document_id) {
+          const doc = await loadDocumentById(env, pubRow.document_id);
+          if (doc && !doc.deletedAt && doc.sharing.visibility === 'published') {
+            return doc;
+          }
+        }
+      } catch {
+        // continue
+      }
     }
   }
 
@@ -2944,32 +2946,34 @@ async function loadPublishedDocBySlug(env: DeskWorkerEnv, slug: string): Promise
   );
 }
 
-async function loadUnlistedDocByToken(env: DeskWorkerEnv, token: string): Promise<DeskDocument | null> {
+async function loadUnlistedDocByToken(
+  env: DeskWorkerEnv,
+  token: string,
+  hintDocType?: DeskDocType
+): Promise<DeskDocument | null> {
   const commSecret = resolveCommEncryptionSecret(env);
-  if (env.DESK_DB) {
+  const candidates = await getReadyReadTargets(resolveAllDocumentReadDbs(env, hintDocType));
+  for (const target of candidates) {
     try {
-      await ensureD1Seeded(env.DESK_DB);
-      const row = await env.DESK_DB.prepare(
-        `SELECT payload_json FROM documents WHERE visibility = 'unlisted' AND unlisted_token = ?`
-      )
+      const row = await target.db
+        .prepare(`SELECT payload_json FROM documents WHERE visibility = 'unlisted' AND unlisted_token = ? LIMIT 1`)
         .bind(token)
         .first<{ payload_json: string }>();
       if (row?.payload_json) {
         const rehydrated = await rehydrateDocumentFromTieredStorage(row.payload_json, {
           commSecret,
-          loadChunks: (docId) => loadChunksForDoc(env, docId),
+          loadChunks: (docId) => loadChunksForDoc(env, docId, hintDocType),
           loadR2Object: (r2Key) => loadR2Bytes(env, r2Key),
         });
         if (rehydrated.deletedAt || isExpiredRecycleBinItem(rehydrated)) return null;
         return rehydrated;
       }
-      return null;
     } catch {
-      // Fall through
+      // try next shard
     }
   }
 
-  const all = await loadAllDocuments(env);
+  const all = await loadAllDocuments(env, { filterDocType: hintDocType });
   return (
     all.find(
       (d) => !d.deletedAt && d.sharing.visibility === 'unlisted' && d.sharing.unlistedToken === token
@@ -3564,7 +3568,10 @@ export default {
       const summaryOnly = url.searchParams.get('summary') !== '0';
 
       const [allDocs, buckets] = await Promise.all([
-        loadAllDocuments(env, { summaryOnly }),
+        loadAllDocuments(env, {
+          summaryOnly,
+          filterDocType: isValidDocType(typeFilter) ? typeFilter : undefined,
+        }),
         loadAllSharedBuckets(env),
       ]);
       const trustedEmail = getTrustedAuthEmail(user);
@@ -6098,23 +6105,26 @@ export default {
       return jsonRes({ error: 'Metode VZ Mail tidak didukung.' }, 405);
     }
 
-    // 6b. Zero-Knowledge Cloud .anf Vault Backup (STRICTLY Desk-generated 17-app .anf only — zero D1 schema changes)
+    // 6b. Zero-Knowledge Cloud .anf Vault Backup (Routed to dedicated DB_ANF `vz_anf_db` with Master DB fallback)
     if (pathname === '/api/vault/backups' && request.method === 'GET') {
       const auth = await verifyAuth0Bearer(request, env);
       if (!auth.authenticated || !auth.user) {
         return buildWorkerUnauthorizedResponse(auth, 'Auth0 SSO token required to list cloud .anf backups.');
       }
-      const backups: CloudAnfBackupItem[] = [];
-      if (env.DESK_DB) {
+      const byId = new Map<string, CloudAnfBackupItem>();
+      const anfTargets = await getReadyReadTargets(resolveServiceReadDbs(env, 'anf'));
+      for (const target of anfTargets) {
         try {
-          const rows = await env.DESK_DB.prepare(
-            `SELECT id, payload_json, created_at FROM documents
-             WHERE type = 'anf_cloud_backup' AND owner_sub = ?
-             ORDER BY created_at DESC LIMIT 20`
-          )
+          const rows = await target.db
+            .prepare(
+              `SELECT id, payload_json, created_at FROM anf_cloud_backups
+               WHERE owner_sub = ?
+               ORDER BY created_at DESC LIMIT 20`
+            )
             .bind(auth.user.sub)
             .all<{ id: string; payload_json: string; created_at: string }>();
-          for (const r of rows.results) {
+          for (const r of rows.results || []) {
+            if (byId.has(r.id)) continue;
             try {
               const p = JSON.parse(r.payload_json) as {
                 fileName: string;
@@ -6124,7 +6134,7 @@ export default {
                 sizeBytes: number;
                 createdAt: string;
               };
-              backups.push({
+              byId.set(r.id, {
                 id: r.id,
                 fileName: p.fileName,
                 vzDocType: p.vzDocType,
@@ -6138,9 +6148,48 @@ export default {
             }
           }
         } catch {
-          // ignore
+          // try legacy Master documents table fallback
+        }
+        if (target.bindingName === 'DESK_DB') {
+          try {
+            const legacyRows = await target.db
+              .prepare(
+                `SELECT id, payload_json, created_at FROM documents
+                 WHERE type = 'anf_cloud_backup' AND owner_sub = ?
+                 ORDER BY created_at DESC LIMIT 20`
+              )
+              .bind(auth.user.sub)
+              .all<{ id: string; payload_json: string; created_at: string }>();
+            for (const r of legacyRows.results || []) {
+              if (byId.has(r.id)) continue;
+              try {
+                const p = JSON.parse(r.payload_json) as {
+                  fileName: string;
+                  vzDocType: DeskDocType;
+                  vzDocTitle: string;
+                  mode: 'standard' | 'polyglot';
+                  sizeBytes: number;
+                  createdAt: string;
+                };
+                byId.set(r.id, {
+                  id: r.id,
+                  fileName: p.fileName,
+                  vzDocType: p.vzDocType,
+                  vzDocTitle: p.vzDocTitle,
+                  mode: p.mode || 'standard',
+                  sizeBytes: Number(p.sizeBytes || 0),
+                  createdAt: p.createdAt || r.created_at,
+                });
+              } catch {
+                // skip malformed
+              }
+            }
+          } catch {
+            // ignore
+          }
         }
       }
+      const backups = Array.from(byId.values()).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
       const usedBytes = backups.reduce((sum, b) => sum + b.sizeBytes, 0);
       return jsonRes({
         backups,
@@ -6159,7 +6208,8 @@ export default {
       if (!auth.authenticated || !auth.user) {
         return buildWorkerUnauthorizedResponse(auth, 'Auth0 SSO token required to store cloud .anf backup.');
       }
-      if (!env.DESK_DB) {
+      const anfWriteTarget = await getReadyServiceWriteDb(env, 'anf');
+      if (!anfWriteTarget) {
         return jsonRes({ error: 'Penyimpanan cloud D1 belum tersedia.' }, 503);
       }
       const parsedBody = await readBoundedJson<{ anfBase64?: string; fileName?: string }>(
@@ -6186,21 +6236,13 @@ export default {
         return jsonRes({ error: validation.error }, 400);
       }
 
-      const existingRows = await env.DESK_DB.prepare(
-        `SELECT id, payload_json FROM documents WHERE type = 'anf_cloud_backup' AND owner_sub = ?`
-      )
+      const existingRows = await anfWriteTarget.db
+        .prepare(`SELECT id, size_bytes FROM anf_cloud_backups WHERE owner_sub = ?`)
         .bind(auth.user.sub)
-        .all<{ id: string; payload_json: string }>();
+        .all<{ id: string; size_bytes: number }>();
 
       const existingCount = existingRows.results.length;
-      const existingBytes = existingRows.results.reduce((sum, r) => {
-        try {
-          const p = JSON.parse(r.payload_json) as { sizeBytes?: number };
-          return sum + Number(p.sizeBytes || 0);
-        } catch {
-          return sum;
-        }
-      }, 0);
+      const existingBytes = existingRows.results.reduce((sum, r) => sum + Number(r.size_bytes || 0), 0);
 
       if (existingCount >= ANF_CLOUD_BACKUP_MAX_ITEMS) {
         return jsonRes(
@@ -6234,20 +6276,20 @@ export default {
         anfBase64: b64,
       };
 
-      await env.DESK_DB.prepare(
-        `INSERT INTO documents (
-          id, type, title, folder, starred, version,
-          owner_sub, owner_name, owner_email, visibility,
-          unlisted_token, unlisted_can_edit, payload_json, created_at, updated_at
-        ) VALUES (?, 'anf_cloud_backup', ?, 'Brankas Cloud', 0, 1, ?, ?, ?, 'private', NULL, 0, ?, ?, ?)`
-      )
+      await anfWriteTarget.db
+        .prepare(
+          `INSERT INTO anf_cloud_backups (
+            id, owner_sub, owner_name, owner_email, title, payload_json, size_bytes, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        )
         .bind(
           id,
-          recordPayload.vzDocTitle,
           auth.user.sub,
           auth.user.name || 'Pengguna SSO',
           getTrustedAuthEmail(auth.user),
+          recordPayload.vzDocTitle,
           JSON.stringify(recordPayload),
+          recordPayload.sizeBytes,
           nowIso,
           nowIso
         )
@@ -6271,21 +6313,42 @@ export default {
       if (!auth.authenticated || !auth.user) {
         return buildWorkerUnauthorizedResponse(auth, 'Auth0 SSO token required.');
       }
-      if (!env.DESK_DB) {
+      const anfTargets = await getReadyReadTargets(resolveServiceReadDbs(env, 'anf'));
+      if (anfTargets.length === 0) {
         return jsonRes({ error: 'Penyimpanan cloud D1 belum tersedia.' }, 503);
       }
       const backupId = vaultBackupItemMatch[1];
       const isDownload = Boolean(vaultBackupItemMatch[2]);
 
       if (isDownload && request.method === 'GET') {
-        const row = await env.DESK_DB.prepare(
-          `SELECT payload_json FROM documents
-           WHERE id = ? AND type = 'anf_cloud_backup' AND owner_sub = ?`
-        )
-          .bind(backupId, auth.user.sub)
-          .first<{ payload_json: string }>();
-        if (!row) return jsonRes({ error: 'Cadangan .anf tidak ditemukan.' }, 404);
-        const p = JSON.parse(row.payload_json) as {
+        let rawPayload: string | null = null;
+        for (const target of anfTargets) {
+          const row = await target.db
+            .prepare(`SELECT payload_json FROM anf_cloud_backups WHERE id = ? AND owner_sub = ?`)
+            .bind(backupId, auth.user.sub)
+            .first<{ payload_json: string }>()
+            .catch(() => null);
+          if (row?.payload_json) {
+            rawPayload = row.payload_json;
+            break;
+          }
+          if (target.bindingName === 'DESK_DB') {
+            const legacyRow = await target.db
+              .prepare(
+                `SELECT payload_json FROM documents
+                 WHERE id = ? AND type = 'anf_cloud_backup' AND owner_sub = ?`
+              )
+              .bind(backupId, auth.user.sub)
+              .first<{ payload_json: string }>()
+              .catch(() => null);
+            if (legacyRow?.payload_json) {
+              rawPayload = legacyRow.payload_json;
+              break;
+            }
+          }
+        }
+        if (!rawPayload) return jsonRes({ error: 'Cadangan .anf tidak ditemukan.' }, 404);
+        const p = JSON.parse(rawPayload) as {
           id: string;
           fileName: string;
           vzDocType: DeskDocType;
@@ -6304,19 +6367,88 @@ export default {
       }
 
       if (!isDownload && request.method === 'DELETE') {
-        const existing = await env.DESK_DB.prepare(
-          `SELECT id FROM documents WHERE id = ? AND type = 'anf_cloud_backup' AND owner_sub = ?`
-        )
-          .bind(backupId, auth.user.sub)
-          .first<{ id: string }>();
-        if (!existing) return jsonRes({ error: 'Cadangan .anf tidak ditemukan.' }, 404);
-        await env.DESK_DB.prepare(
-          `DELETE FROM documents WHERE id = ? AND type = 'anf_cloud_backup' AND owner_sub = ?`
-        )
-          .bind(backupId, auth.user.sub)
-          .run();
+        let deleted = false;
+        for (const target of anfTargets) {
+          const existing = await target.db
+            .prepare(`SELECT id FROM anf_cloud_backups WHERE id = ? AND owner_sub = ?`)
+            .bind(backupId, auth.user.sub)
+            .first<{ id: string }>()
+            .catch(() => null);
+          if (existing) {
+            await target.db
+              .prepare(`DELETE FROM anf_cloud_backups WHERE id = ? AND owner_sub = ?`)
+              .bind(backupId, auth.user.sub)
+              .run();
+            deleted = true;
+          }
+          if (target.bindingName === 'DESK_DB') {
+            const legacy = await target.db
+              .prepare(`SELECT id FROM documents WHERE id = ? AND type = 'anf_cloud_backup' AND owner_sub = ?`)
+              .bind(backupId, auth.user.sub)
+              .first<{ id: string }>()
+              .catch(() => null);
+            if (legacy) {
+              await target.db
+                .prepare(`DELETE FROM documents WHERE id = ? AND type = 'anf_cloud_backup' AND owner_sub = ?`)
+                .bind(backupId, auth.user.sub)
+                .run();
+              deleted = true;
+            }
+          }
+        }
+        if (!deleted) return jsonRes({ error: 'Cadangan .anf tidak ditemukan.' }, 404);
         return jsonRes({ deleted: true, id: backupId });
       }
+    }
+
+    // 6b-2. Dedicated VZ Cite Library Persistence (DB_CITE `vz_cite_db` with Master DB fallback)
+    if (pathname === '/api/cite/library' && request.method === 'GET') {
+      const auth = await verifyAuth0Bearer(request, env);
+      if (!auth.authenticated || !auth.user) {
+        return buildWorkerUnauthorizedResponse(auth, 'Auth0 SSO token required to access VZ Cite library.');
+      }
+      const library = await loadUserCiteLibrary(env, auth.user.sub);
+      return jsonRes({ library });
+    }
+
+    if (pathname === '/api/cite/library' && request.method === 'PUT') {
+      const auth = await verifyAuth0Bearer(request, env);
+      if (!auth.authenticated || !auth.user) {
+        return buildWorkerUnauthorizedResponse(auth, 'Auth0 SSO token required to save VZ Cite library.');
+      }
+      const parsedBody = await readBoundedJson<{
+        name?: string;
+        defaultStyle?: string;
+        items?: unknown[];
+      }>(request, 2_000_000);
+      if (!parsedBody.ok) {
+        return jsonRes({ error: parsedBody.error }, parsedBody.status);
+      }
+      const saved = await saveUserCiteLibrary(env, {
+        ownerSub: auth.user.sub,
+        ownerEmail: getTrustedAuthEmail(auth.user) || '',
+        name: parsedBody.data.name,
+        defaultStyle: parsedBody.data.defaultStyle as never,
+        items: Array.isArray(parsedBody.data.items) ? (parsedBody.data.items as never) : [],
+      });
+      if (!saved) {
+        return jsonRes({ error: 'Database VZ Cite belum tersedia.' }, 503);
+      }
+      return jsonRes({ library: saved });
+    }
+
+    // 6b-3. Owner-Authenticated 22-D1 Topology Health Endpoint
+    if (pathname === '/api/system/d1-topology' && request.method === 'GET') {
+      const auth = await verifyAuth0Bearer(request, env);
+      if (!auth.authenticated || !auth.user) {
+        return buildWorkerUnauthorizedResponse(auth, 'Auth0 SSO token required.');
+      }
+      if (!isOwnerSsoEmail(getTrustedAuthEmail(auth.user), env.ADMIN_OWNER_EMAIL)) {
+        return jsonRes({ error: 'Forbidden — Owner SSO access required.' }, 403);
+      }
+      return jsonRes(buildD1TopologySummary(env), 200, {
+        'X-Robots-Tag': 'noindex, nofollow, noarchive',
+      });
     }
 
     // 6c. Cloudflare R2 Workspace Assets (/api/assets) & Custom Fonts (/api/fonts)
@@ -8272,27 +8404,36 @@ export default {
       }
       const allowedChannels = !chatAccess.isFullRoomAccess ? new Set(chatAccess.allowedChannelIds) : null;
       const messages: ChatMessageEventRecord[] = [];
-      if (env.DESK_DB && (await ensureUnifiedLogTables(env))) {
-        const rows = await env.DESK_DB.prepare(
-          `SELECT * FROM chat_message_events WHERE document_id = ? ORDER BY created_at ASC LIMIT 2000`
-        )
-          .bind(doc.id)
-          .all<Record<string, unknown>>();
-        for (const r of rows.results || []) {
-          const channelId = String(r.channel_id);
-          if (allowedChannels && !allowedChannels.has(channelId)) continue;
-          messages.push({
-            id: String(r.id),
-            documentId: String(r.document_id),
-            channelId,
-            channelName: String(r.channel_name),
-            seqId: Number(r.seq_id || 1),
-            senderSub: r.sender_sub ? String(r.sender_sub) : undefined,
-            senderName: String(r.sender_name),
-            senderEmail: String(r.sender_email),
-            messageText: String(r.message_text),
-            createdAt: String(r.created_at),
-          });
+      const seenMsgIds = new Set<string>();
+      const chatTargets = await getReadyReadTargets(resolveAppReadDbs(env, 'chat'));
+      for (const target of chatTargets) {
+        try {
+          const rows = await target.db.prepare(
+            `SELECT * FROM chat_message_events WHERE document_id = ? ORDER BY created_at ASC LIMIT 2000`
+          )
+            .bind(doc.id)
+            .all<Record<string, unknown>>();
+          for (const r of rows.results || []) {
+            const msgId = String(r.id);
+            if (seenMsgIds.has(msgId)) continue;
+            seenMsgIds.add(msgId);
+            const channelId = String(r.channel_id);
+            if (allowedChannels && !allowedChannels.has(channelId)) continue;
+            messages.push({
+              id: msgId,
+              documentId: String(r.document_id),
+              channelId,
+              channelName: String(r.channel_name),
+              seqId: Number(r.seq_id || 1),
+              senderSub: r.sender_sub ? String(r.sender_sub) : undefined,
+              senderName: String(r.sender_name),
+              senderEmail: String(r.sender_email),
+              messageText: String(r.message_text),
+              createdAt: String(r.created_at),
+            });
+          }
+        } catch {
+          // fallback next shard
         }
       }
       return jsonRes({ storageMode: 'append_only', messages });
