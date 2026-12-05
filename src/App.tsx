@@ -105,6 +105,7 @@ import {
   setVzEcosystemAuthTokenProvider,
   syncRestoredCitationsToLocalLibrary,
   uploadRestoredPackageAssetsToR2,
+  validateVzImportForHostContext,
   type ParsedVzEcosystemFile,
   type VzCloudShortcutEnvelope,
 } from './utils/vzFileEcosystem';
@@ -2520,8 +2521,29 @@ export default function App() {
           const buf = await file.arrayBuffer();
           const parsed = await parseVzEcosystemFileInBackground(new Uint8Array(buf), file.name);
 
+          const hostValidation = validateVzImportForHostContext(parsed, hostContext, lang);
+          if (!hostValidation.allowed) {
+            showActionToast(hostValidation.reason);
+            continue;
+          }
+
           if (parsed.kind === 'shortcut') {
             const { shortcut } = parsed;
+            if (hostValidation.redirectShortcutUrl && hostValidation.redirectSubdomain) {
+              const isLiveSubdomain =
+                typeof window !== 'undefined' &&
+                window.location.hostname.toLowerCase().endsWith('.vz.gay');
+              showActionToast(
+                lang === 'id'
+                  ? `Pintasan .vzdesk mengarahkan otomatis ke ${hostValidation.redirectSubdomain}...`
+                  : `Redirecting .vzdesk shortcut to ${hostValidation.redirectSubdomain}...`
+              );
+              if (isLiveSubdomain) {
+                window.location.assign(hostValidation.redirectShortcutUrl);
+                return;
+              }
+              navigateToHost(hostValidation.redirectSubdomain);
+            }
             const localMatch = documentsRef.current.find((d) => d.id === shortcut.docId);
             if (localMatch) {
               clearSpecialPathIfNeeded();
@@ -2621,8 +2643,10 @@ export default function App() {
       clearSpecialPathIfNeeded,
       ensureDocumentHydrated,
       handleOpenDocument,
+      hostContext,
       isOffline,
       lang,
+      navigateToHost,
       openVzPackageInLocalReadOnlyMode,
       showActionToast,
       uploadAndOpenVzPackage,
@@ -5121,7 +5145,7 @@ export default function App() {
         ref={vzEcosystemImportInputRef}
         type="file"
         multiple
-        accept={getVzFileInputAcceptString()}
+        accept={getVzFileInputAcceptString(hostContext)}
         className="hidden"
         onChange={(e) => {
           if (e.target.files && e.target.files.length > 0) {
@@ -5331,6 +5355,7 @@ export default function App() {
 
       <WorkspaceGlobalOverlays
         lang={lang}
+        hostContext={hostContext}
         vzDragActive={vzDragActive}
         vzShortcutPrompt={vzShortcutPrompt}
         onDismissShortcutPrompt={() => setVzShortcutPrompt(null)}

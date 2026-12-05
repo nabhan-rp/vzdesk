@@ -915,27 +915,58 @@ export function buildSubdomainWebManifest(
     file_handlers: [
       {
         action: '/',
-        accept: {
-          'application/vnd.vzdesk.doc+zip': ['.vzdoc'],
-          'application/vnd.vzdesk.sheet+zip': ['.vzsheet'],
-          'application/vnd.vzdesk.slide+zip': ['.vzslide'],
-          'application/vnd.vzdesk.form+zip': ['.vzform'],
-          'application/vnd.vzdesk.diary+zip': ['.vzdiary'],
-          'application/vnd.vzdesk.press+zip': ['.vzpress'],
-          'application/vnd.vzdesk.flow+zip': ['.vzflow'],
-          'application/vnd.vzdesk.draw+zip': ['.vzdraw'],
-          'application/vnd.vzdesk.craft+zip': ['.vzcraft'],
-          'application/vnd.vzdesk.design+zip': ['.vzdesign'],
-          'application/vnd.vzdesk.motion+zip': ['.vzmotion'],
-          'application/vnd.vzdesk.math+zip': ['.vzmath'],
-          'application/vnd.vzdesk.ekon+zip': ['.vzekon'],
-          'application/vnd.vzdesk.metric+zip': ['.vzmetric'],
-          'application/vnd.vzdesk.chat+zip': ['.vzchat'],
-          'application/vnd.vzdesk.group+zip': ['.vzgroup'],
-          'application/vnd.vzdesk.contact+zip': ['.vzcontact'],
-          'application/vnd.vzdesk.cite+zip': ['.vzcite'],
-          'application/vnd.vzdesk.shortcut+json': ['.vzdesk'],
-        },
+        accept: (() => {
+          const allAccept: Record<string, string[]> = {
+            'application/vnd.vzdesk.doc+zip': ['.vzdoc'],
+            'application/vnd.vzdesk.sheet+zip': ['.vzsheet'],
+            'application/vnd.vzdesk.slide+zip': ['.vzslide'],
+            'application/vnd.vzdesk.form+zip': ['.vzform'],
+            'application/vnd.vzdesk.diary+zip': ['.vzdiary'],
+            'application/vnd.vzdesk.press+zip': ['.vzpress'],
+            'application/vnd.vzdesk.flow+zip': ['.vzflow'],
+            'application/vnd.vzdesk.draw+zip': ['.vzdraw'],
+            'application/vnd.vzdesk.craft+zip': ['.vzcraft'],
+            'application/vnd.vzdesk.design+zip': ['.vzdesign'],
+            'application/vnd.vzdesk.motion+zip': ['.vzmotion'],
+            'application/vnd.vzdesk.math+zip': ['.vzmath'],
+            'application/vnd.vzdesk.ekon+zip': ['.vzekon'],
+            'application/vnd.vzdesk.metric+zip': ['.vzmetric'],
+            'application/vnd.vzdesk.chat+zip': ['.vzchat'],
+            'application/vnd.vzdesk.group+zip': ['.vzgroup'],
+            'application/vnd.vzdesk.contact+zip': ['.vzcontact'],
+            'application/vnd.vzdesk.cite+zip': ['.vzcite'],
+            'application/vnd.vzdesk.shortcut+json': ['.vzdesk'],
+          };
+          const appMimeByKey: Record<string, [string, string]> = {
+            docs: ['application/vnd.vzdesk.doc+zip', '.vzdoc'],
+            sheets: ['application/vnd.vzdesk.sheet+zip', '.vzsheet'],
+            presentations: ['application/vnd.vzdesk.slide+zip', '.vzslide'],
+            forms: ['application/vnd.vzdesk.form+zip', '.vzform'],
+            diary: ['application/vnd.vzdesk.diary+zip', '.vzdiary'],
+            press: ['application/vnd.vzdesk.press+zip', '.vzpress'],
+            flowcharts: ['application/vnd.vzdesk.flow+zip', '.vzflow'],
+            draw: ['application/vnd.vzdesk.draw+zip', '.vzdraw'],
+            craft: ['application/vnd.vzdesk.craft+zip', '.vzcraft'],
+            design: ['application/vnd.vzdesk.design+zip', '.vzdesign'],
+            motion: ['application/vnd.vzdesk.motion+zip', '.vzmotion'],
+            math: ['application/vnd.vzdesk.math+zip', '.vzmath'],
+            ekonometrics: ['application/vnd.vzdesk.ekon+zip', '.vzekon'],
+            metrics: ['application/vnd.vzdesk.metric+zip', '.vzmetric'],
+            chat: ['application/vnd.vzdesk.chat+zip', '.vzchat'],
+            groups: ['application/vnd.vzdesk.group+zip', '.vzgroup'],
+            contacts: ['application/vnd.vzdesk.contact+zip', '.vzcontact'],
+            cite: ['application/vnd.vzdesk.cite+zip', '.vzcite'],
+            anf: ['application/vnd.vzdesk.anf+octet-stream', '.anf'],
+          };
+          const dedicatedPair = appMimeByKey[appKey];
+          if (!dedicatedPair) {
+            return allAccept;
+          }
+          return {
+            [dedicatedPair[0]]: [dedicatedPair[1]],
+            'application/vnd.vzdesk.shortcut+json': ['.vzdesk'],
+          };
+        })(),
       },
     ],
   };

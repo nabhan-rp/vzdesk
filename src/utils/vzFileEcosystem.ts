@@ -12,6 +12,7 @@ import type {
   CitationStyleId,
   DeskDocType,
   DeskDocument,
+  HostContext,
   Language,
   VzDeskGroupId,
   WorkspaceAssetItem,
@@ -389,9 +390,148 @@ export function partitionPwaOsLaunchFiles<T extends { name: string }>(
   return { allowed, blockedJson, unsupported };
 }
 
-export function getVzFileInputAcceptString(): string {
+export interface ScopedVzFilePickerDescriptor {
+  isScoped: boolean;
+  primaryExtension: string;
+  secondaryExtension: typeof VZ_SHORTCUT_EXTENSION;
+  acceptString: string;
+  sidebarPrefix: string;
+  sidebarPrimaryExt: string;
+  sidebarSecondaryExt: typeof VZ_SHORTCUT_EXTENSION;
+  sidebarFullLabel: string;
+  topbarPrefix: string;
+  topbarPrimaryExt: string;
+  topbarFullLabel: string;
+  toolbarLabel: string;
+  overlayBadgeText: string;
+  tooltipText: string;
+}
+
+export function getVzFileInputAcceptString(hostContext?: HostContext | null): string {
+  if (hostContext?.mode === 'app' && hostContext.appType) {
+    const fmt = getVzFileFormat(hostContext.appType);
+    return `${fmt.extension},${VZ_SHORTCUT_EXTENSION}`;
+  }
+  if (hostContext?.mode === 'cite') {
+    return `${VZ_CITE_EXTENSION},${VZ_SHORTCUT_EXTENSION}`;
+  }
+  if (hostContext?.mode === 'anf') {
+    return `.anf,${VZ_SHORTCUT_EXTENSION}`;
+  }
   const exts = VZ_FILE_FORMATS.map((f) => f.extension);
   return [...exts, VZ_CITE_EXTENSION, VZ_SHORTCUT_EXTENSION, '.vzdoc.json', '.vzcite.json'].join(',');
+}
+
+/**
+ * Resolves the exact extension labels, tooltips, drag-and-drop badge text, and `<input accept>`
+ * filter for the active subdomain (`forms.vz.gay` -> `.vzform` & `.vzdesk`, `docs.vz.gay` -> `.vzdoc` & `.vzdesk`,
+ * `cite.vz.gay` -> `.vzcite` & `.vzdesk`, `desk.vz.gay` / `data.vz.gay` -> `.vz*` & `.vzdesk`).
+ */
+export function getScopedVzFilePickerDescriptor(
+  hostContext?: HostContext | null,
+  lang: Language = 'id'
+): ScopedVzFilePickerDescriptor {
+  const acceptString = getVzFileInputAcceptString(hostContext);
+
+  if (hostContext?.mode === 'app' && hostContext.appType) {
+    const fmt = getVzFileFormat(hostContext.appType);
+    const ext = fmt.extension;
+    const appTitle = fmt.appName[lang];
+    const openPrefix = lang === 'id' ? 'Buka ' : 'Open ';
+    const importPrefix = lang === 'id' ? 'Impor ' : 'Import ';
+    return {
+      isScoped: true,
+      primaryExtension: ext,
+      secondaryExtension: VZ_SHORTCUT_EXTENSION,
+      acceptString,
+      sidebarPrefix: openPrefix,
+      sidebarPrimaryExt: ext,
+      sidebarSecondaryExt: VZ_SHORTCUT_EXTENSION,
+      sidebarFullLabel: `${openPrefix}${ext} / ${VZ_SHORTCUT_EXTENSION}`,
+      topbarPrefix: openPrefix,
+      topbarPrimaryExt: ext,
+      topbarFullLabel: `${openPrefix}${ext}`,
+      toolbarLabel: `${importPrefix}${ext} / ${VZ_SHORTCUT_EXTENSION}`,
+      overlayBadgeText: `${ext} · ${VZ_SHORTCUT_EXTENSION}`,
+      tooltipText:
+        lang === 'id'
+          ? `Buka paket ${appTitle} (${ext}) atau pintasan cloud universal (${VZ_SHORTCUT_EXTENSION})`
+          : `Open ${appTitle} package (${ext}) or universal cloud shortcut (${VZ_SHORTCUT_EXTENSION})`,
+    };
+  }
+
+  if (hostContext?.mode === 'cite') {
+    const ext = VZ_CITE_EXTENSION;
+    const openPrefix = lang === 'id' ? 'Buka ' : 'Open ';
+    const importPrefix = lang === 'id' ? 'Impor ' : 'Import ';
+    return {
+      isScoped: true,
+      primaryExtension: ext,
+      secondaryExtension: VZ_SHORTCUT_EXTENSION,
+      acceptString,
+      sidebarPrefix: openPrefix,
+      sidebarPrimaryExt: ext,
+      sidebarSecondaryExt: VZ_SHORTCUT_EXTENSION,
+      sidebarFullLabel: `${openPrefix}${ext} / ${VZ_SHORTCUT_EXTENSION}`,
+      topbarPrefix: openPrefix,
+      topbarPrimaryExt: ext,
+      topbarFullLabel: `${openPrefix}${ext}`,
+      toolbarLabel: `${importPrefix}${ext} / ${VZ_SHORTCUT_EXTENSION}`,
+      overlayBadgeText: `${ext} · ${VZ_SHORTCUT_EXTENSION}`,
+      tooltipText:
+        lang === 'id'
+          ? `Buka pustaka referensi VZ Cite (${ext}) atau pintasan cloud universal (${VZ_SHORTCUT_EXTENSION})`
+          : `Open VZ Cite reference library (${ext}) or universal cloud shortcut (${VZ_SHORTCUT_EXTENSION})`,
+    };
+  }
+
+  if (hostContext?.mode === 'anf') {
+    const ext = '.anf';
+    const openPrefix = lang === 'id' ? 'Buka ' : 'Open ';
+    const importPrefix = lang === 'id' ? 'Impor ' : 'Import ';
+    return {
+      isScoped: true,
+      primaryExtension: ext,
+      secondaryExtension: VZ_SHORTCUT_EXTENSION,
+      acceptString,
+      sidebarPrefix: openPrefix,
+      sidebarPrimaryExt: ext,
+      sidebarSecondaryExt: VZ_SHORTCUT_EXTENSION,
+      sidebarFullLabel: `${openPrefix}${ext} / ${VZ_SHORTCUT_EXTENSION}`,
+      topbarPrefix: openPrefix,
+      topbarPrimaryExt: ext,
+      topbarFullLabel: `${openPrefix}${ext}`,
+      toolbarLabel: `${importPrefix}${ext} / ${VZ_SHORTCUT_EXTENSION}`,
+      overlayBadgeText: `${ext} · ${VZ_SHORTCUT_EXTENSION}`,
+      tooltipText:
+        lang === 'id'
+          ? `Buka brankas terenkripsi VZ ANF (${ext}) atau pintasan cloud universal (${VZ_SHORTCUT_EXTENSION})`
+          : `Open VZ ANF encrypted vault (${ext}) or universal cloud shortcut (${VZ_SHORTCUT_EXTENSION})`,
+    };
+  }
+
+  const sidebarPrefix = lang === 'id' ? 'Buka Berkas ' : 'Open ';
+  const topbarPrefix = lang === 'id' ? 'Buka ' : 'Open ';
+  const importPrefix = lang === 'id' ? 'Impor ' : 'Import ';
+  return {
+    isScoped: false,
+    primaryExtension: '.vz*',
+    secondaryExtension: VZ_SHORTCUT_EXTENSION,
+    acceptString,
+    sidebarPrefix,
+    sidebarPrimaryExt: '.vz*',
+    sidebarSecondaryExt: VZ_SHORTCUT_EXTENSION,
+    sidebarFullLabel: `${sidebarPrefix}.vz* / ${VZ_SHORTCUT_EXTENSION}`,
+    topbarPrefix,
+    topbarPrimaryExt: '.vz*',
+    topbarFullLabel: `${topbarPrefix}.vz*`,
+    toolbarLabel: `${importPrefix}.vz* / ${VZ_SHORTCUT_EXTENSION}`,
+    overlayBadgeText: '.vzdoc · .vzsheet · .vzslide · .vzcite · .vzdiary · .vzdesk · .vzdoc.json',
+    tooltipText:
+      lang === 'id'
+        ? 'Buka berkas lokal .vz* (17 aplikasi), pintasan .vzdesk, atau arsip .vzdoc.json'
+        : 'Open local .vz* (17 apps), .vzdesk shortcuts, or legacy .vzdoc.json files',
+  };
 }
 
 export function slugifyVzBaseName(rawTitle: string, fallback = 'vz-document'): string {
@@ -1525,22 +1665,159 @@ export function syncRestoredCitationsToLocalLibrary(items: CitationItem[]): numb
  * (Excludes generic application/json or ANY .json extension including .vzdoc.json / .vzcite.json
  * so installing the PWA never hijacks developer .json files in OS).
  */
-export function buildPwaFileHandlersSpec(): Array<{
+export function buildPwaFileHandlersSpec(hostContext?: HostContext | null): Array<{
   action: string;
   accept: Record<string, string[]>;
 }> {
   const accept: Record<string, string[]> = {};
-  for (const fmt of VZ_FILE_FORMATS) {
+  if (hostContext?.mode === 'app' && hostContext.appType) {
+    const fmt = getVzFileFormat(hostContext.appType);
     accept[fmt.mimeType] = [fmt.extension];
+    accept[VZ_SHORTCUT_MIME_TYPE] = [VZ_SHORTCUT_EXTENSION];
+  } else if (hostContext?.mode === 'cite') {
+    accept[VZ_CITE_MIME_TYPE] = [VZ_CITE_EXTENSION];
+    accept[VZ_SHORTCUT_MIME_TYPE] = [VZ_SHORTCUT_EXTENSION];
+  } else if (hostContext?.mode === 'anf') {
+    accept['application/vnd.vzdesk.anf+octet-stream'] = ['.anf'];
+    accept[VZ_SHORTCUT_MIME_TYPE] = [VZ_SHORTCUT_EXTENSION];
+  } else {
+    for (const fmt of VZ_FILE_FORMATS) {
+      accept[fmt.mimeType] = [fmt.extension];
+    }
+    accept[VZ_CITE_MIME_TYPE] = [VZ_CITE_EXTENSION];
+    accept[VZ_SHORTCUT_MIME_TYPE] = [VZ_SHORTCUT_EXTENSION];
   }
-  accept[VZ_CITE_MIME_TYPE] = [VZ_CITE_EXTENSION];
-  accept[VZ_SHORTCUT_MIME_TYPE] = [VZ_SHORTCUT_EXTENSION];
   return [
     {
       action: '/',
       accept,
     },
   ];
+}
+
+export type VzHostImportValidationResult =
+  | {
+      allowed: true;
+      redirectShortcutUrl?: string;
+      redirectSubdomain?: string;
+    }
+  | {
+      allowed: false;
+      reason: string;
+      targetSubdomain: string;
+      expectedExtension: string;
+      actualExtension: string;
+    };
+
+/**
+ * Validates an imported `.vz*` package or `.vzdesk` universal shortcut against the active subdomain:
+ * - On Hub (`desk.vz.gay`) and VZ Data (`data.vz.gay`), all 17 `.vz*` packages and `.vzdesk` shortcuts are accepted.
+ * - On a dedicated subdomain (`forms.vz.gay`, `docs.vz.gay`, `cite.vz.gay`, etc.):
+ *   1. Universal `.vzdesk` shortcuts pointing to another subdomain return `allowed: true` with `redirectShortcutUrl`
+ *      so the browser automatically redirects to the shortcut's target subdomain.
+ *   2. Native `.vz*` packages belonging to a different app are rejected (`allowed: false`) with a localized message
+ *      directing the user to the correct app subdomain.
+ */
+export function validateVzImportForHostContext(
+  parsed: ParsedVzEcosystemFile,
+  hostContext?: HostContext | null,
+  lang: Language = 'id'
+): VzHostImportValidationResult {
+  if (!hostContext || hostContext.mode === 'hub' || hostContext.mode === 'data' || hostContext.mode === 'ugc' || hostContext.mode === 'unlisted') {
+    return { allowed: true };
+  }
+
+  if (parsed.kind === 'shortcut') {
+    const targetSubdomain = parsed.shortcut.subdomain;
+    if (hostContext.mode === 'app' && hostContext.appType) {
+      const currentSubdomain = APP_SUBDOMAIN_MAP[hostContext.appType];
+      if (parsed.shortcut.appType !== hostContext.appType || targetSubdomain !== currentSubdomain) {
+        return {
+          allowed: true,
+          redirectShortcutUrl: parsed.shortcut.url,
+          redirectSubdomain: targetSubdomain,
+        };
+      }
+      return { allowed: true };
+    }
+    if (hostContext.mode === 'cite') {
+      if (targetSubdomain !== VZ_CITE_SUBDOMAIN) {
+        return {
+          allowed: true,
+          redirectShortcutUrl: parsed.shortcut.url,
+          redirectSubdomain: targetSubdomain,
+        };
+      }
+      return { allowed: true };
+    }
+    if (hostContext.mode === 'anf') {
+      return {
+        allowed: true,
+        redirectShortcutUrl: parsed.shortcut.url,
+        redirectSubdomain: targetSubdomain,
+      };
+    }
+    return { allowed: true };
+  }
+
+  // Package (.vz*) or legacy_v1 (.vzdoc.json)
+  const isCitePackage =
+    parsed.format.extension === VZ_CITE_EXTENSION ||
+    isVzCitationLibraryDocLike({
+      type: parsed.restoredDoc.type,
+      tags: parsed.restoredDoc.patch.tags,
+    });
+  const actualFmt = isCitePackage
+    ? VZ_CITE_FILE_FORMAT
+    : getVzFileFormat(parsed.restoredDoc.type);
+
+  if (hostContext.mode === 'app' && hostContext.appType) {
+    const expectedFmt = getVzFileFormat(hostContext.appType);
+    if (!isCitePackage && parsed.restoredDoc.type === hostContext.appType) {
+      return { allowed: true };
+    }
+    return {
+      allowed: false,
+      targetSubdomain: actualFmt.subdomain,
+      expectedExtension: expectedFmt.extension,
+      actualExtension: actualFmt.extension,
+      reason:
+        lang === 'id'
+          ? `Subdomain ${expectedFmt.subdomain} hanya menerima berkas ${expectedFmt.extension} dan pintasan ${VZ_SHORTCUT_EXTENSION}. Berkas ${actualFmt.extension} (${actualFmt.appName.id}) ditolak di subdomain ini — silakan buka di ${actualFmt.subdomain} atau portal utama desk.vz.gay.`
+          : `Subdomain ${expectedFmt.subdomain} only accepts ${expectedFmt.extension} files and ${VZ_SHORTCUT_EXTENSION} shortcuts. ${actualFmt.extension} (${actualFmt.appName.en}) is rejected here — please open it on ${actualFmt.subdomain} or the main desk.vz.gay Hub.`,
+    };
+  }
+
+  if (hostContext.mode === 'cite') {
+    if (isCitePackage) {
+      return { allowed: true };
+    }
+    return {
+      allowed: false,
+      targetSubdomain: actualFmt.subdomain,
+      expectedExtension: VZ_CITE_EXTENSION,
+      actualExtension: actualFmt.extension,
+      reason:
+        lang === 'id'
+          ? `Subdomain cite.vz.gay hanya menerima pustaka referensi ${VZ_CITE_EXTENSION} dan pintasan ${VZ_SHORTCUT_EXTENSION}. Berkas ${actualFmt.extension} (${actualFmt.appName.id}) harus dibuka di ${actualFmt.subdomain} atau desk.vz.gay.`
+          : `Subdomain cite.vz.gay only accepts ${VZ_CITE_EXTENSION} reference libraries and ${VZ_SHORTCUT_EXTENSION} shortcuts. Open ${actualFmt.extension} (${actualFmt.appName.en}) on ${actualFmt.subdomain} or desk.vz.gay.`,
+    };
+  }
+
+  if (hostContext.mode === 'anf') {
+    return {
+      allowed: false,
+      targetSubdomain: actualFmt.subdomain,
+      expectedExtension: '.anf',
+      actualExtension: actualFmt.extension,
+      reason:
+        lang === 'id'
+          ? `Subdomain anf.vz.gay hanya menerima brankas terenkripsi .anf dan pintasan ${VZ_SHORTCUT_EXTENSION}. Berkas ${actualFmt.extension} harus dibuka di ${actualFmt.subdomain} atau desk.vz.gay.`
+          : `Subdomain anf.vz.gay only accepts .anf encrypted vaults and ${VZ_SHORTCUT_EXTENSION} shortcuts. Open ${actualFmt.extension} on ${actualFmt.subdomain} or desk.vz.gay.`,
+    };
+  }
+
+  return { allowed: true };
 }
 
 export function formatExtensionCatalogBadge(docType: DeskDocType, _lang?: Language): string {

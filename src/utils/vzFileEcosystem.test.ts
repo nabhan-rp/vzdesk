@@ -9,16 +9,21 @@ import {
   buildVzCloudShortcut,
   buildVzNativePackage,
   computeVzDocumentDiffSummary,
+  getScopedVzFilePickerDescriptor,
   getVzFileFormat,
+  getVzFileInputAcceptString,
   isAllowedPwaOsLaunchFileName,
   isSupportedVzEcosystemFileName,
   parseVzEcosystemFile,
   partitionPwaOsLaunchFiles,
+  validateVzImportForHostContext,
   VZ_FILE_FORMATS,
   VZ_PACKAGE_SCHEMA,
   VZ_PACKAGE_SCHEMA_VERSION,
   VZ_SHORTCUT_EXTENSION,
 } from './vzFileEcosystem';
+import { resolveHostContext } from './hybridRouter';
+import { buildSubdomainWebManifest } from './seoManager';
 import {
   decryptUniversalVault,
   encryptBytesToAnf,
@@ -434,5 +439,110 @@ describe('VZ Desk 17-Extension Native File Ecosystem (ZIP v2 + .vzdesk)', () => 
     assert.equal(diff.localVersion, 5);
     assert.equal(diff.changedFields.length >= 2, true);
     assert.equal(diff.localSnippet.includes('revisi lokal'), true);
+  });
+
+  it('scopes UI labels, file picker <input accept>, and PWA manifest file_handlers per subdomain while keeping .vzdesk universal', () => {
+    // 1. Check all 17 dedicated app subdomains
+    for (const fmt of VZ_FILE_FORMATS) {
+      const ctx = resolveHostContext(fmt.subdomain, '/', '');
+      const descId = getScopedVzFilePickerDescriptor(ctx, 'id');
+      const descEn = getScopedVzFilePickerDescriptor(ctx, 'en');
+
+      assert.equal(descId.isScoped, true);
+      assert.equal(descId.acceptString, `${fmt.extension},.vzdesk`);
+      assert.equal(getVzFileInputAcceptString(ctx), `${fmt.extension},.vzdesk`);
+      assert.equal(descId.sidebarFullLabel, `Buka ${fmt.extension} / .vzdesk`);
+      assert.equal(descId.topbarFullLabel, `Buka ${fmt.extension}`);
+      assert.equal(descId.toolbarLabel, `Impor ${fmt.extension} / .vzdesk`);
+      assert.equal(descId.overlayBadgeText, `${fmt.extension} · .vzdesk`);
+      assert.equal(descId.sidebarFullLabel.includes('.vz*'), false);
+      assert.equal(descEn.sidebarFullLabel, `Open ${fmt.extension} / .vzdesk`);
+      assert.equal(descEn.topbarFullLabel, `Open ${fmt.extension}`);
+      assert.equal(descEn.toolbarLabel, `Import ${fmt.extension} / .vzdesk`);
+
+      const pwaManifest = buildSubdomainWebManifest(ctx);
+      const handlerAccept = (
+        pwaManifest.file_handlers as Array<{ accept: Record<string, string[]> }>
+      )[0].accept;
+      assert.deepEqual(Object.values(handlerAccept).flat().sort(), ['.vzdesk', fmt.extension].sort());
+    }
+
+    // 2. Check cite.vz.gay and anf.vz.gay
+    const citeCtx = resolveHostContext('cite.vz.gay', '/', '');
+    const citeDesc = getScopedVzFilePickerDescriptor(citeCtx, 'id');
+    assert.equal(citeDesc.acceptString, '.vzcite,.vzdesk');
+    assert.equal(citeDesc.sidebarFullLabel, 'Buka .vzcite / .vzdesk');
+    assert.equal(citeDesc.topbarFullLabel, 'Buka .vzcite');
+    assert.equal(citeDesc.toolbarLabel, 'Impor .vzcite / .vzdesk');
+
+    const anfCtx = resolveHostContext('anf.vz.gay', '/', '');
+    const anfDesc = getScopedVzFilePickerDescriptor(anfCtx, 'id');
+    assert.equal(anfDesc.acceptString, '.anf,.vzdesk');
+    assert.equal(anfDesc.sidebarFullLabel, 'Buka .anf / .vzdesk');
+    assert.equal(anfDesc.topbarFullLabel, 'Buka .anf');
+    assert.equal(anfDesc.toolbarLabel, 'Impor .anf / .vzdesk');
+
+    // 3. Hub (desk.vz.gay) and VZ Data (data.vz.gay) accept all 17 .vz* + .vzcite + .vzdesk
+    for (const hubHost of ['desk.vz.gay', 'data.vz.gay']) {
+      const hubCtx = resolveHostContext(hubHost, '/', '');
+      const hubDesc = getScopedVzFilePickerDescriptor(hubCtx, 'id');
+      assert.equal(hubDesc.isScoped, false);
+      assert.equal(hubDesc.sidebarFullLabel, 'Buka Berkas .vz* / .vzdesk');
+      assert.equal(hubDesc.topbarFullLabel, 'Buka .vz*');
+      assert.equal(hubDesc.toolbarLabel, 'Impor .vz* / .vzdesk');
+      for (const fmt of VZ_FILE_FORMATS) {
+        assert.equal(hubDesc.acceptString.includes(fmt.extension), true);
+      }
+      assert.equal(hubDesc.acceptString.includes('.vzdesk'), true);
+    }
+  });
+
+  it('rejects cross-app .vz* offline packages on dedicated subdomains while auto-redirecting cross-app .vzdesk shortcuts', async () => {
+    const formsCtx = resolveHostContext('forms.vz.gay', '/', '');
+    const hubCtx = resolveHostContext('desk.vz.gay', '/', '');
+
+    const formDoc = makeDoc({ id: 'form-1', type: 'forms', title: 'Survei Kepuasan' });
+    const sheetDoc = makeDoc({ id: 'sheet-1', type: 'sheets', title: 'Anggaran 2026' });
+
+    const formPkg = await buildVzNativePackage(formDoc);
+    const parsedFormPkg = await parseVzEcosystemFile(formPkg.bytes, formPkg.fileName);
+
+    const sheetPkg = await buildVzNativePackage(sheetDoc);
+    const parsedSheetPkg = await parseVzEcosystemFile(sheetPkg.bytes, sheetPkg.fileName);
+
+    const sheetShortcut = buildVzCloudShortcut(sheetDoc);
+    const parsedSheetShortcut = await parseVzEcosystemFile(
+      sheetShortcut.bytes,
+      sheetShortcut.fileName
+    );
+
+    // Matching .vzform on forms.vz.gay -> allowed with no redirect
+    const formOnForms = validateVzImportForHostContext(parsedFormPkg, formsCtx, 'id');
+    assert.equal(formOnForms.allowed, true);
+    if (formOnForms.allowed) {
+      assert.equal(formOnForms.redirectShortcutUrl, undefined);
+    }
+
+    // Cross-app .vzsheet on forms.vz.gay -> rejected with targetSubdomain 'sheets.vz.gay'
+    const sheetOnForms = validateVzImportForHostContext(parsedSheetPkg, formsCtx, 'id');
+    assert.equal(sheetOnForms.allowed, false);
+    if (!sheetOnForms.allowed) {
+      assert.equal(sheetOnForms.targetSubdomain, 'sheets.vz.gay');
+      assert.equal(sheetOnForms.expectedExtension, '.vzform');
+      assert.equal(sheetOnForms.actualExtension, '.vzsheet');
+      assert.equal(sheetOnForms.reason.includes('sheets.vz.gay'), true);
+    }
+
+    // Cross-app .vzsheet on desk.vz.gay Hub -> allowed
+    const sheetOnHub = validateVzImportForHostContext(parsedSheetPkg, hubCtx, 'id');
+    assert.equal(sheetOnHub.allowed, true);
+
+    // Cross-app .vzdesk shortcut (pointing to sheets.vz.gay) opened on forms.vz.gay -> allowed with automatic redirect to sheets.vz.gay
+    const shortcutOnForms = validateVzImportForHostContext(parsedSheetShortcut, formsCtx, 'id');
+    assert.equal(shortcutOnForms.allowed, true);
+    if (shortcutOnForms.allowed) {
+      assert.equal(shortcutOnForms.redirectSubdomain, 'sheets.vz.gay');
+      assert.equal(shortcutOnForms.redirectShortcutUrl?.startsWith('https://sheets.vz.gay/?doc=sheet-1'), true);
+    }
   });
 });

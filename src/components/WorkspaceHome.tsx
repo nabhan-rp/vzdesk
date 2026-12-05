@@ -69,7 +69,7 @@ import {
 import { evaluateSharePermissionsMatrix } from '../utils/securityPolicy';
 import { computeUserStorageSummary, formatBytesHuman } from '../utils/storageMeter';
 import { getScopedServiceIdentity } from '../utils/subdomainScope';
-import { getVzFileInputAcceptString } from '../utils/vzFileEcosystem';
+import { getScopedVzFilePickerDescriptor } from '../utils/vzFileEcosystem';
 import { CitationManagerModal } from './CitationManagerModal';
 import { DocsProfilePickerModal } from './DocsProfilePickerModal';
 import { ServiceIcon } from './ServiceIcon';
@@ -169,6 +169,7 @@ export function WorkspaceHome({
   externalTriggerOfficeImportNonce = 0,
 }: WorkspaceHomeProps) {
   const t = DESK_COPY[lang];
+  const vzPickerDesc = getScopedVzFilePickerDescriptor(hostContext, lang);
   const [launchCategory, setLaunchCategory] = useState<VzDeskGroupId>('documents_publishing');
   const [templatesModalOpen, setTemplatesModalOpen] = useState(false);
   const [citationModalOpen, setCitationModalOpen] = useState(false);
@@ -1677,7 +1678,7 @@ export function WorkspaceHome({
                   ref={vzEcosystemInputRef}
                   type="file"
                   multiple
-                  accept={getVzFileInputAcceptString()}
+                  accept={vzPickerDesc.acceptString}
                   className="hidden"
                   onChange={(e) => {
                     if (e.target.files && e.target.files.length > 0) {
@@ -1690,15 +1691,11 @@ export function WorkspaceHome({
                   type="button"
                   data-testid="workspace-import-vz-btn"
                   onClick={() => vzEcosystemInputRef.current?.click()}
-                  title={
-                    lang === 'id'
-                      ? 'Impor berkas asli VZ Desk (.vzdoc, .vzsheet, .vzdiary, ...), pintasan .vzdesk, atau .vzdoc.json lama'
-                      : 'Import native VZ Desk files (.vzdoc, .vzsheet, .vzdiary, ...), .vzdesk shortcuts, or legacy .vzdoc.json'
-                  }
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#1C202B] cursor-pointer"
+                  title={vzPickerDesc.tooltipText}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#1C202B] cursor-pointer whitespace-nowrap"
                 >
-                  <FileUp className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                  <span>{lang === 'id' ? 'Impor .vz*' : 'Import .vz*'}</span>
+                  <FileUp className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                  <span>{vzPickerDesc.toolbarLabel}</span>
                 </button>
               </>
             )}

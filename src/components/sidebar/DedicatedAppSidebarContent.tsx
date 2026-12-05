@@ -48,6 +48,7 @@ import {
   getScopedServiceIdentity,
   type IsolatedServiceKey,
 } from '../../utils/subdomainScope';
+import { getScopedVzFilePickerDescriptor } from '../../utils/vzFileEcosystem';
 import { ServiceIcon } from '../ServiceIcon';
 
 export interface DedicatedAppSidebarContentProps {
@@ -148,6 +149,7 @@ export function DedicatedAppSidebarContent({
 }: DedicatedAppSidebarContentProps) {
   const t = DESK_COPY[lang];
   const identity = getScopedServiceIdentity(hostContext, lang);
+  const vzPickerDesc = getScopedVzFilePickerDescriptor(hostContext, lang);
   const serviceKey: IsolatedServiceKey =
     hostContext.mode === 'app' && hostContext.appType
       ? hostContext.appType
@@ -322,7 +324,7 @@ export function DedicatedAppSidebarContent({
           </button>
         )}
 
-        {onOpenVzFilePicker && hostContext.mode === 'app' && (
+        {onOpenVzFilePicker && (hostContext.mode === 'app' || hostContext.mode === 'cite' || hostContext.mode === 'data') && (
           <button
             type="button"
             data-testid="sidebar-open-vz-file-btn"
@@ -330,12 +332,15 @@ export function DedicatedAppSidebarContent({
               onOpenVzFilePicker();
               onCloseMobile();
             }}
+            title={vzPickerDesc.tooltipText}
             className="w-full py-1.5 px-3 rounded-lg border border-slate-200 dark:border-[#232732] bg-[#FAFAFA] dark:bg-[#0E1117] hover:bg-slate-100 dark:hover:bg-[#1C202B] text-slate-700 dark:text-slate-200 text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
           >
             <FileUp className={`w-3.5 h-3.5 shrink-0 ${identity.accentTextClass}`} />
             <span className="truncate">
-              {lang === 'id' ? 'Buka Berkas ' : 'Open '}
-              <span className="font-mono">.vz*</span>
+              {vzPickerDesc.sidebarPrefix}
+              <span className="font-mono">{vzPickerDesc.sidebarPrimaryExt}</span>
+              {' / '}
+              <span className="font-mono">{vzPickerDesc.sidebarSecondaryExt}</span>
             </span>
           </button>
         )}

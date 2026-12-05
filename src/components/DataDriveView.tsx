@@ -761,10 +761,10 @@ export function DataDriveView({
                 type="button"
                 data-testid="drive-import-vz-btn"
                 onClick={() => vzImportInputRef.current?.click()}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#1C202B] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#232836] transition-colors cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#1C202B] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#232836] transition-colors cursor-pointer whitespace-nowrap"
               >
-                <FileUp className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-                <span>{lang === 'id' ? 'Impor .vz*' : 'Import .vz*'}</span>
+                <FileUp className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                <span>{lang === 'id' ? 'Impor .vz* / .vzdesk' : 'Import .vz* / .vzdesk'}</span>
               </button>
             </>
           )}

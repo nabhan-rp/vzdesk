@@ -57,6 +57,7 @@ import {
   resolvePresenceIdentityKey,
 } from '../utils/presenceDedupe';
 import { PWAInstallButton } from './PWAInstallControl';
+import { getScopedVzFilePickerDescriptor } from '../utils/vzFileEcosystem';
 import { VzNativeExportMenu } from './VzNativeExportMenu';
 
 interface TopBarProps {
@@ -153,6 +154,7 @@ export function TopBar({
   onNotify,
 }: TopBarProps) {
   const t = DESK_COPY[lang];
+  const vzPickerDesc = getScopedVzFilePickerDescriptor(hostContext, lang);
   const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
   const [presencePopoverOpen, setPresencePopoverOpen] = useState(false);
   const presenceContainerRef = useRef<HTMLDivElement | null>(null);
@@ -901,18 +903,12 @@ export function TopBar({
             type="button"
             data-testid="topbar-open-vz-file-btn"
             onClick={onOpenVzFilePicker}
-            title={
-              lang === 'id'
-                ? 'Buka berkas lokal .vz* (17 aplikasi), .vzdesk, atau .vzdoc.json'
-                : 'Open local .vz* (17 apps), .vzdesk, or .vzdoc.json files'
-            }
+            title={vzPickerDesc.tooltipText}
             className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-blue-200 dark:border-blue-500/35 bg-blue-50/70 dark:bg-blue-500/10 text-xs font-medium text-blue-700 dark:text-blue-300 hover:bg-blue-100/80 dark:hover:bg-blue-500/20 transition-colors cursor-pointer whitespace-nowrap"
           >
             <FileUp className="w-3.5 h-3.5 shrink-0" />
-            <span className="hidden md:inline">
-              {lang === 'id' ? 'Buka ' : 'Open '}
-            </span>
-            <span className="font-mono">.vz*</span>
+            <span className="hidden md:inline">{vzPickerDesc.topbarPrefix}</span>
+            <span className="font-mono">{vzPickerDesc.topbarPrimaryExt}</span>
           </button>
         )}
 

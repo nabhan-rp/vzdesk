@@ -1,9 +1,13 @@
-import type { Language } from '../types/desk';
-import type { VzCloudShortcutEnvelope } from '../utils/vzFileEcosystem';
+import type { HostContext, Language } from '../types/desk';
+import {
+  getScopedVzFilePickerDescriptor,
+  type VzCloudShortcutEnvelope,
+} from '../utils/vzFileEcosystem';
 import { OfflineIndicator } from './PWAInstallControl';
 
 export interface WorkspaceGlobalOverlaysProps {
   lang: Language;
+  hostContext?: HostContext | null;
   vzDragActive: boolean;
   vzShortcutPrompt: VzCloudShortcutEnvelope | null;
   onDismissShortcutPrompt: () => void;
@@ -12,11 +16,13 @@ export interface WorkspaceGlobalOverlaysProps {
 
 export function WorkspaceGlobalOverlays({
   lang,
+  hostContext,
   vzDragActive,
   vzShortcutPrompt,
   onDismissShortcutPrompt,
   actionToast,
 }: WorkspaceGlobalOverlaysProps) {
+  const vzPickerDesc = getScopedVzFilePickerDescriptor(hostContext, lang);
   return (
     <>
       <OfflineIndicator lang={lang} />
@@ -27,7 +33,7 @@ export function WorkspaceGlobalOverlays({
         >
           <div className="max-w-md w-full rounded-2xl border-2 border-dashed border-sky-400 bg-white dark:bg-[#13161C] p-6 text-center shadow-2xl space-y-2">
             <div className="font-mono text-xs font-semibold text-sky-600 dark:text-sky-400">
-              .vzdoc · .vzsheet · .vzslide · .vzcite · .vzdiary · .vzdesk · .vzdoc.json
+              {vzPickerDesc.overlayBadgeText}
             </div>
             <div className="font-display text-base font-bold text-slate-900 dark:text-white">
               {lang === 'id'
