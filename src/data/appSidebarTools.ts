@@ -665,8 +665,8 @@ export const APP_SIDEBAR_TOOLS: Record<IsolatedServiceKey, AppSidebarToolGroup> 
       },
       {
         id: 'anf-cloud',
-        label: { id: 'Cadangan Cloud (DB_ANF)', en: 'Cloud Backups (DB_ANF)' },
-        description: { id: 'Arsip .anf tersinkron di vz_anf_db', en: 'Synced .anf backups in vz_anf_db' },
+        label: { id: 'Cadangan Cloud .anf', en: '.anf Cloud Backups' },
+        description: { id: 'Arsip .anf tersinkron di cloud VZ Desk', en: 'Synced .anf backups in VZ Desk cloud' },
         iconName: 'cloud',
         action: { type: 'open_anf_tab', tab: 'cloud' },
       },
@@ -680,7 +680,7 @@ export const APP_SIDEBAR_TOOLS: Record<IsolatedServiceKey, AppSidebarToolGroup> 
       {
         id: 'anf-audit',
         label: { id: 'Log Audit & Delta CoW', en: 'Audit & CoW Delta Log' },
-        description: { id: 'Riwayat enkripsi & revisi DB_ANF', en: 'DB_ANF encryption & delta log' },
+        description: { id: 'Riwayat enkripsi & revisi brankas .anf', en: '.anf vault encryption & delta log' },
         iconName: 'history',
         action: { type: 'open_export_history' },
       },

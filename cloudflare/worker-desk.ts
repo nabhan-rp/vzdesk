@@ -199,9 +199,11 @@ import {
 } from './d1/autoMigrator';
 import {
   buildD1TopologySummary,
+  DEFAULT_D1_CONCURRENCY,
   getReadyAppWriteDb,
   getReadyReadTargets,
   getReadyServiceWriteDb,
+  mapWithConcurrency,
   mergeDeduplicatedShardDocuments,
   resolveAllDocumentReadDbs,
   resolveAppReadDbs,
@@ -2214,21 +2216,46 @@ async function upsertDocInD1(
   }
 }
 
+let d1SeedCheckedInIsolate = false;
+
 async function ensureD1Seeded(env: DeskWorkerEnv): Promise<void> {
+  if (d1SeedCheckedInIsolate) return;
   const masterDb = env.DESK_DB;
-  if (!masterDb) return;
-  await ensureD1SchemaReady(masterDb, 'DESK_DB', 'master');
-  const countRow = await masterDb.prepare(`SELECT COUNT(*) AS cnt FROM documents`).first<{ cnt: number }>();
-  if (countRow && Number(countRow.cnt) > 0) return;
-  for (const seed of createSeedDocuments()) {
-    try {
-      const target = await getReadyAppWriteDb(env, seed.type);
-      if (target) {
-        await upsertDocInD1(target.db, seed, undefined, null, env);
-      }
-    } catch {
-      // Ignore concurrent seed race
+  if (!masterDb) {
+    d1SeedCheckedInIsolate = true;
+    return;
+  }
+  try {
+    await ensureD1SchemaReady(masterDb, 'DESK_DB', 'master');
+    const countRow = await masterDb.prepare(`SELECT COUNT(*) AS cnt FROM documents`).first<{ cnt: number }>();
+    if (countRow && Number(countRow.cnt) > 0) {
+      d1SeedCheckedInIsolate = true;
+      return;
     }
+    // Also check if the dedicated docs shard already contains seeded or user-created documents
+    if (env.DB_DOCS) {
+      await ensureD1SchemaReady(env.DB_DOCS, 'DB_DOCS', 'app_standard');
+      const docsCount = await env.DB_DOCS.prepare(`SELECT COUNT(*) AS cnt FROM documents`)
+        .first<{ cnt: number }>()
+        .catch(() => null);
+      if (docsCount && Number(docsCount.cnt) > 0) {
+        d1SeedCheckedInIsolate = true;
+        return;
+      }
+    }
+    for (const seed of createSeedDocuments()) {
+      try {
+        const target = await getReadyAppWriteDb(env, seed.type);
+        if (target) {
+          await upsertDocInD1(target.db, seed, undefined, null, env);
+        }
+      } catch {
+        // Ignore concurrent seed race
+      }
+    }
+    d1SeedCheckedInIsolate = true;
+  } catch {
+    // Never abort document loading if seed check fails on a cold isolate
   }
 }
 
@@ -2449,8 +2476,10 @@ async function loadAllDocuments(
   const candidateTargets = await getReadyReadTargets(resolveAllDocumentReadDbs(env, filterDocType));
 
   if (candidateTargets.length > 0) {
-    const queryResults = await Promise.all(
-      candidateTargets.map(async (target) => {
+    const queryResults = await mapWithConcurrency(
+      candidateTargets,
+      DEFAULT_D1_CONCURRENCY,
+      async (target) => {
         try {
           const rows =
             filterDocType && !target.isDedicated
@@ -2474,9 +2503,26 @@ async function loadAllDocuments(
             rows: rows.results || [],
           };
         } catch {
-          return { target, rows: [] as Array<{ payload_json: string }> };
+          // Legacy fallback: retry without ORDER BY in case an older shard lacks an index or updated_at column
+          try {
+            const fallbackRows =
+              filterDocType && !target.isDedicated
+                ? await target.db
+                    .prepare(`SELECT payload_json FROM documents WHERE type = ? LIMIT 500`)
+                    .bind(filterDocType)
+                    .all<{ payload_json: string }>()
+                : await target.db
+                    .prepare(`SELECT payload_json FROM documents LIMIT 500`)
+                    .all<{ payload_json: string }>();
+            return {
+              target,
+              rows: fallbackRows.results || [],
+            };
+          } catch {
+            return { target, rows: [] as Array<{ payload_json: string }> };
+          }
         }
-      })
+      }
     );
 
     for (const { target, rows } of queryResults) {
@@ -2636,8 +2682,10 @@ async function loadDocumentById(
 
     for (const group of [dedicated, fallbacks]) {
       if (group.length === 0) continue;
-      const results = await Promise.all(
-        group.map(async (target) => {
+      const results = await mapWithConcurrency(
+        group,
+        DEFAULT_D1_CONCURRENCY,
+        async (target) => {
           try {
             const row = await target.db
               .prepare(
@@ -2650,7 +2698,7 @@ async function loadDocumentById(
           } catch {
             return null;
           }
-        })
+        }
       );
       const raw = results.find((r): r is string => Boolean(r));
       if (raw) {

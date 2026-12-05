@@ -371,8 +371,67 @@ export function getDdlStatementsForProfile(profile: AutoMigrationSchemaProfile):
   }
 }
 
+function isCreateIndexSql(sql: string): boolean {
+  return /^\s*CREATE\s+(?:UNIQUE\s+)?INDEX\b/i.test(sql);
+}
+
+/**
+ * Splits a profile's DDL into Phase 1 (`CREATE TABLE`) and Phase 3 (`CREATE INDEX`).
+ * Phase 2 (`ALTER TABLE ... ADD COLUMN`) MUST run in between so legacy tables in `DESK_DB`
+ * receive newly added columns (e.g. `document_publications.doc_type`) before indexes reference them.
+ */
+export function partitionDdlByPhase(statements: readonly string[]): {
+  tableStatements: string[];
+  indexStatements: string[];
+} {
+  const tableStatements: string[] = [];
+  const indexStatements: string[] = [];
+  for (const sql of statements) {
+    if (isCreateIndexSql(sql)) {
+      indexStatements.push(sql);
+    } else {
+      tableStatements.push(sql);
+    }
+  }
+  return { tableStatements, indexStatements };
+}
+
+/**
+ * Executes a group of idempotent DDL statements in a single `db.batch()` round-trip when
+ * supported by Cloudflare D1, falling back to safe per-statement execution if any statement
+ * encounters a legacy schema mismatch.
+ */
+async function executeDdlPhaseSafely(
+  db: D1Database,
+  statements: readonly string[]
+): Promise<{ succeeded: number; failed: number }> {
+  if (statements.length === 0) return { succeeded: 0, failed: 0 };
+
+  if (typeof db.batch === 'function') {
+    try {
+      await db.batch(statements.map((sql) => db.prepare(sql)));
+      return { succeeded: statements.length, failed: 0 };
+    } catch {
+      // Fall back to per-statement execution so one legacy mismatch never blocks other tables/indexes
+    }
+  }
+
+  let succeeded = 0;
+  let failed = 0;
+  for (const sql of statements) {
+    try {
+      await db.prepare(sql).run();
+      succeeded += 1;
+    } catch {
+      failed += 1;
+    }
+  }
+  return { succeeded, failed };
+}
+
 /**
  * Safe incremental column migrations for pre-existing tables (e.g. legacy `vz_desk_db` Master DB).
+ * Always executed AFTER `CREATE TABLE IF NOT EXISTS` and BEFORE `CREATE INDEX IF NOT EXISTS`.
  */
 async function applySafeColumnAlterations(
   db: D1Database,
@@ -381,6 +440,9 @@ async function applySafeColumnAlterations(
   const alterCandidates: string[] = [];
   if (profile === 'master' || profile === 'service_pub') {
     alterCandidates.push(`ALTER TABLE document_publications ADD COLUMN doc_type TEXT NOT NULL DEFAULT 'docs'`);
+    alterCandidates.push(`ALTER TABLE document_publications ADD COLUMN canonical_host TEXT NOT NULL DEFAULT 'view.vz.gay'`);
+    alterCandidates.push(`ALTER TABLE document_publications ADD COLUMN alias_host TEXT NOT NULL DEFAULT 'pub.vz.gay'`);
+    alterCandidates.push(`ALTER TABLE document_publications ADD COLUMN shortlink_url TEXT`);
   }
   if (
     profile === 'master' ||
@@ -388,10 +450,14 @@ async function applySafeColumnAlterations(
     profile === 'app_forms' ||
     profile === 'app_chat'
   ) {
+    alterCandidates.push(`ALTER TABLE documents ADD COLUMN r2_object_key TEXT`);
+    alterCandidates.push(`ALTER TABLE documents ADD COLUMN unlisted_can_edit INTEGER NOT NULL DEFAULT 0`);
     alterCandidates.push(`ALTER TABLE document_revisions ADD COLUMN r2_object_key TEXT`);
     alterCandidates.push(`ALTER TABLE document_revisions ADD COLUMN encoding TEXT NOT NULL DEFAULT 'json'`);
   }
   if (profile === 'master' || profile === 'service_anf') {
+    alterCandidates.push(`ALTER TABLE log_masters ADD COLUMN doc_type TEXT`);
+    alterCandidates.push(`ALTER TABLE unified_audit_logs ADD COLUMN doc_type TEXT`);
     alterCandidates.push(`ALTER TABLE cow_master_blobs ADD COLUMN storage_tier TEXT NOT NULL DEFAULT 'd1_hot'`);
     alterCandidates.push(`ALTER TABLE cow_master_blobs ADD COLUMN archive_key TEXT`);
     alterCandidates.push(`ALTER TABLE cow_master_blobs ADD COLUMN compressed_bytes INTEGER`);
@@ -406,38 +472,50 @@ async function applySafeColumnAlterations(
     try {
       await db.prepare(sql).run();
     } catch {
-      // Column already exists — safe no-op
+      // Column already exists or table is not present in this profile — safe no-op
     }
   }
 }
 
 async function seedMasterShardRegistry(db: D1Database): Promise<void> {
   const now = new Date().toISOString();
-  for (const shard of ALL_22_D1_SHARDS) {
+  const upsertSql = `INSERT INTO db_shards (
+    shard_key, binding_name, database_name, subdomain, role, max_capacity_gb, status, updated_at
+  ) VALUES (?, ?, ?, ?, ?, ?, 'active', ?)
+  ON CONFLICT(shard_key) DO UPDATE SET
+    binding_name = excluded.binding_name,
+    database_name = excluded.database_name,
+    subdomain = excluded.subdomain,
+    role = excluded.role,
+    max_capacity_gb = excluded.max_capacity_gb,
+    updated_at = excluded.updated_at`;
+
+  const boundStatements = ALL_22_D1_SHARDS.map((shard) =>
+    db
+      .prepare(upsertSql)
+      .bind(
+        shard.key,
+        shard.bindingName,
+        shard.databaseName,
+        shard.subdomain,
+        shard.role,
+        shard.maxCapacityGb,
+        now
+      )
+  );
+
+  if (typeof db.batch === 'function') {
     try {
-      await db
-        .prepare(
-          `INSERT INTO db_shards (
-            shard_key, binding_name, database_name, subdomain, role, max_capacity_gb, status, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, 'active', ?)
-          ON CONFLICT(shard_key) DO UPDATE SET
-            binding_name = excluded.binding_name,
-            database_name = excluded.database_name,
-            subdomain = excluded.subdomain,
-            role = excluded.role,
-            max_capacity_gb = excluded.max_capacity_gb,
-            updated_at = excluded.updated_at`
-        )
-        .bind(
-          shard.key,
-          shard.bindingName,
-          shard.databaseName,
-          shard.subdomain,
-          shard.role,
-          shard.maxCapacityGb,
-          now
-        )
-        .run();
+      await db.batch(boundStatements);
+      return;
+    } catch {
+      // Fall back to individual upserts
+    }
+  }
+
+  for (const stmt of boundStatements) {
+    try {
+      await stmt.run();
     } catch {
       // Non-fatal registry sync
     }
@@ -447,6 +525,12 @@ async function seedMasterShardRegistry(db: D1Database): Promise<void> {
 /**
  * Automatically creates required tables & indexes inside any Cloudflare D1 binding
  * the first time an isolate accesses it — eliminating manual `wrangler d1 execute` or Dashboard GUI steps.
+ *
+ * Execution order (critical for backward compatibility with pre-migration legacy `DESK_DB`):
+ *   1. Phase 1: `CREATE TABLE IF NOT EXISTS` (batched when supported, safe fallback per statement)
+ *   2. Phase 2: `ALTER TABLE ... ADD COLUMN` (adds missing columns to pre-existing legacy tables)
+ *   3. Phase 3: `CREATE INDEX IF NOT EXISTS` (runs AFTER alterations so indexes never fail on legacy schemas)
+ *   4. Phase 4: Master shard registry upsert (`db_shards`, single batch, non-fatal)
  */
 export async function ensureD1SchemaReady(
   db: D1Database | undefined,
@@ -463,13 +547,27 @@ export async function ensureD1SchemaReady(
   const runPromise = (async () => {
     try {
       const statements = getDdlStatementsForProfile(profile);
-      for (const sql of statements) {
-        await db.prepare(sql).run();
-      }
+      const { tableStatements, indexStatements } = partitionDdlByPhase(statements);
+
+      // Phase 1: Create tables first
+      const tableResult = await executeDdlPhaseSafely(db, tableStatements);
+
+      // Phase 2: Add incremental columns to any pre-existing legacy tables BEFORE creating indexes
       await applySafeColumnAlterations(db, profile);
+
+      // Phase 3: Create performance indexes (non-fatal per-index if a legacy table differs)
+      await executeDdlPhaseSafely(db, indexStatements);
+
+      // Phase 4: Sync 22-shard registry on Master DB (non-fatal, single batch)
       if (profile === 'master') {
         await seedMasterShardRegistry(db);
       }
+
+      // Only fail if literally every single table DDL failed (indicating an unreachable DB binding)
+      if (tableStatements.length > 0 && tableResult.succeeded === 0) {
+        return false;
+      }
+
       bootstrappedSchemas.add(cacheKey);
       return true;
     } catch {

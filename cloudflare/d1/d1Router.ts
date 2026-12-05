@@ -227,15 +227,47 @@ export async function getReadyServiceWriteDb(
   return ok ? target : null;
 }
 
+export const DEFAULT_D1_CONCURRENCY = 6;
+
+/**
+ * Runs async work over items with bounded concurrency (default 6 to stay cleanly inside
+ * Cloudflare Workers' simultaneous outgoing I/O connection limit when fanning out across 18+ D1 shards).
+ */
+export async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  worker: (item: T, index: number) => Promise<R>
+): Promise<R[]> {
+  if (items.length === 0) return [];
+  const limit = Math.max(1, Math.min(concurrency, items.length));
+  const results = new Array<R>(items.length);
+  let nextIndex = 0;
+
+  async function runWorker(): Promise<void> {
+    while (nextIndex < items.length) {
+      const current = nextIndex;
+      nextIndex += 1;
+      results[current] = await worker(items[current], current);
+    }
+  }
+
+  await Promise.all(Array.from({ length: limit }, () => runWorker()));
+  return results;
+}
+
 export async function getReadyReadTargets(
   targets: ResolvedD1Target[]
 ): Promise<ResolvedD1Target[]> {
-  const results = await Promise.all(
-    targets.map(async (target) => {
-      const ok = await ensureD1SchemaReady(target.db, target.bindingName, target.profile);
-      return ok ? target : null;
-    })
-  );
+  const results = await mapWithConcurrency(targets, DEFAULT_D1_CONCURRENCY, async (target) => {
+    const ok = await ensureD1SchemaReady(target.db, target.bindingName, target.profile);
+    // CRITICAL SAFETY NET: Never silently drop `DESK_DB` (legacy Master DB) from read candidates
+    // even if a non-critical secondary DDL statement returned false — callers wrap SELECT in try/catch
+    // so pre-migration documents remain readable under all circumstances.
+    if (ok || target.bindingName === 'DESK_DB') {
+      return target;
+    }
+    return null;
+  });
   return results.filter((t): t is ResolvedD1Target => t !== null);
 }
 

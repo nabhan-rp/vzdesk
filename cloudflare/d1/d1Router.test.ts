@@ -4,10 +4,14 @@ import { ALL_DESK_DOC_TYPES, type DeskDocument } from '../../src/types/desk';
 import {
   ensureD1SchemaReady,
   getDdlStatementsForProfile,
+  partitionDdlByPhase,
   resetAutoMigratorCacheForTests,
 } from './autoMigrator';
 import {
   buildD1TopologySummary,
+  DEFAULT_D1_CONCURRENCY,
+  getReadyReadTargets,
+  mapWithConcurrency,
   mergeDeduplicatedShardDocuments,
   resolveAllDocumentReadDbs,
   resolveAppReadDbs,
@@ -15,7 +19,12 @@ import {
   resolveServiceReadDbs,
   resolveServiceWriteDb,
 } from './d1Router';
-import { ALL_22_D1_SHARDS, type D1Database, type DeskMultiD1Bindings } from './types';
+import {
+  ALL_22_D1_SHARDS,
+  APP_D1_BINDING_MAP,
+  type D1Database,
+  type DeskMultiD1Bindings,
+} from './types';
 
 function createMockD1(name: string) {
   const executedSql: string[] = [];
@@ -167,4 +176,148 @@ test('mergeDeduplicatedShardDocuments prefers dedicated per-app shard over legac
   assert.equal(merged[0].id, 'doc-1');
   assert.equal(merged[0].title, 'Updated Per-App Shard Version');
   assert.equal(merged[1].id, 'doc-legacy-only');
+});
+
+test('REGRESSION: legacy DESK_DB without document_publications.doc_type runs ALTER TABLE before CREATE INDEX and stays in Hub read targets', async () => {
+  resetAutoMigratorCacheForTests();
+  let hasDocTypeColumn = false;
+  const executedOrder: string[] = [];
+
+  const legacyMasterDb: D1Database = {
+    prepare(query: string) {
+      return {
+        bind() {
+          return this;
+        },
+        async all<T>() {
+          return { results: [] as T[] };
+        },
+        async first<T>() {
+          return null as T | null;
+        },
+        async run() {
+          executedOrder.push(query);
+          if (query.includes('ALTER TABLE document_publications ADD COLUMN doc_type')) {
+            hasDocTypeColumn = true;
+            return { success: true };
+          }
+          if (query.includes('idx_publications_type') && !hasDocTypeColumn) {
+            throw new Error('SQLITE_ERROR: no such column: doc_type');
+          }
+          return { success: true };
+        },
+      };
+    },
+  };
+
+  // Build full 18-DB Hub env: 17 brand-new per-app DBs + 1 legacy DESK_DB
+  const env: DeskMultiD1Bindings = { DESK_DB: legacyMasterDb };
+  for (const dt of ALL_DESK_DOC_TYPES) {
+    env[APP_D1_BINDING_MAP[dt]] = createMockD1(APP_D1_BINDING_MAP[dt]).db;
+  }
+
+  // Hub read (`filterDocType === undefined`) MUST include all 17 app DBs + DESK_DB (18 total)
+  const hubTargets = resolveAllDocumentReadDbs(env);
+  assert.equal(hubTargets.length, 18);
+  assert.equal(hubTargets[17].bindingName, 'DESK_DB');
+
+  const readyTargets = await getReadyReadTargets(hubTargets);
+  assert.equal(readyTargets.length, 18);
+  assert.ok(readyTargets.some((t) => t.bindingName === 'DESK_DB'));
+  assert.equal(hasDocTypeColumn, true);
+
+  const alterIdx = executedOrder.findIndex((q) =>
+    q.includes('ALTER TABLE document_publications ADD COLUMN doc_type')
+  );
+  const indexIdx = executedOrder.findIndex((q) => q.includes('idx_publications_type'));
+  assert.ok(alterIdx >= 0 && indexIdx > alterIdx, 'ALTER TABLE must execute strictly before CREATE INDEX');
+
+  // Verify partitionDdlByPhase separates tables and indexes cleanly
+  const { tableStatements, indexStatements } = partitionDdlByPhase(getDdlStatementsForProfile('master'));
+  assert.ok(tableStatements.every((s) => !/^\s*CREATE\s+(?:UNIQUE\s+)?INDEX\b/i.test(s)));
+  assert.ok(indexStatements.every((s) => /^\s*CREATE\s+(?:UNIQUE\s+)?INDEX\b/i.test(s)));
+});
+
+test('REGRESSION: Auto-DDL uses db.batch() when available and getReadyReadTargets never silently drops DESK_DB', async () => {
+  resetAutoMigratorCacheForTests();
+  let batchCalls = 0;
+  let individualRunCalls = 0;
+
+  const batchedDb: D1Database = {
+    prepare(query: string) {
+      return {
+        bind() {
+          return this;
+        },
+        async all<T>() {
+          return { results: [] as T[] };
+        },
+        async first<T>() {
+          return null as T | null;
+        },
+        async run() {
+          individualRunCalls += 1;
+          return { success: true };
+        },
+        _query: query,
+      } as unknown as ReturnType<D1Database['prepare']>;
+    },
+    async batch(stmts) {
+      batchCalls += 1;
+      return stmts.map(() => ({ success: true }));
+    },
+  };
+
+  const ok = await ensureD1SchemaReady(batchedDb, 'DB_DOCS', 'app_standard');
+  assert.equal(ok, true);
+  // Phase 1 (tables) + Phase 3 (indexes) = 2 batch calls instead of 11 sequential RPCs
+  assert.equal(batchCalls, 2);
+  // Only Phase 2 (ALTER TABLE candidates) uses individual safe runs
+  assert.ok(individualRunCalls <= 4);
+
+  // Even if DESK_DB fails every DDL statement on a weird legacy schema, getReadyReadTargets MUST NOT drop DESK_DB
+  resetAutoMigratorCacheForTests();
+  const brokenDdlMaster: D1Database = {
+    prepare() {
+      return {
+        bind() {
+          return this;
+        },
+        async all<T>() {
+          return { results: [] as T[] };
+        },
+        async first<T>() {
+          return null as T | null;
+        },
+        async run() {
+          throw new Error('simulated legacy DDL lock');
+        },
+      };
+    },
+  };
+
+  const targets = await getReadyReadTargets([
+    { db: brokenDdlMaster, bindingName: 'DESK_DB', profile: 'master', isDedicated: false },
+  ]);
+  assert.equal(targets.length, 1);
+  assert.equal(targets[0].bindingName, 'DESK_DB');
+});
+
+test('mapWithConcurrency bounds parallel D1 shard operations to Cloudflare Workers 6-connection ceiling', async () => {
+  let active = 0;
+  let maxActive = 0;
+  const items = Array.from({ length: 18 }, (_, i) => i);
+
+  const output = await mapWithConcurrency(items, DEFAULT_D1_CONCURRENCY, async (item) => {
+    active += 1;
+    maxActive = Math.max(maxActive, active);
+    await new Promise((r) => setTimeout(r, 5));
+    active -= 1;
+    return item * 2;
+  });
+
+  assert.equal(output.length, 18);
+  assert.equal(output[17], 34);
+  assert.ok(maxActive <= DEFAULT_D1_CONCURRENCY, `Expected <= ${DEFAULT_D1_CONCURRENCY}, got ${maxActive}`);
+  assert.ok(maxActive >= 2, 'Should still run concurrently across shards');
 });

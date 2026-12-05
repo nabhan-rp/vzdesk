@@ -376,8 +376,8 @@ export function buildSubdomainSeoMeta(
       : 'Universal .anf Vault — Client-Side AES-256-GCM File Encryption · VZ Desk';
     const description =
       lang === 'id'
-        ? 'Brankas enkripsi .anf internal ekosistem VZ Desk di anf.vz.gay (terpisah dari vault.vz.gay eksternal). Enkripsi & dekripsi AES-256-GCM lokal, cadangan cloud DB_ANF, dan kunci PBKDF2/Passkey.'
-        : 'Internal VZ Desk .anf encryption vault at anf.vz.gay (distinct from external vault.vz.gay). Client-side AES-256-GCM encryption/decryption, DB_ANF cloud backups, and PBKDF2/Passkey key management.';
+        ? 'Brankas enkripsi .anf internal ekosistem VZ Desk di anf.vz.gay (terpisah dari vault.vz.gay eksternal). Enkripsi & dekripsi AES-256-GCM lokal, cadangan cloud terenkripsi, dan kunci PBKDF2/Passkey.'
+        : 'Internal VZ Desk .anf encryption vault at anf.vz.gay (distinct from external vault.vz.gay). Client-side AES-256-GCM encryption/decryption, encrypted cloud backups, and PBKDF2/Passkey key management.';
     const canonicalUrl = isDedicatedAnfHost
       ? `https://${ANF_SUBDOMAIN_HOST}/`
       : `https://${DESK_HUB_HOST}/vault`;
