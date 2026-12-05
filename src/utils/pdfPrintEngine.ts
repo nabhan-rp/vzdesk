@@ -222,10 +222,29 @@ export interface PdfGenerationResult {
   fileName: string;
 }
 
+export interface PrintPreviewSheetMeta {
+  isPresentation: boolean;
+  pageWmm: number;
+  pageHmm: number;
+  previewSheetWidthPx: number;
+  previewMinHeightPx: number;
+  previewPadTopPx: number;
+  previewPadRightPx: number;
+  previewPadBottomPx: number;
+  previewPadLeftPx: number;
+  effectiveHeaderLabel: string;
+  effectiveFooterLabel: string;
+  resolvedPrintNumPos: DocPageNumberPosition;
+  numFormat: DocPageNumberFormat;
+  lang: Language;
+  watermarkText: string;
+}
+
 export interface IsolatedPrintDocument {
   html: string;
   estimatedPages: number;
   title: string;
+  previewMeta: PrintPreviewSheetMeta;
 }
 
 export const PAPER_DIMENSIONS_MM: Record<DocPaperSize, { w: number; h: number }> = {
@@ -2628,6 +2647,39 @@ function buildHtmlTable(headers: string[], rows: string[][]): string {
   return `<table><thead><tr>${th}</tr></thead><tbody>${trs}</tbody></table>`;
 }
 
+export function estimateMarkdownPageCount(markdown: string): number {
+  const source = (markdown || '').trim();
+  if (!source) return 1;
+
+  // Count explicit manual page breaks
+  const explicitBreaks = (source.match(/<!--\s*pagebreak\s*-->/gi) || []).length;
+
+  // Count embedded images (Markdown syntax + raw <figure data-vz-img-...> / <img ...>)
+  const mdImages = extractMarkdownImageTokens(source).length;
+  const rawImgMatches = (source.match(/<img\b[^>]*>/gi) || []).length;
+  const imageCount = Math.max(mdImages, rawImgMatches);
+
+  // Strip image syntax, HTML tags, and comments before counting words
+  const plainText = source
+    .replace(/!\[[^\]]*\]\([^)]+\)/g, ' ')
+    .replace(/<!--[\s\S]*?-->/g, ' ')
+    .replace(/<[^>]+>/g, ' ');
+  const wordCount = plainText.trim().split(/\s+/).filter(Boolean).length;
+
+  // Count table rows and fenced code blocks which consume extra vertical height
+  const tableRows = (source.match(/^\|.+\|$/gm) || []).length;
+  const codeFences = Math.floor((source.match(/^```/gm) || []).length / 2);
+
+  // Weighted vertical page equivalents (A4 normal margins)
+  const weightedPages =
+    wordCount / 360 +
+    imageCount * 0.55 +
+    tableRows * 0.045 +
+    codeFences * 0.25;
+
+  return Math.max(1, Math.ceil(weightedPages) + explicitBreaks);
+}
+
 export function buildIsolatedPrintDocument(
   doc: DeskDocument,
   rawOptions?: Partial<PrintExportOptions>,
@@ -2760,8 +2812,8 @@ export function buildIsolatedPrintDocument(
         lang
       )}`;
     }
-    const wordCount = fullMd.trim().split(/\s+/).filter(Boolean).length;
-    estimatedPages = Math.max(estimatedPages, Math.max(1, Math.ceil(wordCount / 360)));
+    const bodyEstimated = estimateMarkdownPageCount(fullMd);
+    estimatedPages = (settings?.coverPage?.enabled ? 1 : 0) + bodyEstimated;
 
     bodyHtml = `
       ${coverHtml}
@@ -2828,8 +2880,9 @@ export function buildIsolatedPrintDocument(
       })
       .join('');
     let respHtml = '';
+    const fieldsPages = Math.max(1, Math.ceil(fields.length / 8));
     if (options.includeFormResponses && form?.responses?.length) {
-      estimatedPages = 2;
+      estimatedPages = fieldsPages + Math.max(1, Math.ceil(form.responses.length / 16));
       respHtml = `
         <section class="page-break-before">
           <h2>${lang === 'id' ? 'Ringkasan Respons Formulir' : 'Form Responses Summary'} (${form.responses.length})</h2>
@@ -2847,6 +2900,8 @@ export function buildIsolatedPrintDocument(
           )}
         </section>
       `;
+    } else {
+      estimatedPages = fieldsPages;
     }
     bodyHtml = `
       <header class="doc-header">
@@ -2864,7 +2919,11 @@ export function buildIsolatedPrintDocument(
         ? allEntries.filter((e) => e.id === options.activeDiaryEntryId)
         : allEntries;
     const list = filtered.length > 0 ? filtered : allEntries;
-    estimatedPages = Math.max(1, Math.ceil(list.length / 2));
+    const diaryCombinedMd = list.map((e) => `${e.title}\n\n${e.body || ''}`).join('\n\n');
+    estimatedPages = Math.max(
+      Math.max(1, Math.ceil(list.length / 2)),
+      estimateMarkdownPageCount(diaryCombinedMd)
+    );
     bodyHtml = `
       <header class="doc-header">
         <h1>${escapeHtmlStrict(diary?.notebookName || doc.title)}</h1>
@@ -3191,6 +3250,33 @@ export function buildIsolatedPrintDocument(
       ? `<div class="preview-chrome preview-chrome-bottom"><span>${previewFooterLeft}</span><span style="text-align:center">${previewFooterCenter}</span><span style="text-align:right">${previewFooterRight}</span></div>`
       : '';
 
+  const previewMeta: PrintPreviewSheetMeta = {
+    isPresentation: doc.type === 'presentations',
+    pageWmm,
+    pageHmm,
+    previewSheetWidthPx,
+    previewMinHeightPx,
+    previewPadTopPx,
+    previewPadRightPx,
+    previewPadBottomPx,
+    previewPadLeftPx,
+    effectiveHeaderLabel,
+    effectiveFooterLabel,
+    resolvedPrintNumPos,
+    numFormat,
+    lang,
+    watermarkText: tpl.watermarkText || '',
+  };
+
+  const previewContentHeightPx = Math.max(
+    180,
+    previewMinHeightPx - previewPadTopPx - previewPadBottomPx - (previewHeaderBar ? 34 : 0) - (previewFooterBar ? 34 : 0)
+  );
+  const printContentHeightMm = Math.max(
+    90,
+    pageHmm - marginBox.top - marginBox.bottom - 18
+  );
+
   const html = `<!doctype html>
 <html lang="${lang === 'id' ? 'id' : 'en'}">
 <head>
@@ -3215,41 +3301,85 @@ export function buildIsolatedPrintDocument(
       -webkit-print-color-adjust: exact;
       print-color-adjust: exact;
     }
+    #vz-print-pages-root {
+      padding: 18px 0 28px;
+    }
     .print-sheet-wrapper {
       position: relative;
       width: min(calc(100% - 24px), ${previewSheetWidthPx}px);
       min-height: ${doc.type === 'presentations' ? 'auto' : `${previewMinHeightPx}px`};
       aspect-ratio: ${doc.type === 'presentations' ? 'auto' : `${pageWmm} / ${pageHmm}`};
-      margin: 18px auto;
+      margin: 0 auto 20px;
       background: #ffffff;
       padding: ${
         doc.type === 'presentations'
           ? '20px'
-          : `${previewPadTopPx}px ${previewPadRightPx}px ${previewPadBottomPx}px ${previewPadLeftPx}px`
+          : `var(--vz-pad-top, ${previewPadTopPx}px) var(--vz-pad-right, ${previewPadRightPx}px) var(--vz-pad-bottom, ${previewPadBottomPx}px) var(--vz-pad-left, ${previewPadLeftPx}px)`
       };
       box-shadow: 0 6px 24px rgba(15, 23, 42, 0.14);
       border: 1px solid #cbd5e1;
       border-radius: 4px;
       display: flex;
       flex-direction: column;
+      overflow: visible;
+    }
+    .print-sheet-wrapper:last-child {
+      margin-bottom: 0;
+    }
+    .print-sheet-wrapper.vz-paginated-sheet {
+      aspect-ratio: auto;
+      min-height: var(--vz-sheet-min-h, ${previewMinHeightPx}px);
     }
     .print-sheet-wrapper::before {
       content: "";
       position: absolute;
-      top: ${previewPadTopPx}px;
-      right: ${previewPadRightPx}px;
-      bottom: ${previewPadBottomPx}px;
-      left: ${previewPadLeftPx}px;
+      top: var(--vz-pad-top, ${previewPadTopPx}px);
+      right: var(--vz-pad-right, ${previewPadRightPx}px);
+      bottom: var(--vz-pad-bottom, ${previewPadBottomPx}px);
+      left: var(--vz-pad-left, ${previewPadLeftPx}px);
       border: 1px dashed rgba(59, 130, 246, 0.28);
       pointer-events: none;
       display: ${doc.type === 'presentations' ? 'none' : 'block'};
     }
+    [data-vz-pagebreak="true"] {
+      height: 0 !important;
+      margin: 0 !important;
+      padding: 0 !important;
+      border: 0 !important;
+      font-size: 0 !important;
+      line-height: 0 !important;
+      overflow: hidden !important;
+      break-before: page;
+      page-break-before: always;
+    }
+    figure {
+      margin: 10pt 0 12pt;
+      max-width: 100%;
+      display: block !important;
+      break-inside: avoid;
+      page-break-inside: avoid;
+    }
+    figure img, .doc-flow img, .diary-entry img {
+      max-width: 100% !important;
+      max-height: var(--vz-img-max-h, ${Math.max(160, previewContentHeightPx - 36)}px);
+      width: auto;
+      height: auto !important;
+      object-fit: contain;
+    }
+    figcaption {
+      font-size: 8.5pt;
+      color: #64748b;
+      margin-top: 4pt;
+      word-break: break-word;
+    }
     @media print {
       html, body { background: #ffffff !important; }
+      #vz-print-pages-root { padding: 0 !important; }
       .print-sheet-wrapper {
         width: auto !important;
         max-width: none !important;
         min-height: 0 !important;
+        height: auto !important;
         aspect-ratio: auto !important;
         margin: 0 !important;
         padding: 0 !important;
@@ -3257,8 +3387,20 @@ export function buildIsolatedPrintDocument(
         box-shadow: none !important;
         border-radius: 0 !important;
         display: block !important;
+        overflow: visible !important;
+      }
+      .print-sheet-wrapper.vz-paginated-sheet {
+        break-after: page;
+        page-break-after: always;
+      }
+      .print-sheet-wrapper.vz-paginated-sheet:last-child {
+        break-after: auto;
+        page-break-after: auto;
       }
       .print-sheet-wrapper::before { display: none !important; }
+      figure img, .doc-flow img, .diary-entry img {
+        max-height: ${printContentHeightMm}mm !important;
+      }
     }
     h1 { font-size: 20pt; margin: 0 0 8pt; line-height: 1.25; color: #0f172a; }
     h2 { font-size: 14pt; margin: 16pt 0 6pt; line-height: 1.3; color: #0f172a; break-after: avoid; }
@@ -3416,15 +3558,14 @@ export function buildIsolatedPrintDocument(
       color: #64748b;
       padding: 6pt 0;
     }
-    .preview-chrome-top { border-bottom: 1px solid #e2e8f0; margin-bottom: 14pt; }
-    .preview-chrome-bottom { border-top: 1px solid #e2e8f0; margin-top: 18pt; }
+    .preview-chrome-top { border-bottom: 1px solid #e2e8f0; margin-bottom: 10pt; flex-shrink: 0; }
+    .preview-chrome-bottom { border-top: 1px solid #e2e8f0; margin-top: auto; padding-top: 6pt; flex-shrink: 0; }
     @media print {
       .preview-chrome { display: none !important; }
     }
 
     /* Template-Based PDF Export Engine Styles */
     :root { --vz-pdf-accent: ${accentHex}; }
-    .print-sheet-wrapper { position: relative; overflow: hidden; }
     .pdf-watermark-layer {
       position: absolute;
       inset: 0;
@@ -3452,7 +3593,28 @@ export function buildIsolatedPrintDocument(
       transform: rotate(-32deg);
       white-space: nowrap;
     }
-    .print-sheet-content { position: relative; z-index: 1; }
+    .print-sheet-content {
+      position: relative;
+      z-index: 1;
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+    }
+    .tpl-body-flow {
+      flex: 1;
+    }
+    .vz-flow-measure-inner {
+      display: block;
+    }
+    .tpl-academic-head,
+    .tpl-business-banner,
+    .tpl-letter-kop,
+    .tpl-letter-meta,
+    .tpl-letter-recipient,
+    .tpl-letter-sign {
+      column-span: all;
+    }
 
     /* Academic Paper (IEEE / APA / OJS) */
     .tpl-academic_paper .tpl-academic-head {
@@ -3544,7 +3706,8 @@ export function buildIsolatedPrintDocument(
   </style>
 </head>
 <body>
-  <div class="print-sheet-wrapper tpl-${escapeHtmlStrict(tpl.templateId)}${
+  <div id="vz-print-pages-root">
+  <div id="vz-preview-page-1" data-preview-page-index="1" class="print-sheet-wrapper tpl-${escapeHtmlStrict(tpl.templateId)}${
     tpl.templateId === 'academic_paper' && tpl.academicTwoColumn ? ' tpl-academic-2col' : ''
   }" data-pdf-template="${escapeHtmlStrict(tpl.templateId)}">
     ${
@@ -3632,6 +3795,7 @@ export function buildIsolatedPrintDocument(
       ${previewFooterBar}
     </div>
   </div>
+  </div>
 </body>
 </html>`;
 
@@ -3639,7 +3803,602 @@ export function buildIsolatedPrintDocument(
     html,
     estimatedPages,
     title: doc.title,
+    previewMeta,
   };
+}
+
+// ============================================================================
+// ENGINE 2B: LIVE MULTI-SHEET DOM AUTO-PAGINATOR FOR PRINT PREVIEW IFRAME
+// ============================================================================
+
+export function buildPreviewSheetChromeLabels(
+  pageNum: number,
+  totalPages: number,
+  meta: PrintPreviewSheetMeta
+): {
+  header: [string, string, string] | null;
+  footer: [string, string, string] | null;
+} {
+  if (meta.isPresentation) return { header: null, footer: null };
+  const numLabel = formatDocPageNumber(pageNum, totalPages, meta.numFormat, meta.lang);
+  const pos = meta.resolvedPrintNumPos;
+  const hdr = meta.effectiveHeaderLabel;
+  const ftr = meta.effectiveFooterLabel;
+
+  const hLeft = pos === 'top-left' ? numLabel : hdr || '';
+  const hCenter = pos === 'top-center' ? numLabel : '';
+  const hRight = pos === 'top-right' ? numLabel : pos === 'top-left' && hdr ? hdr : '';
+
+  const fLeft = pos === 'bottom-left' ? numLabel : ftr || '';
+  const fCenter = pos === 'bottom-center' ? numLabel : '';
+  const fRight = pos === 'bottom-right' ? numLabel : pos === 'bottom-left' && ftr ? ftr : '';
+
+  return {
+    header: hLeft || hCenter || hRight ? [hLeft, hCenter, hRight] : null,
+    footer: fLeft || fCenter || fRight ? [fLeft, fCenter, fRight] : null,
+  };
+}
+
+function createPreviewChromeElement(
+  doc: Document,
+  position: 'top' | 'bottom',
+  cells: [string, string, string]
+): HTMLDivElement {
+  const bar = doc.createElement('div');
+  bar.className = `preview-chrome preview-chrome-${position}`;
+  const alignments = ['', 'center', 'right'];
+  cells.forEach((text, i) => {
+    const span = doc.createElement('span');
+    span.textContent = text;
+    if (alignments[i]) span.style.textAlign = alignments[i];
+    bar.appendChild(span);
+  });
+  return bar;
+}
+
+function isEmptyPreviewSpacerNode(el: HTMLElement): boolean {
+  const tag = el.tagName.toLowerCase();
+  if (tag !== 'p' && tag !== 'div') return false;
+  if (el.hasAttribute('data-vz-pagebreak') || el.hasAttribute('data-vz-toc-marker')) return false;
+  if (el.querySelector('img, figure, svg, canvas, table, hr, iframe, video')) return false;
+  const text = (el.textContent || '').replace(/\u00A0|\u200B/g, '').trim();
+  return text.length === 0;
+}
+
+function isHeadingTag(el: HTMLElement): boolean {
+  const tag = el.tagName.toLowerCase();
+  return tag === 'h1' || tag === 'h2' || tag === 'h3' || tag === 'h4';
+}
+
+interface PaginatedFlowMetadata {
+  wrapperClassName: string;
+  templateId: string;
+  docFlowClassName: string;
+  watermarkHtml: string;
+}
+
+const previewFlowMetaMap = new WeakMap<Document, PaginatedFlowMetadata>();
+let splitElementCounter = 0;
+
+function collectAndNormalizeFlowItems(
+  iframeDoc: Document,
+  root: HTMLElement
+): { items: HTMLElement[]; meta: PaginatedFlowMetadata } {
+  const sheets = Array.from(root.querySelectorAll<HTMLElement>('.print-sheet-wrapper'));
+  const firstSheet = sheets[0];
+
+  let stored = previewFlowMetaMap.get(iframeDoc);
+  if (!stored) {
+    const docFlowEl = firstSheet?.querySelector<HTMLElement>('article.doc-flow');
+    const watermarkEl = firstSheet?.querySelector<HTMLElement>('.pdf-watermark-layer');
+    stored = {
+      wrapperClassName: (firstSheet?.className || 'print-sheet-wrapper')
+        .replace(/\bvz-paginated-sheet\b/g, '')
+        .trim(),
+      templateId: firstSheet?.getAttribute('data-pdf-template') || 'standard',
+      docFlowClassName: docFlowEl?.className || '',
+      watermarkHtml: watermarkEl ? watermarkEl.outerHTML : '',
+    };
+    previewFlowMetaMap.set(iframeDoc, stored);
+  }
+
+  const rawItems: HTMLElement[] = [];
+
+  for (const sheet of sheets) {
+    const contentHost = sheet.querySelector<HTMLElement>('.print-sheet-content');
+    if (!contentHost) continue;
+
+    for (const child of Array.from(contentHost.children) as HTMLElement[]) {
+      if (child.classList.contains('preview-chrome')) continue;
+
+      if (child.classList.contains('tpl-body-flow')) {
+        for (const bodyChild of Array.from(child.children) as HTMLElement[]) {
+          if (
+            (bodyChild.tagName.toLowerCase() === 'article' && bodyChild.classList.contains('doc-flow')) ||
+            bodyChild.classList.contains('vz-flow-measure-inner')
+          ) {
+            for (const docBlock of Array.from(bodyChild.children) as HTMLElement[]) {
+              rawItems.push(docBlock);
+            }
+          } else if (
+            bodyChild.tagName.toLowerCase() === 'section' &&
+            bodyChild.classList.contains('page-break-before') &&
+            bodyChild.children.length > 1
+          ) {
+            const innerChildren = Array.from(bodyChild.children) as HTMLElement[];
+            innerChildren.forEach((inner, idx) => {
+              if (idx === 0) inner.setAttribute('data-vz-break-before', 'true');
+              rawItems.push(inner);
+            });
+          } else {
+            rawItems.push(bodyChild);
+          }
+        }
+      } else {
+        rawItems.push(child);
+      }
+    }
+  }
+
+  // Merge previously split tables and lists back together so re-pagination is lossless
+  const merged: HTMLElement[] = [];
+  for (const item of rawItems) {
+    const splitTableId = item.getAttribute('data-vz-split-table-id');
+    if (splitTableId && item.tagName.toLowerCase() === 'table') {
+      const prev = merged[merged.length - 1];
+      if (
+        prev &&
+        prev.tagName.toLowerCase() === 'table' &&
+        prev.getAttribute('data-vz-split-table-id') === splitTableId
+      ) {
+        const prevBody = prev.querySelector('tbody') || prev;
+        const currBody = item.querySelector('tbody') || item;
+        for (const row of Array.from(currBody.children)) {
+          prevBody.appendChild(row);
+        }
+        continue;
+      }
+    }
+
+    const splitListId = item.getAttribute('data-vz-split-list-id');
+    if (splitListId && (item.tagName.toLowerCase() === 'ul' || item.tagName.toLowerCase() === 'ol')) {
+      const prev = merged[merged.length - 1];
+      if (
+        prev &&
+        prev.tagName.toLowerCase() === item.tagName.toLowerCase() &&
+        prev.getAttribute('data-vz-split-list-id') === splitListId
+      ) {
+        for (const li of Array.from(item.children)) {
+          prev.appendChild(li);
+        }
+        continue;
+      }
+    }
+
+    merged.push(item);
+  }
+
+  // Drop trailing invisible spacer paragraphs (<p><br></p>) so they never spawn blank pages
+  while (merged.length > 1 && isEmptyPreviewSpacerNode(merged[merged.length - 1])) {
+    merged.pop();
+  }
+
+  return { items: merged, meta: stored };
+}
+
+/**
+ * Splits a multi-page print preview document inside a same-origin sandboxed iframe
+ * into distinct proportional paper sheets (.print-sheet-wrapper.vz-paginated-sheet),
+ * preserving live <img> elements without refetching and stamping per-page headers/footers.
+ */
+export function paginatePrintPreviewIframe(
+  iframeDoc: Document,
+  meta: PrintPreviewSheetMeta
+): { pageCount: number } {
+  const root = iframeDoc.getElementById('vz-print-pages-root') || iframeDoc.body;
+  if (!root) return { pageCount: 1 };
+
+  // Presentations already render 1 dedicated .slide-page per slide
+  if (meta.isPresentation) {
+    const slides = Array.from(root.querySelectorAll<HTMLElement>('.slide-page'));
+    slides.forEach((slide, idx) => {
+      slide.id = `vz-preview-page-${idx + 1}`;
+      slide.setAttribute('data-preview-page-index', String(idx + 1));
+    });
+    return { pageCount: Math.max(1, slides.length) };
+  }
+
+  const { items, meta: flowMeta } = collectAndNormalizeFlowItems(iframeDoc, root);
+  if (items.length === 0) return { pageCount: 1 };
+
+  // Compute true proportional sheet dimensions based on actual iframe width
+  const containerWidth = Math.max(260, root.clientWidth || iframeDoc.documentElement.clientWidth || meta.previewSheetWidthPx + 24);
+  const sheetWidthPx = Math.min(containerWidth - 24, meta.previewSheetWidthPx);
+  const scale = sheetWidthPx / Math.max(100, meta.previewSheetWidthPx);
+  const sheetHeightPx = Math.max(260, Math.round(sheetWidthPx * (meta.pageHmm / Math.max(50, meta.pageWmm))));
+  const padTopPx = Math.max(12, Math.round(meta.previewPadTopPx * scale));
+  const padRightPx = Math.max(12, Math.round(meta.previewPadRightPx * scale));
+  const padBottomPx = Math.max(12, Math.round(meta.previewPadBottomPx * scale));
+  const padLeftPx = Math.max(12, Math.round(meta.previewPadLeftPx * scale));
+
+  const sampleChrome = buildPreviewSheetChromeLabels(1, 2, meta);
+  const chromeTopReservePx = sampleChrome.header ? 34 : 0;
+  const chromeBottomReservePx = sampleChrome.footer ? 34 : 0;
+  const maxBodyHeightPx = Math.max(
+    140,
+    sheetHeightPx - padTopPx - padBottomPx - chromeTopReservePx - chromeBottomReservePx
+  );
+  const imgMaxHeightPx = Math.max(120, maxBodyHeightPx - 56);
+
+  // Clear root while keeping live DOM nodes referenced in `items`
+  while (root.firstChild) {
+    root.removeChild(root.firstChild);
+  }
+
+  interface SheetRecord {
+    wrapper: HTMLDivElement;
+    contentHost: HTMLDivElement;
+    bodyHost: HTMLElement;
+    isCoverPage: boolean;
+    itemCount: number;
+  }
+
+  const sheets: SheetRecord[] = [];
+
+  const createSheet = (isCoverPage = false): SheetRecord => {
+    const wrapper = iframeDoc.createElement('div');
+    wrapper.className = `${flowMeta.wrapperClassName} vz-paginated-sheet`.trim();
+    wrapper.setAttribute('data-pdf-template', flowMeta.templateId);
+    wrapper.style.setProperty('--vz-sheet-min-h', `${sheetHeightPx}px`);
+    wrapper.style.setProperty('--vz-pad-top', `${padTopPx}px`);
+    wrapper.style.setProperty('--vz-pad-right', `${padRightPx}px`);
+    wrapper.style.setProperty('--vz-pad-bottom', `${padBottomPx}px`);
+    wrapper.style.setProperty('--vz-pad-left', `${padLeftPx}px`);
+    wrapper.style.setProperty('--vz-img-max-h', `${imgMaxHeightPx}px`);
+
+    if (flowMeta.watermarkHtml && !isCoverPage) {
+      const wmWrap = iframeDoc.createElement('div');
+      wmWrap.innerHTML = flowMeta.watermarkHtml;
+      if (wmWrap.firstElementChild) {
+        wrapper.appendChild(wmWrap.firstElementChild);
+      }
+    }
+
+    const contentHost = iframeDoc.createElement('div');
+    contentHost.className = 'print-sheet-content';
+
+    const bodyFlow = iframeDoc.createElement('div');
+    bodyFlow.className = 'tpl-body-flow';
+
+    let bodyHost: HTMLElement;
+    if (flowMeta.docFlowClassName && !isCoverPage) {
+      const article = iframeDoc.createElement('article');
+      article.className = flowMeta.docFlowClassName;
+      bodyFlow.appendChild(article);
+      bodyHost = article;
+    } else {
+      const inner = iframeDoc.createElement('div');
+      inner.className = 'vz-flow-measure-inner';
+      bodyFlow.appendChild(inner);
+      bodyHost = inner;
+    }
+
+    contentHost.appendChild(bodyFlow);
+    wrapper.appendChild(contentHost);
+    root.appendChild(wrapper);
+
+    const record: SheetRecord = {
+      wrapper,
+      contentHost,
+      bodyHost,
+      isCoverPage,
+      itemCount: 0,
+    };
+    sheets.push(record);
+    return record;
+  };
+
+  let currentSheet = createSheet(false);
+  let forceNextSheet = false;
+
+  const doesCurrentBodyOverflow = (sheet: SheetRecord): boolean => {
+    // Compare rendered height of the content flow against the printable area budget
+    const bodyEl = sheet.bodyHost;
+    if (bodyEl.scrollHeight > maxBodyHeightPx + 2) return true;
+    const rect = bodyEl.getBoundingClientRect();
+    return rect.height > maxBodyHeightPx + 2;
+  };
+
+  const placeTableAcrossSheets = (table: HTMLElement): void => {
+    const tbody = table.querySelector('tbody');
+    const rows = tbody ? Array.from(tbody.querySelectorAll<HTMLTableRowElement>(':scope > tr')) : [];
+    if (!tbody || rows.length <= 1) {
+      if (currentSheet.itemCount > 0) {
+        currentSheet = createSheet(false);
+      }
+      currentSheet.bodyHost.appendChild(table);
+      currentSheet.itemCount += 1;
+      return;
+    }
+
+    const splitId = table.getAttribute('data-vz-split-table-id') || `vz-tbl-${++splitElementCounter}`;
+    table.setAttribute('data-vz-split-table-id', splitId);
+
+    const thead = table.querySelector('thead');
+    // Detach all rows first, then feed them row-by-row across sheets
+    rows.forEach((r) => tbody.removeChild(r));
+
+    let activeTable: HTMLElement = table;
+    let activeTbody: HTMLElement = tbody;
+
+    const mountActiveTable = (sheet: SheetRecord) => {
+      sheet.bodyHost.appendChild(activeTable);
+      sheet.itemCount += 1;
+    };
+
+    const spawnContinuationTable = () => {
+      const nextTable = iframeDoc.createElement('table');
+      nextTable.className = table.className;
+      nextTable.setAttribute('data-vz-split-table-id', splitId);
+      if (thead) {
+        nextTable.appendChild(thead.cloneNode(true));
+      }
+      const nextTbody = iframeDoc.createElement('tbody');
+      nextTable.appendChild(nextTbody);
+      activeTable = nextTable;
+      activeTbody = nextTbody;
+      currentSheet = createSheet(false);
+      mountActiveTable(currentSheet);
+    };
+
+    mountActiveTable(currentSheet);
+
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i];
+      activeTbody.appendChild(row);
+      if (doesCurrentBodyOverflow(currentSheet)) {
+        if (activeTbody.children.length === 1 && currentSheet.itemCount === 1) {
+          // Single giant row on an otherwise empty sheet: keep it here to prevent infinite loop
+          continue;
+        }
+        activeTbody.removeChild(row);
+        // If no rows fit on the first sheet at all, move the whole table to a fresh sheet
+        if (activeTbody.children.length === 0) {
+          activeTable.parentNode?.removeChild(activeTable);
+          currentSheet.itemCount = Math.max(0, currentSheet.itemCount - 1);
+          currentSheet = createSheet(false);
+          mountActiveTable(currentSheet);
+          activeTbody.appendChild(row);
+        } else {
+          spawnContinuationTable();
+          activeTbody.appendChild(row);
+        }
+      }
+    }
+  };
+
+  const placeListAcrossSheets = (listEl: HTMLElement): void => {
+    const tag = listEl.tagName.toLowerCase();
+    const listItems = Array.from(listEl.children).filter(
+      (c): c is HTMLLIElement => c.tagName.toLowerCase() === 'li'
+    );
+    if (listItems.length <= 1) {
+      if (currentSheet.itemCount > 0) {
+        currentSheet = createSheet(false);
+      }
+      currentSheet.bodyHost.appendChild(listEl);
+      currentSheet.itemCount += 1;
+      return;
+    }
+
+    const splitId = listEl.getAttribute('data-vz-split-list-id') || `vz-lst-${++splitElementCounter}`;
+    listEl.setAttribute('data-vz-split-list-id', splitId);
+    const baseStart = tag === 'ol' ? Math.max(1, Number(listEl.getAttribute('start')) || 1) : 1;
+
+    listItems.forEach((li) => listEl.removeChild(li));
+    let activeList: HTMLElement = listEl;
+    currentSheet.bodyHost.appendChild(activeList);
+    currentSheet.itemCount += 1;
+
+    for (let i = 0; i < listItems.length; i++) {
+      const li = listItems[i];
+      activeList.appendChild(li);
+      if (doesCurrentBodyOverflow(currentSheet)) {
+        if (activeList.children.length === 1 && currentSheet.itemCount === 1) {
+          continue;
+        }
+        activeList.removeChild(li);
+        if (activeList.children.length === 0) {
+          activeList.parentNode?.removeChild(activeList);
+          currentSheet.itemCount = Math.max(0, currentSheet.itemCount - 1);
+          currentSheet = createSheet(false);
+          currentSheet.bodyHost.appendChild(activeList);
+          currentSheet.itemCount += 1;
+          activeList.appendChild(li);
+        } else {
+          const nextList = iframeDoc.createElement(tag);
+          nextList.className = listEl.className;
+          nextList.setAttribute('data-vz-split-list-id', splitId);
+          if (tag === 'ol') {
+            nextList.setAttribute('start', String(baseStart + i));
+          }
+          currentSheet = createSheet(false);
+          currentSheet.bodyHost.appendChild(nextList);
+          currentSheet.itemCount += 1;
+          activeList = nextList;
+          activeList.appendChild(li);
+        }
+      }
+    }
+  };
+
+  for (let idx = 0; idx < items.length; idx++) {
+    const item = items[idx];
+
+    // 1. Explicit manual page break marker
+    if (item.hasAttribute('data-vz-pagebreak')) {
+      if (currentSheet.itemCount > 0) {
+        forceNextSheet = true;
+      }
+      continue;
+    }
+
+    // 2. Standalone Cover Page
+    if (item.classList.contains('doc-cover-page')) {
+      if (currentSheet.itemCount > 0) {
+        currentSheet = createSheet(true);
+      } else {
+        currentSheet.isCoverPage = true;
+        // Remove watermark on cover page if present
+        currentSheet.wrapper.querySelector('.pdf-watermark-layer')?.remove();
+      }
+      currentSheet.bodyHost.appendChild(item);
+      currentSheet.itemCount += 1;
+      forceNextSheet = true;
+      continue;
+    }
+
+    // 3. Explicit break-before (e.g. VZ Forms Responses section)
+    const wantsBreakBefore =
+      forceNextSheet ||
+      item.classList.contains('page-break-before') ||
+      item.getAttribute('data-vz-break-before') === 'true';
+
+    if (wantsBreakBefore && currentSheet.itemCount > 0) {
+      currentSheet = createSheet(false);
+    }
+    forceNextSheet = false;
+
+    // Avoid starting a brand-new sheet just for an empty spacer paragraph
+    if (isEmptyPreviewSpacerNode(item) && currentSheet.itemCount === 0) {
+      continue;
+    }
+
+    // Attempt to place item on currentSheet
+    currentSheet.bodyHost.appendChild(item);
+    currentSheet.itemCount += 1;
+
+    if (!doesCurrentBodyOverflow(currentSheet)) {
+      continue;
+    }
+
+    // Overflow detected! Remove item and handle smart splitting or page break.
+    const tag = item.tagName.toLowerCase();
+    currentSheet.bodyHost.removeChild(item);
+    currentSheet.itemCount = Math.max(0, currentSheet.itemCount - 1);
+
+    if (isEmptyPreviewSpacerNode(item)) {
+      continue;
+    }
+
+    if (tag === 'table') {
+      placeTableAcrossSheets(item);
+      continue;
+    }
+
+    if (tag === 'ul' || tag === 'ol') {
+      placeListAcrossSheets(item);
+      continue;
+    }
+
+    if (currentSheet.itemCount === 0) {
+      // Even alone on a fresh sheet it's slightly taller than maxBodyHeightPx; keep it unclipped
+      currentSheet.bodyHost.appendChild(item);
+      currentSheet.itemCount += 1;
+      continue;
+    }
+
+    // Heading orphan protection: if the last item on currentSheet is a heading and there's content before it,
+    // pull the heading onto the next sheet together with this item.
+    let pulledHeading: HTMLElement | null = null;
+    if (currentSheet.itemCount >= 2) {
+      const prevEl = currentSheet.bodyHost.lastElementChild as HTMLElement | null;
+      if (prevEl && isHeadingTag(prevEl)) {
+        currentSheet.bodyHost.removeChild(prevEl);
+        currentSheet.itemCount -= 1;
+        pulledHeading = prevEl;
+      }
+    }
+
+    currentSheet = createSheet(false);
+    if (pulledHeading) {
+      currentSheet.bodyHost.appendChild(pulledHeading);
+      currentSheet.itemCount += 1;
+    }
+    currentSheet.bodyHost.appendChild(item);
+    currentSheet.itemCount += 1;
+  }
+
+  // Remove any trailing empty sheet if created
+  while (sheets.length > 1 && sheets[sheets.length - 1].itemCount === 0) {
+    const empty = sheets.pop()!;
+    empty.wrapper.remove();
+  }
+
+  const totalPages = Math.max(1, sheets.length);
+
+  // Stamp page IDs, indices, and exact per-page headers/footers on every sheet
+  sheets.forEach((sheet, idx) => {
+    const pageNum = idx + 1;
+    sheet.wrapper.id = `vz-preview-page-${pageNum}`;
+    sheet.wrapper.setAttribute('data-preview-page-index', String(pageNum));
+    sheet.wrapper.setAttribute('data-total-pages', String(totalPages));
+
+    if (!sheet.isCoverPage) {
+      const chrome = buildPreviewSheetChromeLabels(pageNum, totalPages, meta);
+      if (chrome.header) {
+        const hdrEl = createPreviewChromeElement(iframeDoc, 'top', chrome.header);
+        sheet.contentHost.insertBefore(hdrEl, sheet.contentHost.firstChild);
+      }
+      if (chrome.footer) {
+        const ftrEl = createPreviewChromeElement(iframeDoc, 'bottom', chrome.footer);
+        sheet.contentHost.appendChild(ftrEl);
+      }
+    }
+  });
+
+  return { pageCount: totalPages };
+}
+
+/**
+ * Smoothly scrolls the Print Preview iframe to a specific 1-based page or slide number.
+ */
+export function scrollToPrintPreviewPage(iframeDoc: Document, pageNumber: number): boolean {
+  const safeNum = Math.max(1, Math.floor(pageNumber));
+  const target =
+    iframeDoc.getElementById(`vz-preview-page-${safeNum}`) ||
+    iframeDoc.querySelector<HTMLElement>(`[data-preview-page-index="${safeNum}"]`);
+  if (!target) return false;
+  target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  return true;
+}
+
+/**
+ * Detects which 1-based page/slide is currently centered/most visible inside the Print Preview iframe viewport.
+ */
+export function detectVisiblePrintPreviewPage(iframeDoc: Document): number {
+  const win = iframeDoc.defaultView;
+  if (!win) return 1;
+  const pages = Array.from(iframeDoc.querySelectorAll<HTMLElement>('[data-preview-page-index]'));
+  if (pages.length <= 1) return 1;
+
+  const viewportMid = win.innerHeight * 0.35;
+  let bestPage = 1;
+  let bestDist = Infinity;
+
+  for (const el of pages) {
+    const rect = el.getBoundingClientRect();
+    const idx = Number(el.getAttribute('data-preview-page-index')) || 1;
+    if (rect.top <= viewportMid && rect.bottom >= viewportMid) {
+      return idx;
+    }
+    const dist = Math.min(Math.abs(rect.top - viewportMid), Math.abs(rect.bottom - viewportMid));
+    if (dist < bestDist) {
+      bestDist = dist;
+      bestPage = idx;
+    }
+  }
+  return bestPage;
 }
 
 /**

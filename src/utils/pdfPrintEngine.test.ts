@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { createSeedDocuments } from '../data/seedDocuments';
@@ -6,7 +7,9 @@ import { createDefaultDocRichSettings } from './citationEngine';
 import {
   buildDocumentPdfBytes,
   buildIsolatedPrintDocument,
+  buildPreviewSheetChromeLabels,
   escapeHtmlStrict,
+  estimateMarkdownPageCount,
   getDefaultPrintOptions,
   isSafePrintImageUri,
   resolveEffectiveMarginBoxMm,
@@ -378,5 +381,63 @@ describe('VZ Desk PDF & Isolated Print Engine', () => {
 
     const pdfBytes = buildDocumentPdfBytes(sheetWithRuler, undefined, 'id');
     assert.ok(decodePdfHeader(pdfBytes.bytes).startsWith('%PDF-'));
+  });
+
+  it('estimates >=2 pages for media-heavy documents and never clips overflow in Print Preview HTML', () => {
+    const baseDoc = seedDocs.find((d) => d.type === 'docs')!;
+    const mediaDoc: DeskDocument = {
+      ...baseDoc,
+      title: 'Dokumen Baru Dengan Media',
+      docContent: [
+        '![IMG-20260705-WA0465](/api/assets/file/IMG-20260705-WA0465.jpg)',
+        '',
+        '![Cuplikan Layar_2026-11-27_15-31-20](/api/assets/file/Cuplikan-Layar_2026-11-27.webp)',
+      ].join('\n'),
+    };
+
+    assert.ok(
+      estimateMarkdownPageCount(mediaDoc.docContent || '') >= 2,
+      'Two embedded images should estimate at least 2 pages'
+    );
+    assert.ok(
+      estimateMarkdownPageCount('Halaman satu\n\n<!-- pagebreak -->\n\nHalaman dua\n\n<!-- pagebreak -->\n\nHalaman tiga') >= 3,
+      'Explicit page breaks should increment estimated pages'
+    );
+
+    const preview = buildIsolatedPrintDocument(mediaDoc, { showPageNumbers: true }, 'id');
+    assert.ok(preview.estimatedPages >= 2, `Expected >=2 estimated pages, got ${preview.estimatedPages}`);
+    assert.ok(preview.html.includes('id="vz-print-pages-root"'));
+    assert.ok(preview.html.includes('id="vz-preview-page-1"'));
+    assert.ok(preview.html.includes('overflow: visible;'));
+    assert.equal(
+      preview.html.includes('.print-sheet-wrapper { position: relative; overflow: hidden; }'),
+      false,
+      'Sheet wrapper must never clip multi-page overflow with overflow: hidden'
+    );
+    assert.equal(preview.previewMeta.isPresentation, false);
+    assert.equal(preview.previewMeta.pageWmm, 210);
+    assert.equal(preview.previewMeta.pageHmm, 297);
+
+    // Per-page header/footer labels update dynamically per sheet
+    const page1Chrome = buildPreviewSheetChromeLabels(1, 3, preview.previewMeta);
+    const page2Chrome = buildPreviewSheetChromeLabels(2, 3, preview.previewMeta);
+    const page3Chrome = buildPreviewSheetChromeLabels(3, 3, preview.previewMeta);
+    assert.equal(page1Chrome.footer?.[2], 'Halaman 1 dari 3');
+    assert.equal(page2Chrome.footer?.[2], 'Halaman 2 dari 3');
+    assert.equal(page3Chrome.footer?.[2], 'Halaman 3 dari 3');
+  });
+
+  it('wires multi-sheet auto-pagination and page jump navigation controls in PrintPreviewModal without enabling iframe scripts', () => {
+    const modalSrc = readFileSync(new URL('../components/PrintPreviewModal.tsx', import.meta.url), 'utf8');
+    assert.equal(modalSrc.includes('paginatePrintPreviewIframe'), true);
+    assert.equal(modalSrc.includes('scrollToPrintPreviewPage'), true);
+    assert.equal(modalSrc.includes('detectVisiblePrintPreviewPage'), true);
+    assert.equal(modalSrc.includes('data-testid="print-preview-page-nav"'), true);
+    assert.equal(modalSrc.includes('data-testid="print-preview-prev-page"'), true);
+    assert.equal(modalSrc.includes('data-testid="print-preview-page-select"'), true);
+    assert.equal(modalSrc.includes('data-testid="print-preview-next-page"'), true);
+    // Security invariant: iframe remains strictly sandbox="allow-same-origin" without allow-scripts
+    assert.equal(modalSrc.includes('sandbox="allow-same-origin"'), true);
+    assert.equal(modalSrc.includes('allow-scripts'), false);
   });
 });

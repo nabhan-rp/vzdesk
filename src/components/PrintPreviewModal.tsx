@@ -1,6 +1,8 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   FileDown,
   FileText,
   Loader2,
@@ -34,12 +36,15 @@ import {
   buildIsolatedPrintDocument,
   captureVisualElementAsDataUrl,
   DEFAULT_PDF_TEMPLATE_CONFIG,
+  detectVisiblePrintPreviewPage,
   downloadDocumentAsPdf,
   getDefaultPrintOptions,
+  paginatePrintPreviewIframe,
   printDocumentViaIsolatedIframe,
   resolveEffectiveMarginBoxMm,
   resolvePaperDimensionsMm,
   resolvePdfTemplateConfig,
+  scrollToPrintPreviewPage,
   type PrintExportOptions,
 } from '../utils/pdfPrintEngine';
 
@@ -78,6 +83,10 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
   const [exportingPdf, setExportingPdf] = useState(false);
   const [printing, setPrinting] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [measuredPageCount, setMeasuredPageCount] = useState<number | null>(null);
+  const [activePage, setActivePage] = useState(1);
+  const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const iframeCleanupRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     if (!open || !doc) return;
@@ -129,6 +138,122 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
     if (!doc) return null;
     return buildIsolatedPrintDocument(doc, options, lang);
   }, [doc, options, lang]);
+
+  useEffect(() => {
+    setMeasuredPageCount(null);
+    setActivePage(1);
+    return () => {
+      iframeCleanupRef.current?.();
+      iframeCleanupRef.current = null;
+    };
+  }, [previewDoc]);
+
+  const handlePreviewIframeLoad = useCallback(() => {
+    iframeCleanupRef.current?.();
+    iframeCleanupRef.current = null;
+
+    if (!previewDoc) return;
+    const iframe = iframeRef.current;
+    const iframeDoc = iframe?.contentDocument;
+    const iframeWin = iframe?.contentWindow;
+    if (!iframeDoc || !iframeWin) return;
+
+    let disposed = false;
+    let rafPaginateId = 0;
+    let rafScrollId = 0;
+
+    const runPagination = () => {
+      if (disposed) return;
+      try {
+        const { pageCount } = paginatePrintPreviewIframe(iframeDoc, previewDoc.previewMeta);
+        setMeasuredPageCount(pageCount);
+        setActivePage((prev) => {
+          const detected = detectVisiblePrintPreviewPage(iframeDoc);
+          const next = Math.max(1, Math.min(pageCount, detected || prev));
+          return next;
+        });
+      } catch {
+        // Fallback safely to estimatedPages if iframe document is detached
+      }
+    };
+
+    const schedulePagination = () => {
+      if (disposed) return;
+      if (rafPaginateId) cancelAnimationFrame(rafPaginateId);
+      rafPaginateId = requestAnimationFrame(() => {
+        rafPaginateId = 0;
+        runPagination();
+      });
+    };
+
+    const onScroll = () => {
+      if (disposed || rafScrollId) return;
+      rafScrollId = requestAnimationFrame(() => {
+        rafScrollId = 0;
+        if (disposed) return;
+        try {
+          setActivePage(detectVisiblePrintPreviewPage(iframeDoc));
+        } catch {
+          // Ignore detached frame scroll
+        }
+      });
+    };
+
+    const onResize = () => {
+      schedulePagination();
+    };
+
+    // Initial pagination pass immediately on iframe load
+    runPagination();
+
+    // Re-paginate whenever any image finishes loading or fails to load
+    const imgs = Array.from(iframeDoc.querySelectorAll('img'));
+    const imgCleanups: Array<() => void> = [];
+    for (const img of imgs) {
+      if (!img.complete) {
+        const onImgReady = () => schedulePagination();
+        img.addEventListener('load', onImgReady, { once: true });
+        img.addEventListener('error', onImgReady, { once: true });
+        imgCleanups.push(() => {
+          img.removeEventListener('load', onImgReady);
+          img.removeEventListener('error', onImgReady);
+        });
+      }
+    }
+
+    // Re-paginate once web fonts settle (if supported)
+    if (iframeDoc.fonts?.ready) {
+      void iframeDoc.fonts.ready.then(() => {
+        if (!disposed) schedulePagination();
+      });
+    }
+
+    iframeWin.addEventListener('scroll', onScroll, { passive: true });
+    iframeWin.addEventListener('resize', onResize, { passive: true });
+
+    iframeCleanupRef.current = () => {
+      disposed = true;
+      if (rafPaginateId) cancelAnimationFrame(rafPaginateId);
+      if (rafScrollId) cancelAnimationFrame(rafScrollId);
+      iframeWin.removeEventListener('scroll', onScroll);
+      iframeWin.removeEventListener('resize', onResize);
+      imgCleanups.forEach((fn) => fn());
+    };
+  }, [previewDoc]);
+
+  const displayPageCount = Math.max(1, measuredPageCount ?? previewDoc?.estimatedPages ?? 1);
+
+  const handleJumpToPage = useCallback(
+    (targetPage: number) => {
+      const clamped = Math.max(1, Math.min(displayPageCount, Math.floor(targetPage)));
+      setActivePage(clamped);
+      const iframeDoc = iframeRef.current?.contentDocument;
+      if (iframeDoc) {
+        scrollToPrintPreviewPage(iframeDoc, clamped);
+      }
+    },
+    [displayPageCount]
+  );
 
   if (!open || !doc || !previewDoc) return null;
 
@@ -235,13 +360,16 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
             <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100 truncate">
               {lang === 'id' ? 'Pratinjau Cetak & Ekspor PDF' : 'Print Preview & PDF Export'}
             </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400 truncate tabular-nums">
+            <p
+              data-testid="print-preview-page-summary"
+              className="text-xs text-slate-500 dark:text-slate-400 truncate tabular-nums"
+            >
               {doc.title} ·{' '}
               {isPresentation
-                ? `${previewDoc.estimatedPages} slide (16:9)`
+                ? `${displayPageCount} slide (16:9)`
                 : lang === 'id'
-                ? `Estimasi ${previewDoc.estimatedPages} halaman · Bebas ribbon & navigasi`
-                : `Est. ${previewDoc.estimatedPages} pages · Clean isolated sheet`}
+                ? `${measuredPageCount !== null ? `${displayPageCount} halaman` : `Estimasi ${displayPageCount} halaman`} · Bebas ribbon & navigasi`
+                : `${measuredPageCount !== null ? `${displayPageCount} ${displayPageCount === 1 ? 'page' : 'pages'}` : `Est. ${displayPageCount} pages`} · Clean isolated sheet`}
             </p>
           </div>
           <button
@@ -896,7 +1024,7 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
 
           {/* Isolated Live Multi-Page Preview Canvas */}
           <div className="flex-1 min-h-0 bg-slate-200/80 dark:bg-[#0B0D11] relative flex flex-col">
-            {!isPresentation && (() => {
+            {(() => {
               const dim = resolvePaperDimensionsMm(options);
               const wMm = options.orientation === 'landscape' ? dim.h : dim.w;
               const hMm = options.orientation === 'landscape' ? dim.w : dim.h;
@@ -906,21 +1034,107 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
                   data-testid="print-preview-geometry-bar"
                   className="px-3.5 py-1.5 bg-white/95 dark:bg-[#13161C] border-b border-slate-200 dark:border-[#232732] flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono tabular-nums text-slate-600 dark:text-slate-300 shrink-0"
                 >
-                  <span>
-                    {options.paperSize.toUpperCase()} ·{' '}
-                    {options.orientation === 'landscape'
-                      ? lang === 'id'
-                        ? 'Lanskap'
-                        : 'Landscape'
-                      : lang === 'id'
-                      ? 'Potret'
-                      : 'Portrait'}{' '}
-                    ({formatPaperDimensions(wMm, hMm, unit)})
-                  </span>
-                  <span className="text-slate-500 dark:text-slate-400">
-                    Margin: A {formatLengthFromMm(mb.top, unit)} · B {formatLengthFromMm(mb.bottom, unit)} · Ki{' '}
-                    {formatLengthFromMm(mb.left, unit)} · Ka {formatLengthFromMm(mb.right, unit)}
-                  </span>
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 min-w-0">
+                    {isPresentation ? (
+                      <span>
+                        {lang === 'id' ? 'Slide 16:9 · Lanskap' : '16:9 Slides · Landscape'}
+                      </span>
+                    ) : (
+                      <>
+                        <span>
+                          {options.paperSize.toUpperCase()} ·{' '}
+                          {options.orientation === 'landscape'
+                            ? lang === 'id'
+                              ? 'Lanskap'
+                              : 'Landscape'
+                            : lang === 'id'
+                            ? 'Potret'
+                            : 'Portrait'}{' '}
+                          ({formatPaperDimensions(wMm, hMm, unit)})
+                        </span>
+                        <span className="hidden sm:inline text-slate-500 dark:text-slate-400">
+                          Margin: A {formatLengthFromMm(mb.top, unit)} · B {formatLengthFromMm(mb.bottom, unit)} · Ki{' '}
+                          {formatLengthFromMm(mb.left, unit)} · Ka {formatLengthFromMm(mb.right, unit)}
+                        </span>
+                      </>
+                    )}
+                  </div>
+
+                  {/* Multi-page jump navigation controls */}
+                  <div
+                    data-testid="print-preview-page-nav"
+                    className="inline-flex items-center gap-1 font-sans shrink-0 ml-auto"
+                  >
+                    <button
+                      type="button"
+                      data-testid="print-preview-prev-page"
+                      disabled={activePage <= 1}
+                      onClick={() => handleJumpToPage(activePage - 1)}
+                      aria-label={
+                        isPresentation
+                          ? lang === 'id'
+                            ? 'Slide sebelumnya'
+                            : 'Previous slide'
+                          : lang === 'id'
+                          ? 'Halaman sebelumnya'
+                          : 'Previous page'
+                      }
+                      className="p-1 rounded-md border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#0E1117] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                    >
+                      <ChevronLeft className="w-3.5 h-3.5" />
+                    </button>
+                    <label className="inline-flex items-center gap-1 text-[11px] text-slate-600 dark:text-slate-300">
+                      <span className="hidden sm:inline">
+                        {isPresentation
+                          ? 'Slide'
+                          : lang === 'id'
+                          ? 'Hal.'
+                          : 'Pg.'}
+                      </span>
+                      <select
+                        data-testid="print-preview-page-select"
+                        aria-label={
+                          isPresentation
+                            ? lang === 'id'
+                              ? 'Lompat ke slide'
+                              : 'Jump to slide'
+                            : lang === 'id'
+                            ? 'Lompat ke halaman'
+                            : 'Jump to page'
+                        }
+                        value={Math.min(activePage, displayPageCount)}
+                        onChange={(e) => handleJumpToPage(Number(e.target.value) || 1)}
+                        className="px-1.5 py-0.5 rounded-md border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#0E1117] text-[11px] font-mono font-semibold text-slate-900 dark:text-slate-100 tabular-nums cursor-pointer"
+                      >
+                        {Array.from({ length: displayPageCount }, (_, idx) => idx + 1).map((pageNum) => (
+                          <option key={pageNum} value={pageNum}>
+                            {pageNum}
+                          </option>
+                        ))}
+                      </select>
+                      <span className="font-mono text-slate-500 dark:text-slate-400">
+                        / {displayPageCount}
+                      </span>
+                    </label>
+                    <button
+                      type="button"
+                      data-testid="print-preview-next-page"
+                      disabled={activePage >= displayPageCount}
+                      onClick={() => handleJumpToPage(activePage + 1)}
+                      aria-label={
+                        isPresentation
+                          ? lang === 'id'
+                            ? 'Slide berikutnya'
+                            : 'Next slide'
+                          : lang === 'id'
+                          ? 'Halaman berikutnya'
+                          : 'Next page'
+                      }
+                      className="p-1 rounded-md border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#0E1117] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                    >
+                      <ChevronRight className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
                 </div>
               );
             })()}
@@ -935,6 +1149,8 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
               </div>
             )}
             <iframe
+              ref={iframeRef}
+              onLoad={handlePreviewIframeLoad}
               title={lang === 'id' ? 'Pratinjau Dokumen Cetak' : 'Printable Document Preview'}
               data-testid="print-preview-iframe"
               sandbox="allow-same-origin"
