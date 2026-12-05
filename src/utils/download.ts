@@ -1,4 +1,5 @@
 import type { DeskDocType, ExportCategory, UnifiedLogDomain } from '../types/desk';
+import { registerTemporaryObjectUrl, revokeTemporaryObjectUrl } from './memoryManager';
 
 export interface DownloadObserverEvent {
   fileName: string;
@@ -70,7 +71,7 @@ export function downloadBlobFile(
   } else {
     blob = new Blob([data], { type: mimeType });
   }
-  const url = URL.createObjectURL(blob);
+  const url = registerTemporaryObjectUrl(URL.createObjectURL(blob));
   const link = document.createElement('a');
   link.href = url;
   link.download = filename;
@@ -80,7 +81,7 @@ export function downloadBlobFile(
   link.click();
   document.body.removeChild(link);
   // Longer revocation delay prevents Safari/iOS and slower mobile downloads from aborting mid-save
-  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+  setTimeout(() => revokeTemporaryObjectUrl(url), 10_000);
 
   emitDownloadObserved({
     fileName: filename,
@@ -115,17 +116,19 @@ export function rasterizeSvgToPngBlob(
 ): Promise<Blob> {
   return new Promise((resolve, reject) => {
     const svgBlob = new Blob([svgMarkup], { type: 'image/svg+xml;charset=utf-8' });
-    const url = URL.createObjectURL(svgBlob);
+    const url = registerTemporaryObjectUrl(URL.createObjectURL(svgBlob));
     const img = new window.Image();
     img.crossOrigin = 'anonymous';
     img.onload = () => {
+      const canvas = document.createElement('canvas');
       try {
-        const canvas = document.createElement('canvas');
         canvas.width = width;
         canvas.height = height;
         const ctx = canvas.getContext('2d');
         if (!ctx) {
-          URL.revokeObjectURL(url);
+          canvas.width = 0;
+          canvas.height = 0;
+          revokeTemporaryObjectUrl(url);
           reject(new Error('Canvas 2D context unavailable'));
           return;
         }
@@ -134,7 +137,10 @@ export function rasterizeSvgToPngBlob(
         ctx.drawImage(img, 0, 0, width, height);
         canvas.toBlob(
           (pngBlob) => {
-            URL.revokeObjectURL(url);
+            // Release offscreen canvas GPU/RAM backing store immediately after encoding
+            canvas.width = 0;
+            canvas.height = 0;
+            revokeTemporaryObjectUrl(url);
             if (pngBlob) resolve(pngBlob);
             else reject(new Error('Failed to encode PNG blob'));
           },
@@ -142,12 +148,14 @@ export function rasterizeSvgToPngBlob(
           0.95
         );
       } catch (err) {
-        URL.revokeObjectURL(url);
+        canvas.width = 0;
+        canvas.height = 0;
+        revokeTemporaryObjectUrl(url);
         reject(err);
       }
     };
     img.onerror = (err) => {
-      URL.revokeObjectURL(url);
+      revokeTemporaryObjectUrl(url);
       reject(err);
     };
     img.src = url;

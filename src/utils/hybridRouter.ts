@@ -456,19 +456,31 @@ export function buildSitemapXml(docs: DeskDocument[]): string {
   const published = docs.filter((d) => d.sharing.visibility === 'published' && d.sharing.publish?.slug);
   const appSubdomainUrls = Object.values(APP_SUBDOMAIN_MAP).map(
     (domain) =>
-      `  <url>\n    <loc>https://${escapeXml(domain)}/</loc>\n    <changefreq>weekly</changefreq>\n    <priority>0.85</priority>\n  </url>`
+      `  <url>\n    <loc>https://${escapeXml(domain)}/</loc>\n    <changefreq>weekly</changefreq>\n    <priority>0.88</priority>\n  </url>`
+  );
+  const hubPublicPaths = [
+    { path: '/changelog', freq: 'weekly', priority: '0.75' },
+    { path: '/legal/terms', freq: 'monthly', priority: '0.65' },
+    { path: '/legal/privacy', freq: 'monthly', priority: '0.65' },
+    { path: '/legal/storage', freq: 'monthly', priority: '0.60' },
+    { path: '/llms.txt', freq: 'weekly', priority: '0.80' },
+    { path: '/llms-full.txt', freq: 'weekly', priority: '0.80' },
+  ].map(
+    (item) =>
+      `  <url>\n    <loc>https://${DESK_HUB_HOST}${item.path}</loc>\n    <changefreq>${item.freq}</changefreq>\n    <priority>${item.priority}</priority>\n  </url>`
   );
   const urls = [
     `  <url>\n    <loc>https://${DESK_HUB_HOST}/</loc>\n    <changefreq>daily</changefreq>\n    <priority>1.0</priority>\n  </url>`,
     `  <url>\n    <loc>https://${DATA_SUBDOMAIN_HOST}/</loc>\n    <changefreq>daily</changefreq>\n    <priority>0.95</priority>\n  </url>`,
     `  <url>\n    <loc>https://${CITE_SUBDOMAIN_HOST}/</loc>\n    <changefreq>weekly</changefreq>\n    <priority>0.95</priority>\n  </url>`,
-    `  <url>\n    <loc>https://${ANF_SUBDOMAIN_HOST}/</loc>\n    <changefreq>weekly</changefreq>\n    <priority>0.9</priority>\n  </url>`,
+    `  <url>\n    <loc>https://${ANF_SUBDOMAIN_HOST}/</loc>\n    <changefreq>weekly</changefreq>\n    <priority>0.92</priority>\n  </url>`,
     `  <url>\n    <loc>https://${UGC_CANONICAL_HOST}/</loc>\n    <changefreq>daily</changefreq>\n    <priority>0.95</priority>\n  </url>`,
     ...appSubdomainUrls,
+    ...hubPublicPaths,
     ...published.map((d) => {
       const slug = sanitizeSlug(d.sharing.publish!.slug);
       const lastmod = d.updatedAt.slice(0, 10);
-      return `  <url>\n    <loc>https://${UGC_CANONICAL_HOST}/${escapeXml(slug)}</loc>\n    <lastmod>${escapeXml(lastmod)}</lastmod>\n    <changefreq>weekly</changefreq>\n    <priority>0.8</priority>\n  </url>`;
+      return `  <url>\n    <loc>https://${UGC_CANONICAL_HOST}/${escapeXml(slug)}</loc>\n    <lastmod>${escapeXml(lastmod)}</lastmod>\n    <changefreq>weekly</changefreq>\n    <priority>0.82</priority>\n  </url>`;
     }),
   ];
 

@@ -8,7 +8,19 @@ import {
   createDefaultSharePolicy,
   resolveHostContext,
 } from './hybridRouter';
-import { buildSubdomainSeoMeta } from './seoManager';
+import {
+  dehydrateInactiveDocuments,
+  detectAdaptiveMemoryProfile,
+  isDocumentHoldingHydratedPayload,
+  touchHydratedDocLru,
+} from './memoryManager';
+import { renderAppIconSvg, renderOgCardSvg } from './ogSvgGenerator';
+import {
+  buildLlmsTxt,
+  buildSubdomainSeoMeta,
+  buildSubdomainWebManifest,
+  injectSeoIntoHtml,
+} from './seoManager';
 import {
   filterDocumentsForHostContext,
   filterSharedDocumentsForHostContext,
@@ -119,3 +131,118 @@ test('all 20 isolated services (17 apps + cite + data + anf) have distinct non-e
     }
   }
 });
+
+test('renderAppIconSvg renders authentic vector icon paths for all 22 subdomain keys without 2-letter text placeholders', () => {
+  const allIconKeys = ['hub', 'data', 'cite', 'anf', 'ugc', ...ALL_DESK_DOC_TYPES];
+  assert.equal(allIconKeys.length, 22);
+
+  for (const key of allIconKeys) {
+    const svg = renderAppIconSvg(key);
+    assert.ok(svg.startsWith('<svg '), `Expected SVG output for ${key}`);
+    assert.equal(
+      svg.includes('<text'),
+      false,
+      `Favicon SVG for ${key} must render vector iconography, not <text> initials`
+    );
+    assert.ok(
+      /<(path|rect|circle|polyline|line)\b/.test(svg),
+      `Expected vector shape elements inside favicon SVG for ${key}`
+    );
+
+    const ogSvg = renderOgCardSvg({ app: key, title: `Test ${key}` });
+    assert.ok(ogSvg.includes('stroke-linecap="round"'), `Expected vector badge in OG card for ${key}`);
+  }
+});
+
+test('hardware-adaptive RAM LRU scales between 2 and 10 docs and dehydrates inactive documents safely', () => {
+  const lowProfile = detectAdaptiveMemoryProfile({ deviceMemoryGb: 2, hardwareConcurrency: 2 });
+  const midProfile = detectAdaptiveMemoryProfile({ deviceMemoryGb: 4, hardwareConcurrency: 4 });
+  const highProfile = detectAdaptiveMemoryProfile({ deviceMemoryGb: 8, hardwareConcurrency: 8 });
+  const proProfile = detectAdaptiveMemoryProfile({ deviceMemoryGb: 16, hardwareConcurrency: 12 });
+
+  assert.equal(lowProfile.maxHydratedDocsInRam, 2);
+  assert.equal(midProfile.maxHydratedDocsInRam, 4);
+  assert.equal(highProfile.maxHydratedDocsInRam, 7);
+  assert.equal(proProfile.maxHydratedDocsInRam, 10);
+
+  let lru: string[] = [];
+  for (const id of ['d1', 'd2', 'd3', 'd4', 'd5']) {
+    lru = touchHydratedDocLru(lru, id, 3);
+  }
+  // Most recent at front: d5, d4, d3, ...
+  assert.equal(lru[0], 'd5');
+  assert.equal(lru[1], 'd4');
+  assert.equal(lru[2], 'd3');
+
+  const docs: DeskDocument[] = [
+    makeDoc('d1', 'docs', { payloadHydrated: true, docContent: 'Heavy payload 1'.repeat(200) }),
+    makeDoc('d2', 'press', { payloadHydrated: true, docContent: 'Heavy payload 2'.repeat(200) }),
+    makeDoc('d3', 'sheets', { payloadHydrated: true, docContent: 'Heavy payload 3'.repeat(200) }),
+    makeDoc('d4', 'docs', { payloadHydrated: true, docContent: 'Heavy payload 4'.repeat(200) }),
+    makeDoc('d5', 'press', { payloadHydrated: true, docContent: 'Heavy payload 5'.repeat(200) }),
+    makeDoc('g1', 'groups', {
+      payloadHydrated: true,
+      groupsData: {
+        groups: [
+          {
+            id: 'grp1',
+            name: 'Tim Inti',
+            handle: '@tim-inti',
+            description: '',
+            defaultRole: 'editor',
+            members: [],
+          },
+        ],
+      },
+    }),
+  ];
+
+  // Cap at 2 hydrated docs in RAM, with d5 active and d1 dirty/protected
+  const result = dehydrateInactiveDocuments(docs, {
+    activeDocId: 'd5',
+    lruIds: lru,
+    maxHydratedDocs: 2,
+    protectedDocIds: new Set(['d1']),
+  });
+
+  // d5 (active) and d4 (most recent in LRU up to cap=2) stay hydrated; d1 is protected (dirty draft); g1 is groups (always kept)
+  // d2 and d3 must be dehydrated back to lightweight summary stubs!
+  assert.equal(result.dehydratedCount, 2);
+  const byId = new Map(result.documents.map((d) => [d.id, d]));
+  assert.equal(isDocumentHoldingHydratedPayload(byId.get('d5')!), true);
+  assert.equal(isDocumentHoldingHydratedPayload(byId.get('d4')!), true);
+  assert.equal(isDocumentHoldingHydratedPayload(byId.get('d1')!), true);
+  assert.equal(byId.get('g1')!.payloadHydrated, true);
+  assert.equal(byId.get('d2')!.payloadHydrated, false);
+  assert.equal(byId.get('d3')!.payloadHydrated, false);
+});
+
+test('per-subdomain PWA manifest, hreflang SEO injection, and /llms.txt + /llvm.txt discovery endpoints', () => {
+  const pressCtx = resolveHostContext('press.vz.gay', '/');
+  const pressManifest = buildSubdomainWebManifest(pressCtx, 'id');
+  assert.equal(pressManifest.short_name, 'VZ Press');
+  assert.equal(String(pressManifest.theme_color).toLowerCase(), '#e11d48');
+  const icons = pressManifest.icons as Array<{ src: string; type: string }>;
+  assert.ok(icons[0].src.includes('/api/app-icon.svg?app=press&v=2'));
+
+  const pressSeo = buildSubdomainSeoMeta(pressCtx, { lang: 'id' });
+  assert.ok(pressSeo.faviconUrl.includes('app=press&v=2'));
+  assert.equal(pressSeo.manifestUrl, '/manifest.webmanifest?app=press');
+
+  const html = injectSeoIntoHtml(
+    '<!doctype html><html><head><title>Default</title><link rel="manifest" href="/manifest.webmanifest" /></head><body></body></html>',
+    pressSeo
+  );
+  assert.ok(html.includes('hreflang="id-ID"'));
+  assert.ok(html.includes('hreflang="en-US"'));
+  assert.ok(html.includes('href="/manifest.webmanifest?app=press"'));
+  assert.ok(html.includes('"@type":"BreadcrumbList"'));
+
+  const llmsCompact = buildLlmsTxt([makeDoc('p1', 'press')], { full: false, variant: 'llms' });
+  const llvmFull = buildLlmsTxt([makeDoc('p1', 'press')], { full: true, variant: 'llvm' });
+  assert.ok(llmsCompact.includes('https://press.vz.gay/'));
+  assert.ok(llmsCompact.includes('https://desk.vz.gay/llms-full.txt'));
+  assert.ok(llvmFull.includes('llvm-full.txt'));
+  assert.ok(llvmFull.includes('17 Dedicated Application Subdomains'));
+});
+

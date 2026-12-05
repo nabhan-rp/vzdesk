@@ -31,7 +31,13 @@ import {
   UGC_CANONICAL_HOST,
   validateAbuseReportPayload,
 } from '../src/utils/hybridRouter';
-import { buildSubdomainSeoMeta, injectSeoIntoHtml } from '../src/utils/seoManager';
+import {
+  buildLlmsTxt,
+  buildSubdomainSeoMeta,
+  buildSubdomainWebManifest,
+  injectSeoIntoHtml,
+  resolveSubdomainIconKey,
+} from '../src/utils/seoManager';
 import {
   appendActivityEntry,
   createActivityId,
@@ -3254,11 +3260,19 @@ export default {
       return stub.fetch(request);
     }
 
-    // 2. Dynamic robots.txt & sitemap.xml for view.vz.gay / pub.vz.gay
+    // 2. Dynamic robots.txt, sitemap.xml, and AI/Search discovery endpoints (/llms.txt, /llvm.txt)
     if (pathname === '/robots.txt') {
+      const sitemaps = new Set<string>([
+        `https://${hostname}/sitemap.xml`,
+        `https://${UGC_CANONICAL_HOST}/sitemap.xml`,
+      ]);
       const body = [
         'User-agent: *',
         'Allow: /',
+        'Allow: /llms.txt',
+        'Allow: /llms-full.txt',
+        'Allow: /llvm.txt',
+        'Allow: /llvm-full.txt',
         'Disallow: /s/',
         'Disallow: /api/',
         'Disallow: /ws',
@@ -3266,9 +3280,28 @@ export default {
         'Disallow: /cloudflare',
         'Disallow: /moderation',
         'Disallow: /abuse-inbox',
-        `Sitemap: https://${UGC_CANONICAL_HOST}/sitemap.xml`,
+        ...Array.from(sitemaps).map((sm) => `Sitemap: ${sm}`),
       ].join('\n');
       return new Response(body, { headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
+    }
+
+    if (
+      (pathname === '/llms.txt' ||
+        pathname === '/llms-full.txt' ||
+        pathname === '/llvm.txt' ||
+        pathname === '/llvm-full.txt') &&
+      request.method === 'GET'
+    ) {
+      const allDocs = await loadAllDocuments(env, { summaryOnly: true });
+      const isFull = pathname.endsWith('-full.txt');
+      const variant = pathname.startsWith('/llvm') ? 'llvm' : 'llms';
+      return new Response(buildLlmsTxt(allDocs, { full: isFull, variant }), {
+        headers: {
+          'Content-Type': 'text/plain; charset=utf-8',
+          'Cache-Control': 'public, max-age=600',
+          'X-Content-Type-Options': 'nosniff',
+        },
+      });
     }
 
     if (pathname === '/sitemap.xml') {
@@ -3279,21 +3312,42 @@ export default {
       });
     }
 
-    // 2b. Dynamic bespoke per-subdomain Favicon & OpenGraph social card SVGs
-    if (pathname === '/api/app-icon.svg' && request.method === 'GET') {
-      const appKey = url.searchParams.get('app') || 'hub';
+    if (pathname === '/manifest.webmanifest' && request.method === 'GET') {
+      const hostCtx = resolveHostContext(hostname, pathname, url.search);
+      const explicitApp = url.searchParams.get('app') || resolveSubdomainIconKey(hostCtx);
+      const manifest = buildSubdomainWebManifest(hostCtx, 'id', explicitApp);
+      return new Response(JSON.stringify(manifest, null, 2), {
+        headers: {
+          'Content-Type': 'application/manifest+json; charset=utf-8',
+          'Cache-Control': 'no-cache, no-store, must-revalidate',
+          'X-Content-Type-Options': 'nosniff',
+        },
+      });
+    }
+
+    // 2b. Dynamic bespoke per-subdomain Vector Favicon & OpenGraph social card SVGs
+    if (
+      (pathname === '/api/app-icon.svg' ||
+        pathname === '/icon.svg' ||
+        pathname === '/favicon.svg' ||
+        pathname === '/favicon.ico') &&
+      request.method === 'GET'
+    ) {
+      const hostCtx = resolveHostContext(hostname, pathname, url.search);
+      const appKey = url.searchParams.get('app') || resolveSubdomainIconKey(hostCtx);
       return new Response(renderAppIconSvg(appKey), {
         headers: {
           'Content-Type': 'image/svg+xml; charset=utf-8',
-          'Cache-Control': 'public, max-age=86400',
+          'Cache-Control': url.searchParams.has('v') ? 'public, max-age=86400' : 'no-cache, must-revalidate',
           'X-Content-Type-Options': 'nosniff',
         },
       });
     }
 
     if (pathname === '/api/og-card.svg' && request.method === 'GET') {
+      const hostCtx = resolveHostContext(hostname, pathname, url.search);
       const svg = renderOgCardSvg({
-        app: url.searchParams.get('app') || 'hub',
+        app: url.searchParams.get('app') || resolveSubdomainIconKey(hostCtx),
         title: url.searchParams.get('title') || undefined,
         subtitle: url.searchParams.get('subtitle') || undefined,
       });

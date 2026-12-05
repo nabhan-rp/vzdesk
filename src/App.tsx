@@ -169,6 +169,13 @@ import {
 } from './utils/exportHistoryStore';
 import { registerDownloadObserver } from './utils/download';
 import { classifyExportFile } from './utils/logExportEngine';
+import {
+  dehydrateInactiveDocuments,
+  detectAdaptiveMemoryProfile,
+  pruneOfflineDocSnapshotsInStorage,
+  revokeExpiredObjectUrls,
+  touchHydratedDocLru,
+} from './utils/memoryManager';
 import { computeRecycleBinPurgeDate } from './utils/securityPolicy';
 import { applyClientSeoMeta, buildSubdomainSeoMeta } from './utils/seoManager';
 import { formatCellRef } from './utils/sheetEngine';
@@ -512,6 +519,8 @@ export default function App() {
       lastHistoryPushAtRef.current = {};
       undoStackRef.current = {};
       redoStackRef.current = {};
+      hydratedLruRef.current = [];
+      revokeExpiredObjectUrls(0);
       setDocuments([]);
       setTrashedDocuments([]);
       setSharedBuckets([]);
@@ -579,6 +588,101 @@ export default function App() {
   } | null>(null);
   const [pendingVzImport, setPendingVzImport] = useState<VzPendingImportRequest | null>(null);
   const [vzImportBusy, setVzImportBusy] = useState(false);
+
+  // Hardware-adaptive RAM & Garbage Collection Manager (2-10 active hydrated docs based on device RAM/cores)
+  const memoryProfile = useMemo(() => detectAdaptiveMemoryProfile(), []);
+  const hydratedLruRef = useRef<string[]>([]);
+
+  const reclaimInactiveDocumentMemory = useCallback(
+    (targetActiveDocId: string | null, customCap?: number) => {
+      const cap = customCap ?? memoryProfile.maxHydratedDocsInRam;
+      setDocuments((prev) => {
+        if (prev.length === 0) return prev;
+        const protectedIds = new Set<string>([
+          ...pendingPatchesRef.current.keys(),
+          ...inFlightSaveRef.current.keys(),
+        ]);
+        const { documents: nextDocs, dehydratedCount, keptHydratedIds } =
+          dehydrateInactiveDocuments(prev, {
+            activeDocId: targetActiveDocId,
+            lruIds: hydratedLruRef.current,
+            maxHydratedDocs: cap,
+            protectedDocIds: protectedIds,
+          });
+        if (dehydratedCount === 0) return prev;
+        hydratedLruRef.current = keptHydratedIds;
+        const keptSet = new Set<string>(keptHydratedIds);
+        if (targetActiveDocId) keptSet.add(targetActiveDocId);
+        for (const id of Object.keys(undoStackRef.current)) {
+          if (!keptSet.has(id) && !protectedIds.has(id)) {
+            delete undoStackRef.current[id];
+          }
+        }
+        for (const id of Object.keys(redoStackRef.current)) {
+          if (!keptSet.has(id) && !protectedIds.has(id)) {
+            delete redoStackRef.current[id];
+          }
+        }
+        return nextDocs;
+      });
+      revokeExpiredObjectUrls(5_000);
+      pruneOfflineDocSnapshotsInStorage(
+        activeUserScope,
+        hydratedLruRef.current,
+        memoryProfile.maxOfflineLocalStorageSnapshots
+      );
+    },
+    [activeUserScope, memoryProfile.maxHydratedDocsInRam, memoryProfile.maxOfflineLocalStorageSnapshots]
+  );
+
+  // Reclaim inactive document RAM when closing an editor or switching subdomain/view
+  useEffect(() => {
+    if (activeView !== 'editor' || !activeDocId) {
+      setLocalReadOnlyState(null);
+      reclaimInactiveDocumentMemory(null, memoryProfile.maxHydratedDocsInRam);
+    } else {
+      hydratedLruRef.current = touchHydratedDocLru(
+        hydratedLruRef.current,
+        activeDocId,
+        memoryProfile.maxHydratedDocsInRam
+      );
+      reclaimInactiveDocumentMemory(activeDocId, memoryProfile.maxHydratedDocsInRam);
+    }
+  }, [activeDocId, activeView, hostContext.hostname, memoryProfile.maxHydratedDocsInRam, reclaimInactiveDocumentMemory]);
+
+  // Passive tab / background tab GC: shrink hydrated doc cache when tab is hidden for >=15s or unloaded
+  useEffect(() => {
+    let backgroundGcTimer: number | null = null;
+    const clearBgTimer = () => {
+      if (backgroundGcTimer !== null) {
+        window.clearTimeout(backgroundGcTimer);
+        backgroundGcTimer = null;
+      }
+    };
+    const onVisibilityChange = () => {
+      clearBgTimer();
+      if (document.visibilityState === 'hidden') {
+        backgroundGcTimer = window.setTimeout(() => {
+          reclaimInactiveDocumentMemory(
+            activeDocIdRef.current,
+            memoryProfile.maxHydratedDocsWhenTabHidden
+          );
+          revokeExpiredObjectUrls(0);
+        }, 15_000);
+      }
+    };
+    const onPageHide = () => {
+      clearBgTimer();
+      revokeExpiredObjectUrls(0);
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('pagehide', onPageHide);
+    return () => {
+      clearBgTimer();
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('pagehide', onPageHide);
+    };
+  }, [memoryProfile.maxHydratedDocsWhenTabHidden, reclaimInactiveDocumentMemory]);
 
   const activeDoc = useMemo(() => {
     if (localReadOnlyState && activeDocId === localReadOnlyState.doc.id) {
@@ -1299,7 +1403,23 @@ export default function App() {
               // ignore draft parse error
             }
             persistOfflineDocSnapshot(fullDoc);
-            setDocuments((prev) => prev.map((d) => (d.id === fullDoc.id ? fullDoc : d)));
+            hydratedLruRef.current = touchHydratedDocLru(
+              hydratedLruRef.current,
+              fullDoc.id,
+              memoryProfile.maxHydratedDocsInRam
+            );
+            setDocuments((prev) => {
+              const updated = prev.map((d) => (d.id === fullDoc.id ? fullDoc : d));
+              return dehydrateInactiveDocuments(updated, {
+                activeDocId: activeDocIdRef.current ?? fullDoc.id,
+                lruIds: hydratedLruRef.current,
+                maxHydratedDocs: memoryProfile.maxHydratedDocsInRam,
+                protectedDocIds: new Set([
+                  ...pendingPatchesRef.current.keys(),
+                  ...inFlightSaveRef.current.keys(),
+                ]),
+              }).documents;
+            });
             return fullDoc;
           }
         }
@@ -1317,7 +1437,23 @@ export default function App() {
         if (cachedRaw) {
           const cachedDoc = JSON.parse(cachedRaw) as DeskDocument;
           const hydratedCached: DeskDocument = { ...cachedDoc, payloadHydrated: true };
-          setDocuments((prev) => prev.map((d) => (d.id === doc.id ? hydratedCached : d)));
+          hydratedLruRef.current = touchHydratedDocLru(
+            hydratedLruRef.current,
+            doc.id,
+            memoryProfile.maxHydratedDocsInRam
+          );
+          setDocuments((prev) => {
+            const updated = prev.map((d) => (d.id === doc.id ? hydratedCached : d));
+            return dehydrateInactiveDocuments(updated, {
+              activeDocId: activeDocIdRef.current ?? doc.id,
+              lruIds: hydratedLruRef.current,
+              maxHydratedDocs: memoryProfile.maxHydratedDocsInRam,
+              protectedDocIds: new Set([
+                ...pendingPatchesRef.current.keys(),
+                ...inFlightSaveRef.current.keys(),
+              ]),
+            }).documents;
+          });
           return hydratedCached;
         }
       } catch {
@@ -1325,7 +1461,7 @@ export default function App() {
       }
       return doc;
     },
-    [activeUserScope, bearerToken, getAuth0AccessToken, persistOfflineDocSnapshot]
+    [activeUserScope, bearerToken, getAuth0AccessToken, memoryProfile.maxHydratedDocsInRam, persistOfflineDocSnapshot]
   );
 
   // Refreshes a VZ Forms document from `/api/documents/:id` (`cache: 'no-store'`) so newly submitted

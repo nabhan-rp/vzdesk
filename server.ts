@@ -18,6 +18,7 @@ import {
   isValidDocType,
   isValidEmailFormat,
   normalizeSsoEmail,
+  resolveHostContext,
   sanitizeSlug,
   UGC_ALIAS_HOST,
   UGC_CANONICAL_HOST,
@@ -59,7 +60,11 @@ import {
   sanitizeDocumentTags,
   validateOwnershipTransfer,
 } from './src/utils/ownershipAndTags';
-import { buildPwaFileHandlersSpec } from './src/utils/vzFileEcosystem';
+import {
+  buildLlmsTxt,
+  buildSubdomainWebManifest,
+  resolveSubdomainIconKey,
+} from './src/utils/seoManager';
 import {
   buildSoftDeleteTimestamps,
   collectOwnerScopedGroupMemberEmails,
@@ -1264,13 +1269,22 @@ async function startServer() {
     });
   });
 
-  // Dynamic robots.txt and sitemap.xml for view.vz.gay / pub.vz.gay
-  app.get('/robots.txt', (_req, res) => {
+  // Dynamic robots.txt, sitemap.xml, and AI/Search discovery (/llms.txt, /llvm.txt)
+  app.get('/robots.txt', (req, res) => {
+    const reqHost = (typeof req.query.host === 'string' && req.query.host.trim()) || req.hostname || 'desk.vz.gay';
+    const sitemaps = new Set<string>([
+      `https://${reqHost}/sitemap.xml`,
+      `https://${UGC_CANONICAL_HOST}/sitemap.xml`,
+    ]);
     res.setHeader('Content-Type', 'text/plain; charset=utf-8');
     res.send(
       [
         'User-agent: *',
         'Allow: /',
+        'Allow: /llms.txt',
+        'Allow: /llms-full.txt',
+        'Allow: /llvm.txt',
+        'Allow: /llvm-full.txt',
         'Disallow: /s/',
         'Disallow: /api/',
         'Disallow: /ws',
@@ -1278,9 +1292,18 @@ async function startServer() {
         'Disallow: /cloudflare',
         'Disallow: /moderation',
         'Disallow: /abuse-inbox',
-        `Sitemap: https://${UGC_CANONICAL_HOST}/sitemap.xml`,
+        ...Array.from(sitemaps).map((sm) => `Sitemap: ${sm}`),
       ].join('\n')
     );
+  });
+
+  app.get(['/llms.txt', '/llms-full.txt', '/llvm.txt', '/llvm-full.txt'], (req, res) => {
+    const activeDocs = Array.from(documentsStore.values()).filter((d) => !d.deletedAt);
+    const isFull = req.path.endsWith('-full.txt');
+    const variant = req.path.startsWith('/llvm') ? 'llvm' : 'llms';
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=600');
+    res.send(buildLlmsTxt(activeDocs, { full: isFull, variant }));
   });
 
   app.get('/sitemap.xml', (_req, res) => {
@@ -1288,43 +1311,17 @@ async function startServer() {
     res.send(buildSitemapXml(Array.from(documentsStore.values()).filter((d) => !d.deletedAt)));
   });
 
-  app.get('/manifest.webmanifest', (_req, res) => {
+  app.get('/manifest.webmanifest', (req, res) => {
+    const reqHost = (typeof req.query.host === 'string' && req.query.host.trim()) || req.hostname || 'desk.vz.gay';
+    const rawSearch = req.originalUrl.includes('?') ? req.originalUrl.slice(req.originalUrl.indexOf('?')) : '';
+    const hostCtx = resolveHostContext(reqHost, req.path, rawSearch);
+    const explicitApp =
+      typeof req.query.app === 'string' && req.query.app.trim()
+        ? req.query.app.trim()
+        : resolveSubdomainIconKey(hostCtx);
     res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
-    res.send(
-      JSON.stringify({
-        id: '/',
-        name: 'VZ Desk — Ruang Kerja Kolaboratif 17 Aplikasi',
-        short_name: 'VZ Desk',
-        description:
-          'Ruang kerja kolaboratif 17 aplikasi dalam ekosistem vz.gay dengan dukungan OpenDocument/Office, publikasi view.vz.gay, dan enkripsi Brankas .anf.',
-        theme_color: '#0B0D11',
-        background_color: '#0B0D11',
-        display: 'standalone',
-        start_url: '/',
-        scope: '/',
-        icons: [
-          {
-            src: '/pwa-192x192.png',
-            sizes: '192x192',
-            type: 'image/png',
-            purpose: 'any',
-          },
-          {
-            src: '/pwa-512x512.png',
-            sizes: '512x512',
-            type: 'image/png',
-            purpose: 'any',
-          },
-          {
-            src: '/pwa-maskable-512x512.png',
-            sizes: '512x512',
-            type: 'image/png',
-            purpose: 'maskable',
-          },
-        ],
-        file_handlers: buildPwaFileHandlersSpec(),
-      })
-    );
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+    res.send(JSON.stringify(buildSubdomainWebManifest(hostCtx, 'id', explicitApp), null, 2));
   });
 
   app.get('/dev-sw.js', (_req, res) => {
@@ -1335,18 +1332,35 @@ async function startServer() {
     );
   });
 
-  app.get('/api/app-icon.svg', (req, res) => {
+  app.get(['/api/app-icon.svg', '/icon.svg', '/favicon.svg', '/favicon.ico'], (req, res) => {
+    const reqHost = (typeof req.query.host === 'string' && req.query.host.trim()) || req.hostname || 'desk.vz.gay';
+    const rawSearch = req.originalUrl.includes('?') ? req.originalUrl.slice(req.originalUrl.indexOf('?')) : '';
+    const hostCtx = resolveHostContext(reqHost, req.path, rawSearch);
+    const appKey =
+      typeof req.query.app === 'string' && req.query.app.trim()
+        ? req.query.app.trim()
+        : resolveSubdomainIconKey(hostCtx);
     res.setHeader('Content-Type', 'image/svg+xml; charset=utf-8');
-    res.setHeader('Cache-Control', 'public, max-age=86400');
-    res.send(renderAppIconSvg(String(req.query.app || 'hub')));
+    res.setHeader(
+      'Cache-Control',
+      typeof req.query.v === 'string' ? 'public, max-age=86400' : 'no-cache, must-revalidate'
+    );
+    res.send(renderAppIconSvg(appKey));
   });
 
   app.get('/api/og-card.svg', (req, res) => {
+    const reqHost = (typeof req.query.host === 'string' && req.query.host.trim()) || req.hostname || 'desk.vz.gay';
+    const rawSearch = req.originalUrl.includes('?') ? req.originalUrl.slice(req.originalUrl.indexOf('?')) : '';
+    const hostCtx = resolveHostContext(reqHost, req.path, rawSearch);
+    const appKey =
+      typeof req.query.app === 'string' && req.query.app.trim()
+        ? req.query.app.trim()
+        : resolveSubdomainIconKey(hostCtx);
     res.setHeader('Content-Type', 'image/svg+xml; charset=utf-8');
     res.setHeader('Cache-Control', 'public, max-age=3600');
     res.send(
       renderOgCardSvg({
-        app: String(req.query.app || 'hub'),
+        app: appKey,
         title: typeof req.query.title === 'string' ? req.query.title : undefined,
         subtitle: typeof req.query.subtitle === 'string' ? req.query.subtitle : undefined,
       })
