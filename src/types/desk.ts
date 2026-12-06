@@ -1067,6 +1067,24 @@ export interface ChatUserNotificationSettings {
   updatedAt: string;
 }
 
+export type ChatRoleTier = 'owner' | 'room_admin' | 'channel_admin' | 'member';
+
+export type ChatMassMentionPolicy = 'all_members' | 'admins_only';
+
+export type ChatChannelMassMentionRule = 'default' | ChatMassMentionPolicy;
+
+export interface ChatRbacPolicy {
+  /** Room-wide admins (WhatsApp Community Admin / Discord Server Admin / MS Teams Owner) */
+  roomAdminEmails: string[];
+  /** Per-channel admins (WhatsApp Group Admin / Discord Channel Mod / MS Teams Channel Moderator) */
+  channelAdminEmailsByChannel: Record<string, string[]>;
+  /** Default room policy for @semua / @all / @everyone / @here / @channel */
+  massMentionPolicy: ChatMassMentionPolicy;
+  /** Optional per-channel overrides for mass-mention permission */
+  channelMassMentionPolicy: Record<string, ChatChannelMassMentionRule>;
+  updatedAt?: string;
+}
+
 export interface ChatMessage {
   id: string;
   senderName: string;
@@ -1080,7 +1098,7 @@ export interface ChatMessage {
   sharedFrom?: ChatMessageSharedFrom;
   /** Zero-zombie deletion metadata: original text/attachments are permanently scrubbed */
   isDeleted?: boolean;
-  deletedByRole?: 'creator' | 'sender';
+  deletedByRole?: 'creator' | 'room_admin' | 'channel_admin' | 'sender';
   deletedAt?: string;
   /** Flat unbubbled system notice row (e.g. "Log/riwayat pesan telah dihapus") */
   isSystemNotice?: boolean;
@@ -1098,6 +1116,8 @@ export interface ChatData {
   channels: ChatChannel[];
   /** DB-synced per-user notification preferences (keyed by normalized user email or sub) */
   notificationSettingsByUser?: Record<string, ChatUserNotificationSettings>;
+  /** Hierarchical Room Admin & Channel Admin RBAC + @semua/@all/@here mass-mention policy */
+  rbacPolicy?: ChatRbacPolicy;
   /** Runtime server-computed hint when viewer only has access to specific channels */
   scopedAccess?: {
     isChannelRestricted: boolean;

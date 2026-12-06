@@ -11,6 +11,11 @@ import JSZip from 'jszip';
 import { isValidEmailFormat, normalizeSsoEmail } from './hybridRouter';
 import { buildVzNativePackage } from './vzFileEcosystem';
 import { slugifyFilename } from './download';
+import {
+  getChatRbacPolicy,
+  normalizeChatRbacPolicy,
+  resolveUserChatRole,
+} from './chatNotificationEngine';
 
 /**
  * Resolves the effective ShareRole for an unlisted (non-account / public no-index) link.
@@ -225,6 +230,27 @@ export function filterChatDocForCaller(
     }
   }
 
+  const filteredRbacPolicy = doc.chatData.rbacPolicy
+    ? (() => {
+        const norm = getChatRbacPolicy(doc.chatData);
+        const scopedChannelAdmins: Record<string, string[]> = {};
+        const scopedChannelMass: typeof norm.channelMassMentionPolicy = {};
+        for (const cid of access.allowedChannelIds) {
+          if (norm.channelAdminEmailsByChannel[cid]) {
+            scopedChannelAdmins[cid] = norm.channelAdminEmailsByChannel[cid];
+          }
+          if (norm.channelMassMentionPolicy[cid]) {
+            scopedChannelMass[cid] = norm.channelMassMentionPolicy[cid];
+          }
+        }
+        return {
+          ...norm,
+          channelAdminEmailsByChannel: scopedChannelAdmins,
+          channelMassMentionPolicy: scopedChannelMass,
+        };
+      })()
+    : undefined;
+
   return {
     ...doc,
     sharing: {
@@ -234,6 +260,7 @@ export function filterChatDocForCaller(
     chatData: {
       channels: filteredChannels,
       notificationSettingsByUser: doc.chatData.notificationSettingsByUser,
+      ...(filteredRbacPolicy ? { rbacPolicy: filteredRbacPolicy } : {}),
       scopedAccess: {
         isChannelRestricted: true,
         allowedChannelIds: access.allowedChannelIds,
@@ -246,12 +273,18 @@ export function filterChatDocForCaller(
 
 /**
  * Safely merges a channel-restricted collaborator's chat update into the authoritative server
- * ChatData so hidden channels are NEVER deleted or modified, and read-only channels cannot be mutated.
+ * ChatData so hidden channels are NEVER deleted or modified, read-only channels cannot be mutated,
+ * and non-admins cannot escalate Room Admin / Channel Admin RBAC policies.
  */
 export function mergeChannelScopedChatUpdate(
   existingChatData: ChatData | undefined,
   incomingChatData: ChatData | undefined,
-  access: ChatAccessResolution
+  access: ChatAccessResolution,
+  actorContext?: {
+    actorEmail?: string;
+    isOwner?: boolean;
+    ownerEmail?: string;
+  }
 ): ChatData {
   const existingChannels = existingChatData?.channels || [];
   const incomingChannels = incomingChatData?.channels || [];
@@ -263,17 +296,57 @@ export function mergeChannelScopedChatUpdate(
         }
       : undefined;
 
+  // Authoritative RBAC policy merge:
+  // - Owner & Room Admin can update full rbacPolicy (roomAdminEmails, channelAdminEmailsByChannel, massMentionPolicy)
+  // - Channel Admin can update channelMassMentionPolicy ONLY for their administered channel(s)
+  // - Regular members / guests cannot alter rbacPolicy
+  const existingRbac = existingChatData?.rbacPolicy
+    ? normalizeChatRbacPolicy(existingChatData.rbacPolicy)
+    : undefined;
+  const incomingRbac = incomingChatData?.rbacPolicy
+    ? normalizeChatRbacPolicy(incomingChatData.rbacPolicy)
+    : undefined;
+
+  let mergedRbac = existingRbac;
+  if (incomingRbac) {
+    const actorEmail = normalizeSsoEmail(actorContext?.actorEmail || '');
+    const isOwner = Boolean(actorContext?.isOwner ?? access.canManageRoomSharing);
+    const roomRole = resolveUserChatRole({
+      chatData: existingChatData,
+      userEmail: actorEmail,
+      isRoomCreator: isOwner,
+      ownerEmail: actorContext?.ownerEmail,
+    });
+    if (roomRole === 'owner' || roomRole === 'room_admin') {
+      mergedRbac = incomingRbac;
+    } else if (actorEmail && existingRbac) {
+      const nextChannelMass = { ...existingRbac.channelMassMentionPolicy };
+      for (const [chId, rule] of Object.entries(incomingRbac.channelMassMentionPolicy)) {
+        const chAdmins = existingRbac.channelAdminEmailsByChannel[chId] || [];
+        if (chAdmins.includes(actorEmail)) {
+          nextChannelMass[chId] = rule;
+        }
+      }
+      mergedRbac = {
+        ...existingRbac,
+        channelMassMentionPolicy: nextChannelMass,
+      };
+    }
+  }
+
   if (access.isFullRoomAccess) {
     const canPostAny = Object.values(access.channelRoles).some((r) => r === 'post');
     if (!canPostAny) {
       return {
         channels: existingChannels,
         ...(mergedNotifSettings ? { notificationSettingsByUser: mergedNotifSettings } : {}),
+        ...(mergedRbac ? { rbacPolicy: mergedRbac } : {}),
       };
     }
     return {
       channels: incomingChannels,
       ...(mergedNotifSettings ? { notificationSettingsByUser: mergedNotifSettings } : {}),
+      ...(mergedRbac ? { rbacPolicy: mergedRbac } : {}),
     };
   }
 
@@ -294,6 +367,7 @@ export function mergeChannelScopedChatUpdate(
   return {
     channels: merged,
     ...(mergedNotifSettings ? { notificationSettingsByUser: mergedNotifSettings } : {}),
+    ...(mergedRbac ? { rbacPolicy: mergedRbac } : {}),
   };
 }
 

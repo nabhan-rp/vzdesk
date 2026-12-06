@@ -4,23 +4,39 @@ import {
   Bell,
   BellOff,
   Check,
+  Crown,
   Database,
   EyeOff,
   Forward,
   Hash,
   Lock,
+  Plus,
+  Shield,
+  ShieldCheck,
+  Trash2,
+  UserPlus,
+  Users,
   Volume2,
   X,
 } from 'lucide-react';
 import type {
   ChatChannel,
+  ChatChannelMassMentionRule,
   ChatChannelNotificationRule,
+  ChatMassMentionPolicy,
   ChatMessage,
   ChatNotificationTriggerMode,
+  ChatRbacPolicy,
+  ChatRoleTier,
   ChatUserNotificationSettings,
   Language,
 } from '../../types/desk';
-import { playChatNotificationChime } from '../../utils/chatNotificationEngine';
+import {
+  type ChatMentionCandidate,
+  canUserManageRoomRbac,
+  getChatRoleLabel,
+  playChatNotificationChime,
+} from '../../utils/chatNotificationEngine';
 
 export function ChatNotificationSettingsModal({
   isOpen,
@@ -712,6 +728,700 @@ export function ChatShareMessageModal({
                 ? `Bagikan ke ${selectedChannel?.name || 'Kanal'}`
                 : `Share to ${selectedChannel?.name || 'Channel'}`}
             </span>
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function ChatMentionAutocompletePopover({
+  isOpen,
+  lang,
+  query,
+  candidates,
+  activeIndex,
+  onSelect,
+  onHoverIndex,
+  onClose,
+}: {
+  isOpen: boolean;
+  lang: Language;
+  query: string;
+  candidates: ChatMentionCandidate[];
+  activeIndex: number;
+  onSelect: (candidate: ChatMentionCandidate) => void;
+  onHoverIndex?: (index: number) => void;
+  onClose: () => void;
+}) {
+  const isId = lang === 'id';
+  if (!isOpen) return null;
+
+  return (
+    <div
+      role="listbox"
+      aria-label={isId ? 'Daftar saran @mention' : '@mention suggestions'}
+      data-testid="chat-mention-popover"
+      className="w-full max-w-md rounded-xl border border-slate-200 dark:border-[#2A303E] bg-white dark:bg-[#141821] shadow-xl overflow-hidden"
+    >
+      <div className="px-3 py-1.5 border-b border-slate-200 dark:border-[#232732] bg-slate-50/80 dark:bg-[#10131B] flex items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+        <span className="inline-flex items-center gap-1.5 font-medium text-slate-700 dark:text-slate-200">
+          <AtSign className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+          <span>
+            {query
+              ? isId
+                ? `Sebut "@${query}"`
+                : `Mention "@${query}"`
+              : isId
+              ? 'Sebut Anggota atau Kanal'
+              : 'Mention Member or Channel'}
+          </span>
+        </span>
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label={isId ? 'Tutup saran mention' : 'Close mention suggestions'}
+          className="p-0.5 rounded hover:bg-slate-200/70 dark:hover:bg-[#1E2433] cursor-pointer"
+        >
+          <X className="w-3 h-3" />
+        </button>
+      </div>
+
+      {candidates.length === 0 ? (
+        <div className="px-3 py-3 text-xs text-slate-500 dark:text-slate-400">
+          {isId
+            ? `Tidak ada peserta yang cocok dengan "@${query}". Anda tetap dapat mengetik @nama atau @email secara manual.`
+            : `No participants match "@${query}". You can still type @name or @email manually.`}
+        </div>
+      ) : (
+        <div className="max-h-52 overflow-y-auto divide-y divide-slate-100 dark:divide-[#1E232D]">
+          {candidates.map((cand, idx) => {
+            const isHighlighted = idx === activeIndex;
+            const isRestricted = Boolean(cand.restricted);
+            return (
+              <button
+                key={cand.id}
+                type="button"
+                role="option"
+                aria-selected={isHighlighted}
+                aria-disabled={isRestricted}
+                disabled={isRestricted}
+                data-testid={`chat-mention-option-${cand.handle}`}
+                onMouseEnter={() => onHoverIndex?.(idx)}
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  if (!isRestricted) onSelect(cand);
+                }}
+                className={`w-full px-3 py-2 text-left flex items-center justify-between gap-2 transition-colors ${
+                  isRestricted
+                    ? 'opacity-55 cursor-not-allowed bg-slate-50/60 dark:bg-[#10131B]'
+                    : isHighlighted
+                    ? 'bg-blue-50 dark:bg-blue-500/15 cursor-pointer'
+                    : 'hover:bg-slate-50 dark:hover:bg-[#191E2A] cursor-pointer'
+                }`}
+              >
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold text-slate-900 dark:text-white truncate flex items-center gap-1.5">
+                    {cand.kind === 'broadcast' ? (
+                      <Users className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+                    ) : cand.role === 'owner' ? (
+                      <Crown className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                    ) : cand.role === 'room_admin' || cand.role === 'channel_admin' ? (
+                      <ShieldCheck className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
+                    ) : (
+                      <AtSign className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                    )}
+                    <span className="truncate">{cand.displayName}</span>
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                    {cand.subtitle}
+                  </div>
+                </div>
+                <span className="font-mono text-[11px] text-blue-600 dark:text-blue-400 shrink-0">
+                  {isRestricted
+                    ? isId
+                      ? 'Khusus Admin'
+                      : 'Admins Only'
+                    : cand.insertText}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
+const SIMPLE_EMAIL_CHECK = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+export function ChatRbacAdminModal({
+  isOpen,
+  lang,
+  roomTitle,
+  ownerName,
+  ownerEmail,
+  channels,
+  activeChannelId,
+  policy,
+  callerEmail,
+  callerRoomRole,
+  knownEmails,
+  onUpdatePolicy,
+  onNotify,
+  onClose,
+}: {
+  isOpen: boolean;
+  lang: Language;
+  roomTitle: string;
+  ownerName?: string;
+  ownerEmail?: string;
+  channels: ChatChannel[];
+  activeChannelId?: string;
+  policy: ChatRbacPolicy;
+  callerEmail?: string;
+  callerRoomRole: ChatRoleTier;
+  knownEmails: string[];
+  onUpdatePolicy: (patch: Partial<ChatRbacPolicy>) => void;
+  onNotify?: (msg: string) => void;
+  onClose: () => void;
+}) {
+  const isId = lang === 'id';
+  const [roomAdminInput, setRoomAdminInput] = useState('');
+  const [selectedChannelId, setSelectedChannelId] = useState<string>(
+    activeChannelId || channels[0]?.id || ''
+  );
+  const [channelAdminInput, setChannelAdminInput] = useState('');
+
+  if (!isOpen) return null;
+
+  const canManageRoom = canUserManageRoomRbac(callerRoomRole);
+  const effectiveChannelId = channels.some((c) => c.id === selectedChannelId)
+    ? selectedChannelId
+    : activeChannelId || channels[0]?.id || '';
+  const selectedChannel = channels.find((c) => c.id === effectiveChannelId) || null;
+  const callerEmailNorm = (callerEmail || '').trim().toLowerCase();
+  const isCallerChannelAdmin = (chId: string) =>
+    Boolean(callerEmailNorm) &&
+    (policy.channelAdminEmailsByChannel[chId] || []).includes(callerEmailNorm);
+
+  const selectedChannelAdmins = effectiveChannelId
+    ? policy.channelAdminEmailsByChannel[effectiveChannelId] || []
+    : [];
+
+  const handleAddRoomAdmin = (emailRaw: string) => {
+    if (!canManageRoom) return;
+    const email = emailRaw.trim().toLowerCase();
+    if (!SIMPLE_EMAIL_CHECK.test(email)) {
+      onNotify?.(
+        isId ? 'Masukkan alamat email SSO yang valid.' : 'Please enter a valid SSO email address.'
+      );
+      return;
+    }
+    if (policy.roomAdminEmails.includes(email)) {
+      setRoomAdminInput('');
+      return;
+    }
+    onUpdatePolicy({
+      roomAdminEmails: [...policy.roomAdminEmails, email],
+    });
+    setRoomAdminInput('');
+    onNotify?.(
+      isId
+        ? `${email} ditetapkan sebagai Admin Ruangan.`
+        : `${email} assigned as Room Admin.`
+    );
+  };
+
+  const handleRemoveRoomAdmin = (email: string) => {
+    if (!canManageRoom) return;
+    onUpdatePolicy({
+      roomAdminEmails: policy.roomAdminEmails.filter((e) => e !== email),
+    });
+  };
+
+  const handleAddChannelAdmin = (emailRaw: string) => {
+    if (!canManageRoom || !effectiveChannelId) return;
+    const email = emailRaw.trim().toLowerCase();
+    if (!SIMPLE_EMAIL_CHECK.test(email)) {
+      onNotify?.(
+        isId ? 'Masukkan alamat email SSO yang valid.' : 'Please enter a valid SSO email address.'
+      );
+      return;
+    }
+    if (selectedChannelAdmins.includes(email)) {
+      setChannelAdminInput('');
+      return;
+    }
+    onUpdatePolicy({
+      channelAdminEmailsByChannel: {
+        ...policy.channelAdminEmailsByChannel,
+        [effectiveChannelId]: [...selectedChannelAdmins, email],
+      },
+    });
+    setChannelAdminInput('');
+    onNotify?.(
+      isId
+        ? `${email} ditetapkan sebagai Admin Kanal ${selectedChannel?.name || ''}.`
+        : `${email} assigned as Channel Admin for ${selectedChannel?.name || ''}.`
+    );
+  };
+
+  const handleRemoveChannelAdmin = (email: string) => {
+    if (!canManageRoom || !effectiveChannelId) return;
+    onUpdatePolicy({
+      channelAdminEmailsByChannel: {
+        ...policy.channelAdminEmailsByChannel,
+        [effectiveChannelId]: selectedChannelAdmins.filter((e) => e !== email),
+      },
+    });
+  };
+
+  const handleSetGlobalMassPolicy = (next: ChatMassMentionPolicy) => {
+    if (!canManageRoom) return;
+    onUpdatePolicy({ massMentionPolicy: next });
+    onNotify?.(
+      next === 'admins_only'
+        ? isId
+          ? 'Aturan @semua/@all diubah ke Khusus Pemilik & Admin.'
+          : '@all/@here policy set to Owner & Admins only.'
+        : isId
+        ? 'Aturan @semua/@all dibuka untuk semua anggota ruang.'
+        : '@all/@here policy opened to all room members.'
+    );
+  };
+
+  const handleSetChannelMassPolicy = (channelId: string, next: ChatChannelMassMentionRule) => {
+    if (!canManageRoom && !isCallerChannelAdmin(channelId)) return;
+    onUpdatePolicy({
+      channelMassMentionPolicy: {
+        ...policy.channelMassMentionPolicy,
+        [channelId]: next,
+      },
+    });
+  };
+
+  const quickRoomCandidates = knownEmails.filter(
+    (e) =>
+      e !== (ownerEmail || '').trim().toLowerCase() &&
+      !policy.roomAdminEmails.includes(e)
+  );
+  const quickChannelCandidates = knownEmails.filter(
+    (e) =>
+      e !== (ownerEmail || '').trim().toLowerCase() &&
+      !selectedChannelAdmins.includes(e)
+  );
+
+  return (
+    <div
+      className="fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex items-center justify-center p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-label={isId ? 'Peran Admin RBAC & Kebijakan @Mention' : 'Admin RBAC Roles & @Mention Policy'}
+      data-testid="chat-rbac-modal"
+    >
+      <div className="w-full max-w-2xl max-h-[88dvh] flex flex-col rounded-2xl border border-slate-200 dark:border-[#2A303E] bg-white dark:bg-[#141821] shadow-2xl overflow-hidden">
+        {/* Header */}
+        <div className="px-5 py-4 border-b border-slate-200 dark:border-[#232732] flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-8 h-8 rounded-lg bg-blue-50 dark:bg-blue-500/15 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
+              <Shield className="w-4 h-4" />
+            </div>
+            <div className="min-w-0">
+              <h3 className="text-sm font-bold text-slate-900 dark:text-white truncate">
+                {isId
+                  ? 'Peran Admin Ruangan, Admin Kanal & Aturan @Mention'
+                  : 'Room Admin, Channel Admin & @Mention Policy'}
+              </h3>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                {roomTitle} · {isId ? 'Peran Anda:' : 'Your role:'}{' '}
+                <span className="font-semibold text-slate-700 dark:text-slate-200">
+                  {getChatRoleLabel(callerRoomRole, lang)}
+                </span>
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label={isId ? 'Tutup dialog peran admin' : 'Close admin roles dialog'}
+            data-testid="chat-rbac-close-btn"
+            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1E2433] cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        {/* Scrollable Content */}
+        <div className="flex-1 overflow-y-auto p-5 space-y-5 text-xs">
+          {/* Role Hierarchy Explanation */}
+          <div className="p-3.5 rounded-xl border border-slate-200 dark:border-[#232732] bg-slate-50/70 dark:bg-[#10131B] space-y-1.5 text-[11px] text-slate-600 dark:text-slate-300">
+            <div className="font-semibold text-slate-900 dark:text-white">
+              {isId
+                ? 'Hierarki Peran VZ Chat (Model Komunitas / Server / Teams)'
+                : 'VZ Chat Role Hierarchy (Community / Server / Teams Model)'}
+            </div>
+            <div>
+              <span className="font-semibold text-slate-800 dark:text-slate-100">
+                {isId ? 'Pemilik Ruang:' : 'Room Owner:'}
+              </span>{' '}
+              {ownerName || ownerEmail || (isId ? 'Pembuat ruang' : 'Room creator')} —{' '}
+              {isId
+                ? 'kendali penuh atas seluruh ruang, admin, dan kebijakan.'
+                : 'full control over the room, admins, and policies.'}
+            </div>
+            <div>
+              <span className="font-semibold text-slate-800 dark:text-slate-100">
+                {isId ? 'Admin Ruangan:' : 'Room Admin:'}
+              </span>{' '}
+              {isId
+                ? 'mengelola semua kanal, menunjuk Admin Kanal, memoderasi pesan, dan mengatur izin @semua global.'
+                : 'manages all channels, assigns Channel Admins, moderates messages, and sets global @all policy.'}
+            </div>
+            <div>
+              <span className="font-semibold text-slate-800 dark:text-slate-100">
+                {isId ? 'Admin Kanal:' : 'Channel Admin:'}
+              </span>{' '}
+              {isId
+                ? 'memoderasi pesan, mengatur aturan @semua, dan mengirim @semua khusus pada kanal yang dikelolanya.'
+                : 'moderates messages, manages @all rules, and triggers @all within assigned channels.'}
+            </div>
+          </div>
+
+          {/* 1. Mass Mention Policy (@semua / @all / @here) */}
+          <div className="space-y-2">
+            <label className="block font-semibold text-slate-900 dark:text-white">
+              {isId
+                ? 'Kebijakan Sebutan Massal (@semua, @all, @everyone, @here)'
+                : 'Mass Mention Policy (@semua, @all, @everyone, @here)'}
+            </label>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                disabled={!canManageRoom}
+                data-testid="chat-rbac-mass-all"
+                onClick={() => handleSetGlobalMassPolicy('all_members')}
+                className={`p-3 rounded-xl border text-left transition-colors ${
+                  policy.massMentionPolicy === 'all_members'
+                    ? 'border-blue-600 bg-blue-50/70 dark:bg-blue-500/15'
+                    : 'border-slate-200 dark:border-[#232732] hover:bg-slate-50 dark:hover:bg-[#191E2B]'
+                } ${!canManageRoom ? 'opacity-65 cursor-not-allowed' : 'cursor-pointer'}`}
+              >
+                <div className="font-bold text-slate-900 dark:text-white text-xs">
+                  {isId ? 'Semua Anggota Ruang Obrolan' : 'All Room Members'}
+                </div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+                  {isId
+                    ? 'Seluruh anggota (termasuk kolaborator) dapat menyebut @semua / @all / @here.'
+                    : 'Every member and collaborator can use @all / @semua / @here.'}
+                </div>
+              </button>
+
+              <button
+                type="button"
+                disabled={!canManageRoom}
+                data-testid="chat-rbac-mass-admins"
+                onClick={() => handleSetGlobalMassPolicy('admins_only')}
+                className={`p-3 rounded-xl border text-left transition-colors ${
+                  policy.massMentionPolicy === 'admins_only'
+                    ? 'border-blue-600 bg-blue-50/70 dark:bg-blue-500/15'
+                    : 'border-slate-200 dark:border-[#232732] hover:bg-slate-50 dark:hover:bg-[#191E2B]'
+                } ${!canManageRoom ? 'opacity-65 cursor-not-allowed' : 'cursor-pointer'}`}
+              >
+                <div className="font-bold text-slate-900 dark:text-white text-xs">
+                  {isId
+                    ? 'Hanya Pemilik Ruang, Admin Ruangan & Admin Kanal'
+                    : 'Room Owner, Room Admins & Channel Admins Only'}
+                </div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+                  {isId
+                    ? 'Anggota biasa hanya dapat menyebut individu (@nama / @email); @semua diblokir.'
+                    : 'Regular members can only mention individuals; @all / @here is blocked.'}
+                </div>
+              </button>
+            </div>
+          </div>
+
+          {/* 2. Room Admins (Admin Ruangan) */}
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <label className="font-semibold text-slate-900 dark:text-white">
+                {isId
+                  ? `Admin Ruangan (${policy.roomAdminEmails.length})`
+                  : `Room Admins (${policy.roomAdminEmails.length})`}
+              </label>
+              <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                {isId ? 'Berlaku di seluruh kanal ruang ini' : 'Applies across all channels'}
+              </span>
+            </div>
+
+            {canManageRoom && (
+              <div className="space-y-1.5">
+                <div className="flex items-center gap-2">
+                  <input
+                    type="email"
+                    value={roomAdminInput}
+                    onChange={(e) => setRoomAdminInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleAddRoomAdmin(roomAdminInput);
+                      }
+                    }}
+                    data-testid="chat-rbac-room-admin-input"
+                    placeholder={
+                      isId
+                        ? 'Tambah email SSO Admin Ruangan (cth. ketua@vz.gay)...'
+                        : 'Add Room Admin SSO email...'
+                    }
+                    className="flex-1 px-3 py-2 rounded-lg border border-slate-200 dark:border-[#2A303E] bg-white dark:bg-[#0E1117] text-xs text-slate-900 dark:text-white"
+                  />
+                  <button
+                    type="button"
+                    data-testid="chat-rbac-room-admin-add-btn"
+                    onClick={() => handleAddRoomAdmin(roomAdminInput)}
+                    className="px-3 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold inline-flex items-center gap-1 cursor-pointer shrink-0 whitespace-nowrap"
+                  >
+                    <UserPlus className="w-3.5 h-3.5" />
+                    <span>{isId ? 'Tambah' : 'Add'}</span>
+                  </button>
+                </div>
+                {quickRoomCandidates.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
+                    <span>{isId ? 'Pilih cepat:' : 'Quick add:'}</span>
+                    {quickRoomCandidates.slice(0, 5).map((email) => (
+                      <button
+                        key={email}
+                        type="button"
+                        onClick={() => handleAddRoomAdmin(email)}
+                        className="px-2 py-0.5 rounded-md border border-slate-200 dark:border-[#2A303E] hover:border-blue-500 text-slate-700 dark:text-slate-200 font-mono text-[10px] cursor-pointer"
+                      >
+                        + {email}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="rounded-xl border border-slate-200 dark:border-[#232732] divide-y divide-slate-200 dark:divide-[#232732]">
+              {policy.roomAdminEmails.length === 0 ? (
+                <div className="px-3.5 py-2.5 text-[11px] text-slate-500 dark:text-slate-400">
+                  {isId
+                    ? 'Belum ada Admin Ruangan tambahan. Pemilik Ruang otomatis memegang hak penuh.'
+                    : 'No additional Room Admins yet. The Room Owner holds full permissions.'}
+                </div>
+              ) : (
+                policy.roomAdminEmails.map((email) => (
+                  <div
+                    key={email}
+                    data-testid={`chat-rbac-room-admin-row-${email}`}
+                    className="px-3.5 py-2 flex items-center justify-between gap-2"
+                  >
+                    <div className="min-w-0 flex items-center gap-2">
+                      <ShieldCheck className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
+                      <span className="font-mono text-xs text-slate-800 dark:text-slate-100 truncate">
+                        {email}
+                      </span>
+                      <span className="text-[11px] text-slate-400">
+                        · {isId ? 'Admin Ruangan' : 'Room Admin'}
+                      </span>
+                    </div>
+                    {canManageRoom && (
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveRoomAdmin(email)}
+                        aria-label={isId ? `Cabut Admin Ruangan ${email}` : `Remove Room Admin ${email}`}
+                        className="p-1 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-500/10 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+
+          {/* 3. Channel Admins (Admin Kanal) */}
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="font-semibold text-slate-900 dark:text-white">
+                {isId ? 'Admin Kanal (Khusus Per Kanal)' : 'Channel Admins (Per-Channel)'}
+              </label>
+              <select
+                value={effectiveChannelId}
+                onChange={(e) => setSelectedChannelId(e.target.value)}
+                data-testid="chat-rbac-channel-selector"
+                aria-label={isId ? 'Pilih kanal untuk mengelola Admin Kanal' : 'Select channel for Channel Admins'}
+                className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-[#2A303E] bg-white dark:bg-[#0E1117] text-xs font-mono text-slate-800 dark:text-slate-200"
+              >
+                {channels.map((ch) => (
+                  <option key={ch.id} value={ch.id}>
+                    {ch.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {canManageRoom && selectedChannel && (
+              <div className="space-y-1.5">
+                <div className="flex items-center gap-2">
+                  <input
+                    type="email"
+                    value={channelAdminInput}
+                    onChange={(e) => setChannelAdminInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleAddChannelAdmin(channelAdminInput);
+                      }
+                    }}
+                    data-testid="chat-rbac-channel-admin-input"
+                    placeholder={
+                      isId
+                        ? `Tambah email SSO Admin Kanal ${selectedChannel.name}...`
+                        : `Add Channel Admin SSO email for ${selectedChannel.name}...`
+                    }
+                    className="flex-1 px-3 py-2 rounded-lg border border-slate-200 dark:border-[#2A303E] bg-white dark:bg-[#0E1117] text-xs text-slate-900 dark:text-white"
+                  />
+                  <button
+                    type="button"
+                    data-testid="chat-rbac-channel-admin-add-btn"
+                    onClick={() => handleAddChannelAdmin(channelAdminInput)}
+                    className="px-3 py-2 rounded-lg bg-slate-900 dark:bg-blue-600 hover:bg-slate-800 dark:hover:bg-blue-700 text-white text-xs font-semibold inline-flex items-center gap-1 cursor-pointer shrink-0 whitespace-nowrap"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>{isId ? 'Tetapkan' : 'Assign'}</span>
+                  </button>
+                </div>
+                {quickChannelCandidates.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
+                    <span>{isId ? 'Pilih cepat:' : 'Quick assign:'}</span>
+                    {quickChannelCandidates.slice(0, 5).map((email) => (
+                      <button
+                        key={email}
+                        type="button"
+                        onClick={() => handleAddChannelAdmin(email)}
+                        className="px-2 py-0.5 rounded-md border border-slate-200 dark:border-[#2A303E] hover:border-blue-500 text-slate-700 dark:text-slate-200 font-mono text-[10px] cursor-pointer"
+                      >
+                        + {email}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="rounded-xl border border-slate-200 dark:border-[#232732] divide-y divide-slate-200 dark:divide-[#232732]">
+              {selectedChannelAdmins.length === 0 ? (
+                <div className="px-3.5 py-2.5 text-[11px] text-slate-500 dark:text-slate-400">
+                  {isId
+                    ? `Belum ada Admin Kanal khusus di ${selectedChannel?.name || 'kanal ini'}.`
+                    : `No dedicated Channel Admins in ${selectedChannel?.name || 'this channel'} yet.`}
+                </div>
+              ) : (
+                selectedChannelAdmins.map((email) => (
+                  <div
+                    key={email}
+                    data-testid={`chat-rbac-channel-admin-row-${email}`}
+                    className="px-3.5 py-2 flex items-center justify-between gap-2"
+                  >
+                    <div className="min-w-0 flex items-center gap-2">
+                      <Hash className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                      <span className="font-mono text-xs text-slate-800 dark:text-slate-100 truncate">
+                        {email}
+                      </span>
+                      <span className="text-[11px] text-slate-400">
+                        · {isId ? `Admin ${selectedChannel?.name}` : `${selectedChannel?.name} Admin`}
+                      </span>
+                    </div>
+                    {canManageRoom && (
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveChannelAdmin(email)}
+                        aria-label={isId ? `Cabut Admin Kanal ${email}` : `Remove Channel Admin ${email}`}
+                        className="p-1 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-500/10 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+
+          {/* 4. Per-Channel @semua Policy Overrides */}
+          <div className="space-y-2">
+            <label className="block font-semibold text-slate-900 dark:text-white">
+              {isId
+                ? `Aturan @semua / @all Per Kanal (${channels.length} Kanal)`
+                : `Per-Channel @all / @here Policy (${channels.length} Channels)`}
+            </label>
+            <div className="rounded-xl border border-slate-200 dark:border-[#232732] divide-y divide-slate-200 dark:divide-[#232732]">
+              {channels.map((ch) => {
+                const rule = policy.channelMassMentionPolicy?.[ch.id] || 'default';
+                const canEditThisChannel = canManageRoom || isCallerChannelAdmin(ch.id);
+                return (
+                  <div
+                    key={ch.id}
+                    className="px-3.5 py-2.5 flex items-center justify-between gap-3"
+                  >
+                    <div className="min-w-0 flex items-center gap-1.5">
+                      <Hash className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                      <span className="font-semibold text-slate-800 dark:text-slate-100 truncate">
+                        {ch.name.replace(/^#/, '')}
+                      </span>
+                      <span className="text-[11px] text-slate-400 font-mono">
+                        · {(policy.channelAdminEmailsByChannel[ch.id] || []).length}{' '}
+                        {isId ? 'admin kanal' : 'channel admin'}
+                      </span>
+                    </div>
+                    <select
+                      disabled={!canEditThisChannel}
+                      aria-label={
+                        isId
+                          ? `Kebijakan @semua untuk kanal ${ch.name}`
+                          : `@all policy for channel ${ch.name}`
+                      }
+                      data-testid={`chat-rbac-channel-mass-select-${ch.id}`}
+                      value={rule}
+                      onChange={(e) =>
+                        handleSetChannelMassPolicy(
+                          ch.id,
+                          e.target.value as ChatChannelMassMentionRule
+                        )
+                      }
+                      className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#2A303E] bg-white dark:bg-[#0E1117] text-xs text-slate-800 dark:text-slate-200 disabled:opacity-55 shrink-0"
+                    >
+                      <option value="default">
+                        {isId ? 'Ikuti Default Ruang' : 'Follow Room Default'}
+                      </option>
+                      <option value="all_members">
+                        {isId ? 'Semua Anggota' : 'All Members'}
+                      </option>
+                      <option value="admins_only">
+                        {isId ? 'Hanya Pemilik & Admin' : 'Owner & Admins Only'}
+                      </option>
+                    </select>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+
+        {/* Footer */}
+        <div className="px-5 py-3.5 border-t border-slate-200 dark:border-[#232732] bg-slate-50/70 dark:bg-[#10131B] flex items-center justify-end gap-2">
+          <button
+            type="button"
+            data-testid="chat-rbac-done-btn"
+            onClick={onClose}
+            className="px-4 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <Check className="w-3.5 h-3.5" />
+            <span>{isId ? 'Selesai & Simpan' : 'Done & Save'}</span>
           </button>
         </div>
       </div>

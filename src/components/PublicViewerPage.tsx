@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
+  AtSign,
+  Bell,
+  BellOff,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
@@ -62,6 +65,24 @@ import { setWorkspaceAssetTargetDocContext } from '../utils/workspaceAssets';
 import { BrandFooter } from './BrandFooter';
 import type { ReportContentTarget } from './ReportContentModal';
 import { UniversalDocumentEditor } from './UniversalDocumentEditor';
+import {
+  applyMentionCandidateToText,
+  buildChatMentionCandidates,
+  canUserTriggerMassMention,
+  DEFAULT_CHAT_NOTIFICATION_SETTINGS,
+  doesMessageMentionUser,
+  evaluateIncomingChatMessageNotification,
+  extractActiveMentionQuery,
+  filterChatMentionCandidates,
+  formatChatNotificationPayload,
+  getChatRoleLabel,
+  playChatNotificationChime,
+  resolveEffectiveMassMentionPolicy,
+  resolveUserChatRole,
+  validateChatMessageMentions,
+  type ChatMentionCandidate,
+} from '../utils/chatNotificationEngine';
+import { ChatMentionAutocompletePopover } from './editors/ChatModals';
 import { FormRespondentView, type FormSubmitPayload, type FormSubmitResult } from './editors/FormRespondentView';
 import { MarkdownRenderer } from './editors/MarkdownRenderer';
 
@@ -119,6 +140,17 @@ export function PublicViewerPage({
   const [publicChatText, setPublicChatText] = useState('');
   const [publicChatSending, setPublicChatSending] = useState(false);
   const [publicChatError, setPublicChatError] = useState<string | null>(null);
+  const [publicChatMentionsOnly, setPublicChatMentionsOnly] = useState(false);
+  const [publicChatNotifMode, setPublicChatNotifMode] = useState<'off' | 'all' | 'mentions'>('off');
+  const [publicChatNotifToast, setPublicChatNotifToast] = useState<string | null>(null);
+  const [publicChatMentionDismissed, setPublicChatMentionDismissed] = useState(false);
+  const [publicChatMentionActiveIdx, setPublicChatMentionActiveIdx] = useState(0);
+  const [publicChatUnreadMentionsByChannel, setPublicChatUnreadMentionsByChannel] = useState<
+    Record<string, number>
+  >({});
+  const publicChatInputRef = useRef<HTMLInputElement | null>(null);
+  const publicChatSeenIdsRef = useRef<Set<string> | null>(null);
+  const publicChatLastDocIdRef = useRef<string | null>(null);
 
   // Personal link one-time key from URL query (?key=pk_...)
   const personalFormKey = useMemo(() => {
@@ -745,21 +777,119 @@ export function PublicViewerPage({
     }
   };
 
+  useEffect(() => {
+    if (!publicChatChannelId) return;
+    setPublicChatUnreadMentionsByChannel((prev) =>
+      prev[publicChatChannelId] ? { ...prev, [publicChatChannelId]: 0 } : prev
+    );
+  }, [publicChatChannelId]);
+
+  // Opt-in public/guest VZ Chat incoming message observer (default strictly 'off')
+  useEffect(() => {
+    if (doc?.type !== 'chat' || !doc.chatData) return;
+    if (publicChatLastDocIdRef.current !== doc.id || !publicChatSeenIdsRef.current) {
+      publicChatLastDocIdRef.current = doc.id;
+      const seed = new Set<string>();
+      for (const ch of doc.chatData.channels || []) {
+        for (const m of ch.messages || []) {
+          seed.add(`${ch.id}:${m.id}`);
+        }
+      }
+      publicChatSeenIdsRef.current = seed;
+      return;
+    }
+
+    const seen = publicChatSeenIdsRef.current;
+    const activeChId = publicChatChannelId || doc.chatData.channels[0]?.id || '';
+    const effectiveViewer = {
+      name: authUser?.name || publicChatName.trim(),
+      email: authUser?.email || '',
+    };
+    const guestSettings = {
+      ...DEFAULT_CHAT_NOTIFICATION_SETTINGS,
+      enabled: publicChatNotifMode !== 'off',
+      triggerMode: publicChatNotifMode === 'mentions' ? ('mentions' as const) : ('all' as const),
+      browserNotifications: false,
+      soundEnabled: true,
+      unreadBadgeEnabled: true,
+    };
+
+    for (const ch of doc.chatData.channels || []) {
+      for (const m of ch.messages || []) {
+        const key = `${ch.id}:${m.id}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+
+        const decision = evaluateIncomingChatMessageNotification({
+          message: m,
+          channelId: ch.id,
+          activeChannelId: activeChId,
+          settings: guestSettings,
+          currentUser: effectiveViewer,
+          chatData: doc.chatData,
+          ownerEmail: doc.ownerEmail,
+        });
+
+        if (decision.incrementMentionBadge) {
+          setPublicChatUnreadMentionsByChannel((prev) => ({
+            ...prev,
+            [ch.id]: (prev[ch.id] || 0) + 1,
+          }));
+        }
+
+        if (decision.shouldAlert) {
+          if (decision.playSound) playChatNotificationChime();
+          const payload = formatChatNotificationPayload({
+            message: m,
+            channelName: ch.name,
+            roomTitle: doc.title,
+            settings: guestSettings,
+            lang,
+          });
+          setPublicChatNotifToast(`${payload.title}: ${payload.body}`);
+        }
+      }
+    }
+  }, [authUser?.email, authUser?.name, doc, lang, publicChatChannelId, publicChatName, publicChatNotifMode]);
+
   const handlePublicChatSend = async (e: React.FormEvent, channelId: string) => {
     e.preventDefault();
-    if (!hostContext.shareToken || !publicChatText.trim()) return;
+    const trimmedText = publicChatText.trim();
+    if (!hostContext.shareToken || !trimmedText) return;
+    const ownerNorm = (doc?.ownerEmail || '').trim().toLowerCase();
+    const callerNorm = (authUser?.email || '').trim().toLowerCase();
+    const mentionCheck = validateChatMessageMentions({
+      text: trimmedText,
+      chatData: doc?.chatData,
+      channelId,
+      userEmail: callerNorm,
+      isRoomCreator: Boolean(callerNorm && ownerNorm && callerNorm === ownerNorm),
+      ownerEmail: doc?.ownerEmail,
+      lang,
+    });
+    if (!mentionCheck.ok) {
+      setPublicChatError(mentionCheck.error);
+      return;
+    }
     setPublicChatError(null);
     setPublicChatSending(true);
     try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (bearerToken) {
+        headers.Authorization = `Bearer ${bearerToken}`;
+      }
       const res = await fetch(
         `/api/public/unlisted/${encodeURIComponent(hostContext.shareToken)}/chat-message`,
         {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers,
           body: JSON.stringify({
             channelId,
-            senderName: publicChatName.trim() || (lang === 'id' ? 'Tamu Chat' : 'Chat Guest'),
-            text: publicChatText.trim(),
+            senderName:
+              publicChatName.trim() ||
+              authUser?.name ||
+              (lang === 'id' ? 'Tamu Chat' : 'Chat Guest'),
+            text: trimmedText,
           }),
         }
       );
@@ -774,6 +904,7 @@ export function PublicViewerPage({
         setDoc(data.document);
       }
       setPublicChatText('');
+      setPublicChatMentionDismissed(false);
     } catch (err) {
       setPublicChatError(err instanceof Error ? err.message : 'Error');
     } finally {
@@ -1593,6 +1724,85 @@ export function PublicViewerPage({
       const activeChannel =
         channels.find((c) => c.id === publicChatChannelId) || channels[0] || null;
       const canPostChat = hostContext.mode === 'unlisted' && unlistedRole === 'editor';
+      const effectivePublicUser = {
+        name: authUser?.name || publicChatName.trim(),
+        email: authUser?.email || '',
+      };
+      const callerNorm = (authUser?.email || '').trim().toLowerCase();
+      const ownerNorm = (item.ownerEmail || '').trim().toLowerCase();
+      const publicIsOwner = Boolean(callerNorm && ownerNorm && callerNorm === ownerNorm);
+      const effectiveMassPolicy = resolveEffectiveMassMentionPolicy(
+        item.chatData,
+        activeChannel?.id
+      );
+      const publicCanMass = canUserTriggerMassMention({
+        chatData: item.chatData,
+        channelId: activeChannel?.id,
+        userEmail: callerNorm,
+        isRoomCreator: publicIsOwner,
+        ownerEmail: item.ownerEmail,
+      });
+      const publicMentionCandidates = buildChatMentionCandidates({
+        doc: item,
+        chatData: item.chatData,
+        channelId: activeChannel?.id,
+        currentUser: effectivePublicUser,
+        isRoomCreator: publicIsOwner,
+        lang,
+      });
+      const activeMentionQuery = extractActiveMentionQuery(publicChatText);
+      const filteredPublicMentions = activeMentionQuery
+        ? filterChatMentionCandidates(publicMentionCandidates, activeMentionQuery.query)
+        : [];
+      const isPublicMentionOpen = Boolean(activeMentionQuery) && !publicChatMentionDismissed;
+
+      const handleSelectPublicMention = (cand: ChatMentionCandidate) => {
+        if (cand.restricted) return;
+        if (activeMentionQuery) {
+          const { nextText } = applyMentionCandidateToText(
+            publicChatText,
+            activeMentionQuery,
+            cand.insertText
+          );
+          setPublicChatText(nextText);
+        } else {
+          const sep = publicChatText.length > 0 && !/\s$/.test(publicChatText) ? ' ' : '';
+          setPublicChatText(`${publicChatText}${sep}${cand.insertText} `);
+        }
+        setPublicChatMentionDismissed(true);
+        setPublicChatMentionActiveIdx(0);
+        setPublicChatError(null);
+        publicChatInputRef.current?.focus();
+      };
+
+      const handleTriggerPublicMention = () => {
+        setPublicChatMentionDismissed(false);
+        setPublicChatMentionActiveIdx(0);
+        if (!activeMentionQuery) {
+          const sep = publicChatText.length > 0 && !/\s$/.test(publicChatText) ? ' ' : '';
+          setPublicChatText(`${publicChatText}${sep}@`);
+        }
+        publicChatInputRef.current?.focus();
+      };
+
+      const activeChannelMessages = activeChannel?.messages || [];
+      let publicChannelMentionCount = 0;
+      const filteredChannelMessages = activeChannelMessages.filter((m) => {
+        if (m.isSystemNotice || m.isDeleted) return !publicChatMentionsOnly;
+        const senderCanMass = canUserTriggerMassMention({
+          chatData: item.chatData,
+          channelId: activeChannel?.id,
+          userEmail: m.senderEmail === 'guest@chat.vz.gay' ? '' : m.senderEmail,
+          ownerEmail: item.ownerEmail,
+        });
+        const hitsViewer = doesMessageMentionUser(m.text, effectivePublicUser, {
+          allowMassMention: senderCanMass,
+        });
+        if (hitsViewer) publicChannelMentionCount += 1;
+        return !publicChatMentionsOnly || hitsViewer;
+      });
+
+      const formatChannelLabel = (name: string) => (name.startsWith('#') ? name : `#${name}`);
 
       return (
         <div className="space-y-4">
@@ -1607,31 +1817,89 @@ export function PublicViewerPage({
             </div>
           )}
 
+          {publicChatNotifToast && (
+            <div
+              role="status"
+              data-testid="public-chat-notif-toast"
+              className="px-3.5 py-2.5 rounded-xl border border-amber-200 dark:border-amber-500/35 bg-amber-50/80 dark:bg-amber-500/10 text-xs text-amber-900 dark:text-amber-200 flex items-center justify-between gap-2"
+            >
+              <span className="inline-flex items-center gap-2 min-w-0">
+                <Bell className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+                <span className="truncate">{publicChatNotifToast}</span>
+              </span>
+              <button
+                type="button"
+                onClick={() => setPublicChatNotifToast(null)}
+                aria-label={lang === 'id' ? 'Tutup notifikasi' : 'Dismiss notification'}
+                className="p-0.5 rounded hover:bg-amber-200/60 dark:hover:bg-amber-500/20 cursor-pointer shrink-0"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
           {channels.length > 1 && (
             <div className="flex flex-wrap gap-1.5">
-              {channels.map((ch) => (
-                <button
-                  key={ch.id}
-                  type="button"
-                  onClick={() => setPublicChatChannelId(ch.id)}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-mono border cursor-pointer transition-colors ${
-                    activeChannel?.id === ch.id
-                      ? 'bg-blue-600 text-white border-blue-600'
-                      : 'bg-white dark:bg-[#13161C] text-slate-700 dark:text-slate-300 border-slate-200 dark:border-[#232732] hover:border-blue-500'
-                  }`}
-                >
-                  #{ch.name} ({ch.messages.length})
-                </button>
-              ))}
+              {channels.map((ch) => {
+                const unreadMentions = publicChatUnreadMentionsByChannel[ch.id] || 0;
+                return (
+                  <button
+                    key={ch.id}
+                    type="button"
+                    onClick={() => setPublicChatChannelId(ch.id)}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-mono border cursor-pointer transition-colors inline-flex items-center gap-1.5 ${
+                      activeChannel?.id === ch.id
+                        ? 'bg-blue-600 text-white border-blue-600'
+                        : 'bg-white dark:bg-[#13161C] text-slate-700 dark:text-slate-300 border-slate-200 dark:border-[#232732] hover:border-blue-500'
+                    }`}
+                  >
+                    <span>
+                      {formatChannelLabel(ch.name)} ({ch.messages.length})
+                    </span>
+                    {unreadMentions > 0 && (
+                      <span
+                        data-testid={`public-chat-channel-mention-badge-${ch.id}`}
+                        className="px-1.5 py-0.5 rounded bg-amber-500 text-white text-[10px] font-bold tabular-nums"
+                      >
+                        @{unreadMentions}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
             </div>
           )}
 
           {activeChannel && (
             <div className="rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] overflow-hidden">
-              <div className="px-4 py-3 border-b border-slate-200 dark:border-[#232732] flex items-center justify-between gap-2 bg-slate-50/70 dark:bg-[#161A23]">
-                <div>
-                  <div className="font-mono text-sm font-semibold text-blue-600 dark:text-blue-400">
-                    #{activeChannel.name}
+              <div className="px-4 py-3 border-b border-slate-200 dark:border-[#232732] flex flex-wrap items-center justify-between gap-2.5 bg-slate-50/70 dark:bg-[#161A23]">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="font-mono text-sm font-semibold text-blue-600 dark:text-blue-400">
+                      {formatChannelLabel(activeChannel.name)}
+                    </div>
+                    <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">
+                      ·
+                    </span>
+                    <span className="font-mono text-[11px] text-slate-500">
+                      {canPostChat
+                        ? lang === 'id'
+                          ? 'Bisa Baca & Kirim Pesan'
+                          : 'Read & Post'
+                        : lang === 'id'
+                        ? 'Hanya Baca'
+                        : 'Read-Only'}
+                    </span>
+                    {effectiveMassPolicy === 'admins_only' && (
+                      <>
+                        <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">
+                          ·
+                        </span>
+                        <span className="font-mono text-[11px] text-amber-700 dark:text-amber-400">
+                          {lang === 'id' ? '@semua Khusus Admin' : '@all Admins Only'}
+                        </span>
+                      </>
+                    )}
                   </div>
                   {activeChannel.topic && (
                     <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
@@ -1639,44 +1907,157 @@ export function PublicViewerPage({
                     </div>
                   )}
                 </div>
-                <span className="font-mono text-[11px] text-slate-500">
-                  {canPostChat
-                    ? lang === 'id'
-                      ? 'Bisa Baca & Kirim Pesan'
-                      : 'Read & Post'
-                    : lang === 'id'
-                    ? 'Hanya Baca'
-                    : 'Read-Only'}
-                </span>
+
+                <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    data-testid="public-chat-filter-mentions-btn"
+                    aria-pressed={publicChatMentionsOnly}
+                    onClick={() => setPublicChatMentionsOnly((prev) => !prev)}
+                    className={`px-2.5 py-1.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                      publicChatMentionsOnly
+                        ? 'border-amber-500/60 bg-amber-50 dark:bg-amber-500/15 text-amber-800 dark:text-amber-300'
+                        : 'border-slate-200 dark:border-[#232732] bg-white dark:bg-[#0B0D11] text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#1C202B]'
+                    }`}
+                  >
+                    <AtSign className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+                    <span>{lang === 'id' ? 'Mention Saya' : 'My Mentions'}</span>
+                    <span className="font-mono text-[11px] tabular-nums opacity-75">
+                      ({publicChannelMentionCount})
+                    </span>
+                  </button>
+
+                  <label className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#0B0D11] text-xs text-slate-700 dark:text-slate-200">
+                    {publicChatNotifMode === 'off' ? (
+                      <BellOff className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                    ) : (
+                      <Bell className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
+                    )}
+                    <select
+                      aria-label={
+                        lang === 'id' ? 'Mode notifikasi obrolan publik' : 'Public chat notification mode'
+                      }
+                      data-testid="public-chat-notif-mode-select"
+                      value={publicChatNotifMode}
+                      onChange={(e) =>
+                        setPublicChatNotifMode(e.target.value as 'off' | 'all' | 'mentions')
+                      }
+                      className="bg-transparent text-xs font-medium focus:outline-none cursor-pointer"
+                    >
+                      <option value="off">
+                        {lang === 'id' ? 'Notifikasi: Nonaktif' : 'Notifications: Off'}
+                      </option>
+                      <option value="mentions">
+                        {lang === 'id' ? 'Notifikasi: Hanya @Mention' : 'Notifications: @Mentions Only'}
+                      </option>
+                      <option value="all">
+                        {lang === 'id' ? 'Notifikasi: Semua Pesan' : 'Notifications: All Messages'}
+                      </option>
+                    </select>
+                  </label>
+                </div>
               </div>
 
               <div className="p-4 space-y-3 max-h-[440px] overflow-y-auto">
-                {activeChannel.messages.length === 0 ? (
-                  <p className="text-xs text-slate-500 italic">
-                    {lang === 'id' ? 'Belum ada pesan di kanal ini.' : 'No messages in this channel yet.'}
-                  </p>
+                {filteredChannelMessages.length === 0 ? (
+                  <div className="py-6 text-center space-y-2">
+                    <p className="text-xs text-slate-500 italic">
+                      {publicChatMentionsOnly
+                        ? lang === 'id'
+                          ? 'Belum ada pesan yang menyebut Anda (@mention) di kanal ini.'
+                          : 'No messages mentioning you in this channel yet.'
+                        : lang === 'id'
+                        ? 'Belum ada pesan di kanal ini.'
+                        : 'No messages in this channel yet.'}
+                    </p>
+                    {publicChatMentionsOnly && (
+                      <button
+                        type="button"
+                        data-testid="public-chat-clear-mentions-filter-btn"
+                        onClick={() => setPublicChatMentionsOnly(false)}
+                        className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#0B0D11] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#1C202B] cursor-pointer"
+                      >
+                        {lang === 'id' ? 'Tampilkan Semua Pesan' : 'Show All Messages'}
+                      </button>
+                    )}
+                  </div>
                 ) : (
-                  activeChannel.messages.map((m) => (
-                    <div
-                      key={m.id}
-                      className="p-3 rounded-lg bg-slate-50 dark:bg-[#0B0D11] border border-slate-100 dark:border-[#1E232D] space-y-1"
-                    >
-                      <div className="flex items-center justify-between gap-2 text-[11px]">
-                        <span className="font-semibold text-slate-900 dark:text-white">
-                          {m.senderName}
-                        </span>
-                        <span className="font-mono text-slate-400">
-                          {new Date(m.sentAt).toLocaleTimeString(lang === 'id' ? 'id-ID' : 'en-US', {
-                            hour: '2-digit',
-                            minute: '2-digit',
-                          })}
-                        </span>
+                  filteredChannelMessages.map((m) => {
+                    if (m.isSystemNotice) {
+                      return (
+                        <div
+                          key={m.id}
+                          className="py-1.5 text-center text-xs text-slate-400 dark:text-slate-500"
+                        >
+                          {m.text}
+                        </div>
+                      );
+                    }
+                    const senderEmailNorm = (m.senderEmail || '').trim().toLowerCase();
+                    const senderRole = resolveUserChatRole({
+                      chatData: item.chatData,
+                      channelId: activeChannel.id,
+                      userEmail: senderEmailNorm === 'guest@chat.vz.gay' ? '' : senderEmailNorm,
+                      ownerEmail: item.ownerEmail,
+                    });
+                    const senderCanMass = canUserTriggerMassMention({
+                      chatData: item.chatData,
+                      channelId: activeChannel.id,
+                      userEmail: senderEmailNorm === 'guest@chat.vz.gay' ? '' : senderEmailNorm,
+                      ownerEmail: item.ownerEmail,
+                    });
+                    const isMentioningViewer =
+                      !m.isDeleted &&
+                      doesMessageMentionUser(m.text, effectivePublicUser, {
+                        allowMassMention: senderCanMass,
+                      });
+                    return (
+                      <div
+                        key={m.id}
+                        data-testid={`public-chat-msg-${m.id}`}
+                        data-mentioned-me={isMentioningViewer ? 'true' : 'false'}
+                        className={`p-3 rounded-lg border space-y-1 transition-colors ${
+                          isMentioningViewer
+                            ? 'bg-amber-50/75 dark:bg-amber-500/10 border-amber-200/80 dark:border-amber-500/30'
+                            : 'bg-slate-50 dark:bg-[#0B0D11] border-slate-100 dark:border-[#1E232D]'
+                        }`}
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-semibold text-slate-900 dark:text-white">
+                              {m.senderName}
+                            </span>
+                            {senderRole !== 'member' && (
+                              <span className="font-mono text-[10px] text-blue-600 dark:text-blue-400">
+                                · {getChatRoleLabel(senderRole, lang)}
+                              </span>
+                            )}
+                            {isMentioningViewer && (
+                              <span className="font-mono text-[10px] font-semibold text-amber-700 dark:text-amber-300">
+                                · @Mention
+                              </span>
+                            )}
+                          </div>
+                          <span className="font-mono text-slate-400 tabular-nums">
+                            {new Date(m.sentAt).toLocaleTimeString(lang === 'id' ? 'id-ID' : 'en-US', {
+                              hour: '2-digit',
+                              minute: '2-digit',
+                            })}
+                          </span>
+                        </div>
+                        <div className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
+                          <MarkdownRenderer
+                            markdown={m.text}
+                            compact
+                            mentionHighlight={{
+                              currentUser: effectivePublicUser,
+                              allowMassMention: senderCanMass,
+                            }}
+                          />
+                        </div>
                       </div>
-                      <p className="text-xs text-slate-700 dark:text-slate-300 whitespace-pre-wrap">
-                        {m.text}
-                      </p>
-                    </div>
-                  ))
+                    );
+                  })
                 )}
               </div>
 
@@ -1686,29 +2067,119 @@ export function PublicViewerPage({
                   className="p-3.5 border-t border-slate-200 dark:border-[#232732] bg-slate-50/50 dark:bg-[#161A23]/60 space-y-2.5"
                 >
                   {publicChatError && (
-                    <div className="text-xs text-rose-600 dark:text-rose-400">{publicChatError}</div>
+                    <div
+                      role="alert"
+                      data-testid="public-chat-error"
+                      className="px-3 py-2 rounded-lg border border-rose-200 dark:border-rose-500/35 bg-rose-50/80 dark:bg-rose-500/10 text-xs text-rose-700 dark:text-rose-300 flex items-center justify-between gap-2"
+                    >
+                      <span>{publicChatError}</span>
+                      <button
+                        type="button"
+                        onClick={() => setPublicChatError(null)}
+                        aria-label={lang === 'id' ? 'Tutup peringatan' : 'Dismiss error'}
+                        className="p-0.5 rounded hover:bg-rose-200/60 dark:hover:bg-rose-500/20 cursor-pointer shrink-0"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
                   )}
+
+                  {isPublicMentionOpen && (
+                    <ChatMentionAutocompletePopover
+                      isOpen={isPublicMentionOpen}
+                      lang={lang}
+                      query={activeMentionQuery?.query || ''}
+                      candidates={filteredPublicMentions}
+                      activeIndex={Math.min(
+                        publicChatMentionActiveIdx,
+                        Math.max(0, filteredPublicMentions.length - 1)
+                      )}
+                      onHoverIndex={setPublicChatMentionActiveIdx}
+                      onSelect={handleSelectPublicMention}
+                      onClose={() => setPublicChatMentionDismissed(true)}
+                    />
+                  )}
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                    <button
+                      type="button"
+                      data-testid="public-chat-insert-mention-btn"
+                      onClick={handleTriggerPublicMention}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#0B0D11] text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#1C202B] font-medium cursor-pointer"
+                    >
+                      <AtSign className="w-3 h-3 text-amber-600 dark:text-amber-400" />
+                      <span>{lang === 'id' ? 'Sebut @Mention' : 'Mention @'}</span>
+                    </button>
+                    {!publicCanMass && (
+                      <span className="font-mono text-[10px] text-amber-700 dark:text-amber-400">
+                        {lang === 'id'
+                          ? '@semua khusus Admin · Ketik @nama untuk menyebut peserta'
+                          : '@all Admins only · Type @name to mention someone'}
+                      </span>
+                    )}
+                  </div>
+
                   <div className="grid grid-cols-1 sm:grid-cols-[180px_1fr_auto] gap-2">
                     <input
                       type="text"
+                      data-testid="public-chat-name-input"
                       value={publicChatName}
                       onChange={(e) => setPublicChatName(e.target.value)}
-                      placeholder={lang === 'id' ? 'Nama Anda (opsional)' : 'Your name (optional)'}
+                      placeholder={lang === 'id' ? 'Nama Anda (untuk @mention)' : 'Your name (for @mentions)'}
                       className="px-3 py-2 rounded-lg bg-white dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] text-xs"
                     />
                     <input
+                      ref={publicChatInputRef}
                       type="text"
+                      data-testid="public-chat-message-input"
                       value={publicChatText}
-                      onChange={(e) => setPublicChatText(e.target.value)}
+                      onChange={(e) => {
+                        setPublicChatText(e.target.value);
+                        setPublicChatMentionDismissed(false);
+                        setPublicChatMentionActiveIdx(0);
+                        if (publicChatError) setPublicChatError(null);
+                      }}
+                      onKeyDown={(e) => {
+                        if (!isPublicMentionOpen || filteredPublicMentions.length === 0) return;
+                        if (e.key === 'ArrowDown') {
+                          e.preventDefault();
+                          setPublicChatMentionActiveIdx(
+                            (prev) => (prev + 1) % filteredPublicMentions.length
+                          );
+                        } else if (e.key === 'ArrowUp') {
+                          e.preventDefault();
+                          setPublicChatMentionActiveIdx(
+                            (prev) =>
+                              (prev - 1 + filteredPublicMentions.length) %
+                              filteredPublicMentions.length
+                          );
+                        } else if (e.key === 'Enter') {
+                          const target =
+                            filteredPublicMentions[
+                              Math.min(
+                                publicChatMentionActiveIdx,
+                                filteredPublicMentions.length - 1
+                              )
+                            ];
+                          if (target && !target.restricted) {
+                            e.preventDefault();
+                            handleSelectPublicMention(target);
+                          }
+                        } else if (e.key === 'Escape') {
+                          e.preventDefault();
+                          setPublicChatMentionDismissed(true);
+                        }
+                      }}
                       placeholder={
                         lang === 'id'
-                          ? `Kirim pesan ke #${activeChannel.name}...`
-                          : `Send message to #${activeChannel.name}...`
+                          ? `Kirim pesan ke ${formatChannelLabel(activeChannel.name)}... Ketik @ untuk mention`
+                          : `Send message to ${formatChannelLabel(activeChannel.name)}... Type @ to mention`
                       }
                       className="px-3 py-2 rounded-lg bg-white dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] text-xs"
                     />
                     <button
                       type="submit"
+                      data-testid="public-chat-send-btn"
                       disabled={publicChatSending || !publicChatText.trim()}
                       className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer"
                     >

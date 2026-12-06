@@ -135,6 +135,10 @@ import {
   type ChatAccessResolution,
 } from '../src/utils/commChannelAccess';
 import {
+  validateChatMessageMentions,
+  validateIncomingChatPatchMentions,
+} from '../src/utils/chatNotificationEngine';
+import {
   patchContainsInlineImageDataUrl,
   sanitizeGuestDisplayName,
   sanitizeUnlistedEditorPatch,
@@ -4779,6 +4783,21 @@ export default {
           email: user.email || body.actor?.email,
           color: body.actor?.color,
         };
+        const isChatOwner = canUserManageDoc(existing, user, env);
+        const callerChatEmail = getTrustedAuthEmail(user) || user.email || '';
+        if (existing.type === 'chat' && body.chatData) {
+          const patchMentionCheck = validateIncomingChatPatchMentions({
+            existingChatData: existing.chatData,
+            incomingChatData: body.chatData,
+            userEmail: callerChatEmail,
+            isRoomCreator: isChatOwner,
+            ownerEmail: existing.ownerEmail,
+            lang: 'id',
+          });
+          if (!patchMentionCheck.ok) {
+            return jsonRes({ error: patchMentionCheck.error }, 403);
+          }
+        }
         const sanitizedBody: Partial<DeskDocument> =
           existing.type === 'chat' && body.chatData
             ? {
@@ -4786,7 +4805,12 @@ export default {
                 chatData: mergeChannelScopedChatUpdate(
                   existing.chatData,
                   body.chatData,
-                  resolveWorkerChatAccess(existing, user, allDocs, env, buckets)
+                  resolveWorkerChatAccess(existing, user, allDocs, env, buckets),
+                  {
+                    actorEmail: callerChatEmail,
+                    isOwner: isChatOwner,
+                    ownerEmail: existing.ownerEmail,
+                  }
                 ),
               }
             : body;
@@ -5748,11 +5772,32 @@ export default {
           );
         }
 
+        const authedChatEmail =
+          chatAuth.authenticated && chatAuth.user
+            ? getTrustedAuthEmail(chatAuth.user) || chatAuth.user.email || ''
+            : '';
+        const authedChatIsOwner =
+          chatAuth.authenticated && chatAuth.user
+            ? canUserManageDoc(targetDoc, chatAuth.user, env)
+            : false;
+        const publicMentionCheck = validateChatMessageMentions({
+          text,
+          chatData: targetDoc.chatData,
+          channelId: requestedChannelId,
+          userEmail: authedChatEmail,
+          isRoomCreator: authedChatIsOwner,
+          ownerEmail: targetDoc.ownerEmail,
+          lang: 'id',
+        });
+        if (!publicMentionCheck.ok) {
+          return jsonRes({ error: publicMentionCheck.error }, 403, noIndexHeaders);
+        }
+
         const nowIso = new Date().toISOString();
         const message = {
           id: `msg_${randomHex(6)}`,
           senderName,
-          senderEmail: 'guest@chat.vz.gay',
+          senderEmail: authedChatEmail || 'guest@chat.vz.gay',
           text,
           sentAt: nowIso,
         };
@@ -5760,6 +5805,7 @@ export default {
         const updated: DeskDocument = {
           ...targetDoc,
           chatData: {
+            ...targetDoc.chatData,
             channels: targetDoc.chatData.channels.map((ch) =>
               ch.id === requestedChannelId ? { ...ch, messages: [...ch.messages, message] } : ch
             ),
@@ -5910,13 +5956,54 @@ export default {
           );
         }
 
-        if (isChannelScoped && targetDoc.type === 'chat' && channelScopedAccess) {
-          delete cleanPatch.title;
-          if (cleanPatch.chatData) {
+        const unlistedChatActorEmail =
+          isAuthenticatedSso && auth.user
+            ? getTrustedAuthEmail(auth.user) || auth.user.email || ''
+            : '';
+        const unlistedChatIsOwner =
+          isAuthenticatedSso && auth.user ? canUserManageDoc(targetDoc, auth.user, env) : false;
+
+        if (targetDoc.type === 'chat' && cleanPatch.chatData) {
+          const patchMentionCheck = validateIncomingChatPatchMentions({
+            existingChatData: targetDoc.chatData,
+            incomingChatData: cleanPatch.chatData as DeskDocument['chatData'],
+            userEmail: unlistedChatActorEmail,
+            isRoomCreator: unlistedChatIsOwner,
+            ownerEmail: targetDoc.ownerEmail,
+            lang: 'id',
+          });
+          if (!patchMentionCheck.ok) {
+            return jsonRes({ error: patchMentionCheck.error }, 403, noIndexHeaders);
+          }
+
+          if (isChannelScoped && channelScopedAccess) {
+            delete cleanPatch.title;
             cleanPatch.chatData = mergeChannelScopedChatUpdate(
               targetDoc.chatData,
               cleanPatch.chatData as DeskDocument['chatData'],
-              channelScopedAccess
+              channelScopedAccess,
+              {
+                actorEmail: unlistedChatActorEmail,
+                isOwner: unlistedChatIsOwner,
+                ownerEmail: targetDoc.ownerEmail,
+              }
+            );
+          } else {
+            const fullUnlistedAccess = resolveChatAccessForCaller(targetDoc, {
+              isOwner: unlistedChatIsOwner,
+              callerEmail: unlistedChatActorEmail,
+              hasFullRoomViaGroupOrBucket: true,
+              roomGroupRole: 'editor',
+            });
+            cleanPatch.chatData = mergeChannelScopedChatUpdate(
+              targetDoc.chatData,
+              cleanPatch.chatData as DeskDocument['chatData'],
+              fullUnlistedAccess,
+              {
+                actorEmail: unlistedChatActorEmail,
+                isOwner: unlistedChatIsOwner,
+                ownerEmail: targetDoc.ownerEmail,
+              }
             );
           }
         }

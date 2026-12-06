@@ -53,6 +53,7 @@ import type {
   ChatData,
   ChatMediaAttachment,
   ChatMessage,
+  ChatRbacPolicy,
   ChatUserNotificationSettings,
   CollaboratorPresence,
   ContactEntry,
@@ -105,16 +106,32 @@ import { PrintExportButtons } from '../PrintExportButtons';
 import { TemplatesModal } from '../TemplatesModal';
 import type { PrintExportOptions } from '../../utils/pdfPrintEngine';
 import {
+  applyMentionCandidateToText,
+  buildChatMentionCandidates,
+  canUserModerateChannel,
+  canUserTriggerMassMention,
+  doesMessageMentionUser,
   evaluateIncomingChatMessageNotification,
+  extractActiveMentionQuery,
+  filterChatMentionCandidates,
   formatChatNotificationPayload,
+  getChatRbacPolicy,
+  getChatRoleLabel,
   getUserChatNotificationSettings,
   playChatNotificationChime,
   resolveEffectiveChannelTriggerMode,
+  resolveEffectiveMassMentionPolicy,
+  resolveUserChatRole,
   shareMessageToChannelInRoom,
+  updateChatRbacPolicy,
   updateUserChatNotificationSettings,
+  validateChatMessageMentions,
+  type ChatMentionCandidate,
 } from '../../utils/chatNotificationEngine';
 import {
+  ChatMentionAutocompletePopover,
   ChatNotificationSettingsModal,
+  ChatRbacAdminModal,
   ChatShareMessageModal,
 } from './ChatModals';
 import { MarkdownRenderer } from './MarkdownRenderer';
@@ -182,11 +199,17 @@ export function ChatEditor({
     loadWorkspaceAssets().filter((a) => !a.isShortcut && a.mimeType.startsWith('image/'))
   );
   const [notificationModalOpen, setNotificationModalOpen] = useState(false);
+  const [rbacModalOpen, setRbacModalOpen] = useState(false);
+  const [mentionsOnlyFilter, setMentionsOnlyFilter] = useState(false);
+  const [mentionPopoverDismissed, setMentionPopoverDismissed] = useState(false);
+  const [mentionActiveIdx, setMentionActiveIdx] = useState(0);
+  const [mentionPolicyError, setMentionPolicyError] = useState<string | null>(null);
   const [shareModalTarget, setShareModalTarget] = useState<{
     channel: ChatChannel;
     message: ChatMessage;
   } | null>(null);
   const [unreadByChannel, setUnreadByChannel] = useState<Record<string, number>>({});
+  const [unreadMentionsByChannel, setUnreadMentionsByChannel] = useState<Record<string, number>>({});
 
   const activeChannel = data.channels.find((c) => c.id === activeChId) ?? data.channels[0] ?? null;
 
@@ -194,6 +217,8 @@ export function ChatEditor({
     () => getUserChatNotificationSettings(data, user),
     [data, user]
   );
+
+  const rbacPolicy = useMemo(() => getChatRbacPolicy(data), [data]);
 
   const activeChannelNotifMode = useMemo(
     () =>
@@ -211,9 +236,14 @@ export function ChatEditor({
     setSelectionMode(false);
     setSelectedMsgIds([]);
     setHistoryMenuOpen(false);
+    setMentionPolicyError(null);
+    setMentionPopoverDismissed(false);
     setLocalClearedAt(activeChannel ? getLocalClearedAt(doc.id, activeChannel.id) : null);
     if (activeChannel?.id) {
       setUnreadByChannel((prev) =>
+        prev[activeChannel.id] ? { ...prev, [activeChannel.id]: 0 } : prev
+      );
+      setUnreadMentionsByChannel((prev) =>
         prev[activeChannel.id] ? { ...prev, [activeChannel.id]: 0 } : prev
       );
     }
@@ -252,10 +282,18 @@ export function ChatEditor({
           settings: userNotifSettings,
           currentUser: user,
           isSenderBlocked,
+          chatData: data,
+          ownerEmail: doc.ownerEmail,
         });
 
         if (decision.incrementUnread) {
           setUnreadByChannel((prev) => ({
+            ...prev,
+            [ch.id]: (prev[ch.id] || 0) + 1,
+          }));
+        }
+        if (decision.incrementMentionBadge) {
+          setUnreadMentionsByChannel((prev) => ({
             ...prev,
             [ch.id]: (prev[ch.id] || 0) + 1,
           }));
@@ -294,8 +332,9 @@ export function ChatEditor({
   }, [
     activeChannel?.id,
     blockedEmailSet,
-    data.channels,
+    data,
     doc.id,
+    doc.ownerEmail,
     doc.title,
     lang,
     onNotify,
@@ -330,6 +369,92 @@ export function ChatEditor({
     return false;
   }, [isChannelRestricted, doc.ownerSub, docOwnerEmailNorm, user.sub, callerEmailNorm]);
 
+  const callerRoomRole = useMemo(
+    () =>
+      resolveUserChatRole({
+        chatData: data,
+        userEmail: user.email,
+        isRoomCreator,
+        ownerEmail: doc.ownerEmail,
+      }),
+    [data, user.email, isRoomCreator, doc.ownerEmail]
+  );
+
+  const callerActiveChannelRole = useMemo(
+    () =>
+      resolveUserChatRole({
+        chatData: data,
+        channelId: activeChannel?.id,
+        userEmail: user.email,
+        isRoomCreator,
+        ownerEmail: doc.ownerEmail,
+      }),
+    [data, activeChannel?.id, user.email, isRoomCreator, doc.ownerEmail]
+  );
+
+  const canModerateActiveChannel = canUserModerateChannel(callerActiveChannelRole);
+  const effectiveActiveMassPolicy = resolveEffectiveMassMentionPolicy(data, activeChannel?.id);
+  const callerCanMassMention = canUserTriggerMassMention({
+    chatData: data,
+    channelId: activeChannel?.id,
+    userEmail: user.email,
+    isRoomCreator,
+    ownerEmail: doc.ownerEmail,
+  });
+
+  const knownAdminEmails = useMemo(() => {
+    const set = new Set<string>();
+    const add = (raw?: string | null) => {
+      const e = normalizeEmailKey(raw);
+      if (
+        e &&
+        isValidEmailFormat(e) &&
+        e !== 'guest@chat.vz.gay' &&
+        !e.endsWith('@vz.local')
+      ) {
+        set.add(e);
+      }
+    };
+    add(doc.ownerEmail);
+    for (const e of rbacPolicy.roomAdminEmails) add(e);
+    for (const list of Object.values(rbacPolicy.channelAdminEmailsByChannel)) {
+      for (const e of list) add(e);
+    }
+    for (const g of doc.sharing?.allowedEmails || []) add(g.email);
+    for (const chShare of Object.values(doc.sharing?.channelShares || {})) {
+      for (const g of chShare.allowedEmails || []) add(g.email);
+    }
+    for (const peer of collaborators) add(peer.email);
+    for (const ch of data.channels) {
+      for (const m of ch.messages) add(m.senderEmail);
+    }
+    return Array.from(set);
+  }, [collaborators, data.channels, doc.ownerEmail, doc.sharing, rbacPolicy]);
+
+  const mentionCandidates = useMemo(
+    () =>
+      buildChatMentionCandidates({
+        doc,
+        chatData: data,
+        channelId: activeChannel?.id,
+        currentUser: user,
+        isRoomCreator,
+        collaborators,
+        lang,
+      }),
+    [activeChannel?.id, collaborators, data, doc, isRoomCreator, lang, user]
+  );
+
+  const activeMentionQuery = useMemo(() => extractActiveMentionQuery(draft), [draft]);
+  const filteredMentionCandidates = useMemo(
+    () =>
+      activeMentionQuery
+        ? filterChatMentionCandidates(mentionCandidates, activeMentionQuery.query)
+        : [],
+    [activeMentionQuery, mentionCandidates]
+  );
+  const isMentionPopoverOpen = Boolean(activeMentionQuery) && !mentionPopoverDismissed;
+
   const canPostInChannel = (channelId: string): boolean => {
     return scoped ? scoped.channelRoles[channelId] === 'post' : true;
   };
@@ -342,6 +467,40 @@ export function ChatEditor({
   ) => {
     const nextData = updateUserChatNotificationSettings(data, user, patch);
     onChangeChat(nextData);
+  };
+
+  const handleUpdateRbacPolicy = (patch: Partial<ChatRbacPolicy>) => {
+    const nextData = updateChatRbacPolicy(data, patch);
+    onChangeChat(nextData);
+  };
+
+  const handleDraftChange = (nextVal: string) => {
+    setDraft(nextVal);
+    setMentionPopoverDismissed(false);
+    setMentionActiveIdx(0);
+    if (mentionPolicyError) setMentionPolicyError(null);
+  };
+
+  const handleSelectMentionCandidate = (cand: ChatMentionCandidate) => {
+    if (cand.restricted) return;
+    if (activeMentionQuery) {
+      const { nextText } = applyMentionCandidateToText(draft, activeMentionQuery, cand.insertText);
+      setDraft(nextText);
+    } else {
+      const sep = draft.length > 0 && !/\s$/.test(draft) ? ' ' : '';
+      setDraft(`${draft}${sep}${cand.insertText} `);
+    }
+    setMentionPopoverDismissed(true);
+    setMentionActiveIdx(0);
+    if (mentionPolicyError) setMentionPolicyError(null);
+  };
+
+  const handleInsertMentionTrigger = () => {
+    setMentionPopoverDismissed(false);
+    setMentionActiveIdx(0);
+    if (activeMentionQuery) return;
+    const sep = draft.length > 0 && !/\s$/.test(draft) ? ' ' : '';
+    setDraft(`${draft}${sep}@`);
   };
 
   const handleConfirmShareMessage = (targetChannelId: string, comment: string) => {
@@ -386,6 +545,30 @@ export function ChatEditor({
     return filterMessagesForLocalClear(activeChannel.messages, localClearedAt);
   }, [activeChannel, localClearedAt]);
 
+  const { displayedMessages, channelMentionCount } = useMemo(() => {
+    if (!activeChannel) return { displayedMessages: [], channelMentionCount: 0 };
+    let mentionCount = 0;
+    const matching: ChatMessage[] = [];
+    for (const m of visibleMessages) {
+      if (m.isSystemNotice || m.isDeleted) {
+        if (!mentionsOnlyFilter) matching.push(m);
+        continue;
+      }
+      const senderCanMass = canUserTriggerMassMention({
+        chatData: data,
+        channelId: activeChannel.id,
+        userEmail: m.senderEmail === 'guest@chat.vz.gay' ? '' : m.senderEmail,
+        ownerEmail: doc.ownerEmail,
+      });
+      const hitsMe = doesMessageMentionUser(m.text, user, { allowMassMention: senderCanMass });
+      if (hitsMe) mentionCount += 1;
+      if (!mentionsOnlyFilter || hitsMe) {
+        matching.push(m);
+      }
+    }
+    return { displayedMessages: matching, channelMentionCount: mentionCount };
+  }, [activeChannel, data, doc.ownerEmail, mentionsOnlyFilter, user, visibleMessages]);
+
   const toggleSelectMsg = (msgId: string) => {
     setSelectedMsgIds((prev) =>
       prev.includes(msgId) ? prev.filter((id) => id !== msgId) : [...prev, msgId]
@@ -404,6 +587,7 @@ export function ChatEditor({
           messageIds,
           actorEmail: user.email,
           isRoomCreator,
+          actorRole: callerActiveChannelRole,
         }),
       }
     ).catch(() => undefined);
@@ -417,6 +601,7 @@ export function ChatEditor({
       actorEmail: user.email,
       actorName: user.name,
       isRoomCreator,
+      actorRole: callerActiveChannelRole,
     });
     if (res.deletedCount === 0) {
       onNotify?.(
@@ -444,10 +629,11 @@ export function ChatEditor({
   };
 
   const executePurgeGlobalHistory = () => {
-    if (!activeChannel || !isRoomCreator) return;
+    if (!activeChannel || !canModerateActiveChannel) return;
     const res = purgeAllChatChannelHistory({
       channel: activeChannel,
       isRoomCreator,
+      actorRole: callerActiveChannelRole,
     });
     if (!res.allowed) return;
     clearLocalChatClearedMarker(doc.id, activeChannel.id);
@@ -586,6 +772,20 @@ export function ChatEditor({
     e?.preventDefault();
     const text = draft.trim();
     if ((!text && pendingAttachments.length === 0) || !activeChannel || !canPostInActiveChannel) return;
+    const mentionCheck = validateChatMessageMentions({
+      text,
+      chatData: data,
+      channelId: activeChannel.id,
+      userEmail: user.email,
+      isRoomCreator,
+      ownerEmail: doc.ownerEmail,
+      lang,
+    });
+    if (!mentionCheck.ok) {
+      setMentionPolicyError(mentionCheck.error);
+      onNotify?.(mentionCheck.error);
+      return;
+    }
     const msg = {
       id: `msg-${Date.now().toString(36)}`,
       senderName: user.name,
@@ -602,6 +802,8 @@ export function ChatEditor({
     });
     setDraft('');
     setPendingAttachments([]);
+    setMentionPolicyError(null);
+    setMentionPopoverDismissed(false);
   };
 
   const createChannel = () => {
@@ -810,6 +1012,9 @@ export function ChatEditor({
             const unreadCount = userNotifSettings.unreadBadgeEnabled
               ? unreadByChannel[ch.id] || 0
               : 0;
+            const unreadMentionCount = userNotifSettings.unreadBadgeEnabled
+              ? unreadMentionsByChannel[ch.id] || 0
+              : 0;
             return (
               <div
                 key={ch.id}
@@ -841,6 +1046,19 @@ export function ChatEditor({
                     )}
                   </span>
                   <span className="inline-flex items-center gap-1.5 shrink-0">
+                    {unreadMentionCount > 0 && (
+                      <span
+                        data-testid={`chat-channel-mention-badge-${ch.id}`}
+                        className="px-1.5 py-0.5 rounded-md bg-amber-500 text-white font-mono text-[10px] font-bold tabular-nums"
+                        title={
+                          isId
+                            ? `${unreadMentionCount} mention belum dibaca`
+                            : `${unreadMentionCount} unread mention(s)`
+                        }
+                      >
+                        @{unreadMentionCount}
+                      </span>
+                    )}
                     {unreadCount > 0 && (
                       <span
                         data-testid={`chat-channel-unread-badge-${ch.id}`}
@@ -968,6 +1186,15 @@ export function ChatEditor({
                       </button>
                       <button
                         type="button"
+                        data-testid="chat-ribbon-rbac-btn"
+                        onClick={() => setRbacModalOpen(true)}
+                        className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                      >
+                        <ShieldCheck className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                        <span>{isId ? 'Peran Admin & @Mention' : 'Admin Roles & @Mention'}</span>
+                      </button>
+                      <button
+                        type="button"
                         data-testid="chat-export-log-csv-btn"
                         onClick={handleExportChatLogCsv}
                         className="px-2 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] text-xs font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
@@ -1043,14 +1270,18 @@ export function ChatEditor({
                     ·
                   </span>
                   <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
-                    {isRoomCreator
-                      ? isId
-                        ? 'Pembuat Ruang'
-                        : 'Room Creator'
-                      : isId
-                      ? 'Peserta'
-                      : 'Participant'}
+                    {getChatRoleLabel(callerActiveChannelRole, lang)}
                   </span>
+                  {effectiveActiveMassPolicy === 'admins_only' && (
+                    <>
+                      <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">
+                        ·
+                      </span>
+                      <span className="font-mono text-[11px] text-amber-700 dark:text-amber-400">
+                        {isId ? '@semua Khusus Admin' : '@all Admins Only'}
+                      </span>
+                    </>
+                  )}
                   {isChannelRestricted && (
                     <>
                       <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">
@@ -1073,8 +1304,46 @@ export function ChatEditor({
                 </div>
               </div>
 
-              {/* Channel Moderation, Notification & History Controls */}
+              {/* Channel Moderation, Mentions, RBAC, Notification & History Controls */}
               <div className="flex flex-wrap items-center gap-1.5 shrink-0 no-print">
+                <button
+                  type="button"
+                  data-testid="chat-filter-mentions-btn"
+                  aria-pressed={mentionsOnlyFilter}
+                  onClick={() => setMentionsOnlyFilter((prev) => !prev)}
+                  title={
+                    isId
+                      ? 'Saring pesan yang menyebut Anda (@mention)'
+                      : 'Filter messages mentioning you (@mention)'
+                  }
+                  className={`px-2.5 py-1.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                    mentionsOnlyFilter
+                      ? 'border-amber-500/60 bg-amber-50 dark:bg-amber-500/15 text-amber-800 dark:text-amber-300'
+                      : 'border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#1C202B]'
+                  }`}
+                >
+                  <AtSign className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+                  <span>{isId ? 'Mention Saya' : 'My Mentions'}</span>
+                  <span className="font-mono text-[11px] tabular-nums opacity-75">
+                    ({channelMentionCount})
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  data-testid="chat-open-rbac-modal-btn"
+                  onClick={() => setRbacModalOpen(true)}
+                  title={
+                    isId
+                      ? 'Kelola Admin Ruangan, Admin Kanal, dan izin @semua'
+                      : 'Manage Room Admins, Channel Admins, and @all policy'
+                  }
+                  className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#1C202B] text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                >
+                  <ShieldCheck className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                  <span>{isId ? 'Admin & RBAC' : 'Admin & RBAC'}</span>
+                </button>
+
                 <button
                   type="button"
                   data-testid="chat-header-notif-settings-btn"
@@ -1181,7 +1450,7 @@ export function ChatEditor({
                         </button>
                       )}
 
-                      {isRoomCreator && (
+                      {canModerateActiveChannel && (
                         <div className="pt-1 border-t border-slate-200 dark:border-[#232732]">
                           <button
                             type="button"
@@ -1199,8 +1468,8 @@ export function ChatEditor({
                             </div>
                             <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
                               {isId
-                                ? 'Khusus pembuat ruang: hapus permanen untuk semua orang tanpa sisa gelembung.'
-                                : 'Creator only: permanently clear for everyone, leaving 1 flat system notice.'}
+                                ? 'Khusus Pemilik/Admin: hapus permanen untuk semua orang tanpa sisa gelembung.'
+                                : 'Owner/Admin only: permanently clear for everyone, leaving 1 flat system notice.'}
                             </div>
                           </button>
                         </div>
@@ -1220,7 +1489,7 @@ export function ChatEditor({
                 <div className="text-blue-800 dark:text-blue-200 font-medium tabular-nums">
                   {selectedMsgIds.length}{' '}
                   {isId ? 'pesan dipilih untuk dihapus' : 'message(s) selected'}
-                  {!isRoomCreator && (
+                  {!canModerateActiveChannel && (
                     <span className="ml-2 text-[11px] text-slate-500 dark:text-slate-400 font-normal">
                       ({isId ? 'Anda hanya dapat memilih pesan sendiri' : 'Own messages only'})
                     </span>
@@ -1281,18 +1550,34 @@ export function ChatEditor({
             )}
 
             <div className="flex-1 overflow-y-auto p-5 space-y-4">
-              {visibleMessages.length === 0 ? (
-                <div className="py-12 text-center text-xs text-slate-500 dark:text-slate-400">
-                  {localClearedAt
-                    ? isId
-                      ? 'Riwayat lokal kosong. Klik "Unduh Pesan dari Cloud" di atas untuk memulihkan pesan sebelumnya.'
-                      : 'Local history is empty. Click "Download Messages from Cloud" above to restore previous messages.'
-                    : isId
-                    ? `Belum ada pesan di ${activeChannel.name}. Mulai percakapan tim sekarang.`
-                    : `No messages in ${activeChannel.name} yet. Start the conversation.`}
+              {displayedMessages.length === 0 ? (
+                <div className="py-12 text-center text-xs text-slate-500 dark:text-slate-400 space-y-2.5">
+                  <div>
+                    {mentionsOnlyFilter
+                      ? isId
+                        ? `Belum ada pesan yang menyebut Anda (@mention) di ${activeChannel.name}.`
+                        : `No messages mentioning you in ${activeChannel.name} yet.`
+                      : localClearedAt
+                      ? isId
+                        ? 'Riwayat lokal kosong. Klik "Unduh Pesan dari Cloud" di atas untuk memulihkan pesan sebelumnya.'
+                        : 'Local history is empty. Click "Download Messages from Cloud" above to restore previous messages.'
+                      : isId
+                      ? `Belum ada pesan di ${activeChannel.name}. Mulai percakapan tim sekarang.`
+                      : `No messages in ${activeChannel.name} yet. Start the conversation.`}
+                  </div>
+                  {mentionsOnlyFilter && (
+                    <button
+                      type="button"
+                      data-testid="chat-clear-mentions-filter-btn"
+                      onClick={() => setMentionsOnlyFilter(false)}
+                      className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-[#2A303E] bg-white dark:bg-[#13161C] text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#1C202B] font-medium cursor-pointer"
+                    >
+                      {isId ? 'Tampilkan Semua Pesan' : 'Show All Messages'}
+                    </button>
+                  )}
                 </div>
               ) : (
-                visibleMessages.map((m) => {
+                displayedMessages.map((m) => {
                   // 1. Flat unbubbled inline system notice (no box/bubble!)
                   if (m.isSystemNotice) {
                     return (
@@ -1316,11 +1601,27 @@ export function ChatEditor({
                   const isSenderBlocked =
                     !isOwnMsg && isEmailBlocked(senderLower, blockedEmailSet);
                   const isRevealed = Boolean(revealedBlockedMsgIds[m.id]);
+                  const senderRole = resolveUserChatRole({
+                    chatData: data,
+                    channelId: activeChannel.id,
+                    userEmail: senderLower === 'guest@chat.vz.gay' ? '' : senderLower,
+                    ownerEmail: doc.ownerEmail,
+                  });
+                  const senderCanMass = canUserTriggerMassMention({
+                    chatData: data,
+                    channelId: activeChannel.id,
+                    userEmail: senderLower === 'guest@chat.vz.gay' ? '' : senderLower,
+                    ownerEmail: doc.ownerEmail,
+                  });
+                  const isMentioningMe =
+                    !m.isDeleted &&
+                    doesMessageMentionUser(m.text, user, { allowMassMention: senderCanMass });
                   const canDeleteThis = canUserDeleteChatMessage({
                     message: m,
                     actorEmail: user.email,
                     actorName: user.name,
                     isRoomCreator,
+                    actorRole: callerActiveChannelRole,
                   });
                   const isChecked = selectedMsgIds.includes(m.id);
                   const canBlockSender =
@@ -1364,9 +1665,12 @@ export function ChatEditor({
                     <div
                       key={m.id}
                       data-testid={`chat-msg-${m.id}`}
+                      data-mentioned-me={isMentioningMe ? 'true' : 'false'}
                       className={`group flex items-start gap-2.5 rounded-lg transition-colors ${
                         isChecked
                           ? 'bg-blue-50/60 dark:bg-blue-500/10 -mx-2 px-2 py-1.5'
+                          : isMentioningMe
+                          ? 'bg-amber-50/70 dark:bg-amber-500/10 border border-amber-200/70 dark:border-amber-500/25 -mx-2 px-2.5 py-2'
                           : ''
                       }`}
                     >
@@ -1392,6 +1696,11 @@ export function ChatEditor({
                             <span className="font-semibold text-slate-900 dark:text-white">
                               {m.senderName}
                             </span>
+                            {senderRole !== 'member' && (
+                              <span className="font-mono text-[10px] text-blue-600 dark:text-blue-400">
+                                · {getChatRoleLabel(senderRole, lang)}
+                              </span>
+                            )}
                             <span className="font-mono text-[11px] text-slate-400">
                               {m.senderEmail}
                             </span>
@@ -1401,6 +1710,11 @@ export function ChatEditor({
                                 minute: '2-digit',
                               })}
                             </span>
+                            {isMentioningMe && (
+                              <span className="font-mono text-[10px] font-semibold text-amber-700 dark:text-amber-300">
+                                · @Mention
+                              </span>
+                            )}
                             {isSenderBlocked && !m.isDeleted && (
                               <span className="font-mono text-[10px] text-rose-600 dark:text-rose-400">
                                 · {isId ? 'Diblokir' : 'Blocked'}
@@ -1512,7 +1826,14 @@ export function ChatEditor({
                             )}
                             {m.text && (
                               <div className="text-sm text-slate-700 dark:text-slate-200 leading-relaxed">
-                                <MarkdownRenderer markdown={m.text} compact />
+                                <MarkdownRenderer
+                                  markdown={m.text}
+                                  compact
+                                  mentionHighlight={{
+                                    currentUser: user,
+                                    allowMassMention: senderCanMass,
+                                  }}
+                                />
                               </div>
                             )}
                             {m.attachments && m.attachments.length > 0 && (
@@ -1660,57 +1981,107 @@ export function ChatEditor({
                   </div>
                 )}
 
-                <div className="flex items-center gap-2 text-[11px]">
-                  <label className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#1C202B] font-medium cursor-pointer">
-                    <Upload className="w-3 h-3 text-blue-600" />
-                    <span>
-                      {uploadingAttachment
-                        ? isId
-                          ? 'Mengunggah...'
-                          : 'Uploading...'
-                        : isId
-                        ? 'Unggah Gambar'
-                        : 'Upload Image'}
-                    </span>
-                    <input
-                      type="file"
-                      accept="image/png,image/jpeg,image/webp,image/avif,image/gif,image/svg+xml"
-                      onChange={handleUploadChatImage}
-                      className="hidden"
-                      data-testid="chat-upload-image-input"
-                    />
-                  </label>
-                  <button
-                    type="button"
-                    data-testid="chat-pick-asset-btn"
-                    onClick={() => {
-                      setAvailableAssets(
-                        loadWorkspaceAssets().filter(
-                          (a) => !a.isShortcut && a.mimeType.startsWith('image/')
-                        )
-                      );
-                      setAssetPickerOpen((prev) => !prev);
-                    }}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#1C202B] font-medium cursor-pointer"
+                {mentionPolicyError && (
+                  <div
+                    role="alert"
+                    data-testid="chat-mention-policy-error"
+                    className="px-3 py-2 rounded-lg border border-rose-200 dark:border-rose-500/35 bg-rose-50/80 dark:bg-rose-500/10 text-xs text-rose-700 dark:text-rose-300 flex items-center justify-between gap-2"
                   >
-                    <ImageIcon className="w-3 h-3 text-emerald-600" />
-                    <span>{isId ? 'Pilih dari /assets' : 'Pick from /assets'}</span>
-                  </button>
+                    <span>{mentionPolicyError}</span>
+                    <button
+                      type="button"
+                      onClick={() => setMentionPolicyError(null)}
+                      aria-label={isId ? 'Tutup peringatan' : 'Dismiss warning'}
+                      className="p-0.5 rounded hover:bg-rose-200/50 dark:hover:bg-rose-500/20 cursor-pointer shrink-0"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                )}
+
+                {isMentionPopoverOpen && (
+                  <ChatMentionAutocompletePopover
+                    isOpen={isMentionPopoverOpen}
+                    lang={lang}
+                    query={activeMentionQuery?.query || ''}
+                    candidates={filteredMentionCandidates}
+                    activeIndex={Math.min(
+                      mentionActiveIdx,
+                      Math.max(0, filteredMentionCandidates.length - 1)
+                    )}
+                    onHoverIndex={setMentionActiveIdx}
+                    onSelect={handleSelectMentionCandidate}
+                    onClose={() => setMentionPopoverDismissed(true)}
+                  />
+                )}
+
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      data-testid="chat-insert-mention-btn"
+                      onClick={handleInsertMentionTrigger}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#1C202B] font-medium cursor-pointer"
+                    >
+                      <AtSign className="w-3 h-3 text-amber-600 dark:text-amber-400" />
+                      <span>{isId ? 'Sebut @Mention' : 'Mention @'}</span>
+                    </button>
+                    <label className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#1C202B] font-medium cursor-pointer">
+                      <Upload className="w-3 h-3 text-blue-600" />
+                      <span>
+                        {uploadingAttachment
+                          ? isId
+                            ? 'Mengunggah...'
+                            : 'Uploading...'
+                          : isId
+                          ? 'Unggah Gambar'
+                          : 'Upload Image'}
+                      </span>
+                      <input
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp,image/avif,image/gif,image/svg+xml"
+                        onChange={handleUploadChatImage}
+                        className="hidden"
+                        data-testid="chat-upload-image-input"
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      data-testid="chat-pick-asset-btn"
+                      onClick={() => {
+                        setAvailableAssets(
+                          loadWorkspaceAssets().filter(
+                            (a) => !a.isShortcut && a.mimeType.startsWith('image/')
+                          )
+                        );
+                        setAssetPickerOpen((prev) => !prev);
+                      }}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#1C202B] font-medium cursor-pointer"
+                    >
+                      <ImageIcon className="w-3 h-3 text-emerald-600" />
+                      <span>{isId ? 'Pilih dari /assets' : 'Pick from /assets'}</span>
+                    </button>
+                  </div>
+                  {!callerCanMassMention && (
+                    <span className="font-mono text-[10px] text-amber-700 dark:text-amber-400">
+                      {isId ? '@semua khusus Admin · Ketik @nama' : '@all Admins only · Type @name'}
+                    </span>
+                  )}
                 </div>
 
                 <div className="flex items-end gap-2">
                   <UniversalRichTextField
                     lang={lang}
                     value={draft}
-                    onChange={setDraft}
+                    onChange={handleDraftChange}
                     rows={2}
                     showFormatBar="collapsible"
                     submitOnEnter
                     onSubmit={() => sendMessage()}
                     placeholder={
                       isId
-                        ? `Kirim pesan ke ${activeChannel.name}... (Enter kirim, Shift+Enter baris baru)`
-                        : `Message ${activeChannel.name}... (Enter to send, Shift+Enter newline)`
+                        ? `Kirim pesan ke ${activeChannel.name}... Ketik @ untuk mention (Enter kirim)`
+                        : `Message ${activeChannel.name}... Type @ to mention (Enter to send)`
                     }
                     className="flex-1 min-w-0"
                     textareaClassName="px-3.5 py-2 text-sm bg-[#FAFAFA] dark:bg-[#13161C]"
@@ -1813,6 +2184,23 @@ export function ChatEditor({
         onUpdateSettings={handleUpdateNotificationSettings}
         onNotify={onNotify}
         onClose={() => setNotificationModalOpen(false)}
+      />
+
+      <ChatRbacAdminModal
+        isOpen={rbacModalOpen}
+        lang={lang}
+        roomTitle={doc.title}
+        ownerName={doc.ownerName}
+        ownerEmail={doc.ownerEmail}
+        channels={data.channels}
+        activeChannelId={activeChannel?.id}
+        policy={rbacPolicy}
+        callerEmail={user.email}
+        callerRoomRole={callerRoomRole}
+        knownEmails={knownAdminEmails}
+        onUpdatePolicy={handleUpdateRbacPolicy}
+        onNotify={onNotify}
+        onClose={() => setRbacModalOpen(false)}
       />
 
       <ChatShareMessageModal

@@ -121,6 +121,12 @@ import {
   type ChatAccessResolution,
 } from './src/utils/commChannelAccess';
 import {
+  canUserModerateChannel,
+  resolveUserChatRole,
+  validateChatMessageMentions,
+  validateIncomingChatPatchMentions,
+} from './src/utils/chatNotificationEngine';
+import {
   patchContainsInlineImageDataUrl,
   sanitizeGuestDisplayName,
   sanitizeUnlistedEditorPatch,
@@ -2028,6 +2034,27 @@ async function startServer() {
       }
     }
 
+    const callerChatEmail = getTrustedCallerEmail(caller) || caller.email || '';
+    const callerIsOwner =
+      (Boolean(caller.sub) && existing.ownerSub === caller.sub) ||
+      (Boolean(callerChatEmail) && (existing.ownerEmail || '').trim().toLowerCase() === callerChatEmail.toLowerCase()) ||
+      (existing.ownerSub === 'auth0|workspace-user' && (!caller.sub || caller.sub.startsWith('local')));
+
+    if (existing.type === 'chat' && body.chatData) {
+      const mentionCheck = validateIncomingChatPatchMentions({
+        existingChatData: existing.chatData,
+        incomingChatData: body.chatData,
+        userEmail: callerChatEmail,
+        isRoomCreator: callerIsOwner,
+        ownerEmail: existing.ownerEmail,
+        lang: 'id',
+      });
+      if (!mentionCheck.ok) {
+        res.status(403).json({ error: mentionCheck.error });
+        return;
+      }
+    }
+
     const sanitizedBody: Partial<DeskDocument> =
       existing.type === 'chat' && body.chatData
         ? {
@@ -2035,7 +2062,12 @@ async function startServer() {
             chatData: mergeChannelScopedChatUpdate(
               existing.chatData,
               body.chatData,
-              resolveServerChatAccess(existing, caller)
+              resolveServerChatAccess(existing, caller),
+              {
+                actorEmail: callerChatEmail,
+                isOwner: callerIsOwner,
+                ownerEmail: existing.ownerEmail,
+              }
             ),
           }
         : body;
@@ -3012,11 +3044,35 @@ async function startServer() {
       return;
     }
 
+    const authedChatEmail =
+      chatCaller.provider === 'auth0' && chatCaller.sub
+        ? getTrustedCallerEmail(chatCaller) || chatCaller.email || ''
+        : '';
+    const authedChatIsOwner =
+      chatCaller.provider === 'auth0' &&
+      ((Boolean(chatCaller.sub) && targetDoc.ownerSub === chatCaller.sub) ||
+        (Boolean(authedChatEmail) &&
+          (targetDoc.ownerEmail || '').trim().toLowerCase() === authedChatEmail.toLowerCase()));
+
+    const publicMentionCheck = validateChatMessageMentions({
+      text,
+      chatData: targetDoc.chatData,
+      channelId: requestedChannelId,
+      userEmail: authedChatEmail,
+      isRoomCreator: authedChatIsOwner,
+      ownerEmail: targetDoc.ownerEmail,
+      lang: 'id',
+    });
+    if (!publicMentionCheck.ok) {
+      res.status(403).json({ error: publicMentionCheck.error });
+      return;
+    }
+
     const nowIso = new Date().toISOString();
     const message = {
       id: `msg_${crypto.randomBytes(6).toString('hex')}`,
       senderName,
-      senderEmail: 'guest@chat.vz.gay',
+      senderEmail: authedChatEmail || 'guest@chat.vz.gay',
       text,
       sentAt: nowIso,
     };
@@ -3027,7 +3083,10 @@ async function startServer() {
 
     const updated: DeskDocument = {
       ...targetDoc,
-      chatData: { channels: nextChannels },
+      chatData: {
+        ...targetDoc.chatData,
+        channels: nextChannels,
+      },
       version: targetDoc.version + 1,
       updatedAt: nowIso,
     };
@@ -3164,13 +3223,57 @@ async function startServer() {
       return;
     }
 
-    if (isChannelScoped && targetDoc.type === 'chat' && channelScopedAccess) {
-      delete cleanPatch.title;
-      if (cleanPatch.chatData) {
+    const unlistedChatEmail = isAuthenticatedSso
+      ? getTrustedCallerEmail(caller) || caller.email || ''
+      : '';
+    const unlistedChatIsOwner =
+      isAuthenticatedSso &&
+      ((Boolean(caller.sub) && targetDoc.ownerSub === caller.sub) ||
+        (Boolean(unlistedChatEmail) &&
+          (targetDoc.ownerEmail || '').trim().toLowerCase() === unlistedChatEmail.toLowerCase()));
+
+    if (targetDoc.type === 'chat' && cleanPatch.chatData) {
+      const mentionCheck = validateIncomingChatPatchMentions({
+        existingChatData: targetDoc.chatData,
+        incomingChatData: cleanPatch.chatData as DeskDocument['chatData'],
+        userEmail: unlistedChatEmail,
+        isRoomCreator: unlistedChatIsOwner,
+        ownerEmail: targetDoc.ownerEmail,
+        lang: 'id',
+      });
+      if (!mentionCheck.ok) {
+        res.status(403).json({ error: mentionCheck.error });
+        return;
+      }
+
+      if (isChannelScoped && channelScopedAccess) {
+        delete cleanPatch.title;
         cleanPatch.chatData = mergeChannelScopedChatUpdate(
           targetDoc.chatData,
           cleanPatch.chatData as DeskDocument['chatData'],
-          channelScopedAccess
+          channelScopedAccess,
+          {
+            actorEmail: unlistedChatEmail,
+            isOwner: unlistedChatIsOwner,
+            ownerEmail: targetDoc.ownerEmail,
+          }
+        );
+      } else {
+        const fullUnlistedAccess = resolveChatAccessForCaller(targetDoc, {
+          isOwner: unlistedChatIsOwner,
+          callerEmail: unlistedChatEmail,
+          hasFullRoomViaGroupOrBucket: true,
+          roomGroupRole: 'editor',
+        });
+        cleanPatch.chatData = mergeChannelScopedChatUpdate(
+          targetDoc.chatData,
+          cleanPatch.chatData as DeskDocument['chatData'],
+          fullUnlistedAccess,
+          {
+            actorEmail: unlistedChatEmail,
+            isOwner: unlistedChatIsOwner,
+            ownerEmail: targetDoc.ownerEmail,
+          }
         );
       }
     }
@@ -5242,13 +5345,23 @@ async function startServer() {
       (Boolean(callerSub) && doc.ownerSub === callerSub) ||
       (Boolean(callerEmail) && (doc.ownerEmail || '').trim().toLowerCase() === callerEmail) ||
       (doc.ownerSub === 'auth0|workspace-user' && (!callerSub || callerSub.startsWith('local')));
+    const actorRole = resolveUserChatRole({
+      chatData: doc.chatData,
+      channelId,
+      userEmail: callerEmail,
+      isRoomCreator,
+      ownerEmail: doc.ownerEmail,
+    });
 
     if (body.mode === 'purge_all') {
-      if (!isRoomCreator) {
-        res.status(403).json({ error: 'Hanya pembuat ruang chat yang dapat menghapus seluruh riwayat global.' });
+      if (!canUserModerateChannel(actorRole)) {
+        res.status(403).json({
+          error:
+            'Hanya Pemilik Ruang, Admin Ruangan, atau Admin Kanal yang dapat menghapus seluruh riwayat global.',
+        });
         return;
       }
-      const purged = purgeAllChatChannelHistory({ channel, isRoomCreator: true });
+      const purged = purgeAllChatChannelHistory({ channel, isRoomCreator, actorRole });
       doc.chatData = {
         ...doc.chatData,
         channels: doc.chatData.channels.map((c) => (c.id === channelId ? purged.updatedChannel : c)),
@@ -5266,6 +5379,7 @@ async function startServer() {
       actorEmail: caller.email,
       actorName: caller.name,
       isRoomCreator,
+      actorRole,
     });
     if (scrubbed.deletedCount === 0) {
       res.status(403).json({ error: 'Tidak ada pesan yang dapat dihapus (izin tidak mencukupi).' });
@@ -6059,6 +6173,24 @@ async function startServer() {
           }
 
           if (existing.type === 'chat' && cleanPatch.chatData) {
+            const wsActorEmail = !member.isGuest ? member.caller.email || '' : '';
+            const wsIsOwner =
+              !member.isGuest &&
+              ((Boolean(member.caller.sub) && existing.ownerSub === member.caller.sub) ||
+                (Boolean(wsActorEmail) &&
+                  (existing.ownerEmail || '').trim().toLowerCase() === wsActorEmail.toLowerCase()));
+            const wsMentionCheck = validateIncomingChatPatchMentions({
+              existingChatData: existing.chatData,
+              incomingChatData: cleanPatch.chatData as DeskDocument['chatData'],
+              userEmail: wsActorEmail,
+              isRoomCreator: wsIsOwner,
+              ownerEmail: existing.ownerEmail,
+              lang: 'id',
+            });
+            if (!wsMentionCheck.ok) {
+              ws.send(JSON.stringify({ type: 'error', message: wsMentionCheck.error }));
+              return;
+            }
             if (member.channelShareToken) {
               delete cleanPatch.title;
               cleanPatch.chatData = mergeChannelScopedChatUpdate(
@@ -6067,13 +6199,39 @@ async function startServer() {
                 resolveChatAccessForCaller(existing, {
                   isOwner: false,
                   channelShareToken: member.channelShareToken,
-                })
+                }),
+                {
+                  actorEmail: wsActorEmail,
+                  isOwner: wsIsOwner,
+                  ownerEmail: existing.ownerEmail,
+                }
               );
             } else if (!member.isUnlistedSession) {
               cleanPatch.chatData = mergeChannelScopedChatUpdate(
                 existing.chatData,
                 cleanPatch.chatData as DeskDocument['chatData'],
-                resolveServerChatAccess(existing, member.caller)
+                resolveServerChatAccess(existing, member.caller),
+                {
+                  actorEmail: wsActorEmail,
+                  isOwner: wsIsOwner,
+                  ownerEmail: existing.ownerEmail,
+                }
+              );
+            } else {
+              cleanPatch.chatData = mergeChannelScopedChatUpdate(
+                existing.chatData,
+                cleanPatch.chatData as DeskDocument['chatData'],
+                resolveChatAccessForCaller(existing, {
+                  isOwner: wsIsOwner,
+                  callerEmail: wsActorEmail,
+                  hasFullRoomViaGroupOrBucket: true,
+                  roomGroupRole: 'editor',
+                }),
+                {
+                  actorEmail: wsActorEmail,
+                  isOwner: wsIsOwner,
+                  ownerEmail: existing.ownerEmail,
+                }
               );
             }
           }

@@ -4,6 +4,12 @@ import {
   parseMarkdownBlocks,
   stripInlineMarkupToPlainText,
 } from '../../utils/markdownEngine';
+import { splitTextWithMentionHighlights } from '../../utils/chatNotificationEngine';
+
+export interface MarkdownMentionHighlightOptions {
+  currentUser?: { name?: string; email?: string } | null;
+  allowMassMention?: boolean;
+}
 
 interface MarkdownRendererProps {
   markdown: string;
@@ -11,6 +17,8 @@ interface MarkdownRendererProps {
   compact?: boolean;
   /** Forces dark-on-white paper typography even when the host app shell is in Dark Mode */
   lightSurface?: boolean;
+  /** Highlights @mention tokens inside chat messages */
+  mentionHighlight?: MarkdownMentionHighlightOptions;
 }
 
 const BULLET_GLYPHS: Record<string, string> = {
@@ -21,7 +29,13 @@ const BULLET_GLYPHS: Record<string, string> = {
   diamond: '◆',
 };
 
-function renderInline(text: string, inverted?: boolean, depth = 0, lightSurface = false): ReactNode {
+function renderInline(
+  text: string,
+  inverted?: boolean,
+  depth = 0,
+  lightSurface = false,
+  mentionHighlight?: MarkdownMentionHighlightOptions
+): ReactNode {
   if (depth > 10) return stripInlineMarkupToPlainText(text);
   const tokens = parseInlineTokens(text);
   return tokens.map((tok, i) => {
@@ -37,15 +51,15 @@ function renderInline(text: string, inverted?: boolean, depth = 0, lightSurface 
               : 'font-semibold text-slate-900 dark:text-white'
           }
         >
-          {renderInline(tok.value, inverted, depth + 1, lightSurface)}
+          {renderInline(tok.value, inverted, depth + 1, lightSurface, mentionHighlight)}
         </strong>
       );
     }
     if (tok.type === 'italic') {
-      return <em key={i}>{renderInline(tok.value, inverted, depth + 1)}</em>;
+      return <em key={i}>{renderInline(tok.value, inverted, depth + 1, lightSurface, mentionHighlight)}</em>;
     }
     if (tok.type === 'underline') {
-      return <u key={i}>{renderInline(tok.value, inverted, depth + 1)}</u>;
+      return <u key={i}>{renderInline(tok.value, inverted, depth + 1, lightSurface, mentionHighlight)}</u>;
     }
     if (tok.type === 'strike') {
       return (
@@ -166,6 +180,40 @@ function renderInline(text: string, inverted?: boolean, depth = 0, lightSurface 
         </a>
       );
     }
+    if (mentionHighlight && tok.value.includes('@')) {
+      const segs = splitTextWithMentionHighlights(tok.value, mentionHighlight.currentUser, {
+        allowMassMention: mentionHighlight.allowMassMention,
+      });
+      return (
+        <Fragment key={i}>
+          {segs.map((seg, sIdx) => {
+            if (seg.kind === 'mention_self' || seg.kind === 'mention_mass') {
+              return (
+                <span
+                  key={sIdx}
+                  data-mention-kind={seg.kind}
+                  className="inline-block px-1 py-0.2 rounded font-semibold bg-amber-100 dark:bg-amber-500/20 text-amber-900 dark:text-amber-200"
+                >
+                  {seg.text}
+                </span>
+              );
+            }
+            if (seg.kind === 'mention_other') {
+              return (
+                <span
+                  key={sIdx}
+                  data-mention-kind="mention_other"
+                  className="inline-block px-1 py-0.2 rounded font-medium bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300"
+                >
+                  {seg.text}
+                </span>
+              );
+            }
+            return <Fragment key={sIdx}>{seg.text}</Fragment>;
+          })}
+        </Fragment>
+      );
+    }
     return <Fragment key={i}>{tok.value}</Fragment>;
   });
 }
@@ -175,6 +223,7 @@ export function MarkdownRenderer({
   inverted = false,
   compact = false,
   lightSurface = false,
+  mentionHighlight,
 }: MarkdownRendererProps) {
   const blocks = parseMarkdownBlocks(markdown || '');
   const bodyTone = inverted
@@ -209,10 +258,10 @@ export function MarkdownRenderer({
                 : block.level === 2
                 ? 'font-display text-xl font-semibold tracking-tight pt-2 text-balance'
                 : 'font-display text-base font-semibold pt-1';
-            if (block.level === 1) return <h1 key={idx} className={`${cls} ${headingTone}`}>{renderInline(block.text, inverted, 0, lightSurface)}</h1>;
-            if (block.level === 2) return <h2 key={idx} className={`${cls} ${headingTone}`}>{renderInline(block.text, inverted, 0, lightSurface)}</h2>;
-            if (block.level === 3) return <h3 key={idx} className={`${cls} ${headingTone}`}>{renderInline(block.text, inverted, 0, lightSurface)}</h3>;
-            return <h4 key={idx} className={`text-sm font-semibold ${headingTone}`}>{renderInline(block.text, inverted, 0, lightSurface)}</h4>;
+            if (block.level === 1) return <h1 key={idx} className={`${cls} ${headingTone}`}>{renderInline(block.text, inverted, 0, lightSurface, mentionHighlight)}</h1>;
+            if (block.level === 2) return <h2 key={idx} className={`${cls} ${headingTone}`}>{renderInline(block.text, inverted, 0, lightSurface, mentionHighlight)}</h2>;
+            if (block.level === 3) return <h3 key={idx} className={`${cls} ${headingTone}`}>{renderInline(block.text, inverted, 0, lightSurface, mentionHighlight)}</h3>;
+            return <h4 key={idx} className={`text-sm font-semibold ${headingTone}`}>{renderInline(block.text, inverted, 0, lightSurface, mentionHighlight)}</h4>;
           }
           case 'paragraph': {
             const alignStyle = block.align ? { textAlign: block.align } : undefined;
@@ -225,7 +274,7 @@ export function MarkdownRenderer({
                   compact ? 'text-sm sm:text-base' : 'text-[15px]'
                 } ${bodyTone}`}
               >
-                {renderInline(block.text, inverted, 0, lightSurface)}
+                {renderInline(block.text, inverted, 0, lightSurface, mentionHighlight)}
               </p>
             );
           }
@@ -241,7 +290,7 @@ export function MarkdownRenderer({
                     : 'bg-slate-50 dark:bg-[#191E28] border-slate-200 dark:border-[#2A303E] text-slate-700 dark:text-slate-300'
                 }`}
               >
-                {renderInline(block.text, inverted, 0, lightSurface)}
+                {renderInline(block.text, inverted, 0, lightSurface, mentionHighlight)}
               </blockquote>
             );
           case 'code':
@@ -272,7 +321,7 @@ export function MarkdownRenderer({
                       <span aria-hidden="true" className="font-mono text-sky-600 dark:text-sky-400 shrink-0 select-none">
                         {customGlyph}
                       </span>
-                      <span className="flex-1 min-w-0">{renderInline(item, inverted, 0, lightSurface)}</span>
+                      <span className="flex-1 min-w-0">{renderInline(item, inverted, 0, lightSurface, mentionHighlight)}</span>
                     </li>
                   ))}
                 </ul>
@@ -286,7 +335,7 @@ export function MarkdownRenderer({
                 } ${bodyTone}`}
               >
                 {block.items.map((item, i) => (
-                  <li key={i}>{renderInline(item, inverted, 0, lightSurface)}</li>
+                  <li key={i}>{renderInline(item, inverted, 0, lightSurface, mentionHighlight)}</li>
                 ))}
               </ul>
             );
