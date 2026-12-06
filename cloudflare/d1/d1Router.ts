@@ -275,6 +275,66 @@ export async function getReadyReadTargets(
   return results.filter((t): t is ResolvedD1Target => t !== null);
 }
 
+/**
+ * Splits resolved read targets into dedicated shard(s) first and Master DB (`DESK_DB`) fallback second.
+ * Ensures single-record lookups (unlisted tokens, document IDs, chunks) NEVER return a stale legacy
+ * Master DB copy when an authoritative dedicated shard already contains the record.
+ */
+export function partitionDedicatedFirstTargets(targets: readonly ResolvedD1Target[]): {
+  dedicated: ResolvedD1Target[];
+  fallbacks: ResolvedD1Target[];
+} {
+  const dedicated: ResolvedD1Target[] = [];
+  const fallbacks: ResolvedD1Target[] = [];
+  for (const t of targets) {
+    if (t.isDedicated) dedicated.push(t);
+    else fallbacks.push(t);
+  }
+  return { dedicated, fallbacks };
+}
+
+/**
+ * Deletes stale legacy rows from Master DB (`DESK_DB`) strictly AFTER a write to a dedicated shard
+ * has succeeded. Non-fatal by design so a transient Master DB error never fails an already-committed
+ * dedicated shard write.
+ */
+export async function cleanupLegacyMasterRows(
+  env: DeskMultiD1Bindings,
+  writeTarget: ResolvedD1Target,
+  statements: ReadonlyArray<{ sql: string; bindings: readonly unknown[] }>
+): Promise<number> {
+  if (!writeTarget.isDedicated || !env.DESK_DB || writeTarget.db === env.DESK_DB) {
+    return 0;
+  }
+  let executed = 0;
+  for (const stmt of statements) {
+    try {
+      await env.DESK_DB.prepare(stmt.sql)
+        .bind(...stmt.bindings)
+        .run();
+      executed += 1;
+    } catch {
+      // Non-fatal: dedicated shard already holds the authoritative copy
+    }
+  }
+  return executed;
+}
+
+/**
+ * Removes legacy `documents` and `document_payload_chunks` rows from `DESK_DB` after a document
+ * has been persisted to its dedicated per-app shard (`DB_DOCS`..`DB_CONTACTS`).
+ */
+export async function cleanupLegacyMasterDocumentRow(
+  env: DeskMultiD1Bindings,
+  writeTarget: ResolvedD1Target,
+  docId: string
+): Promise<number> {
+  return cleanupLegacyMasterRows(env, writeTarget, [
+    { sql: `DELETE FROM documents WHERE id = ?`, bindings: [docId] },
+    { sql: `DELETE FROM document_payload_chunks WHERE document_id = ?`, bindings: [docId] },
+  ]);
+}
+
 export interface ShardDocumentQueryResult {
   target: ResolvedD1Target;
   rows: Array<{ payload_json: string }>;

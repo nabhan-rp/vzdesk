@@ -205,12 +205,15 @@ import {
 } from './d1/autoMigrator';
 import {
   buildD1TopologySummary,
+  cleanupLegacyMasterDocumentRow,
+  cleanupLegacyMasterRows,
   DEFAULT_D1_CONCURRENCY,
   getReadyAppWriteDb,
   getReadyReadTargets,
   getReadyServiceWriteDb,
   mapWithConcurrency,
   mergeDeduplicatedShardDocuments,
+  partitionDedicatedFirstTargets,
   queryDocumentsFromD1Target,
   resolveAllDocumentReadDbs,
   resolveAppReadDbs,
@@ -387,6 +390,170 @@ async function resolveChatEventsDb(env: DeskWorkerEnv): Promise<D1Database | nul
   return target?.db || null;
 }
 
+async function loadWorkspaceR2ObjectById<T>(
+  env: DeskWorkerEnv,
+  id: string,
+  kind: 'asset' | 'font',
+  ownerSub?: string
+): Promise<T | null> {
+  const targets = await getReadyReadTargets(resolveServiceReadDbs(env, 'data'));
+  for (const target of targets) {
+    try {
+      const row = ownerSub
+        ? await target.db
+            .prepare(
+              `SELECT payload_json FROM workspace_r2_objects WHERE id = ? AND kind = ? AND owner_sub = ?`
+            )
+            .bind(id, kind, ownerSub)
+            .first<{ payload_json: string }>()
+        : await target.db
+            .prepare(`SELECT payload_json FROM workspace_r2_objects WHERE id = ? AND kind = ?`)
+            .bind(id, kind)
+            .first<{ payload_json: string }>();
+      if (row?.payload_json) {
+        return JSON.parse(row.payload_json) as T;
+      }
+    } catch {
+      // Try next fallback DB
+    }
+  }
+  return null;
+}
+
+async function listWorkspaceR2ObjectsByOwner<T extends { id: string }>(
+  env: DeskWorkerEnv,
+  ownerSub: string,
+  kind: 'asset' | 'font',
+  limit: number
+): Promise<T[]> {
+  const targets = await getReadyReadTargets(resolveServiceReadDbs(env, 'data'));
+  const byId = new Map<string, T>();
+  for (const target of targets) {
+    try {
+      const rows = await target.db
+        .prepare(
+          `SELECT payload_json FROM workspace_r2_objects WHERE kind = ? AND owner_sub = ? ORDER BY updated_at DESC LIMIT ?`
+        )
+        .bind(kind, ownerSub, limit)
+        .all<{ payload_json: string }>();
+      for (const r of rows.results || []) {
+        try {
+          const parsed = JSON.parse(r.payload_json) as T;
+          if (parsed?.id && !byId.has(parsed.id)) {
+            byId.set(parsed.id, parsed);
+          }
+        } catch {
+          // skip malformed
+        }
+      }
+    } catch {
+      // Try next fallback DB
+    }
+  }
+  return Array.from(byId.values()).slice(0, limit);
+}
+
+async function upsertWorkspaceR2Object(
+  env: DeskWorkerEnv,
+  params: {
+    id: string;
+    kind: 'asset' | 'font';
+    ownerSub: string;
+    r2Key: string;
+    payloadJson: string;
+    createdAt: string;
+    updatedAt: string;
+  }
+): Promise<boolean> {
+  const target = await getReadyServiceWriteDb(env, 'data');
+  if (!target) return false;
+  try {
+    await target.db
+      .prepare(
+        `INSERT INTO workspace_r2_objects (
+          id, kind, owner_sub, r2_key, payload_json, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          r2_key = excluded.r2_key,
+          payload_json = excluded.payload_json,
+          updated_at = excluded.updated_at`
+      )
+      .bind(
+        params.id,
+        params.kind,
+        params.ownerSub,
+        params.r2Key,
+        params.payloadJson,
+        params.createdAt,
+        params.updatedAt
+      )
+      .run();
+    await cleanupLegacyMasterRows(env, target, [
+      {
+        sql: `DELETE FROM workspace_r2_objects WHERE id = ? AND kind = ? AND owner_sub = ?`,
+        bindings: [params.id, params.kind, params.ownerSub],
+      },
+    ]);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function deleteWorkspaceR2ObjectEverywhere(
+  env: DeskWorkerEnv,
+  id: string,
+  kind: 'asset' | 'font',
+  ownerSub: string
+): Promise<void> {
+  const targets = await getReadyReadTargets(resolveServiceReadDbs(env, 'data'));
+  await Promise.all(
+    targets.map((target) =>
+      target.db
+        .prepare(`DELETE FROM workspace_r2_objects WHERE id = ? AND kind = ? AND owner_sub = ?`)
+        .bind(id, kind, ownerSub)
+        .run()
+        .catch(() => {})
+    )
+  );
+}
+
+async function countRemainingR2AssetRefs(
+  env: DeskWorkerEnv,
+  excludeAssetId: string,
+  r2Key?: string,
+  sha256?: string
+): Promise<number> {
+  if (!r2Key && !sha256) return 0;
+  const targets = await getReadyReadTargets(resolveServiceReadDbs(env, 'data'));
+  const seenIds = new Set<string>();
+  let remainingRefs = 0;
+  for (const target of targets) {
+    try {
+      const allRows = await target.db
+        .prepare(`SELECT id, payload_json FROM workspace_r2_objects WHERE kind = 'asset' AND id != ?`)
+        .bind(excludeAssetId)
+        .all<{ id: string; payload_json: string }>();
+      for (const row of allRows.results || []) {
+        if (!row.id || seenIds.has(row.id)) continue;
+        seenIds.add(row.id);
+        try {
+          const other = JSON.parse(row.payload_json) as WorkspaceAssetItem;
+          if (other.isShortcut) continue;
+          if ((r2Key && other.r2Key === r2Key) || (sha256 && other.sha256 === sha256)) {
+            remainingRefs += 1;
+          }
+        } catch {
+          // ignore malformed row
+        }
+      }
+    } catch {
+      // continue across shards
+    }
+  }
+  return remainingRefs;
+}
+
 async function ensureWorkspaceR2Table(env: DeskWorkerEnv): Promise<boolean> {
   const dataTarget = await getReadyServiceWriteDb(env, 'data');
   if (env.DESK_DB) {
@@ -469,6 +636,9 @@ async function saveUserFormPreferencesD1(
     )
     .bind(key, JSON.stringify(prefs), nowIso)
     .run();
+  await cleanupLegacyMasterRows(env, target, [
+    { sql: `DELETE FROM user_form_preferences WHERE user_key = ?`, bindings: [key] },
+  ]);
 }
 
 async function d1UpsertLogMaster(
@@ -688,35 +858,60 @@ function mapD1CowRevisionRow(r: Record<string, unknown>): CowRevisionDeltaRecord
 }
 
 async function d1ArchiveColdCowRevisionsToR2(env: DeskWorkerEnv, docId: string): Promise<void> {
-  if (!env.DESK_DB || !env.DESK_R2) return;
-  try {
-    // Keep newest COW_HOT_REVISION_WINDOW revisions hot in D1; gzip-archive older deltas to R2 indefinitely (zero deletion!)
-    const coldRows = await env.DESK_DB.prepare(
-      `SELECT rev_id, delta_json FROM cow_revision_deltas
-       WHERE doc_id = ? AND (storage_tier IS NULL OR storage_tier = 'd1_hot')
-       ORDER BY created_at DESC
-       LIMIT 25 OFFSET ?`
-    )
-      .bind(docId, COW_HOT_REVISION_WINDOW)
-      .all<{ rev_id: string; delta_json: string }>();
-    for (const row of coldRows.results || []) {
-      const archiveKey = `cow-archive/${docId}/${row.rev_id}.json.gz`;
-      const gzBytes = await gzipCompressUtf8(row.delta_json || '[]');
-      await env.DESK_R2.put(archiveKey, gzBytes, {
-        httpMetadata: { contentType: 'application/gzip' },
-        customMetadata: { documentId: docId, revId: row.rev_id },
-      });
-      await env.DESK_DB.prepare(
-        `UPDATE cow_revision_deltas
-         SET storage_tier = 'r2_gzip', archive_key = ?, compressed_bytes = ?, delta_json = '[]'
-         WHERE rev_id = ?`
-      )
-        .bind(archiveKey, gzBytes.byteLength, row.rev_id)
-        .run();
+  if (!env.DESK_R2) return;
+  const targets = await getReadyReadTargets(resolveServiceReadDbs(env, 'anf'));
+  if (targets.length === 0) return;
+  for (const target of targets) {
+    try {
+      // Keep newest COW_HOT_REVISION_WINDOW revisions hot in D1; gzip-archive older deltas to R2 indefinitely (zero deletion!)
+      const coldRows = await target.db
+        .prepare(
+          `SELECT rev_id, delta_json FROM cow_revision_deltas
+           WHERE doc_id = ? AND (storage_tier IS NULL OR storage_tier = 'd1_hot')
+           ORDER BY created_at DESC
+           LIMIT 25 OFFSET ?`
+        )
+        .bind(docId, COW_HOT_REVISION_WINDOW)
+        .all<{ rev_id: string; delta_json: string }>();
+      for (const row of coldRows.results || []) {
+        const archiveKey = `cow-archive/${docId}/${row.rev_id}.json.gz`;
+        const gzBytes = await gzipCompressUtf8(row.delta_json || '[]');
+        await env.DESK_R2.put(archiveKey, gzBytes, {
+          httpMetadata: { contentType: 'application/gzip' },
+          customMetadata: { documentId: docId, revId: row.rev_id },
+        });
+        await target.db
+          .prepare(
+            `UPDATE cow_revision_deltas
+             SET storage_tier = 'r2_gzip', archive_key = ?, compressed_bytes = ?, delta_json = '[]'
+             WHERE rev_id = ?`
+          )
+          .bind(archiveKey, gzBytes.byteLength, row.rev_id)
+          .run();
+      }
+    } catch {
+      // Keep inline in D1 if R2 archival fails transiently
     }
-  } catch {
-    // Keep inline in D1 if R2 archival fails transiently
   }
+}
+
+async function d1FindCowRevisionAcrossAnfTargets(
+  targets: readonly { db: D1Database }[],
+  docId: string,
+  revId: string
+): Promise<{ db: D1Database; row: Record<string, unknown> } | null> {
+  for (const t of targets) {
+    try {
+      const row = await t.db
+        .prepare(`SELECT * FROM cow_revision_deltas WHERE doc_id = ? AND rev_id = ?`)
+        .bind(docId, revId)
+        .first<Record<string, unknown>>();
+      if (row) return { db: t.db, row };
+    } catch {
+      // Try next fallback target
+    }
+  }
+  return null;
 }
 
 async function d1ReconstructRevisionPayload(
@@ -724,14 +919,11 @@ async function d1ReconstructRevisionPayload(
   docId: string,
   revId: string
 ): Promise<{ revision: CowRevisionDeltaRecord; payload: Record<string, unknown> } | null> {
-  if (!env.DESK_DB) return null;
-  const targetRow = await env.DESK_DB.prepare(
-    `SELECT * FROM cow_revision_deltas WHERE doc_id = ? AND rev_id = ?`
-  )
-    .bind(docId, revId)
-    .first<Record<string, unknown>>();
-  if (!targetRow) return null;
-  const target = mapD1CowRevisionRow(targetRow);
+  const targets = await getReadyReadTargets(resolveServiceReadDbs(env, 'anf'));
+  if (targets.length === 0) return null;
+  const targetHit = await d1FindCowRevisionAcrossAnfTargets(targets, docId, revId);
+  if (!targetHit) return null;
+  const target = mapD1CowRevisionRow(targetHit.row);
 
   const chain: CowRevisionDeltaRecord[] = [];
   let cur: CowRevisionDeltaRecord | undefined = target;
@@ -739,20 +931,26 @@ async function d1ReconstructRevisionPayload(
   while (cur && guard < 60) {
     chain.unshift(cur);
     if (cur.chainDepth === 0 || !cur.parentRevId) break;
-    const parentRow: Record<string, unknown> | null = await env.DESK_DB.prepare(
-      `SELECT * FROM cow_revision_deltas WHERE doc_id = ? AND rev_id = ?`
-    )
-      .bind(docId, cur.parentRevId)
-      .first<Record<string, unknown>>();
-    cur = parentRow ? mapD1CowRevisionRow(parentRow) : undefined;
+    const parentHit = await d1FindCowRevisionAcrossAnfTargets(targets, docId, cur.parentRevId);
+    cur = parentHit ? mapD1CowRevisionRow(parentHit.row) : undefined;
     guard += 1;
   }
 
-  const blobRow = await env.DESK_DB.prepare(
-    `SELECT payload_text, storage_tier, archive_key FROM cow_master_blobs WHERE blob_hash = ?`
-  )
-    .bind(chain[0].baseBlobHash)
-    .first<{ payload_text: string; storage_tier?: string; archive_key?: string }>();
+  let blobRow: { payload_text: string; storage_tier?: string; archive_key?: string } | null = null;
+  for (const t of targets) {
+    try {
+      const hit = await t.db
+        .prepare(`SELECT payload_text, storage_tier, archive_key FROM cow_master_blobs WHERE blob_hash = ?`)
+        .bind(chain[0].baseBlobHash)
+        .first<{ payload_text: string; storage_tier?: string; archive_key?: string }>();
+      if (hit) {
+        blobRow = hit;
+        break;
+      }
+    } catch {
+      // Try next fallback target
+    }
+  }
   if (!blobRow) return null;
 
   let basePayloadText = blobRow.payload_text;
@@ -785,7 +983,12 @@ async function d1PromoteRevisionToKeyframe(
   docId: string,
   revId: string
 ): Promise<boolean> {
-  if (!env.DESK_DB) return false;
+  const targets = await getReadyReadTargets(resolveServiceReadDbs(env, 'anf'));
+  if (targets.length === 0) return false;
+  const targetHit = await d1FindCowRevisionAcrossAnfTargets(targets, docId, revId);
+  if (!targetHit) return false;
+  const holderDb = targetHit.db;
+
   const reconstructed = await d1ReconstructRevisionPayload(env, docId, revId);
   if (!reconstructed) return false;
 
@@ -793,11 +996,12 @@ async function d1PromoteRevisionToKeyframe(
   const byteSize = utf8ByteLength(payloadText);
   const blobHash = sha256HexSync(payloadText);
 
-  await env.DESK_DB.prepare(
-    `INSERT OR IGNORE INTO cow_master_blobs
-     (blob_hash, owner_sub, encoding, payload_text, byte_size, ref_count, storage_tier, created_at)
-     VALUES (?, ?, 'json', ?, ?, 1, 'd1_hot', ?)`
-  )
+  await holderDb
+    .prepare(
+      `INSERT OR IGNORE INTO cow_master_blobs
+       (blob_hash, owner_sub, encoding, payload_text, byte_size, ref_count, storage_tier, created_at)
+       VALUES (?, ?, 'json', ?, ?, 1, 'd1_hot', ?)`
+    )
     .bind(
       blobHash,
       reconstructed.revision.actorSub,
@@ -811,20 +1015,20 @@ async function d1PromoteRevisionToKeyframe(
     await env.DESK_R2.delete(reconstructed.revision.archiveKey).catch(() => {});
   }
 
-  await env.DESK_DB.prepare(
-    `UPDATE cow_revision_deltas
-     SET base_blob_hash = ?, parent_rev_id = NULL, chain_depth = 0, strategy = 'cow_keyframe',
-         delta_json = '[]', delta_bytes = 0, logical_full_bytes = ?,
-         storage_tier = 'd1_hot', archive_key = NULL, compressed_bytes = NULL
-     WHERE doc_id = ? AND rev_id = ?`
-  )
+  await holderDb
+    .prepare(
+      `UPDATE cow_revision_deltas
+       SET base_blob_hash = ?, parent_rev_id = NULL, chain_depth = 0, strategy = 'cow_keyframe',
+           delta_json = '[]', delta_bytes = 0, logical_full_bytes = ?,
+           storage_tier = 'd1_hot', archive_key = NULL, compressed_bytes = NULL
+       WHERE doc_id = ? AND rev_id = ?`
+    )
     .bind(blobHash, byteSize, docId, revId)
     .run();
 
-  // Re-root any child delta revisions so chain_depth and base_blob_hash stay accurate
-  const allDocRevsRes = await env.DESK_DB.prepare(
-    `SELECT rev_id, parent_rev_id, chain_depth FROM cow_revision_deltas WHERE doc_id = ?`
-  )
+  // Re-root any child delta revisions on the same shard so chain_depth and base_blob_hash stay accurate
+  const allDocRevsRes = await holderDb
+    .prepare(`SELECT rev_id, parent_rev_id, chain_depth FROM cow_revision_deltas WHERE doc_id = ?`)
     .bind(docId)
     .all<{ rev_id: string; parent_rev_id: string | null; chain_depth: number }>();
   const rows = allDocRevsRes.results || [];
@@ -836,9 +1040,10 @@ async function d1PromoteRevisionToKeyframe(
       if (row.parent_rev_id === cur.id && Number(row.chain_depth) > 0 && !visited.has(row.rev_id)) {
         visited.add(row.rev_id);
         const nextDepth = cur.depth + 1;
-        await env.DESK_DB.prepare(
-          `UPDATE cow_revision_deltas SET base_blob_hash = ?, chain_depth = ? WHERE doc_id = ? AND rev_id = ?`
-        )
+        await holderDb
+          .prepare(
+            `UPDATE cow_revision_deltas SET base_blob_hash = ?, chain_depth = ? WHERE doc_id = ? AND rev_id = ?`
+          )
           .bind(blobHash, nextDepth, docId, row.rev_id)
           .run();
         queue.push({ id: row.rev_id, depth: nextDepth });
@@ -849,24 +1054,47 @@ async function d1PromoteRevisionToKeyframe(
 }
 
 async function d1GarbageCollectBlobs(env: DeskWorkerEnv, ownerSub: string): Promise<number> {
-  if (!env.DESK_DB) return 0;
-  const orphanRows = await env.DESK_DB.prepare(
-    `SELECT blob_hash, archive_key FROM cow_master_blobs
-     WHERE owner_sub = ?
-       AND blob_hash NOT IN (SELECT DISTINCT base_blob_hash FROM cow_revision_deltas)`
-  )
-    .bind(ownerSub)
-    .all<{ blob_hash: string; archive_key?: string | null }>();
-  const list = orphanRows.results || [];
-  for (const row of list) {
-    if (row.archive_key && env.DESK_R2) {
-      await env.DESK_R2.delete(row.archive_key).catch(() => {});
+  const targets = await getReadyReadTargets(resolveServiceReadDbs(env, 'anf'));
+  if (targets.length === 0) return 0;
+
+  // Gather referenced blob hashes across BOTH DB_ANF and Master DB before deleting any blob
+  const referencedHashes = new Set<string>();
+  for (const target of targets) {
+    try {
+      const refs = await target.db
+        .prepare(`SELECT DISTINCT base_blob_hash FROM cow_revision_deltas`)
+        .all<{ base_blob_hash: string }>();
+      for (const r of refs.results || []) {
+        if (r.base_blob_hash) referencedHashes.add(r.base_blob_hash);
+      }
+    } catch {
+      // continue
     }
-    await env.DESK_DB.prepare(`DELETE FROM cow_master_blobs WHERE blob_hash = ? AND owner_sub = ?`)
-      .bind(row.blob_hash, ownerSub)
-      .run();
   }
-  return list.length;
+
+  let deletedCount = 0;
+  for (const target of targets) {
+    try {
+      const ownerBlobs = await target.db
+        .prepare(`SELECT blob_hash, archive_key FROM cow_master_blobs WHERE owner_sub = ?`)
+        .bind(ownerSub)
+        .all<{ blob_hash: string; archive_key?: string | null }>();
+      for (const row of ownerBlobs.results || []) {
+        if (referencedHashes.has(row.blob_hash)) continue;
+        if (row.archive_key && env.DESK_R2) {
+          await env.DESK_R2.delete(row.archive_key).catch(() => {});
+        }
+        await target.db
+          .prepare(`DELETE FROM cow_master_blobs WHERE blob_hash = ? AND owner_sub = ?`)
+          .bind(row.blob_hash, ownerSub)
+          .run();
+        deletedCount += 1;
+      }
+    } catch {
+      // continue
+    }
+  }
+  return deletedCount;
 }
 
 async function d1DeleteCowRevisionSafe(
@@ -875,27 +1103,34 @@ async function d1DeleteCowRevisionSafe(
   revId: string,
   callerSub: string
 ): Promise<boolean> {
-  if (!env.DESK_DB) return false;
-  const targetRow = await env.DESK_DB.prepare(
-    `SELECT * FROM cow_revision_deltas WHERE doc_id = ? AND rev_id = ?`
-  )
-    .bind(docId, revId)
-    .first<Record<string, unknown>>();
-  if (!targetRow) return false;
-  const target = mapD1CowRevisionRow(targetRow);
+  const targets = await getReadyReadTargets(resolveServiceReadDbs(env, 'anf'));
+  if (targets.length === 0) return false;
+  const targetHit = await d1FindCowRevisionAcrossAnfTargets(targets, docId, revId);
+  if (!targetHit) return false;
+  const holderDb = targetHit.db;
+  const target = mapD1CowRevisionRow(targetHit.row);
 
-  const masterRow = await env.DESK_DB.prepare(
-    `SELECT owner_sub FROM log_masters WHERE master_id = ?`
-  )
-    .bind(target.masterId)
-    .first<{ owner_sub: string }>();
+  let masterRow: { owner_sub: string } | null = null;
+  for (const t of targets) {
+    try {
+      const hit = await t.db
+        .prepare(`SELECT owner_sub FROM log_masters WHERE master_id = ?`)
+        .bind(target.masterId)
+        .first<{ owner_sub: string }>();
+      if (hit) {
+        masterRow = hit;
+        break;
+      }
+    } catch {
+      // continue
+    }
+  }
   if (masterRow && masterRow.owner_sub !== callerSub && target.actorSub !== callerSub) {
     return false;
   }
 
-  const childRows = await env.DESK_DB.prepare(
-    `SELECT rev_id, chain_depth FROM cow_revision_deltas WHERE doc_id = ? AND parent_rev_id = ?`
-  )
+  const childRows = await holderDb
+    .prepare(`SELECT rev_id, chain_depth FROM cow_revision_deltas WHERE doc_id = ? AND parent_rev_id = ?`)
     .bind(docId, revId)
     .all<{ rev_id: string; chain_depth: number }>();
 
@@ -903,9 +1138,8 @@ async function d1DeleteCowRevisionSafe(
     if (Number(child.chain_depth) > 0) {
       await d1PromoteRevisionToKeyframe(env, docId, child.rev_id);
     } else {
-      await env.DESK_DB.prepare(
-        `UPDATE cow_revision_deltas SET parent_rev_id = ? WHERE doc_id = ? AND rev_id = ?`
-      )
+      await holderDb
+        .prepare(`UPDATE cow_revision_deltas SET parent_rev_id = ? WHERE doc_id = ? AND rev_id = ?`)
         .bind(target.parentRevId ?? null, docId, child.rev_id)
         .run();
     }
@@ -914,14 +1148,19 @@ async function d1DeleteCowRevisionSafe(
   if (target.archiveKey && env.DESK_R2) {
     await env.DESK_R2.delete(target.archiveKey).catch(() => {});
   }
-  await env.DESK_DB.prepare(`DELETE FROM cow_revision_deltas WHERE doc_id = ? AND rev_id = ?`)
+  await holderDb
+    .prepare(`DELETE FROM cow_revision_deltas WHERE doc_id = ? AND rev_id = ?`)
     .bind(docId, revId)
     .run();
-  await env.DESK_DB.prepare(
-    `UPDATE unified_audit_logs SET cow_rev_id = NULL WHERE cow_rev_id = ? AND owner_sub = ?`
-  )
-    .bind(revId, callerSub)
-    .run();
+  await Promise.all(
+    targets.map((t) =>
+      t.db
+        .prepare(`UPDATE unified_audit_logs SET cow_rev_id = NULL WHERE cow_rev_id = ? AND owner_sub = ?`)
+        .bind(revId, callerSub)
+        .run()
+        .catch(() => {})
+    )
+  );
   await d1GarbageCollectBlobs(env, callerSub);
   return true;
 }
@@ -930,61 +1169,77 @@ async function d1PruneOlderCowRevisions(
   env: DeskWorkerEnv,
   callerSub: string
 ): Promise<{ prunedRevisions: number; prunedBlobs: number; affectedDocIds: string[] }> {
-  if (!env.DESK_DB) return { prunedRevisions: 0, prunedBlobs: 0, affectedDocIds: [] };
-  const docsRes = await env.DESK_DB.prepare(
-    `SELECT DISTINCT d.doc_id
-     FROM cow_revision_deltas d
-     LEFT JOIN log_masters m ON m.master_id = d.master_id
-     WHERE m.owner_sub = ? OR (m.owner_sub IS NULL AND d.actor_sub = ?)`
-  )
-    .bind(callerSub, callerSub)
-    .all<{ doc_id: string }>();
+  const targets = await getReadyReadTargets(resolveServiceReadDbs(env, 'anf'));
+  if (targets.length === 0) return { prunedRevisions: 0, prunedBlobs: 0, affectedDocIds: [] };
 
   let prunedRevisions = 0;
-  const affectedDocIds: string[] = [];
+  const affectedDocIdSet = new Set<string>();
 
-  for (const row of docsRes.results || []) {
-    const docId = row.doc_id;
-    const revsRes = await env.DESK_DB.prepare(
-      `SELECT rev_id, chain_depth, strategy, archive_key FROM cow_revision_deltas
-       WHERE doc_id = ? ORDER BY created_at DESC`
-    )
-      .bind(docId)
-      .all<{ rev_id: string; chain_depth: number; strategy: string; archive_key?: string | null }>();
-    const revs = revsRes.results || [];
-    if (revs.length <= 1) continue;
+  for (const target of targets) {
+    try {
+      const docsRes = await target.db
+        .prepare(
+          `SELECT DISTINCT d.doc_id
+           FROM cow_revision_deltas d
+           LEFT JOIN log_masters m ON m.master_id = d.master_id
+           WHERE m.owner_sub = ? OR (m.owner_sub IS NULL AND d.actor_sub = ?)`
+        )
+        .bind(callerSub, callerSub)
+        .all<{ doc_id: string }>();
 
-    const newest = revs[0];
-    if (Number(newest.chain_depth) > 0 || newest.strategy === 'cow_delta') {
-      await d1PromoteRevisionToKeyframe(env, docId, newest.rev_id);
-    } else {
-      await env.DESK_DB.prepare(
-        `UPDATE cow_revision_deltas SET parent_rev_id = NULL WHERE doc_id = ? AND rev_id = ?`
-      )
-        .bind(docId, newest.rev_id)
-        .run();
-    }
+      for (const row of docsRes.results || []) {
+        const docId = row.doc_id;
+        const revsRes = await target.db
+          .prepare(
+            `SELECT rev_id, chain_depth, strategy, archive_key FROM cow_revision_deltas
+             WHERE doc_id = ? ORDER BY created_at DESC`
+          )
+          .bind(docId)
+          .all<{ rev_id: string; chain_depth: number; strategy: string; archive_key?: string | null }>();
+        const revs = revsRes.results || [];
+        if (revs.length <= 1) continue;
 
-    const older = revs.slice(1);
-    for (const oldRev of older) {
-      if (oldRev.archive_key && env.DESK_R2) {
-        await env.DESK_R2.delete(oldRev.archive_key).catch(() => {});
+        const newest = revs[0];
+        if (Number(newest.chain_depth) > 0 || newest.strategy === 'cow_delta') {
+          await d1PromoteRevisionToKeyframe(env, docId, newest.rev_id);
+        } else {
+          await target.db
+            .prepare(`UPDATE cow_revision_deltas SET parent_rev_id = NULL WHERE doc_id = ? AND rev_id = ?`)
+            .bind(docId, newest.rev_id)
+            .run();
+        }
+
+        const older = revs.slice(1);
+        for (const oldRev of older) {
+          if (oldRev.archive_key && env.DESK_R2) {
+            await env.DESK_R2.delete(oldRev.archive_key).catch(() => {});
+          }
+          await target.db
+            .prepare(`DELETE FROM cow_revision_deltas WHERE doc_id = ? AND rev_id = ?`)
+            .bind(docId, oldRev.rev_id)
+            .run();
+          await Promise.all(
+            targets.map((t) =>
+              t.db
+                .prepare(
+                  `UPDATE unified_audit_logs SET cow_rev_id = NULL WHERE cow_rev_id = ? AND owner_sub = ?`
+                )
+                .bind(oldRev.rev_id, callerSub)
+                .run()
+                .catch(() => {})
+            )
+          );
+          prunedRevisions += 1;
+        }
+        affectedDocIdSet.add(docId);
       }
-      await env.DESK_DB.prepare(`DELETE FROM cow_revision_deltas WHERE doc_id = ? AND rev_id = ?`)
-        .bind(docId, oldRev.rev_id)
-        .run();
-      await env.DESK_DB.prepare(
-        `UPDATE unified_audit_logs SET cow_rev_id = NULL WHERE cow_rev_id = ? AND owner_sub = ?`
-      )
-        .bind(oldRev.rev_id, callerSub)
-        .run();
-      prunedRevisions += 1;
+    } catch {
+      // continue across shards
     }
-    affectedDocIds.push(docId);
   }
 
   const prunedBlobs = await d1GarbageCollectBlobs(env, callerSub);
-  return { prunedRevisions, prunedBlobs, affectedDocIds };
+  return { prunedRevisions, prunedBlobs, affectedDocIds: Array.from(affectedDocIdSet) };
 }
 
 async function d1ComputeUnifiedLogStats(
@@ -992,7 +1247,8 @@ async function d1ComputeUnifiedLogStats(
   userSub: string,
   isOwner: boolean
 ): Promise<UnifiedLogStorageStats> {
-  if (!env.DESK_DB) {
+  const targets = await getReadyReadTargets(resolveServiceReadDbs(env, 'anf'));
+  if (targets.length === 0) {
     return {
       totalEvents: 0,
       totalCowRevisions: 0,
@@ -1004,38 +1260,76 @@ async function d1ComputeUnifiedLogStats(
       savedPercent: 0,
     };
   }
-  const eventCountRow = await env.DESK_DB.prepare(
-    `SELECT COUNT(*) AS total_cnt,
-            SUM(CASE WHEN storage_strategy = 'append_only' THEN 1 ELSE 0 END) AS append_cnt
-     FROM unified_audit_logs
-     WHERE (owner_sub = ? OR actor_sub = ? OR (? = 1 AND domain = 'moderation'))`
-  )
-    .bind(userSub, userSub, isOwner ? 1 : 0)
-    .first<{ total_cnt: number; append_cnt: number }>();
 
-  const revRows = await env.DESK_DB.prepare(
-    `SELECT base_blob_hash, delta_bytes, logical_full_bytes FROM cow_revision_deltas WHERE actor_sub = ? LIMIT 1000`
-  )
-    .bind(userSub)
-    .all<Record<string, unknown>>();
-  const blobRows = await env.DESK_DB.prepare(
-    `SELECT blob_hash, byte_size FROM cow_master_blobs WHERE owner_sub = ? LIMIT 1000`
-  )
-    .bind(userSub)
-    .all<Record<string, unknown>>();
+  const seenEventIds = new Set<string>();
+  let totalAppendOnlyEvents = 0;
+  const seenRevIds = new Set<string>();
+  const revisions: Array<{ baseBlobHash: string; deltaBytes: number; logicalFullBytes: number }> = [];
+  const seenBlobHashes = new Set<string>();
+  const blobs: Array<{ blobHash: string; byteSize: number }> = [];
+
+  for (const target of targets) {
+    try {
+      const evtRows = await target.db
+        .prepare(
+          `SELECT id, storage_strategy FROM unified_audit_logs
+           WHERE (owner_sub = ? OR actor_sub = ? OR (? = 1 AND domain = 'moderation'))
+           LIMIT 2000`
+        )
+        .bind(userSub, userSub, isOwner ? 1 : 0)
+        .all<{ id: string; storage_strategy?: string }>();
+      for (const e of evtRows.results || []) {
+        if (!e.id || seenEventIds.has(e.id)) continue;
+        seenEventIds.add(e.id);
+        if (e.storage_strategy === 'append_only') totalAppendOnlyEvents += 1;
+      }
+    } catch {
+      // continue
+    }
+    try {
+      const revRows = await target.db
+        .prepare(
+          `SELECT rev_id, base_blob_hash, delta_bytes, logical_full_bytes FROM cow_revision_deltas WHERE actor_sub = ? LIMIT 1000`
+        )
+        .bind(userSub)
+        .all<Record<string, unknown>>();
+      for (const r of revRows.results || []) {
+        const revId = String(r.rev_id || '');
+        if (!revId || seenRevIds.has(revId)) continue;
+        seenRevIds.add(revId);
+        revisions.push({
+          baseBlobHash: String(r.base_blob_hash),
+          deltaBytes: Number(r.delta_bytes || 0),
+          logicalFullBytes: Number(r.logical_full_bytes || 0),
+        });
+      }
+    } catch {
+      // continue
+    }
+    try {
+      const blobRows = await target.db
+        .prepare(`SELECT blob_hash, byte_size FROM cow_master_blobs WHERE owner_sub = ? LIMIT 1000`)
+        .bind(userSub)
+        .all<Record<string, unknown>>();
+      for (const b of blobRows.results || []) {
+        const hash = String(b.blob_hash || '');
+        if (!hash || seenBlobHashes.has(hash)) continue;
+        seenBlobHashes.add(hash);
+        blobs.push({
+          blobHash: hash,
+          byteSize: Number(b.byte_size || 0),
+        });
+      }
+    } catch {
+      // continue
+    }
+  }
 
   return computeCowStorageStats({
-    totalEvents: Number(eventCountRow?.total_cnt || 0),
-    totalAppendOnlyEvents: Number(eventCountRow?.append_cnt || 0),
-    revisions: (revRows.results || []).map((r) => ({
-      baseBlobHash: String(r.base_blob_hash),
-      deltaBytes: Number(r.delta_bytes || 0),
-      logicalFullBytes: Number(r.logical_full_bytes || 0),
-    })),
-    blobs: (blobRows.results || []).map((b) => ({
-      blobHash: String(b.blob_hash),
-      byteSize: Number(b.byte_size || 0),
-    })),
+    totalEvents: seenEventIds.size,
+    totalAppendOnlyEvents,
+    revisions,
+    blobs,
   });
 }
 
@@ -1053,7 +1347,9 @@ async function d1RecordDocumentCowChange(
     snapshotNote?: string;
   }
 ): Promise<string | undefined> {
-  if (!env.DESK_DB || !(await ensureUnifiedLogTables(env))) return undefined;
+  const anfTarget = await getReadyServiceWriteDb(env, 'anf');
+  if (!anfTarget) return undefined;
+  const anfDb = anfTarget.db;
   const nowIso = new Date().toISOString();
   const ownerSub = params.doc.ownerSub || params.actorSub;
 
@@ -1067,17 +1363,19 @@ async function d1RecordDocumentCowChange(
     for (const ch of params.doc.chatData?.channels || []) {
       for (const m of ch.messages) {
         if (prevIds.has(m.id) || !chatDb) continue;
-        const seqRow = await chatDb.prepare(
-          `SELECT COALESCE(MAX(seq_id), 0) AS max_seq FROM chat_message_events WHERE document_id = ? AND channel_id = ?`
-        )
+        const seqRow = await chatDb
+          .prepare(
+            `SELECT COALESCE(MAX(seq_id), 0) AS max_seq FROM chat_message_events WHERE document_id = ? AND channel_id = ?`
+          )
           .bind(params.doc.id, ch.id)
           .first<{ max_seq: number }>();
         const nextSeq = Number(seqRow?.max_seq || 0) + 1;
-        await chatDb.prepare(
-          `INSERT OR IGNORE INTO chat_message_events
-             (id, document_id, channel_id, channel_name, seq_id, sender_sub, sender_name, sender_email, message_text, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-        )
+        await chatDb
+          .prepare(
+            `INSERT OR IGNORE INTO chat_message_events
+               (id, document_id, channel_id, channel_name, seq_id, sender_sub, sender_name, sender_email, message_text, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          )
           .bind(
             m.id,
             params.doc.id,
@@ -1122,9 +1420,10 @@ async function d1RecordDocumentCowChange(
     nowIso,
   });
 
-  const latestRow = await env.DESK_DB.prepare(
-    `SELECT * FROM cow_revision_deltas WHERE doc_id = ? ORDER BY created_at DESC LIMIT 1`
-  )
+  // Read latest revision & existing blobs strictly from `anfDb` so new chains in DB_ANF
+  // always start with a self-contained keyframe/blob inside DB_ANF (zero broken cross-DB links).
+  const latestRow = await anfDb
+    .prepare(`SELECT * FROM cow_revision_deltas WHERE doc_id = ? ORDER BY created_at DESC LIMIT 1`)
     .bind(params.doc.id)
     .first<Record<string, unknown>>();
 
@@ -1132,12 +1431,12 @@ async function d1RecordDocumentCowChange(
     ? mapD1CowRevisionRow(latestRow)
     : null;
 
-  // Prefetch existing blob if latest exists to detect duplicates without extra queries
   const blobCache = new Map<string, CowMasterBlobRecord>();
-  const existingHashes = await env.DESK_DB.prepare(
-    `SELECT blob_hash, owner_sub, encoding, byte_size, ref_count, created_at
-     FROM cow_master_blobs WHERE owner_sub = ? ORDER BY created_at DESC LIMIT 60`
-  )
+  const existingHashes = await anfDb
+    .prepare(
+      `SELECT blob_hash, owner_sub, encoding, byte_size, ref_count, created_at
+       FROM cow_master_blobs WHERE owner_sub = ? ORDER BY created_at DESC LIMIT 60`
+    )
     .bind(ownerSub)
     .all<Record<string, unknown>>();
   for (const b of existingHashes.results || []) {
@@ -1187,10 +1486,11 @@ async function d1RecordDocumentCowChange(
         nowIso,
       });
       if (coalescedPlan.newBlob) {
-        await env.DESK_DB.prepare(
-          `INSERT OR IGNORE INTO cow_master_blobs (blob_hash, owner_sub, encoding, payload_text, byte_size, ref_count, storage_tier, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, 'd1_hot', ?)`
-        )
+        await anfDb
+          .prepare(
+            `INSERT OR IGNORE INTO cow_master_blobs (blob_hash, owner_sub, encoding, payload_text, byte_size, ref_count, storage_tier, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, 'd1_hot', ?)`
+          )
           .bind(
             coalescedPlan.newBlob.blobHash,
             coalescedPlan.newBlob.ownerSub,
@@ -1204,13 +1504,14 @@ async function d1RecordDocumentCowChange(
       }
       if (coalescedPlan.revision) {
         const r = coalescedPlan.revision;
-        await env.DESK_DB.prepare(
-          `UPDATE cow_revision_deltas
-           SET version = ?, base_blob_hash = ?, chain_depth = ?, strategy = ?,
-               delta_json = ?, changed_keys_json = ?, delta_bytes = ?, logical_full_bytes = ?,
-               summary_label = ?, created_at = ?
-           WHERE rev_id = ?`
-        )
+        await anfDb
+          .prepare(
+            `UPDATE cow_revision_deltas
+             SET version = ?, base_blob_hash = ?, chain_depth = ?, strategy = ?,
+                 delta_json = ?, changed_keys_json = ?, delta_bytes = ?, logical_full_bytes = ?,
+                 summary_label = ?, created_at = ?
+             WHERE rev_id = ?`
+          )
           .bind(
             r.version,
             r.baseBlobHash,
@@ -1251,10 +1552,11 @@ async function d1RecordDocumentCowChange(
     });
 
     if (plan.newBlob) {
-      await env.DESK_DB.prepare(
-        `INSERT OR IGNORE INTO cow_master_blobs (blob_hash, owner_sub, encoding, payload_text, byte_size, ref_count, storage_tier, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, 'd1_hot', ?)`
-      )
+      await anfDb
+        .prepare(
+          `INSERT OR IGNORE INTO cow_master_blobs (blob_hash, owner_sub, encoding, payload_text, byte_size, ref_count, storage_tier, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, 'd1_hot', ?)`
+        )
         .bind(
           plan.newBlob.blobHash,
           plan.newBlob.ownerSub,
@@ -1266,23 +1568,23 @@ async function d1RecordDocumentCowChange(
         )
         .run();
     } else if (plan.incrementBlobHash) {
-      await env.DESK_DB.prepare(
-        `UPDATE cow_master_blobs SET ref_count = ref_count + 1 WHERE blob_hash = ?`
-      )
+      await anfDb
+        .prepare(`UPDATE cow_master_blobs SET ref_count = ref_count + 1 WHERE blob_hash = ?`)
         .bind(plan.incrementBlobHash)
         .run();
     }
 
     if (plan.revision) {
       const r = plan.revision;
-      await env.DESK_DB.prepare(
-        `INSERT INTO cow_revision_deltas (
-           rev_id, master_id, doc_id, version, base_blob_hash, parent_rev_id, chain_depth,
-           strategy, delta_json, changed_keys_json, delta_bytes, logical_full_bytes,
-           is_named_snapshot, snapshot_note, storage_tier,
-           actor_sub, actor_name, summary_label, created_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'd1_hot', ?, ?, ?, ?)`
-      )
+      await anfDb
+        .prepare(
+          `INSERT INTO cow_revision_deltas (
+             rev_id, master_id, doc_id, version, base_blob_hash, parent_rev_id, chain_depth,
+             strategy, delta_json, changed_keys_json, delta_bytes, logical_full_bytes,
+             is_named_snapshot, snapshot_note, storage_tier,
+             actor_sub, actor_name, summary_label, created_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'd1_hot', ?, ?, ?, ?)`
+        )
         .bind(
           r.revId,
           r.masterId,
@@ -1328,12 +1630,13 @@ async function d1RecordDocumentCowChange(
 
   let updatedUnifiedInPlace = false;
   if (didCoalesce && committedRevision) {
-    const updRes = await env.DESK_DB.prepare(
-      `UPDATE unified_audit_logs
-       SET title = ?, storage_strategy = ?, delta_bytes = ?, logical_full_bytes = ?,
-           summary_note = ?, meta_delta_json = ?, created_at = ?
-       WHERE cow_rev_id = ? AND entity_id = ? AND action_code = ?`
-    )
+    const updRes = await anfDb
+      .prepare(
+        `UPDATE unified_audit_logs
+         SET title = ?, storage_strategy = ?, delta_bytes = ?, logical_full_bytes = ?,
+             summary_note = ?, meta_delta_json = ?, created_at = ?
+         WHERE cow_rev_id = ? AND entity_id = ? AND action_code = ?`
+      )
       .bind(
         params.doc.title.slice(0, 180),
         committedRevision.strategy || 'metadata_only',
@@ -1645,28 +1948,17 @@ async function offloadBase64AssetToR2(
   const sha256 = await sha256HexBytes(input.bytes);
   const effectiveOwner = ownerSub || 'auth0|workspace';
   const ownerHash = (await sha256Hex(effectiveOwner)).slice(0, 16);
-  const dataDb = await resolveDataObjectsDb(env);
 
   // Deduplicate by SHA-256 against owner's existing R2 assets (DB_DATA with Master fallback)
-  if (dataDb) {
-    try {
-      const existingRows = await dataDb.prepare(
-        `SELECT payload_json FROM workspace_r2_objects WHERE kind = 'asset' AND owner_sub = ? LIMIT 120`
-      )
-        .bind(effectiveOwner)
-        .all<{ payload_json: string }>();
-      for (const row of existingRows.results) {
-        try {
-          const item = JSON.parse(row.payload_json) as WorkspaceAssetItem;
-          if (!item.trashedAt && (item.sha256 === sha256 || item.originalSha256 === sha256)) {
-            return item.remoteUrl || `/api/assets/file/${item.id}`;
-          }
-        } catch {
-          // ignore malformed
-        }
-      }
-    } catch {
-      // continue to upload
+  const existingAssets = await listWorkspaceR2ObjectsByOwner<WorkspaceAssetItem>(
+    env,
+    effectiveOwner,
+    'asset',
+    120
+  );
+  for (const item of existingAssets) {
+    if (!item.trashedAt && (item.sha256 === sha256 || item.originalSha256 === sha256)) {
+      return item.remoteUrl || `/api/assets/file/${item.id}`;
     }
   }
 
@@ -1708,17 +2000,15 @@ async function offloadBase64AssetToR2(
     uploadedAt: nowIso,
   };
 
-  if (dataDb) {
-    await dataDb.prepare(
-      `INSERT INTO workspace_r2_objects (
-        id, kind, owner_sub, r2_key, payload_json, created_at, updated_at
-      ) VALUES (?, 'asset', ?, ?, ?, ?, ?)
-      ON CONFLICT(id) DO UPDATE SET payload_json = excluded.payload_json, updated_at = excluded.updated_at`
-    )
-      .bind(entry.id, effectiveOwner, r2Key, JSON.stringify(entry), nowIso, nowIso)
-      .run()
-      .catch(() => {});
-  }
+  await upsertWorkspaceR2Object(env, {
+    id: entry.id,
+    kind: 'asset',
+    ownerSub: effectiveOwner,
+    r2Key,
+    payloadJson: JSON.stringify(entry),
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  });
   if (env.DESK_KV) {
     await env.DESK_KV.put(`r2asset:${entry.id}`, JSON.stringify(entry)).catch(() => {});
     await env.DESK_KV.put(`r2asset_idx:${ownerHash}:${entry.id}`, JSON.stringify(entry)).catch(() => {});
@@ -1990,23 +2280,28 @@ async function loadChunksForDoc(
   hintDocType?: DeskDocType
 ): Promise<DocumentPayloadChunkRow[]> {
   const candidates = await getReadyReadTargets(resolveAllDocumentReadDbs(env, hintDocType));
-  for (const target of candidates) {
-    try {
-      const res = await target.db
-        .prepare(
-          `SELECT document_id, chunk_index, total_chunks, encoding, sha256, chunk_data, updated_at
-           FROM document_payload_chunks
-           WHERE document_id = ?
-           ORDER BY chunk_index ASC`
-        )
-        .bind(docId)
-        .all<DocumentPayloadChunkRow>();
-      if (res.results && res.results.length > 0) {
-        return res.results;
+  const { dedicated, fallbacks } = partitionDedicatedFirstTargets(candidates);
+
+  for (const group of [dedicated, fallbacks]) {
+    if (group.length === 0) continue;
+    const results = await mapWithConcurrency(group, DEFAULT_D1_CONCURRENCY, async (target) => {
+      try {
+        const res = await target.db
+          .prepare(
+            `SELECT document_id, chunk_index, total_chunks, encoding, sha256, chunk_data, updated_at
+             FROM document_payload_chunks
+             WHERE document_id = ?
+             ORDER BY chunk_index ASC`
+          )
+          .bind(docId)
+          .all<DocumentPayloadChunkRow>();
+        return res.results && res.results.length > 0 ? res.results : null;
+      } catch {
+        return null;
       }
-    } catch {
-      // Try next shard / Master fallback
-    }
+    });
+    const hit = results.find((rows): rows is DocumentPayloadChunkRow[] => Boolean(rows && rows.length > 0));
+    if (hit) return hit;
   }
   return [];
 }
@@ -2149,6 +2444,9 @@ async function syncPublicationIndex(
         .run()
         .catch(() => {});
     }
+    await cleanupLegacyMasterRows(env, pubTarget, [
+      { sql: `DELETE FROM document_publications WHERE document_id = ?`, bindings: [doc.id] },
+    ]);
   } else {
     const pubReadTargets = await getReadyReadTargets(resolveServiceReadDbs(env, 'pub'));
     await Promise.all(
@@ -2294,52 +2592,83 @@ let lastIdleFlushCheckMs = 0;
  * then deletes their temporary D1 chunks to reclaim D1 space.
  */
 async function flushIdleChunkedDocumentsToR2(env: DeskWorkerEnv): Promise<number> {
-  if (!env.DESK_DB || !env.DESK_R2) return 0;
+  if (!env.DESK_R2) return 0;
   const nowMs = Date.now();
   if (nowMs - lastIdleFlushCheckMs < 60_000) return 0;
   lastIdleFlushCheckMs = nowMs;
 
   try {
-    await ensureTieredStorageTables(env);
-    const candidates = await env.DESK_DB.prepare(
-      `SELECT id, payload_json
-       FROM documents
-       WHERE payload_json LIKE '%"tier":"d1_chunked"%'
-       ORDER BY updated_at ASC
-       LIMIT 5`
-    ).all<{ id: string; payload_json: string }>();
+    const readTargets = await getReadyReadTargets(resolveAllDocumentReadDbs(env));
+    if (readTargets.length === 0) return 0;
 
     let flushed = 0;
-    for (const row of candidates.results || []) {
+    const maxTotalFlush = 5;
+    for (const target of readTargets) {
+      if (flushed >= maxTotalFlush) break;
       try {
-        const parsed = JSON.parse(row.payload_json) as StoredDocumentStubEnvelope;
-        if (!isTieredStorageStub(parsed) || !shouldFlushChunkedDocToR2(parsed, nowMs)) {
-          continue;
+        const remaining = maxTotalFlush - flushed;
+        const candidates = await target.db
+          .prepare(
+            `SELECT id, payload_json
+             FROM documents
+             WHERE payload_json LIKE '%"tier":"d1_chunked"%'
+             ORDER BY updated_at ASC
+             LIMIT ?`
+          )
+          .bind(remaining)
+          .all<{ id: string; payload_json: string }>();
+
+        for (const row of candidates.results || []) {
+          if (flushed >= maxTotalFlush) break;
+          try {
+            const parsed = JSON.parse(row.payload_json) as StoredDocumentStubEnvelope;
+            if (!isTieredStorageStub(parsed) || !shouldFlushChunkedDocToR2(parsed, nowMs)) {
+              continue;
+            }
+            const shardChunksRes = await target.db
+              .prepare(
+                `SELECT document_id, chunk_index, total_chunks, encoding, sha256, chunk_data, updated_at
+                 FROM document_payload_chunks
+                 WHERE document_id = ?
+                 ORDER BY chunk_index ASC`
+              )
+              .bind(parsed.id)
+              .all<DocumentPayloadChunkRow>();
+            const chunks =
+              shardChunksRes.results && shardChunksRes.results.length > 0
+                ? shardChunksRes.results
+                : await loadChunksForDoc(env, parsed.id, parsed.type);
+            if (!chunks.length) continue;
+            const compacted = await buildIdleR2CompactionFromChunks(
+              parsed,
+              chunks,
+              new Date(nowMs).toISOString()
+            );
+            await env.DESK_R2.put(compacted.r2Key, compacted.r2Bytes, {
+              httpMetadata: {
+                contentType: 'application/gzip',
+              },
+              customMetadata: {
+                documentId: parsed.id,
+                tier: 'r2_offload',
+                sha256: compacted.updatedMeta.sha256 || '',
+              },
+            });
+            await target.db
+              .prepare(`UPDATE documents SET payload_json = ?, r2_object_key = ? WHERE id = ?`)
+              .bind(compacted.updatedStubJson, compacted.r2Key, parsed.id)
+              .run();
+            await target.db
+              .prepare(`DELETE FROM document_payload_chunks WHERE document_id = ?`)
+              .bind(parsed.id)
+              .run();
+            flushed += 1;
+          } catch {
+            // Leave chunks intact if compaction fails so no data is ever lost
+          }
         }
-        const chunks = await loadChunksForDoc(env, parsed.id);
-        if (!chunks.length) continue;
-        const compacted = await buildIdleR2CompactionFromChunks(parsed, chunks, new Date(nowMs).toISOString());
-        await env.DESK_R2.put(compacted.r2Key, compacted.r2Bytes, {
-          httpMetadata: {
-            contentType: 'application/gzip',
-          },
-          customMetadata: {
-            documentId: parsed.id,
-            tier: 'r2_offload',
-            sha256: compacted.updatedMeta.sha256 || '',
-          },
-        });
-        await env.DESK_DB.prepare(
-          `UPDATE documents SET payload_json = ?, r2_object_key = ? WHERE id = ?`
-        )
-          .bind(compacted.updatedStubJson, compacted.r2Key, parsed.id)
-          .run();
-        await env.DESK_DB.prepare(`DELETE FROM document_payload_chunks WHERE document_id = ?`)
-          .bind(parsed.id)
-          .run();
-        flushed += 1;
       } catch {
-        // Leave chunks intact if compaction fails so no data is ever lost
+        // Continue scanning remaining shards
       }
     }
     return flushed;
@@ -2442,6 +2771,13 @@ async function saveSharedBucket(env: DeskWorkerEnv, bucket: SharedBucket): Promi
           bucket.updatedAt
         )
         .run();
+      await cleanupLegacyMasterRows(env, dataTarget, [
+        { sql: `DELETE FROM shared_buckets WHERE id = ?`, bindings: [bucket.id] },
+        {
+          sql: `DELETE FROM documents WHERE id = ? AND type = 'shared_bucket'`,
+          bindings: [bucket.id],
+        },
+      ]);
       return;
     } catch {
       // fallback to KV
@@ -2833,6 +3169,9 @@ async function saveDocument(env: DeskWorkerEnv, doc: DeskDocument): Promise<Desk
           .catch(() => {});
       }
 
+      // Delete stale legacy row + chunks in Master DB (`DESK_DB`) strictly AFTER dedicated shard write succeeded
+      await cleanupLegacyMasterDocumentRow(env, writeTarget, workingDoc.id);
+
       if (fullFormResponsesForCaller && plan.cleanDoc.formData) {
         return {
           ...plan.cleanDoc,
@@ -2973,30 +3312,78 @@ async function loadUnlistedDocByToken(
   hintDocType?: DeskDocType
 ): Promise<DeskDocument | null> {
   const commSecret = resolveCommEncryptionSecret(env);
-  const candidates = await getReadyReadTargets(resolveAllDocumentReadDbs(env, hintDocType));
-  for (const target of candidates) {
-    try {
-      const row = await target.db
-        .prepare(`SELECT payload_json FROM documents WHERE visibility = 'unlisted' AND unlisted_token = ? LIMIT 1`)
-        .bind(token)
-        .first<{ payload_json: string }>();
-      if (row?.payload_json) {
-        const rehydrated = await rehydrateDocumentFromTieredStorage(row.payload_json, {
+
+  const queryTokenAcrossTargets = async (
+    rawTargets: ReturnType<typeof resolveAllDocumentReadDbs>
+  ): Promise<{ matched: boolean; doc: DeskDocument | null }> => {
+    const candidates = await getReadyReadTargets(rawTargets);
+    const { dedicated, fallbacks } = partitionDedicatedFirstTargets(candidates);
+
+    for (const group of [dedicated, fallbacks]) {
+      if (group.length === 0) continue;
+      const results = await mapWithConcurrency(group, DEFAULT_D1_CONCURRENCY, async (target) => {
+        try {
+          const row = await target.db
+            .prepare(`SELECT payload_json FROM documents WHERE unlisted_token = ? LIMIT 1`)
+            .bind(token)
+            .first<{ payload_json: string }>();
+          return row?.payload_json || null;
+        } catch {
+          return null;
+        }
+      });
+      const raw = results.find((r): r is string => Boolean(r));
+      if (raw) {
+        const parsedHint = (() => {
+          try {
+            return (JSON.parse(raw) as { type?: DeskDocType }).type;
+          } catch {
+            return hintDocType;
+          }
+        })();
+        const rehydrated = await rehydrateDocumentFromTieredStorage(raw, {
           commSecret,
-          loadChunks: (docId) => loadChunksForDoc(env, docId, hintDocType),
+          loadChunks: (docId) => loadChunksForDoc(env, docId, parsedHint),
           loadR2Object: (r2Key) => loadR2Bytes(env, r2Key),
         });
-        if (rehydrated.deletedAt || isExpiredRecycleBinItem(rehydrated)) return null;
-        return rehydrated;
+        // Authoritative shard match: if revoked, soft-deleted, or expired, do NOT fall back to a stale Master row
+        if (
+          rehydrated.deletedAt ||
+          isExpiredRecycleBinItem(rehydrated) ||
+          rehydrated.sharing.visibility !== 'unlisted' ||
+          rehydrated.sharing.unlistedToken !== token
+        ) {
+          return { matched: true, doc: null };
+        }
+        return { matched: true, doc: rehydrated };
       }
-    } catch {
-      // try next shard
+    }
+    return { matched: false, doc: null };
+  };
+
+  // 1. Fast path: check hinted app shard first (e.g. `forms.vz.gay` -> `DB_FORMS`)
+  if (hintDocType) {
+    const hintedOnlyDedicated = resolveAppReadDbs(env, hintDocType).filter((t) => t.isDedicated);
+    if (hintedOnlyDedicated.length > 0) {
+      const hintedRes = await queryTokenAcrossTargets(hintedOnlyDedicated);
+      if (hintedRes.matched) return hintedRes.doc;
     }
   }
 
+  // 2. Full dedicated-first scan across all 17 app shards, then Master DB (`DESK_DB`) fallback
+  const fullRes = await queryTokenAcrossTargets(resolveAllDocumentReadDbs(env));
+  if (fullRes.matched) return fullRes.doc;
+
   const all = await loadAllDocuments(env, { filterDocType: hintDocType });
-  return (
+  const fromHint =
     all.find(
+      (d) => !d.deletedAt && d.sharing.visibility === 'unlisted' && d.sharing.unlistedToken === token
+    ) ?? null;
+  if (fromHint || !hintDocType) return fromHint;
+
+  const allUnfiltered = await loadAllDocuments(env);
+  return (
+    allUnfiltered.find(
       (d) => !d.deletedAt && d.sharing.visibility === 'unlisted' && d.sharing.unlistedToken === token
     ) ?? null
   );
@@ -3206,7 +3593,7 @@ export default {
     const isHttps = url.protocol === 'https:';
 
     // Opportunistic idle Tier 2 (D1 Chunks) -> Tier 3 (R2) compaction in background (0ms latency impact)
-    if (ctx && env.DESK_DB && env.DESK_R2 && pathname.startsWith('/api/')) {
+    if (ctx && env.DESK_R2 && pathname.startsWith('/api/')) {
       ctx.waitUntil(flushIdleChunkedDocumentsToR2(env));
     }
 
@@ -3948,16 +4335,17 @@ export default {
       };
       const saved = await saveDocument(env, updated);
       await syncDocumentToRoom(env, saved);
-      if (env.DESK_DB) {
+      const formsTarget = await getReadyAppWriteDb(env, 'forms');
+      if (formsTarget) {
         try {
-          await ensureTieredStorageTables(env);
-          await env.DESK_DB.prepare(
-            `INSERT INTO form_responses (id, document_id, respondent, values_json, submitted_at)
-             VALUES (?, ?, ?, ?, ?)
-             ON CONFLICT(id) DO UPDATE SET
-               respondent = excluded.respondent,
-               values_json = excluded.values_json`
-          )
+          await formsTarget.db
+            .prepare(
+              `INSERT INTO form_responses (id, document_id, respondent, values_json, submitted_at)
+               VALUES (?, ?, ?, ?, ?)
+               ON CONFLICT(id) DO UPDATE SET
+                 respondent = excluded.respondent,
+                 values_json = excluded.values_json`
+            )
             .bind(
               updatedRecord.id,
               docId,
@@ -3966,6 +4354,12 @@ export default {
               updatedRecord.submittedAt
             )
             .run();
+          await cleanupLegacyMasterRows(env, formsTarget, [
+            {
+              sql: `DELETE FROM form_responses WHERE document_id = ? AND id = ?`,
+              bindings: [docId, updatedRecord.id],
+            },
+          ]);
         } catch {
           // Optional secondary table
         }
@@ -3994,19 +4388,17 @@ export default {
         );
       }
 
-      // Remove from D1 `form_responses` first so loadDocumentById does not re-hydrate the deleted row
-      if (env.DESK_DB) {
-        try {
-          await ensureTieredStorageTables(env);
-          await env.DESK_DB.prepare(
-            `DELETE FROM form_responses WHERE document_id = ? AND id = ?`
-          )
+      // Remove from D1 `form_responses` across BOTH DB_FORMS and legacy DESK_DB so deleted responses never resurrect
+      const formDeleteTargets = await getReadyReadTargets(resolveAppReadDbs(env, 'forms'));
+      await Promise.all(
+        formDeleteTargets.map((t) =>
+          t.db
+            .prepare(`DELETE FROM form_responses WHERE document_id = ? AND id = ?`)
             .bind(docId, responseId)
-            .run();
-        } catch {
-          // Non-fatal if secondary table is absent
-        }
-      }
+            .run()
+            .catch(() => {})
+        )
+      );
 
       const existing = await loadDocumentById(env, docId);
       if (!existing || existing.deletedAt || existing.type !== 'forms' || !existing.formData) {
@@ -4255,15 +4647,22 @@ export default {
 
         const saved = await saveDocument(env, updated);
         await syncDocumentToRoom(env, saved);
-        if (env.DESK_DB) {
+        const formsTarget = await getReadyAppWriteDb(env, 'forms');
+        if (formsTarget) {
           try {
-            await ensureTieredStorageTables(env);
-            await env.DESK_DB.prepare(
-              `INSERT OR REPLACE INTO form_responses (id, document_id, respondent, values_json, submitted_at)
-               VALUES (?, ?, ?, ?, ?)`
-            )
+            await formsTarget.db
+              .prepare(
+                `INSERT OR REPLACE INTO form_responses (id, document_id, respondent, values_json, submitted_at)
+                 VALUES (?, ?, ?, ?, ?)`
+              )
               .bind(record.id, docId, record.respondent, JSON.stringify(record.values), record.submittedAt)
               .run();
+            await cleanupLegacyMasterRows(env, formsTarget, [
+              {
+                sql: `DELETE FROM form_responses WHERE document_id = ? AND id = ?`,
+                bindings: [docId, record.id],
+              },
+            ]);
           } catch {
             // Optional secondary table
           }
@@ -4627,13 +5026,12 @@ export default {
         };
 
         const saved = await saveDocument(env, updated);
-        // Persist tiered revision snapshot (5 newest small revisions hot in D1, older or >128 KB gzipped in R2)
-        if (env.DESK_DB) {
+        // Persist tiered revision snapshot to the document's dedicated app shard (with Master fallback)
+        const revTarget = await getReadyAppWriteDb(env, saved.type);
+        if (revTarget) {
           try {
-            await ensureTieredStorageTables(env);
-            const cntRow = await env.DESK_DB.prepare(
-              `SELECT COUNT(*) AS cnt FROM document_revisions WHERE document_id = ?`
-            )
+            const cntRow = await revTarget.db
+              .prepare(`SELECT COUNT(*) AS cnt FROM document_revisions WHERE document_id = ?`)
               .bind(docId)
               .first<{ cnt: number }>();
             const revId = linkedCowRevId || `rev_${randomHex(8)}`;
@@ -4651,15 +5049,18 @@ export default {
                 customMetadata: { documentId: docId, revId, version: String(saved.version) },
               });
             }
-            await env.DESK_DB.prepare(
-              `INSERT OR REPLACE INTO document_revisions (
-                id, document_id, version, author_name, snapshot_json, r2_object_key, encoding, created_at
-              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-            )
+            const revAuthorSub = user.sub || saved.ownerSub || 'auth0|workspace';
+            await revTarget.db
+              .prepare(
+                `INSERT OR REPLACE INTO document_revisions (
+                  id, document_id, version, author_sub, author_name, snapshot_json, r2_object_key, encoding, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+              )
               .bind(
                 revId,
                 docId,
                 saved.version,
+                revAuthorSub,
                 normalizedActor.actorName,
                 revPlan.snapshotJson,
                 revPlan.r2ObjectKey,
@@ -5061,8 +5462,10 @@ export default {
         'Cache-Control': 'private, no-store',
       };
 
+      const unlistedHostDocType = resolveHostContext(hostname, pathname, url.search).appType;
+
       if (!subAction && request.method === 'GET') {
-        let roomFound = await loadUnlistedDocByToken(env, token);
+        let roomFound = await loadUnlistedDocByToken(env, token, unlistedHostDocType);
         const personalKeyParam = url.searchParams.get('key')?.trim() || '';
         if (!roomFound && personalKeyParam) {
           const allDocs = await loadAllDocuments(env);
@@ -5158,7 +5561,7 @@ export default {
             noIndexHeaders
           );
         }
-        const found = await loadUnlistedDocByToken(env, token);
+        const found = await loadUnlistedDocByToken(env, token, unlistedHostDocType);
         if (!found) {
           return jsonRes({ error: 'Unlisted share link not found or revoked.' }, 404, noIndexHeaders);
         }
@@ -5259,7 +5662,7 @@ export default {
         let allowedChannelIds: string[] = [];
         let isChannelScoped = false;
 
-        const roomMatch = await loadUnlistedDocByToken(env, token);
+        const roomMatch = await loadUnlistedDocByToken(env, token, 'chat');
         if (roomMatch && roomMatch.type === 'chat' && roomMatch.chatData) {
           if (resolveUnlistedRole(roomMatch.sharing) !== 'editor') {
             return jsonRes(
@@ -5400,7 +5803,7 @@ export default {
         let isChannelScoped = false;
         let channelScopedAccess: ChatAccessResolution | null = null;
 
-        const roomMatch = await loadUnlistedDocByToken(env, token);
+        const roomMatch = await loadUnlistedDocByToken(env, token, unlistedHostDocType);
         if (roomMatch) {
           if (resolveUnlistedRole(roomMatch.sharing) !== 'editor') {
             return jsonRes(
@@ -5564,7 +5967,7 @@ export default {
         let canWrite = false;
         let chatAccess: ChatAccessResolution | undefined;
 
-        const roomMatch = await loadUnlistedDocByToken(env, token);
+        const roomMatch = await loadUnlistedDocByToken(env, token, unlistedHostDocType);
         if (roomMatch) {
           targetDoc = roomMatch;
           canWrite = resolveUnlistedRole(roomMatch.sharing) === 'editor';
@@ -6320,13 +6723,49 @@ export default {
         return jsonRes({ error: validation.error }, 400);
       }
 
-      const existingRows = await anfWriteTarget.db
-        .prepare(`SELECT id, size_bytes FROM anf_cloud_backups WHERE owner_sub = ?`)
-        .bind(auth.user.sub)
-        .all<{ id: string; size_bytes: number }>();
+      const anfQuotaTargets = await getReadyReadTargets(resolveServiceReadDbs(env, 'anf'));
+      const seenBackupSizes = new Map<string, number>();
+      for (const t of anfQuotaTargets) {
+        try {
+          const rows = await t.db
+            .prepare(`SELECT id, size_bytes FROM anf_cloud_backups WHERE owner_sub = ?`)
+            .bind(auth.user.sub)
+            .all<{ id: string; size_bytes: number }>();
+          for (const r of rows.results || []) {
+            if (r.id && !seenBackupSizes.has(r.id)) {
+              seenBackupSizes.set(r.id, Number(r.size_bytes || 0));
+            }
+          }
+        } catch {
+          // continue
+        }
+        if (t.bindingName === 'DESK_DB') {
+          try {
+            const legacyRows = await t.db
+              .prepare(
+                `SELECT id, payload_json FROM documents WHERE type = 'anf_cloud_backup' AND owner_sub = ?`
+              )
+              .bind(auth.user.sub)
+              .all<{ id: string; payload_json: string }>();
+            for (const lr of legacyRows.results || []) {
+              if (!lr.id || seenBackupSizes.has(lr.id)) continue;
+              let sz = 0;
+              try {
+                const parsed = JSON.parse(lr.payload_json) as { sizeBytes?: number };
+                sz = Number(parsed.sizeBytes || 0);
+              } catch {
+                sz = 0;
+              }
+              seenBackupSizes.set(lr.id, sz);
+            }
+          } catch {
+            // continue
+          }
+        }
+      }
 
-      const existingCount = existingRows.results.length;
-      const existingBytes = existingRows.results.reduce((sum, r) => sum + Number(r.size_bytes || 0), 0);
+      const existingCount = seenBackupSizes.size;
+      const existingBytes = Array.from(seenBackupSizes.values()).reduce((sum, sz) => sum + sz, 0);
 
       if (existingCount >= ANF_CLOUD_BACKUP_MAX_ITEMS) {
         return jsonRes(
@@ -6543,19 +6982,11 @@ export default {
       if (!ASSET_OBJECT_ID_PATTERN.test(assetId)) {
         return jsonRes({ error: 'ID aset tidak valid.' }, 400);
       }
-      let meta: WorkspaceAssetItem | null = null;
-      if (env.DESK_DB && (await ensureWorkspaceR2Table(env))) {
-        try {
-          const row = await env.DESK_DB.prepare(
-            `SELECT payload_json FROM workspace_r2_objects WHERE id = ? AND kind = 'asset'`
-          )
-            .bind(assetId)
-            .first<{ payload_json: string }>();
-          if (row?.payload_json) meta = JSON.parse(row.payload_json) as WorkspaceAssetItem;
-        } catch {
-          // fallback to KV
-        }
-      }
+      let meta: WorkspaceAssetItem | null = await loadWorkspaceR2ObjectById<WorkspaceAssetItem>(
+        env,
+        assetId,
+        'asset'
+      );
       if (!meta && env.DESK_KV) {
         try {
           const raw = await env.DESK_KV.get(`r2asset:${assetId}`, 'text');
@@ -6592,25 +7023,12 @@ export default {
       if (!auth.authenticated || !auth.user) {
         return buildWorkerUnauthorizedResponse(auth, 'Auth0 SSO token required to list workspace assets.');
       }
-      const allAssets: WorkspaceAssetItem[] = [];
-      if (env.DESK_DB && (await ensureWorkspaceR2Table(env))) {
-        try {
-          const rows = await env.DESK_DB.prepare(
-            `SELECT payload_json FROM workspace_r2_objects WHERE kind = 'asset' AND owner_sub = ? ORDER BY updated_at DESC LIMIT 120`
-          )
-            .bind(auth.user.sub)
-            .all<{ payload_json: string }>();
-          for (const r of rows.results) {
-            try {
-              allAssets.push(JSON.parse(r.payload_json) as WorkspaceAssetItem);
-            } catch {
-              // skip malformed
-            }
-          }
-        } catch {
-          // fallback below
-        }
-      }
+      const allAssets: WorkspaceAssetItem[] = await listWorkspaceR2ObjectsByOwner<WorkspaceAssetItem>(
+        env,
+        auth.user.sub,
+        'asset',
+        120
+      );
       if (allAssets.length === 0 && env.DESK_KV) {
         try {
           const ownerHash = (await sha256Hex(auth.user.sub)).slice(0, 16);
@@ -6727,27 +7145,13 @@ export default {
           ? payload.originalSha256.toLowerCase()
           : sha256;
       const ownerHash = (await sha256Hex(effectiveOwnerSub)).slice(0, 16);
-      const d1Ready = env.DESK_DB ? await ensureWorkspaceR2Table(env) : false;
 
-      const existingAll: WorkspaceAssetItem[] = [];
-      if (env.DESK_DB && d1Ready) {
-        try {
-          const rows = await env.DESK_DB.prepare(
-            `SELECT payload_json FROM workspace_r2_objects WHERE kind = 'asset' AND owner_sub = ? LIMIT 120`
-          )
-            .bind(effectiveOwnerSub)
-            .all<{ payload_json: string }>();
-          for (const r of rows.results) {
-            try {
-              existingAll.push(JSON.parse(r.payload_json) as WorkspaceAssetItem);
-            } catch {
-              // skip
-            }
-          }
-        } catch {
-          // fallback to KV below
-        }
-      }
+      const existingAll: WorkspaceAssetItem[] = await listWorkspaceR2ObjectsByOwner<WorkspaceAssetItem>(
+        env,
+        effectiveOwnerSub,
+        'asset',
+        120
+      );
       if (existingAll.length === 0 && env.DESK_KV) {
         try {
           const listed = await env.DESK_KV.list({ prefix: `r2asset_idx:${ownerHash}:`, limit: 120 });
@@ -6793,17 +7197,15 @@ export default {
       if (identicalTrashed) {
         const restored: WorkspaceAssetItem = { ...identicalTrashed, trashedAt: undefined };
         const nowIso = new Date().toISOString();
-        if (env.DESK_DB && d1Ready) {
-          try {
-            await env.DESK_DB.prepare(
-              `UPDATE workspace_r2_objects SET payload_json = ?, updated_at = ? WHERE id = ? AND kind = 'asset' AND owner_sub = ?`
-            )
-              .bind(JSON.stringify(restored), nowIso, restored.id, effectiveOwnerSub)
-              .run();
-          } catch {
-            // KV dual-write preserves state
-          }
-        }
+        await upsertWorkspaceR2Object(env, {
+          id: restored.id,
+          kind: 'asset',
+          ownerSub: effectiveOwnerSub,
+          r2Key: restored.r2Key || '',
+          payloadJson: JSON.stringify(restored),
+          createdAt: restored.uploadedAt || nowIso,
+          updatedAt: nowIso,
+        });
         if (env.DESK_KV) {
           try {
             await env.DESK_KV.put(`r2asset:${restored.id}`, JSON.stringify(restored));
@@ -6887,22 +7289,15 @@ export default {
         uploadedAt: nowIso,
       };
 
-      let metadataPersisted = false;
-      if (env.DESK_DB && d1Ready) {
-        try {
-          await env.DESK_DB.prepare(
-            `INSERT INTO workspace_r2_objects (
-              id, kind, owner_sub, r2_key, payload_json, created_at, updated_at
-            ) VALUES (?, 'asset', ?, ?, ?, ?, ?)
-            ON CONFLICT(id) DO UPDATE SET payload_json = excluded.payload_json, updated_at = excluded.updated_at`
-          )
-            .bind(entry.id, effectiveOwnerSub, r2Key, JSON.stringify(entry), nowIso, nowIso)
-            .run();
-          metadataPersisted = true;
-        } catch {
-          // Fall back to DESK_KV below
-        }
-      }
+      let metadataPersisted = await upsertWorkspaceR2Object(env, {
+        id: entry.id,
+        kind: 'asset',
+        ownerSub: effectiveOwnerSub,
+        r2Key,
+        payloadJson: JSON.stringify(entry),
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      });
       if (env.DESK_KV) {
         try {
           await env.DESK_KV.put(`r2asset:${entry.id}`, JSON.stringify(entry));
@@ -6946,20 +7341,12 @@ export default {
       }
 
       const ownerHash = (await sha256Hex(auth.user.sub)).slice(0, 16);
-      const d1Ready = env.DESK_DB ? await ensureWorkspaceR2Table(env) : false;
-      let meta: WorkspaceAssetItem | null = null;
-      if (env.DESK_DB && d1Ready) {
-        try {
-          const row = await env.DESK_DB.prepare(
-            `SELECT payload_json FROM workspace_r2_objects WHERE id = ? AND kind = 'asset' AND owner_sub = ?`
-          )
-            .bind(assetId, auth.user.sub)
-            .first<{ payload_json: string }>();
-          if (row?.payload_json) meta = JSON.parse(row.payload_json) as WorkspaceAssetItem;
-        } catch {
-          // fallback to KV
-        }
-      }
+      let meta: WorkspaceAssetItem | null = await loadWorkspaceR2ObjectById<WorkspaceAssetItem>(
+        env,
+        assetId,
+        'asset',
+        auth.user.sub
+      );
       if (!meta && env.DESK_KV) {
         try {
           const rawKv = await env.DESK_KV.get(`r2asset_idx:${ownerHash}:${assetId}`);
@@ -6977,17 +7364,15 @@ export default {
       if (isRestore) {
         const restored: WorkspaceAssetItem = { ...meta, trashedAt: undefined };
         const nowIso = new Date().toISOString();
-        if (env.DESK_DB && d1Ready) {
-          try {
-            await env.DESK_DB.prepare(
-              `UPDATE workspace_r2_objects SET payload_json = ?, updated_at = ? WHERE id = ? AND kind = 'asset' AND owner_sub = ?`
-            )
-              .bind(JSON.stringify(restored), nowIso, assetId, auth.user.sub)
-              .run();
-          } catch {
-            // KV fallback
-          }
-        }
+        await upsertWorkspaceR2Object(env, {
+          id: assetId,
+          kind: 'asset',
+          ownerSub: auth.user.sub,
+          r2Key: restored.r2Key || '',
+          payloadJson: JSON.stringify(restored),
+          createdAt: restored.uploadedAt || nowIso,
+          updatedAt: nowIso,
+        });
         if (env.DESK_KV) {
           try {
             await env.DESK_KV.put(`r2asset:${assetId}`, JSON.stringify(restored));
@@ -7002,32 +7387,10 @@ export default {
       if (request.method === 'DELETE') {
         const permanent = url.searchParams.get('permanent') === 'true';
         if (permanent) {
-          let remainingRefs = 0;
-          if (env.DESK_DB && d1Ready && meta.r2Key && !meta.isShortcut) {
-            try {
-              const allRows = await env.DESK_DB.prepare(
-                `SELECT id, payload_json FROM workspace_r2_objects WHERE kind = 'asset' AND id != ?`
-              )
-                .bind(assetId)
-                .all<{ id: string; payload_json: string }>();
-              for (const row of allRows.results || []) {
-                try {
-                  const other = JSON.parse(row.payload_json) as WorkspaceAssetItem;
-                  if (other.isShortcut) continue;
-                  if (
-                    (meta.r2Key && other.r2Key === meta.r2Key) ||
-                    (meta.sha256 && other.sha256 === meta.sha256)
-                  ) {
-                    remainingRefs += 1;
-                  }
-                } catch {
-                  // ignore malformed row
-                }
-              }
-            } catch {
-              // ignore count error
-            }
-          }
+          const remainingRefs =
+            meta.r2Key && !meta.isShortcut
+              ? await countRemainingR2AssetRefs(env, assetId, meta.r2Key, meta.sha256)
+              : 0;
           const shouldDeletePhysical = !meta.isShortcut && remainingRefs === 0;
           if (shouldDeletePhysical && env.DESK_R2 && meta.r2Key) {
             try {
@@ -7036,17 +7399,7 @@ export default {
               // ignore R2 deletion failure
             }
           }
-          if (env.DESK_DB && d1Ready) {
-            try {
-              await env.DESK_DB.prepare(
-                `DELETE FROM workspace_r2_objects WHERE id = ? AND kind = 'asset' AND owner_sub = ?`
-              )
-                .bind(assetId, auth.user.sub)
-                .run();
-            } catch {
-              // ignore
-            }
-          }
+          await deleteWorkspaceR2ObjectEverywhere(env, assetId, 'asset', auth.user.sub);
           if (env.DESK_KV) {
             try {
               await env.DESK_KV.delete(`r2asset:${assetId}`);
@@ -7065,17 +7418,15 @@ export default {
         }
 
         const trashed: WorkspaceAssetItem = { ...meta, trashedAt: new Date().toISOString() };
-        if (env.DESK_DB && d1Ready) {
-          try {
-            await env.DESK_DB.prepare(
-              `UPDATE workspace_r2_objects SET payload_json = ?, updated_at = ? WHERE id = ? AND kind = 'asset' AND owner_sub = ?`
-            )
-              .bind(JSON.stringify(trashed), trashed.trashedAt, assetId, auth.user.sub)
-              .run();
-          } catch {
-            // KV fallback
-          }
-        }
+        await upsertWorkspaceR2Object(env, {
+          id: assetId,
+          kind: 'asset',
+          ownerSub: auth.user.sub,
+          r2Key: trashed.r2Key || '',
+          payloadJson: JSON.stringify(trashed),
+          createdAt: trashed.uploadedAt || trashed.trashedAt!,
+          updatedAt: trashed.trashedAt!,
+        });
         if (env.DESK_KV) {
           try {
             await env.DESK_KV.put(`r2asset:${assetId}`, JSON.stringify(trashed));
@@ -7094,19 +7445,11 @@ export default {
       if (!ASSET_OBJECT_ID_PATTERN.test(fontId)) {
         return jsonRes({ error: 'ID font tidak valid.' }, 400);
       }
-      let meta: UserCustomFont | null = null;
-      if (env.DESK_DB && (await ensureWorkspaceR2Table(env))) {
-        try {
-          const row = await env.DESK_DB.prepare(
-            `SELECT payload_json FROM workspace_r2_objects WHERE id = ? AND kind = 'font'`
-          )
-            .bind(fontId)
-            .first<{ payload_json: string }>();
-          if (row?.payload_json) meta = JSON.parse(row.payload_json) as UserCustomFont;
-        } catch {
-          // fallback
-        }
-      }
+      let meta: UserCustomFont | null = await loadWorkspaceR2ObjectById<UserCustomFont>(
+        env,
+        fontId,
+        'font'
+      );
       if (!meta && env.DESK_KV) {
         try {
           const raw = await env.DESK_KV.get(`r2font:${fontId}`, 'text');
@@ -7141,25 +7484,12 @@ export default {
       if (!auth.authenticated || !auth.user) {
         return buildWorkerUnauthorizedResponse(auth, 'Auth0 SSO token required to list custom fonts.');
       }
-      const allFonts: UserCustomFont[] = [];
-      if (env.DESK_DB && (await ensureWorkspaceR2Table(env))) {
-        try {
-          const rows = await env.DESK_DB.prepare(
-            `SELECT payload_json FROM workspace_r2_objects WHERE kind = 'font' AND owner_sub = ? ORDER BY updated_at DESC LIMIT 64`
-          )
-            .bind(auth.user.sub)
-            .all<{ payload_json: string }>();
-          for (const r of rows.results) {
-            try {
-              allFonts.push(JSON.parse(r.payload_json) as UserCustomFont);
-            } catch {
-              // skip
-            }
-          }
-        } catch {
-          // fallback
-        }
-      }
+      const allFonts: UserCustomFont[] = await listWorkspaceR2ObjectsByOwner<UserCustomFont>(
+        env,
+        auth.user.sub,
+        'font',
+        64
+      );
       if (allFonts.length === 0 && env.DESK_KV) {
         try {
           const ownerHash = (await sha256Hex(auth.user.sub)).slice(0, 16);
@@ -7216,26 +7546,12 @@ export default {
 
       const sha256 = await sha256HexBytes(bytes);
       const ownerHash = (await sha256Hex(auth.user.sub)).slice(0, 16);
-      const d1Ready = env.DESK_DB ? await ensureWorkspaceR2Table(env) : false;
-      const existingAll: UserCustomFont[] = [];
-      if (env.DESK_DB && d1Ready) {
-        try {
-          const rows = await env.DESK_DB.prepare(
-            `SELECT payload_json FROM workspace_r2_objects WHERE kind = 'font' AND owner_sub = ? LIMIT 64`
-          )
-            .bind(auth.user.sub)
-            .all<{ payload_json: string }>();
-          for (const r of rows.results) {
-            try {
-              existingAll.push(JSON.parse(r.payload_json) as UserCustomFont);
-            } catch {
-              // skip
-            }
-          }
-        } catch {
-          // fallback to KV below
-        }
-      }
+      const existingAll: UserCustomFont[] = await listWorkspaceR2ObjectsByOwner<UserCustomFont>(
+        env,
+        auth.user.sub,
+        'font',
+        64
+      );
       if (existingAll.length === 0 && env.DESK_KV) {
         try {
           const listed = await env.DESK_KV.list({ prefix: `r2font_idx:${ownerHash}:`, limit: 64 });
@@ -7268,17 +7584,15 @@ export default {
       if (identicalTrashed) {
         const restored: UserCustomFont = { ...identicalTrashed, trashedAt: undefined };
         const nowIso = new Date().toISOString();
-        if (env.DESK_DB && d1Ready) {
-          try {
-            await env.DESK_DB.prepare(
-              `UPDATE workspace_r2_objects SET payload_json = ?, updated_at = ? WHERE id = ? AND kind = 'font' AND owner_sub = ?`
-            )
-              .bind(JSON.stringify(restored), nowIso, restored.id, auth.user.sub)
-              .run();
-          } catch {
-            // KV fallback
-          }
-        }
+        await upsertWorkspaceR2Object(env, {
+          id: restored.id,
+          kind: 'font',
+          ownerSub: auth.user.sub,
+          r2Key: restored.r2Key || '',
+          payloadJson: JSON.stringify(restored),
+          createdAt: restored.uploadedAt || nowIso,
+          updatedAt: nowIso,
+        });
         if (env.DESK_KV) {
           try {
             await env.DESK_KV.put(`r2font:${restored.id}`, JSON.stringify(restored));
@@ -7361,22 +7675,15 @@ export default {
         uploadedAt: nowIso,
       };
 
-      let metadataPersisted = false;
-      if (env.DESK_DB && d1Ready) {
-        try {
-          await env.DESK_DB.prepare(
-            `INSERT INTO workspace_r2_objects (
-              id, kind, owner_sub, r2_key, payload_json, created_at, updated_at
-            ) VALUES (?, 'font', ?, ?, ?, ?, ?)
-            ON CONFLICT(id) DO UPDATE SET payload_json = excluded.payload_json, updated_at = excluded.updated_at`
-          )
-            .bind(entry.id, auth.user.sub, r2Key, JSON.stringify(entry), nowIso, nowIso)
-            .run();
-          metadataPersisted = true;
-        } catch {
-          // Fall back to DESK_KV below
-        }
-      }
+      let metadataPersisted = await upsertWorkspaceR2Object(env, {
+        id: entry.id,
+        kind: 'font',
+        ownerSub: auth.user.sub,
+        r2Key,
+        payloadJson: JSON.stringify(entry),
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      });
       if (env.DESK_KV) {
         try {
           await env.DESK_KV.put(`r2font:${entry.id}`, JSON.stringify(entry));
@@ -7418,20 +7725,12 @@ export default {
       }
 
       const ownerHash = (await sha256Hex(auth.user.sub)).slice(0, 16);
-      const d1Ready = env.DESK_DB ? await ensureWorkspaceR2Table(env) : false;
-      let meta: UserCustomFont | null = null;
-      if (env.DESK_DB && d1Ready) {
-        try {
-          const row = await env.DESK_DB.prepare(
-            `SELECT payload_json FROM workspace_r2_objects WHERE id = ? AND kind = 'font' AND owner_sub = ?`
-          )
-            .bind(fontId, auth.user.sub)
-            .first<{ payload_json: string }>();
-          if (row?.payload_json) meta = JSON.parse(row.payload_json) as UserCustomFont;
-        } catch {
-          // fallback to KV
-        }
-      }
+      let meta: UserCustomFont | null = await loadWorkspaceR2ObjectById<UserCustomFont>(
+        env,
+        fontId,
+        'font',
+        auth.user.sub
+      );
       if (!meta && env.DESK_KV) {
         try {
           const rawKv = await env.DESK_KV.get(`r2font_idx:${ownerHash}:${fontId}`);
@@ -7449,17 +7748,15 @@ export default {
       if (isRestore) {
         const restored: UserCustomFont = { ...meta, trashedAt: undefined };
         const nowIso = new Date().toISOString();
-        if (env.DESK_DB && d1Ready) {
-          try {
-            await env.DESK_DB.prepare(
-              `UPDATE workspace_r2_objects SET payload_json = ?, updated_at = ? WHERE id = ? AND kind = 'font' AND owner_sub = ?`
-            )
-              .bind(JSON.stringify(restored), nowIso, fontId, auth.user.sub)
-              .run();
-          } catch {
-            // KV fallback
-          }
-        }
+        await upsertWorkspaceR2Object(env, {
+          id: fontId,
+          kind: 'font',
+          ownerSub: auth.user.sub,
+          r2Key: restored.r2Key || '',
+          payloadJson: JSON.stringify(restored),
+          createdAt: restored.uploadedAt || nowIso,
+          updatedAt: nowIso,
+        });
         if (env.DESK_KV) {
           try {
             await env.DESK_KV.put(`r2font:${fontId}`, JSON.stringify(restored));
@@ -7481,17 +7778,7 @@ export default {
               // ignore
             }
           }
-          if (env.DESK_DB && d1Ready) {
-            try {
-              await env.DESK_DB.prepare(
-                `DELETE FROM workspace_r2_objects WHERE id = ? AND kind = 'font' AND owner_sub = ?`
-              )
-                .bind(fontId, auth.user.sub)
-                .run();
-            } catch {
-              // ignore
-            }
-          }
+          await deleteWorkspaceR2ObjectEverywhere(env, fontId, 'font', auth.user.sub);
           if (env.DESK_KV) {
             try {
               await env.DESK_KV.delete(`r2font:${fontId}`);
@@ -7504,17 +7791,15 @@ export default {
         }
 
         const trashed: UserCustomFont = { ...meta, trashedAt: new Date().toISOString() };
-        if (env.DESK_DB && d1Ready) {
-          try {
-            await env.DESK_DB.prepare(
-              `UPDATE workspace_r2_objects SET payload_json = ?, updated_at = ? WHERE id = ? AND kind = 'font' AND owner_sub = ?`
-            )
-              .bind(JSON.stringify(trashed), trashed.trashedAt, fontId, auth.user.sub)
-              .run();
-          } catch {
-            // KV fallback
-          }
-        }
+        await upsertWorkspaceR2Object(env, {
+          id: fontId,
+          kind: 'font',
+          ownerSub: auth.user.sub,
+          r2Key: trashed.r2Key || '',
+          payloadJson: JSON.stringify(trashed),
+          createdAt: trashed.uploadedAt || trashed.trashedAt!,
+          updatedAt: trashed.trashedAt!,
+        });
         if (env.DESK_KV) {
           try {
             await env.DESK_KV.put(`r2font:${fontId}`, JSON.stringify(trashed));
@@ -8075,7 +8360,8 @@ export default {
       if (domainParam === 'moderation' && !isOwner) {
         return jsonRes({ error: 'Forbidden — Owner SSO access required.' }, 403);
       }
-      if (!env.DESK_DB || !(await ensureUnifiedLogTables(env))) {
+      const anfTargets = await getReadyReadTargets(resolveServiceReadDbs(env, 'anf'));
+      if (anfTargets.length === 0) {
         return jsonRes({
           events: [],
           stats: {
@@ -8096,68 +8382,60 @@ export default {
       const categoryParam = url.searchParams.get('category') || 'all';
       const qParam = (url.searchParams.get('q') || '').trim().toLowerCase();
 
-      const rowsRes = await env.DESK_DB.prepare(
-        `SELECT * FROM unified_audit_logs
-         WHERE (owner_sub = ? OR actor_sub = ? OR (? = 1 AND domain = 'moderation'))
-         ORDER BY created_at DESC LIMIT 400`
-      )
-        .bind(user.sub, user.sub, isOwner ? 1 : 0)
-        .all<Record<string, unknown>>();
+      const eventById = new Map<string, UnifiedAuditLogEvent>();
+      for (const target of anfTargets) {
+        try {
+          const rowsRes = await target.db
+            .prepare(
+              `SELECT * FROM unified_audit_logs
+               WHERE (owner_sub = ? OR actor_sub = ? OR (? = 1 AND domain = 'moderation'))
+               ORDER BY created_at DESC LIMIT 400`
+            )
+            .bind(user.sub, user.sub, isOwner ? 1 : 0)
+            .all<Record<string, unknown>>();
+          for (const r of rowsRes.results || []) {
+            const id = String(r.id || '');
+            if (!id || eventById.has(id)) continue;
+            eventById.set(id, {
+              id,
+              masterId: String(r.master_id),
+              ownerSub: String(r.owner_sub),
+              domain: String(r.domain) as UnifiedLogDomain,
+              actionCode: String(r.action_code),
+              storageStrategy: String(r.storage_strategy || 'metadata_only') as CowStorageStrategy,
+              entityId: r.entity_id ? String(r.entity_id) : undefined,
+              docType: r.doc_type ? (String(r.doc_type) as DeskDocType) : undefined,
+              title: String(r.title),
+              category: r.category ? (String(r.category) as ExportCategory) : undefined,
+              format: r.format ? String(r.format) : undefined,
+              fileName: r.file_name ? String(r.file_name) : undefined,
+              mimeType: r.mime_type ? String(r.mime_type) : undefined,
+              sizeBytes: typeof r.size_bytes === 'number' ? r.size_bytes : undefined,
+              deltaBytes: typeof r.delta_bytes === 'number' ? r.delta_bytes : undefined,
+              logicalFullBytes: typeof r.logical_full_bytes === 'number' ? r.logical_full_bytes : undefined,
+              cowRevId: r.cow_rev_id ? String(r.cow_rev_id) : undefined,
+              recordCount: typeof r.record_count === 'number' ? r.record_count : undefined,
+              summaryNote: r.summary_note ? String(r.summary_note) : undefined,
+              metaDelta: r.meta_delta_json
+                ? (JSON.parse(String(r.meta_delta_json)) as Record<string, unknown>)
+                : undefined,
+              actorSub: r.actor_sub ? String(r.actor_sub) : undefined,
+              actorName: String(r.actor_name || 'VZ Desk User'),
+              actorEmail: r.actor_email ? String(r.actor_email) : undefined,
+              createdAt: String(r.created_at),
+              syncStatus: 'synced',
+            });
+          }
+        } catch {
+          // continue across shards
+        }
+      }
 
-      const allEvents: UnifiedAuditLogEvent[] = (rowsRes.results || []).map((r) => ({
-        id: String(r.id),
-        masterId: String(r.master_id),
-        ownerSub: String(r.owner_sub),
-        domain: String(r.domain) as UnifiedLogDomain,
-        actionCode: String(r.action_code),
-        storageStrategy: String(r.storage_strategy || 'metadata_only') as CowStorageStrategy,
-        entityId: r.entity_id ? String(r.entity_id) : undefined,
-        docType: r.doc_type ? (String(r.doc_type) as DeskDocType) : undefined,
-        title: String(r.title),
-        category: r.category ? (String(r.category) as ExportCategory) : undefined,
-        format: r.format ? String(r.format) : undefined,
-        fileName: r.file_name ? String(r.file_name) : undefined,
-        mimeType: r.mime_type ? String(r.mime_type) : undefined,
-        sizeBytes: typeof r.size_bytes === 'number' ? r.size_bytes : undefined,
-        deltaBytes: typeof r.delta_bytes === 'number' ? r.delta_bytes : undefined,
-        logicalFullBytes: typeof r.logical_full_bytes === 'number' ? r.logical_full_bytes : undefined,
-        cowRevId: r.cow_rev_id ? String(r.cow_rev_id) : undefined,
-        recordCount: typeof r.record_count === 'number' ? r.record_count : undefined,
-        summaryNote: r.summary_note ? String(r.summary_note) : undefined,
-        metaDelta: r.meta_delta_json
-          ? (JSON.parse(String(r.meta_delta_json)) as Record<string, unknown>)
-          : undefined,
-        actorSub: r.actor_sub ? String(r.actor_sub) : undefined,
-        actorName: String(r.actor_name || 'VZ Desk User'),
-        actorEmail: r.actor_email ? String(r.actor_email) : undefined,
-        createdAt: String(r.created_at),
-        syncStatus: 'synced',
-      }));
+      const allEvents = Array.from(eventById.values()).sort((a, b) =>
+        b.createdAt.localeCompare(a.createdAt)
+      );
 
-      const revRows = await env.DESK_DB.prepare(
-        `SELECT base_blob_hash, delta_bytes, logical_full_bytes FROM cow_revision_deltas WHERE actor_sub = ? LIMIT 1000`
-      )
-        .bind(user.sub)
-        .all<Record<string, unknown>>();
-      const blobRows = await env.DESK_DB.prepare(
-        `SELECT blob_hash, byte_size FROM cow_master_blobs WHERE owner_sub = ? LIMIT 1000`
-      )
-        .bind(user.sub)
-        .all<Record<string, unknown>>();
-
-      const stats = computeCowStorageStats({
-        totalEvents: allEvents.length,
-        totalAppendOnlyEvents: allEvents.filter((e) => e.storageStrategy === 'append_only').length,
-        revisions: (revRows.results || []).map((r) => ({
-          baseBlobHash: String(r.base_blob_hash),
-          deltaBytes: Number(r.delta_bytes || 0),
-          logicalFullBytes: Number(r.logical_full_bytes || 0),
-        })),
-        blobs: (blobRows.results || []).map((b) => ({
-          blobHash: String(b.blob_hash),
-          byteSize: Number(b.byte_size || 0),
-        })),
-      });
+      const stats = await d1ComputeUnifiedLogStats(env, user.sub, isOwner);
 
       const filtered = allEvents.filter((evt) => {
         if (domainParam !== 'all' && evt.domain !== domainParam) return false;
@@ -8250,20 +8528,23 @@ export default {
       let affectedDocIds: string[] = [];
       let stats: UnifiedLogStorageStats | undefined;
 
-      if (env.DESK_DB && (await ensureUnifiedLogTables(env))) {
-        if (domain === 'all') {
-          await env.DESK_DB.prepare(
-            `DELETE FROM unified_audit_logs WHERE owner_sub = ? AND domain != 'moderation'`
+      const anfDeleteTargets = await getReadyReadTargets(resolveServiceReadDbs(env, 'anf'));
+      if (anfDeleteTargets.length > 0) {
+        await Promise.all(
+          anfDeleteTargets.map((target) =>
+            domain === 'all'
+              ? target.db
+                  .prepare(`DELETE FROM unified_audit_logs WHERE owner_sub = ? AND domain != 'moderation'`)
+                  .bind(user.sub)
+                  .run()
+                  .catch(() => {})
+              : target.db
+                  .prepare(`DELETE FROM unified_audit_logs WHERE owner_sub = ? AND domain = ?`)
+                  .bind(user.sub, domain)
+                  .run()
+                  .catch(() => {})
           )
-            .bind(user.sub)
-            .run();
-        } else {
-          await env.DESK_DB.prepare(
-            `DELETE FROM unified_audit_logs WHERE owner_sub = ? AND domain = ?`
-          )
-            .bind(user.sub, domain)
-            .run();
-        }
+        );
         if (pruneCowDeltas) {
           const pruneResult = await d1PruneOlderCowRevisions(env, user.sub);
           prunedRevisions = pruneResult.prunedRevisions;
@@ -8295,19 +8576,36 @@ export default {
       let affectedDocId: string | null = null;
       let stats: UnifiedLogStorageStats | undefined;
 
-      if (env.DESK_DB && (await ensureUnifiedLogTables(env))) {
-        const existingEvent = await env.DESK_DB.prepare(
-          `SELECT id, entity_id, cow_rev_id FROM unified_audit_logs
-           WHERE id = ? AND owner_sub = ? AND domain != 'moderation'`
-        )
-          .bind(delLogMatch[1], user.sub)
-          .first<{ id: string; entity_id?: string | null; cow_rev_id?: string | null }>();
+      const anfDeleteTargets = await getReadyReadTargets(resolveServiceReadDbs(env, 'anf'));
+      if (anfDeleteTargets.length > 0) {
+        let existingEvent: { id: string; entity_id?: string | null; cow_rev_id?: string | null } | null = null;
+        for (const target of anfDeleteTargets) {
+          try {
+            const hit = await target.db
+              .prepare(
+                `SELECT id, entity_id, cow_rev_id FROM unified_audit_logs
+                 WHERE id = ? AND owner_sub = ? AND domain != 'moderation'`
+              )
+              .bind(delLogMatch[1], user.sub)
+              .first<{ id: string; entity_id?: string | null; cow_rev_id?: string | null }>();
+            if (hit) {
+              existingEvent = hit;
+              break;
+            }
+          } catch {
+            // continue
+          }
+        }
 
-        await env.DESK_DB.prepare(
-          `DELETE FROM unified_audit_logs WHERE id = ? AND owner_sub = ? AND domain != 'moderation'`
-        )
-          .bind(delLogMatch[1], user.sub)
-          .run();
+        await Promise.all(
+          anfDeleteTargets.map((target) =>
+            target.db
+              .prepare(`DELETE FROM unified_audit_logs WHERE id = ? AND owner_sub = ? AND domain != 'moderation'`)
+              .bind(delLogMatch[1], user.sub)
+              .run()
+              .catch(() => {})
+          )
+        );
 
         if (deleteCowDelta && existingEvent?.cow_rev_id && existingEvent?.entity_id) {
           const ok = await d1DeleteCowRevisionSafe(
@@ -8355,69 +8653,79 @@ export default {
       const cursorParam = url.searchParams.get('cursor') || '';
       const filterParam = url.searchParams.get('filter') || 'all';
 
-      if (env.DESK_DB && (await ensureUnifiedLogTables(env))) {
-        const countRow = await env.DESK_DB.prepare(
-          `SELECT COUNT(*) AS cnt FROM cow_revision_deltas WHERE doc_id = ?`
-        )
-          .bind(doc.id)
-          .first<{ cnt: number }>();
-        totalCount = Number(countRow?.cnt || 0);
-
-        let cursorCreatedAt: string | null = null;
-        if (cursorParam) {
-          const curRow = await env.DESK_DB.prepare(
-            `SELECT created_at FROM cow_revision_deltas WHERE doc_id = ? AND rev_id = ?`
-          )
-            .bind(doc.id, cursorParam)
-            .first<{ created_at: string }>();
-          cursorCreatedAt = curRow?.created_at || null;
+      const anfRevTargets = await getReadyReadTargets(resolveServiceReadDbs(env, 'anf'));
+      if (anfRevTargets.length > 0) {
+        const revById = new Map<string, CowRevisionDeltaRecord>();
+        for (const target of anfRevTargets) {
+          try {
+            const rows = await target.db
+              .prepare(`SELECT * FROM cow_revision_deltas WHERE doc_id = ? ORDER BY created_at DESC LIMIT 500`)
+              .bind(doc.id)
+              .all<Record<string, unknown>>();
+            for (const rawRow of rows.results || []) {
+              const mapped = mapD1CowRevisionRow(rawRow);
+              if (!revById.has(mapped.revId)) {
+                revById.set(mapped.revId, mapped);
+              }
+            }
+          } catch {
+            // continue across shards
+          }
         }
 
-        const whereParts = [`doc_id = ?`];
-        const bindArgs: unknown[] = [doc.id];
-        if (filterParam === 'snapshots') {
-          whereParts.push(`(is_named_snapshot = 1 OR LOWER(summary_label) LIKE '%snapshot%')`);
-        } else if (filterParam === 'archived') {
-          whereParts.push(`storage_tier = 'r2_gzip'`);
-        }
-        if (cursorCreatedAt) {
-          whereParts.push(`(created_at < ? OR (created_at = ? AND rev_id != ?))`);
-          bindArgs.push(cursorCreatedAt, cursorCreatedAt, cursorParam);
-        }
-        bindArgs.push(limitParam + 1);
+        const allSortedRevs = Array.from(revById.values()).sort((a, b) =>
+          b.createdAt.localeCompare(a.createdAt)
+        );
+        totalCount = allSortedRevs.length;
 
-        const rows = await env.DESK_DB.prepare(
-          `SELECT * FROM cow_revision_deltas WHERE ${whereParts.join(' AND ')} ORDER BY created_at DESC LIMIT ?`
-        )
-          .bind(...bindArgs)
-          .all<Record<string, unknown>>();
-        const mapped = (rows.results || []).map(mapD1CowRevisionRow);
-        hasMore = mapped.length > limitParam;
-        const page = hasMore ? mapped.slice(0, limitParam) : mapped;
+        const cursorEntry = cursorParam ? revById.get(cursorParam) : undefined;
+        const filteredRevs = allSortedRevs.filter((r) => {
+          if (filterParam === 'snapshots') {
+            if (!r.isNamedSnapshot && !r.summaryLabel.toLowerCase().includes('snapshot')) return false;
+          } else if (filterParam === 'archived') {
+            if (r.storageTier !== 'r2_gzip') return false;
+          }
+          if (cursorEntry) {
+            if (r.createdAt > cursorEntry.createdAt) return false;
+            if (r.createdAt === cursorEntry.createdAt && r.revId === cursorParam) return false;
+          }
+          return true;
+        });
+
+        hasMore = filteredRevs.length > limitParam;
+        const page = hasMore ? filteredRevs.slice(0, limitParam) : filteredRevs;
         nextCursor = hasMore && page.length > 0 ? page[page.length - 1].revId : null;
         revisions.push(...page);
 
         const hashes = Array.from(new Set(revisions.map((r) => r.baseBlobHash)));
         for (const h of hashes) {
-          const b = await env.DESK_DB.prepare(
-            `SELECT blob_hash, owner_sub, byte_size, ref_count, storage_tier, archive_key, compressed_bytes, created_at FROM cow_master_blobs WHERE blob_hash = ?`
-          )
-            .bind(h)
-            .first<Record<string, unknown>>();
-          if (b) {
-            blobs.push({
-              blobHash: String(b.blob_hash),
-              ownerSub: String(b.owner_sub),
-              encoding: 'json',
-              payloadText: '',
-              byteSize: Number(b.byte_size || 0),
-              refCount: Number(b.ref_count || 1),
-              storageTier: b.storage_tier === 'r2_gzip' ? 'r2_gzip' : 'd1_hot',
-              archiveKey: b.archive_key ? String(b.archive_key) : undefined,
-              compressedBytes:
-                typeof b.compressed_bytes === 'number' ? Number(b.compressed_bytes) : undefined,
-              createdAt: String(b.created_at),
-            });
+          for (const target of anfRevTargets) {
+            try {
+              const b = await target.db
+                .prepare(
+                  `SELECT blob_hash, owner_sub, byte_size, ref_count, storage_tier, archive_key, compressed_bytes, created_at FROM cow_master_blobs WHERE blob_hash = ?`
+                )
+                .bind(h)
+                .first<Record<string, unknown>>();
+              if (b) {
+                blobs.push({
+                  blobHash: String(b.blob_hash),
+                  ownerSub: String(b.owner_sub),
+                  encoding: 'json',
+                  payloadText: '',
+                  byteSize: Number(b.byte_size || 0),
+                  refCount: Number(b.ref_count || 1),
+                  storageTier: b.storage_tier === 'r2_gzip' ? 'r2_gzip' : 'd1_hot',
+                  archiveKey: b.archive_key ? String(b.archive_key) : undefined,
+                  compressedBytes:
+                    typeof b.compressed_bytes === 'number' ? Number(b.compressed_bytes) : undefined,
+                  createdAt: String(b.created_at),
+                });
+                break;
+              }
+            } catch {
+              // continue
+            }
           }
         }
       }
@@ -8452,7 +8760,8 @@ export default {
       if (!canUserReadDoc(doc, user, allDocs, env, buckets)) {
         return jsonRes({ error: 'Forbidden.' }, 403);
       }
-      if (!env.DESK_DB || !(await ensureUnifiedLogTables(env))) {
+      const anfTargets = await getReadyReadTargets(resolveServiceReadDbs(env, 'anf'));
+      if (anfTargets.length === 0) {
         return jsonRes({ error: 'CoW D1 store unavailable.' }, 503);
       }
       const reconstructed = await d1ReconstructRevisionPayload(env, doc.id, docRevReconMatch[2]);
@@ -8649,7 +8958,7 @@ export default {
         if (pathname.startsWith('/s/')) {
           const shareTok = pathname.replace(/^\/s\//, '').split('/')[0] || '';
           if (TOKEN_PATTERN.test(shareTok)) {
-            unlistedDoc = await loadUnlistedDocByToken(env, shareTok);
+            unlistedDoc = await loadUnlistedDocByToken(env, shareTok, hostCtx.appType);
           }
         }
         const seo = buildSubdomainSeoMeta(hostCtx, { activeDoc: unlistedDoc });

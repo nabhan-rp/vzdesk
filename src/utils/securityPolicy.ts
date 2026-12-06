@@ -349,7 +349,6 @@ export function validateFormResponseFields(
       return { ok: false, error: `Kolom wajib "${field.label}" belum diisi.` };
     }
     if (!effectiveVal) continue;
-    if (!field.required && (effectiveVal === '.' || effectiveVal === '-')) continue;
 
     if (field.type === 'integer') {
       if (!/^-?\d+$/.test(effectiveVal)) {

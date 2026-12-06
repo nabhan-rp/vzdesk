@@ -10,10 +10,13 @@ import {
 } from './autoMigrator';
 import {
   buildD1TopologySummary,
+  cleanupLegacyMasterDocumentRow,
+  cleanupLegacyMasterRows,
   DEFAULT_D1_CONCURRENCY,
   getReadyReadTargets,
   mapWithConcurrency,
   mergeDeduplicatedShardDocuments,
+  partitionDedicatedFirstTargets,
   queryDocumentsFromD1Target,
   resolveAllDocumentReadDbs,
   resolveAppReadDbs,
@@ -21,6 +24,7 @@ import {
   resolveServiceReadDbs,
   resolveServiceWriteDb,
 } from './d1Router';
+import { saveUserCiteLibrary } from './citeStore';
 import {
   ALL_22_D1_SHARDS,
   APP_D1_BINDING_MAP,
@@ -481,4 +485,98 @@ test('REGRESSION: queryDocumentsFromD1Target recovers via Tier 2 unsorted retry 
     tier3.rows.map((r) => r.payload_json),
     ['{"id":"doc-a"}', '{"id":"doc-b"}']
   );
+});
+
+test('REGRESSION: partitionDedicatedFirstTargets places all dedicated shards before DESK_DB to prevent stale /s/:token split-brain', () => {
+  const env: DeskMultiD1Bindings = { DESK_DB: createMockD1('DESK_DB').db };
+  for (const dt of ALL_DESK_DOC_TYPES) {
+    env[APP_D1_BINDING_MAP[dt]] = createMockD1(APP_D1_BINDING_MAP[dt]).db;
+  }
+
+  // Unfiltered Hub targets put DESK_DB at index 0 for bulk listing resilience
+  const hubTargets = resolveAllDocumentReadDbs(env);
+  assert.equal(hubTargets[0].bindingName, 'DESK_DB');
+
+  // Single-record lookups (unlisted token, chunks, docId) partition dedicated shards strictly first
+  const { dedicated, fallbacks } = partitionDedicatedFirstTargets(hubTargets);
+  assert.equal(dedicated.length, 17);
+  assert.ok(dedicated.every((t) => t.isDedicated && t.bindingName !== 'DESK_DB'));
+  assert.equal(fallbacks.length, 1);
+  assert.equal(fallbacks[0].bindingName, 'DESK_DB');
+});
+
+test('REGRESSION: cleanupLegacyMasterDocumentRow deletes stale Master DB row + chunks ONLY after dedicated shard write', async () => {
+  const master = createMockD1('DESK_DB');
+  const forms = createMockD1('DB_FORMS');
+  const env: DeskMultiD1Bindings = {
+    DESK_DB: master.db,
+    DB_FORMS: forms.db,
+  };
+
+  // Dedicated write -> deletes stale row + chunks from DESK_DB
+  const dedicatedTarget = resolveAppWriteDb(env, 'forms')!;
+  assert.equal(dedicatedTarget.isDedicated, true);
+  const cleaned = await cleanupLegacyMasterDocumentRow(env, dedicatedTarget, 'form-legacy-1');
+  assert.equal(cleaned, 2);
+  assert.ok(master.executedSql.some((sql) => sql.includes('DELETE FROM documents WHERE id = ?')));
+  assert.ok(
+    master.executedSql.some((sql) =>
+      sql.includes('DELETE FROM document_payload_chunks WHERE document_id = ?')
+    )
+  );
+
+  // Master-only fallback write (when app DB is unbound) -> MUST NOT delete from DESK_DB!
+  const masterBefore = master.executedSql.length;
+  const masterFallbackTarget = resolveAppWriteDb(env, 'docs')!;
+  assert.equal(masterFallbackTarget.isDedicated, false);
+  const skipped = await cleanupLegacyMasterDocumentRow(env, masterFallbackTarget, 'doc-master-1');
+  assert.equal(skipped, 0);
+  assert.equal(master.executedSql.length, masterBefore);
+
+  // Non-fatal behavior when Master DB throws transiently during cleanup
+  const throwingMaster: D1Database = {
+    prepare() {
+      return {
+        bind() {
+          return this;
+        },
+        async all<T>() {
+          return { results: [] as T[] };
+        },
+        async first<T>() {
+          return null as T | null;
+        },
+        async run() {
+          throw new Error('D1_ERROR: transient master busy');
+        },
+      };
+    },
+  };
+  const executedOnThrow = await cleanupLegacyMasterRows(
+    { DESK_DB: throwingMaster, DB_FORMS: forms.db },
+    dedicatedTarget,
+    [{ sql: 'DELETE FROM documents WHERE id = ?', bindings: ['form-legacy-1'] }]
+  );
+  assert.equal(executedOnThrow, 0);
+});
+
+test('REGRESSION: saveUserCiteLibrary writes to DB_CITE and cleans up stale legacy cite_libraries row in DESK_DB', async () => {
+  resetAutoMigratorCacheForTests();
+  const master = createMockD1('DESK_DB');
+  const cite = createMockD1('DB_CITE');
+  const env: DeskMultiD1Bindings = {
+    DESK_DB: master.db,
+    DB_CITE: cite.db,
+  };
+
+  const saved = await saveUserCiteLibrary(env, {
+    ownerSub: 'auth0|nabhan',
+    ownerEmail: 'nabhan@vz.gay',
+    name: 'Referensi Skripsi',
+    defaultStyle: 'apa7',
+    items: [],
+  });
+  assert.ok(saved);
+  assert.ok(cite.executedSql.some((sql) => sql.includes('INSERT INTO cite_libraries')));
+  assert.ok(master.executedSql.some((sql) => sql.includes('DELETE FROM cite_libraries WHERE id = ?')));
 });

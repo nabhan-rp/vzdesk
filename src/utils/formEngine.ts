@@ -14,7 +14,7 @@ import type {
   FormThemeConfig,
   FormVisualizationMode,
 } from '../types/desk';
-import { validateFormFileUpload } from './securityPolicy';
+import { resolveFormFieldRegex, validateFormFileUpload } from './securityPolicy';
 
 // ============================================================================
 // Defaults & Normalization
@@ -491,23 +491,50 @@ export function isMinimalChatSkipToken(value: string): boolean {
 
 /**
  * Validates a respondent's answer for a single step in Interactive Chat Bubble mode.
- * Because the chat UI reveals the next question only after the respondent sends a reply,
- * even optional (non-required) questions require at least a minimal reply such as "." or "-".
+ * - Optional questions may be skipped cleanly via `{ skip: true }` (recording an empty value `""`).
+ * - Any non-empty typed answer is strictly validated against field type rules AND preset/custom Regex.
  */
 export function validateChatBubbleStepAnswer(
   field: FormField,
   rawValue: string | undefined,
   attachment: FormAttachedFilePayload | undefined,
-  lang: 'id' | 'en'
-): { ok: true; value: string } | { ok: false; error: string } {
+  lang: 'id' | 'en',
+  options?: { skip?: boolean }
+): { ok: true; value: string; skipped?: boolean } | { ok: false; error: string } {
   const trimmed = String(rawValue || '').trim();
+
+  if (options?.skip) {
+    if (!field.required) {
+      return { ok: true, value: '', skipped: true };
+    }
+    return {
+      ok: false,
+      error:
+        lang === 'id'
+          ? 'Pertanyaan ini wajib diisi dan tidak dapat dilewati.'
+          : 'This question is required and cannot be skipped.',
+    };
+  }
 
   if (field.type === 'file') {
     if (attachment) {
+      const check = validateFormFileUpload({
+        fileName: attachment.fileName,
+        mimeType: attachment.mimeType || '',
+        sizeBytes: Number(attachment.sizeBytes || 1),
+        maxSizeMb: Math.min(5, Math.max(1, field.maxFileSizeMb ?? field.maxFileMb ?? 5)),
+      });
+      if (!check.valid) {
+        return {
+          ok: false,
+          error:
+            check.reason ||
+            (lang === 'id'
+              ? 'Berkas tidak memenuhi kebijakan keamanan.'
+              : 'File rejected by security policy.'),
+        };
+      }
       return { ok: true, value: trimmed || attachment.fileName };
-    }
-    if (!field.required && isMinimalChatSkipToken(trimmed)) {
-      return { ok: true, value: trimmed };
     }
     return {
       ok: false,
@@ -516,15 +543,12 @@ export function validateChatBubbleStepAnswer(
           ? 'Unggah berkas terlebih dahulu sebelum mengirim jawaban.'
           : 'Please attach a file before sending your reply.'
         : lang === 'id'
-          ? 'Unggah berkas atau ketik "." / "-" untuk melewati pertanyaan opsional ini.'
-          : 'Attach a file or send "." / "-" to skip this optional question.',
+          ? 'Unggah berkas terlebih dahulu atau klik tombol Lewati untuk melewati pertanyaan opsional ini.'
+          : 'Attach a file first or click Skip to skip this optional question.',
     };
   }
 
   if (field.type === 'mc_grid' || field.type === 'checkbox_grid') {
-    if (!field.required && isMinimalChatSkipToken(trimmed)) {
-      return { ok: true, value: trimmed };
-    }
     const rows = field.gridRows || [];
     let parsed: Record<string, string | string[]> = {};
     try {
@@ -549,10 +573,13 @@ export function validateChatBubbleStepAnswer(
     if (answeredRows.length === 0) {
       return {
         ok: false,
-        error:
-          lang === 'id'
-            ? 'Pilih minimal satu baris atau ketik "." / "-" untuk melanjutkan percakapan.'
-            : 'Select at least one row or send "." / "-" to continue the conversation.',
+        error: field.required
+          ? lang === 'id'
+            ? 'Mohon pilih jawaban pada tabel sebelum melanjutkan.'
+            : 'Please select an answer in the grid before continuing.'
+          : lang === 'id'
+            ? 'Pilih minimal satu baris atau klik tombol Lewati untuk melanjutkan percakapan.'
+            : 'Select at least one row or click Skip to continue the conversation.',
       };
     }
     return { ok: true, value: trimmed };
@@ -566,13 +593,9 @@ export function validateChatBubbleStepAnswer(
           ? 'Pertanyaan ini wajib diisi sebelum melanjutkan percakapan.'
           : 'This question is required before continuing.'
         : lang === 'id'
-          ? 'Ketik jawaban Anda (atau ketik minimal "." / "-" jika ingin melewati pertanyaan opsional) agar pertanyaan berikutnya muncul.'
-          : 'Enter a reply (or at least "." / "-" for an optional question) to reveal the next question.',
+          ? 'Ketik jawaban Anda atau klik tombol Lewati untuk melewati pertanyaan opsional ini.'
+          : 'Enter a reply or click Skip to skip this optional question.',
     };
-  }
-
-  if (!field.required && isMinimalChatSkipToken(trimmed)) {
-    return { ok: true, value: trimmed };
   }
 
   if (field.type === 'email' && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed)) {
@@ -606,6 +629,19 @@ export function validateChatBubbleStepAnswer(
     };
   }
 
+  // Enforce preset and custom Regex validation immediately on every chat-bubble reply
+  const resolvedRx = resolveFormFieldRegex(field);
+  if (resolvedRx.pattern && resolvedRx.pattern.length <= 160) {
+    try {
+      const rx = new RegExp(resolvedRx.pattern);
+      if (!rx.test(trimmed)) {
+        return { ok: false, error: resolvedRx.message };
+      }
+    } catch {
+      // Ignore malformed custom regex
+    }
+  }
+
   return { ok: true, value: trimmed };
 }
 
@@ -616,6 +652,9 @@ export function formatChatBubbleAnswerDisplay(
   lang: 'id' | 'en' = 'id'
 ): string {
   const trimmed = String(rawValue || '').trim();
+  if (!trimmed && !attachment && !field.required) {
+    return lang === 'id' ? 'Dilewati' : 'Skipped';
+  }
   if (field.type === 'file' && attachment) {
     return `📎 ${attachment.fileName} (${Math.max(1, Math.round(attachment.sizeBytes / 1024))} KB)`;
   }
@@ -642,9 +681,6 @@ export function formatChatBubbleAnswerDisplay(
   }
   if (field.type === 'nps' && /^\d+$/.test(trimmed)) {
     return `${trimmed} / 10`;
-  }
-  if (isMinimalChatSkipToken(trimmed) && !field.required) {
-    return `${trimmed} (${lang === 'id' ? 'dilewati' : 'skipped'})`;
   }
   return trimmed || '—';
 }

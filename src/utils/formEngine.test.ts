@@ -20,6 +20,7 @@ import {
 } from './formEngine';
 import { reorderFormFieldsByInsertion } from './formFieldOrder';
 import { parseInlineTokens } from './markdownEngine';
+import { validateFormResponseFields } from './securityPolicy';
 
 test('normalizeFormRichText + parseInlineTokens never leaks raw <span data-vz-font=...> or stray HTML tags', () => {
   const realBugSample =
@@ -329,7 +330,7 @@ test('applyUserFormPreferencesToNewForm applies future-form defaults cleanly inc
   assert.equal(normPrefs.defaultShowQuestionDescription, true);
 });
 
-test('chat_bubble typing delay scaling, optional-question minimal "." / "-" validation, and answer formatting', () => {
+test('chat_bubble typing delay scaling, dedicated Skip button, strict preset/custom Regex validation, and answer formatting', () => {
   const shortQ: FormField = { id: 'q1', label: 'Nama?', type: 'text', required: true };
   const longQ: FormField = {
     id: 'q2',
@@ -360,22 +361,96 @@ test('chat_bubble typing delay scaling, optional-question minimal "." / "-" vali
     2400
   );
 
-  // Even optional questions require at least "." or "-" in chat_bubble mode
+  // Empty typed reply without clicking Skip is rejected; explicit { skip: true } skips optional cleanly
   const emptyOpt = validateChatBubbleStepAnswer(longQ, '', undefined, 'id');
-  assert.equal(emptyOpt.ok, false, 'Empty reply must be rejected even on optional question in chat mode');
+  assert.equal(emptyOpt.ok, false, 'Empty typed reply must prompt user to type or press Lewati');
 
-  const dotOpt = validateChatBubbleStepAnswer(longQ, '.', undefined, 'id');
-  assert.equal(dotOpt.ok, true, 'Minimal "." reply must advance optional question');
+  const skippedOpt = validateChatBubbleStepAnswer(longQ, '', undefined, 'id', { skip: true });
+  assert.equal(skippedOpt.ok, true);
+  if (skippedOpt.ok) {
+    assert.equal(skippedOpt.value, '');
+    assert.equal(skippedOpt.skipped, true);
+  }
 
-  const dashOpt = validateChatBubbleStepAnswer(longQ, '-', undefined, 'id');
-  assert.equal(dashOpt.ok, true, 'Minimal "-" reply must advance optional question');
+  // Required question CANNOT be skipped via { skip: true }
+  const skippedReq = validateChatBubbleStepAnswer(shortQ, '', undefined, 'id', { skip: true });
+  assert.equal(skippedReq.ok, false);
 
+  // REGRESSION: Custom Regex on optional field (exact bug report: Nama + ^[A-Za-z]+(?: [A-Za-z]+)*$)
+  const customRegexNama: FormField = {
+    id: 'q_nama',
+    label: 'Nama',
+    type: 'text',
+    required: false,
+    regexPattern: '^[A-Za-z]+(?: [A-Za-z]+)*$',
+    regexPreset: 'custom',
+    regexErrorMessage: 'Masukkan dengan benar',
+  };
+  const digitsRejected = validateChatBubbleStepAnswer(customRegexNama, '12345678', undefined, 'id');
+  assert.equal(digitsRejected.ok, false, 'Digits must fail alpha custom regex in chat_bubble mode');
+  if (!digitsRejected.ok) {
+    assert.equal(digitsRejected.error, 'Masukkan dengan benar');
+  }
+
+  const dashRejected = validateChatBubbleStepAnswer(customRegexNama, '-', undefined, 'id');
+  assert.equal(dashRejected.ok, false, '"-" must NOT bypass custom regex anymore');
+  if (!dashRejected.ok) {
+    assert.equal(dashRejected.error, 'Masukkan dengan benar');
+  }
+
+  const dotRejected = validateChatBubbleStepAnswer(customRegexNama, '.', undefined, 'id');
+  assert.equal(dotRejected.ok, false, '"." must NOT bypass custom regex anymore');
+
+  const validNama = validateChatBubbleStepAnswer(customRegexNama, 'Nabhan Rafli Pratama', undefined, 'id');
+  assert.equal(validNama.ok, true);
+  if (validNama.ok) assert.equal(validNama.value, 'Nabhan Rafli Pratama');
+
+  const skipNama = validateChatBubbleStepAnswer(customRegexNama, '', undefined, 'id', { skip: true });
+  assert.equal(skipNama.ok, true);
+  if (skipNama.ok) {
+    assert.equal(skipNama.value, '');
+    assert.equal(skipNama.skipped, true);
+  }
+
+  // Preset regex enforcement in chat_bubble mode
+  const presetNumeric: FormField = {
+    id: 'q_num',
+    label: 'Kode Angka',
+    type: 'text',
+    required: false,
+    regexPreset: 'numeric',
+  };
+  assert.equal(validateChatBubbleStepAnswer(presetNumeric, 'abc', undefined, 'id').ok, false);
+  assert.equal(validateChatBubbleStepAnswer(presetNumeric, '12345', undefined, 'id').ok, true);
+
+  const presetPhone: FormField = {
+    id: 'q_phone',
+    label: 'Nomor HP',
+    type: 'text',
+    required: false,
+    regexPreset: 'phone_id',
+  };
+  assert.equal(validateChatBubbleStepAnswer(presetPhone, '123', undefined, 'id').ok, false);
+  assert.equal(validateChatBubbleStepAnswer(presetPhone, '081234567890', undefined, 'id').ok, true);
+
+  // Optional email rejects "-" and invalid email, allows explicit { skip: true }
   const optEmail: FormField = { id: 'q3', label: 'Email Opsional', type: 'email', required: false };
-  assert.equal(validateChatBubbleStepAnswer(optEmail, '-', undefined, 'id').ok, true);
+  assert.equal(validateChatBubbleStepAnswer(optEmail, '-', undefined, 'id').ok, false);
   assert.equal(validateChatBubbleStepAnswer(optEmail, 'invalid-email', undefined, 'id').ok, false);
+  assert.equal(validateChatBubbleStepAnswer(optEmail, '', undefined, 'id', { skip: true }).ok, true);
+  assert.equal(validateChatBubbleStepAnswer(optEmail, 'user@vz.gay', undefined, 'id').ok, true);
+
+  // Shared validateFormResponseFields parity: allows empty skipped optional, rejects "-" and "12345678"
+  assert.equal(validateFormResponseFields([customRegexNama], { q_nama: '' }).ok, true);
+  const submitBadDigits = validateFormResponseFields([customRegexNama], { q_nama: '12345678' });
+  assert.equal(submitBadDigits.ok, false);
+  if (!submitBadDigits.ok) assert.equal(submitBadDigits.error, 'Masukkan dengan benar');
+  const submitBadDash = validateFormResponseFields([customRegexNama], { q_nama: '-' });
+  assert.equal(submitBadDash.ok, false);
 
   const starField: FormField = { id: 'q4', label: 'Rating', type: 'rating', required: true, scaleMax: 5 };
   assert.equal(formatChatBubbleAnswerDisplay(starField, '4', undefined, 'id'), '★★★★ (4/5)');
-  assert.equal(formatChatBubbleAnswerDisplay(longQ, '-', undefined, 'id'), '- (dilewati)');
+  assert.equal(formatChatBubbleAnswerDisplay(longQ, '', undefined, 'id'), 'Dilewati');
+  assert.equal(formatChatBubbleAnswerDisplay(longQ, '', undefined, 'en'), 'Skipped');
 });
 

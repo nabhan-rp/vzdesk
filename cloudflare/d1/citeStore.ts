@@ -1,5 +1,10 @@
 import type { CitationItem, CitationStyle } from '../../src/types/desk';
-import { getReadyReadTargets, getReadyServiceWriteDb, resolveServiceReadDbs } from './d1Router';
+import {
+  cleanupLegacyMasterRows,
+  getReadyReadTargets,
+  getReadyServiceWriteDb,
+  resolveServiceReadDbs,
+} from './d1Router';
 import type { DeskMultiD1Bindings } from './types';
 
 export interface StoredCiteLibrary {
@@ -98,6 +103,10 @@ export async function saveUserCiteLibrary(
     )
     .bind(id, input.ownerSub, input.ownerEmail, name, defaultStyle, JSON.stringify(safeItems), now, now)
     .run();
+
+  await cleanupLegacyMasterRows(env, target, [
+    { sql: `DELETE FROM cite_libraries WHERE id = ?`, bindings: [id] },
+  ]);
 
   return {
     id,

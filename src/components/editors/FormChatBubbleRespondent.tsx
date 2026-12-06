@@ -10,6 +10,7 @@ import {
   Paperclip,
   Pencil,
   Send,
+  SkipForward,
   Star,
   Trash2,
   X,
@@ -51,6 +52,7 @@ interface ChatAnswerBubble {
   timestamp: string;
   edited?: boolean;
   superseded?: boolean;
+  skipped?: boolean;
   quotedLabel?: string;
   quotedNumber?: number;
 }
@@ -189,7 +191,8 @@ export const FormChatBubbleRespondent: React.FC<FormChatBubbleRespondentProps> =
       } else if (s.kind === 'field' && s.field) {
         const val = values[s.field.id] || '';
         const att = attachments[s.field.id];
-        if (val || att) {
+        const isSkippedOptional = !val && !att && !s.field.required;
+        if (val || att || isSkippedOptional) {
           initial.push({
             id: `bub_init_${s.field.id}`,
             kind: 'answer',
@@ -200,6 +203,7 @@ export const FormChatBubbleRespondent: React.FC<FormChatBubbleRespondentProps> =
               value: val,
               displayText: formatChatBubbleAnswerDisplay(s.field, val, att, lang),
               attachment: att,
+              skipped: isSkippedOptional,
               timestamp: nowTime,
             },
           });
@@ -395,17 +399,23 @@ export const FormChatBubbleRespondent: React.FC<FormChatBubbleRespondentProps> =
     }
   };
 
-  const handleSendReply = (overrideValue?: string) => {
+  const handleSendReply = (overrideValue?: string, options?: { skip?: boolean }) => {
     if (!targetStep || isTypingNext) return;
     setLocalError(null);
     setErrorMsg(null);
 
-    const effectiveRaw = overrideValue !== undefined ? overrideValue : draftValue;
+    const isSkipAction = Boolean(options?.skip);
+    const effectiveRaw = isSkipAction
+      ? ''
+      : overrideValue !== undefined
+        ? overrideValue
+        : draftValue;
 
     // Validate email step vs regular field step
     let finalValue = '';
     let finalDisplay = '';
     let finalAttachment: FormAttachedFilePayload | undefined = undefined;
+    let finalSkipped = false;
 
     if (targetStep.kind === 'email') {
       const cleanEmail = effectiveRaw.trim();
@@ -423,16 +433,20 @@ export const FormChatBubbleRespondent: React.FC<FormChatBubbleRespondentProps> =
       const check = validateChatBubbleStepAnswer(
         targetStep.field,
         effectiveRaw,
-        draftAttachment,
-        lang
+        isSkipAction ? undefined : draftAttachment,
+        lang,
+        { skip: isSkipAction }
       );
       if (!check.ok) {
         setLocalError(check.error);
         return;
       }
       finalValue = check.value;
+      finalSkipped = Boolean(check.skipped);
       finalAttachment =
-        targetStep.field.type === 'file' && draftAttachment ? draftAttachment : undefined;
+        !finalSkipped && targetStep.field.type === 'file' && draftAttachment
+          ? draftAttachment
+          : undefined;
       finalDisplay = formatChatBubbleAnswerDisplay(
         targetStep.field,
         finalValue,
@@ -474,6 +488,7 @@ export const FormChatBubbleRespondent: React.FC<FormChatBubbleRespondentProps> =
                   value: finalValue,
                   displayText: finalDisplay,
                   attachment: finalAttachment,
+                  skipped: finalSkipped,
                   edited: true,
                 },
               }
@@ -496,6 +511,7 @@ export const FormChatBubbleRespondent: React.FC<FormChatBubbleRespondentProps> =
         value: finalValue,
         displayText: finalDisplay,
         attachment: finalAttachment,
+        skipped: finalSkipped,
         timestamp: nowTime,
         quotedLabel: composerMode.quotedLabel,
         quotedNumber: composerMode.quotedNumber,
@@ -524,6 +540,7 @@ export const FormChatBubbleRespondent: React.FC<FormChatBubbleRespondentProps> =
       value: finalValue,
       displayText: finalDisplay,
       attachment: finalAttachment,
+      skipped: finalSkipped,
       timestamp: nowTime,
     };
     setTimelineEntries((prev) => [...prev, { id: newBubble.id, kind: 'answer', bubble: newBubble }]);
@@ -558,28 +575,38 @@ export const FormChatBubbleRespondent: React.FC<FormChatBubbleRespondentProps> =
 
   const renderRightBubble = (bubble: ChatAnswerBubble) => {
     const isSuperseded = Boolean(bubble.superseded);
+    const isSkipped = Boolean(bubble.skipped);
     return (
       <div
         key={bubble.id}
         data-testid={`chat-answer-bubble-${bubble.stepKey}`}
         data-bubble-id={bubble.id}
         data-superseded={isSuperseded ? 'true' : 'false'}
+        data-skipped={isSkipped ? 'true' : 'false'}
         className="flex justify-end"
       >
         <div className="max-w-[85%] sm:max-w-[78%] flex flex-col items-end gap-1">
           <div
             className={`rounded-2xl rounded-tr-sm px-4 py-2.5 text-sm shadow-sm transition-opacity ${
               isSuperseded ? 'opacity-55' : 'opacity-100'
-            }`}
-            style={{
-              backgroundColor: theme.accentColor,
-              color: '#ffffff',
-            }}
+            } ${isSkipped ? 'bg-slate-200/90 text-slate-700 border border-slate-300/80' : ''}`}
+            style={
+              isSkipped
+                ? undefined
+                : {
+                    backgroundColor: theme.accentColor,
+                    color: '#ffffff',
+                  }
+            }
           >
             {bubble.quotedLabel && (
               <div
                 data-testid={`chat-bubble-quote-header-${bubble.id}`}
-                className="mb-2 rounded-lg bg-black/15 border-l-2 border-white/80 px-2.5 py-1.5 text-[11px] leading-snug"
+                className={`mb-2 rounded-lg border-l-2 px-2.5 py-1.5 text-[11px] leading-snug ${
+                  isSkipped
+                    ? 'bg-slate-300/50 border-slate-500 text-slate-700'
+                    : 'bg-black/15 border-white/80'
+                }`}
               >
                 <div className="font-bold opacity-95">
                   {lang === 'id' ? 'Membalas' : 'Replying to'}{' '}
@@ -589,11 +616,15 @@ export const FormChatBubbleRespondent: React.FC<FormChatBubbleRespondentProps> =
               </div>
             )}
 
-            <div className="whitespace-pre-wrap break-words leading-relaxed">
+            <div className={`whitespace-pre-wrap break-words leading-relaxed ${isSkipped ? 'italic' : ''}`}>
               {bubble.displayText}
             </div>
 
-            <div className="mt-1.5 flex items-center justify-end gap-1.5 text-[10px] text-white/80">
+            <div
+              className={`mt-1.5 flex items-center justify-end gap-1.5 text-[10px] ${
+                isSkipped ? 'text-slate-500' : 'text-white/80'
+              }`}
+            >
               {isSuperseded && (
                 <span className="italic">
                   {lang === 'id' ? 'Digantikan' : 'Superseded'} ·
@@ -676,23 +707,25 @@ export const FormChatBubbleRespondent: React.FC<FormChatBubbleRespondentProps> =
             ? 'Kirim'
             : 'Send';
 
+    const skipButton = isOptional ? (
+      <button
+        type="button"
+        data-testid="chat-composer-skip-btn"
+        onClick={() => handleSendReply('', { skip: true })}
+        className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl border border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-700 text-sm font-semibold shrink-0 transition-colors cursor-pointer"
+      >
+        <SkipForward className="w-4 h-4" />
+        <span>{lang === 'id' ? 'Lewati' : 'Skip'}</span>
+      </button>
+    ) : null;
+
     const optionalSkipHint = isOptional ? (
       <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
         <span>
           {lang === 'id'
-            ? 'Pertanyaan opsional: untuk melanjutkan alur chat, kirim jawaban atau ketik minimal "." / "-".'
-            : 'Optional question: to continue the chat flow, reply or send at least "." / "-".'}
+            ? 'Pertanyaan opsional: isi jawaban lalu klik Kirim, atau klik tombol Lewati.'
+            : 'Optional question: enter a reply and click Send, or click Skip.'}
         </span>
-        {field.type !== 'text' && field.type !== 'textarea' && (
-          <button
-            type="button"
-            data-testid="chat-composer-quick-skip-btn"
-            onClick={() => handleSendReply('-')}
-            className="px-2 py-0.5 rounded-md border border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-700 font-semibold cursor-pointer"
-          >
-            {lang === 'id' ? 'Kirim "-"' : 'Send "-"'}
-          </button>
-        )}
       </div>
     ) : null;
 
@@ -720,7 +753,10 @@ export const FormChatBubbleRespondent: React.FC<FormChatBubbleRespondentProps> =
               type={inputType}
               data-testid="chat-composer-text-input"
               value={draftValue}
-              onChange={(e) => setDraftValue(e.target.value)}
+              onChange={(e) => {
+                setDraftValue(e.target.value);
+                if (localError) setLocalError(null);
+              }}
               onKeyDown={(e) => {
                 if (e.key === 'Enter') {
                   e.preventDefault();
@@ -731,15 +767,16 @@ export const FormChatBubbleRespondent: React.FC<FormChatBubbleRespondentProps> =
                 field.placeholder ||
                 (isOptional
                   ? lang === 'id'
-                    ? 'Ketik jawaban Anda (atau "." / "-" untuk melewati)...'
-                    : 'Type your reply (or "." / "-" to skip)...'
+                    ? 'Ketik jawaban Anda (opsional, atau klik Lewati)...'
+                    : 'Type your reply (optional, or click Skip)...'
                   : lang === 'id'
                     ? 'Ketik jawaban Anda lalu tekan Kirim...'
                     : 'Type your answer and press Send...')
               }
-              className="flex-1 px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white text-slate-900 text-sm focus:outline-none focus:ring-2"
+              className="flex-1 min-w-0 px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white text-slate-900 text-sm focus:outline-none focus:ring-2"
               style={{ ['--tw-ring-color' as string]: theme.accentColor }}
             />
+            {skipButton}
             <button
               type="button"
               data-testid="chat-composer-send-btn"
@@ -765,7 +802,10 @@ export const FormChatBubbleRespondent: React.FC<FormChatBubbleRespondentProps> =
               rows={2}
               data-testid="chat-composer-text-input"
               value={draftValue}
-              onChange={(e) => setDraftValue(e.target.value)}
+              onChange={(e) => {
+                setDraftValue(e.target.value);
+                if (localError) setLocalError(null);
+              }}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
                   e.preventDefault();
@@ -776,15 +816,16 @@ export const FormChatBubbleRespondent: React.FC<FormChatBubbleRespondentProps> =
                 field.placeholder ||
                 (isOptional
                   ? lang === 'id'
-                    ? 'Tulis jawaban panjang (atau ketik "." / "-" untuk melewati)...'
-                    : 'Write your answer (or "." / "-" to skip)...'
+                    ? 'Tulis jawaban panjang (opsional, atau klik Lewati)...'
+                    : 'Write your answer (optional, or click Skip)...'
                   : lang === 'id'
                     ? 'Tulis jawaban Anda di sini...'
                     : 'Write your answer here...')
               }
-              className="flex-1 px-3.5 py-2 rounded-xl border border-slate-300 bg-white text-slate-900 text-sm resize-y focus:outline-none focus:ring-2"
+              className="flex-1 min-w-0 px-3.5 py-2 rounded-xl border border-slate-300 bg-white text-slate-900 text-sm resize-y focus:outline-none focus:ring-2"
               style={{ ['--tw-ring-color' as string]: theme.accentColor }}
             />
+            {skipButton}
             <button
               type="button"
               data-testid="chat-composer-send-btn"
@@ -861,16 +902,19 @@ export const FormChatBubbleRespondent: React.FC<FormChatBubbleRespondentProps> =
           </div>
           <div className="flex items-center justify-between gap-2">
             <div className="flex-1">{optionalSkipHint}</div>
-            <button
-              type="button"
-              data-testid="chat-composer-send-btn"
-              onClick={() => handleSendReply()}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-sm font-semibold text-white shadow-sm hover:opacity-95 shrink-0 cursor-pointer"
-              style={{ backgroundColor: theme.accentColor }}
-            >
-              <Send className="w-4 h-4" />
-              <span>{sendLabel}</span>
-            </button>
+            <div className="flex items-center gap-2 shrink-0">
+              {skipButton}
+              <button
+                type="button"
+                data-testid="chat-composer-send-btn"
+                onClick={() => handleSendReply()}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-sm font-semibold text-white shadow-sm hover:opacity-95 shrink-0 cursor-pointer"
+                style={{ backgroundColor: theme.accentColor }}
+              >
+                <Send className="w-4 h-4" />
+                <span>{sendLabel}</span>
+              </button>
+            </div>
           </div>
         </div>
       );
@@ -920,16 +964,19 @@ export const FormChatBubbleRespondent: React.FC<FormChatBubbleRespondentProps> =
           </div>
           <div className="flex items-center justify-between gap-2">
             <div className="flex-1">{optionalSkipHint}</div>
-            <button
-              type="button"
-              data-testid="chat-composer-send-btn"
-              onClick={() => handleSendReply()}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-sm font-semibold text-white shadow-sm hover:opacity-95 shrink-0 cursor-pointer"
-              style={{ backgroundColor: theme.accentColor }}
-            >
-              <Send className="w-4 h-4" />
-              <span>{sendLabel}</span>
-            </button>
+            <div className="flex items-center gap-2 shrink-0">
+              {skipButton}
+              <button
+                type="button"
+                data-testid="chat-composer-send-btn"
+                onClick={() => handleSendReply()}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-sm font-semibold text-white shadow-sm hover:opacity-95 shrink-0 cursor-pointer"
+                style={{ backgroundColor: theme.accentColor }}
+              >
+                <Send className="w-4 h-4" />
+                <span>{sendLabel}</span>
+              </button>
+            </div>
           </div>
         </div>
       );
@@ -952,6 +999,7 @@ export const FormChatBubbleRespondent: React.FC<FormChatBubbleRespondentProps> =
                 </option>
               ))}
             </select>
+            {skipButton}
             <button
               type="button"
               data-testid="chat-composer-send-btn"
@@ -992,16 +1040,19 @@ export const FormChatBubbleRespondent: React.FC<FormChatBubbleRespondentProps> =
                 </button>
               ))}
             </div>
-            <button
-              type="button"
-              data-testid="chat-composer-send-btn"
-              onClick={() => handleSendReply()}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-sm font-semibold text-white shadow-sm hover:opacity-95 shrink-0 cursor-pointer"
-              style={{ backgroundColor: theme.accentColor }}
-            >
-              <Send className="w-4 h-4" />
-              <span>{sendLabel}</span>
-            </button>
+            <div className="flex items-center gap-2 shrink-0">
+              {skipButton}
+              <button
+                type="button"
+                data-testid="chat-composer-send-btn"
+                onClick={() => handleSendReply()}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-sm font-semibold text-white shadow-sm hover:opacity-95 shrink-0 cursor-pointer"
+                style={{ backgroundColor: theme.accentColor }}
+              >
+                <Send className="w-4 h-4" />
+                <span>{sendLabel}</span>
+              </button>
+            </div>
           </div>
           {optionalSkipHint}
         </div>
@@ -1041,16 +1092,19 @@ export const FormChatBubbleRespondent: React.FC<FormChatBubbleRespondentProps> =
           </div>
           <div className="flex items-center justify-between gap-2">
             <div className="flex-1">{optionalSkipHint}</div>
-            <button
-              type="button"
-              data-testid="chat-composer-send-btn"
-              onClick={() => handleSendReply()}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-sm font-semibold text-white shadow-sm hover:opacity-95 shrink-0 cursor-pointer"
-              style={{ backgroundColor: theme.accentColor }}
-            >
-              <Send className="w-4 h-4" />
-              <span>{sendLabel}</span>
-            </button>
+            <div className="flex items-center gap-2 shrink-0">
+              {skipButton}
+              <button
+                type="button"
+                data-testid="chat-composer-send-btn"
+                onClick={() => handleSendReply()}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-sm font-semibold text-white shadow-sm hover:opacity-95 shrink-0 cursor-pointer"
+                style={{ backgroundColor: theme.accentColor }}
+              >
+                <Send className="w-4 h-4" />
+                <span>{sendLabel}</span>
+              </button>
+            </div>
           </div>
         </div>
       );
@@ -1108,16 +1162,19 @@ export const FormChatBubbleRespondent: React.FC<FormChatBubbleRespondentProps> =
           </div>
           <div className="flex items-center justify-between gap-2">
             <div className="flex-1">{optionalSkipHint}</div>
-            <button
-              type="button"
-              data-testid="chat-composer-send-btn"
-              onClick={() => handleSendReply(ordered.join(' > '))}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-sm font-semibold text-white shadow-sm hover:opacity-95 shrink-0 cursor-pointer"
-              style={{ backgroundColor: theme.accentColor }}
-            >
-              <Send className="w-4 h-4" />
-              <span>{sendLabel}</span>
-            </button>
+            <div className="flex items-center gap-2 shrink-0">
+              {skipButton}
+              <button
+                type="button"
+                data-testid="chat-composer-send-btn"
+                onClick={() => handleSendReply(ordered.join(' > '))}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-sm font-semibold text-white shadow-sm hover:opacity-95 shrink-0 cursor-pointer"
+                style={{ backgroundColor: theme.accentColor }}
+              >
+                <Send className="w-4 h-4" />
+                <span>{sendLabel}</span>
+              </button>
+            </div>
           </div>
         </div>
       );
@@ -1182,16 +1239,19 @@ export const FormChatBubbleRespondent: React.FC<FormChatBubbleRespondentProps> =
           </div>
           <div className="flex items-center justify-between gap-2">
             <div className="flex-1">{optionalSkipHint}</div>
-            <button
-              type="button"
-              data-testid="chat-composer-send-btn"
-              onClick={() => handleSendReply()}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-sm font-semibold text-white shadow-sm hover:opacity-95 shrink-0 cursor-pointer"
-              style={{ backgroundColor: theme.accentColor }}
-            >
-              <Send className="w-4 h-4" />
-              <span>{sendLabel}</span>
-            </button>
+            <div className="flex items-center gap-2 shrink-0">
+              {skipButton}
+              <button
+                type="button"
+                data-testid="chat-composer-send-btn"
+                onClick={() => handleSendReply()}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-sm font-semibold text-white shadow-sm hover:opacity-95 shrink-0 cursor-pointer"
+                style={{ backgroundColor: theme.accentColor }}
+              >
+                <Send className="w-4 h-4" />
+                <span>{sendLabel}</span>
+              </button>
+            </div>
           </div>
         </div>
       );
@@ -1209,6 +1269,7 @@ export const FormChatBubbleRespondent: React.FC<FormChatBubbleRespondentProps> =
               onChange={(e) => setDraftValue(e.target.value)}
               className="flex-1 px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white text-slate-900 text-sm"
             />
+            {skipButton}
             <button
               type="button"
               data-testid="chat-composer-send-btn"
@@ -1260,6 +1321,7 @@ export const FormChatBubbleRespondent: React.FC<FormChatBubbleRespondentProps> =
                 />
               </label>
             )}
+            {skipButton}
             <button
               type="button"
               data-testid="chat-composer-send-btn"
@@ -1456,8 +1518,8 @@ export const FormChatBubbleRespondent: React.FC<FormChatBubbleRespondentProps> =
                     {!isEmail && field && !field.required && (
                       <div className="text-[11px] text-slate-400">
                         {lang === 'id'
-                          ? 'Opsional · Ketik "." atau "-" jika ingin melewati'
-                          : 'Optional · Send "." or "-" to skip'}
+                          ? 'Opsional · Klik tombol Lewati jika tidak ingin mengisi'
+                          : 'Optional · Click Skip if you prefer to leave this blank'}
                       </div>
                     )}
                   </div>
