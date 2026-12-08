@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import {
   AlertTriangle,
   BookMarked,
+  BrainCircuit,
   Check,
   ChevronDown,
   ChevronRight,
@@ -70,6 +71,7 @@ import { evaluateSharePermissionsMatrix } from '../utils/securityPolicy';
 import { computeUserStorageSummary, formatBytesHuman } from '../utils/storageMeter';
 import { getScopedServiceIdentity } from '../utils/subdomainScope';
 import { getScopedVzFilePickerDescriptor } from '../utils/vzFileEcosystem';
+import type { AiReasoningMode } from '../utils/aiReasoningEngine';
 import { CitationManagerModal } from './CitationManagerModal';
 import { DocsProfilePickerModal } from './DocsProfilePickerModal';
 import { ServiceIcon } from './ServiceIcon';
@@ -115,6 +117,11 @@ interface WorkspaceHomeProps {
   externalOpenTemplatesNonce?: number;
   externalOpenCitationsNonce?: number;
   externalTriggerOfficeImportNonce?: number;
+  onOpenWorkspaceAi?: (opts?: {
+    prompt?: string;
+    mode?: AiReasoningMode;
+    autoRun?: boolean;
+  }) => void;
 }
 
 const APP_ICON_MAP: Record<DeskDocType, string> = Object.fromEntries(
@@ -167,6 +174,7 @@ export function WorkspaceHome({
   externalOpenTemplatesNonce = 0,
   externalOpenCitationsNonce = 0,
   externalTriggerOfficeImportNonce = 0,
+  onOpenWorkspaceAi,
 }: WorkspaceHomeProps) {
   const t = DESK_COPY[lang];
   const vzPickerDesc = getScopedVzFilePickerDescriptor(hostContext, lang);
@@ -1724,8 +1732,109 @@ export function WorkspaceHome({
                 className="w-full pl-9 pr-3 py-1.5 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] text-xs sm:text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-600/40"
               />
             </div>
+
+            {onOpenWorkspaceAi && (
+              <button
+                type="button"
+                data-testid="hub-ask-ai-btn"
+                onClick={() =>
+                  onOpenWorkspaceAi({
+                    prompt: searchQuery.trim() || undefined,
+                    autoRun: Boolean(searchQuery.trim()),
+                  })
+                }
+                title={
+                  lang === 'id'
+                    ? 'Penalaran AI Multi-Model (Workers AI & Gemini Lite) lintas 17 aplikasi, VZ Cite & view.vz.gay'
+                    : 'Multi-Model AI Reasoning (Workers AI & Gemini Lite) across 17 apps, VZ Cite & view.vz.gay'
+                }
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <BrainCircuit className="w-3.5 h-3.5 shrink-0" />
+                <span>
+                  {searchQuery.trim()
+                    ? lang === 'id'
+                      ? 'Tanya AI'
+                      : 'Ask AI'
+                    : lang === 'id'
+                    ? 'Penalaran AI'
+                    : 'AI Reasoning'}
+                </span>
+              </button>
+            )}
           </div>
         </div>
+
+        {/* Cross-Workspace Hub AI Reasoning Strip */}
+        {mode === 'all' && onOpenWorkspaceAi && (
+          <div
+            data-testid="hub-ai-reasoning-strip"
+            className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732]"
+          >
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-600 dark:text-slate-300 min-w-0">
+              <BrainCircuit className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
+              <span className="font-medium text-slate-900 dark:text-white">
+                {lang === 'id' ? 'Penelusuran & Sintesis AI Lintas 17 Aplikasi' : 'Cross-Workspace AI Search & Synthesis'}
+              </span>
+              <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">·</span>
+              <span className="font-mono tabular-nums text-[11px] text-slate-500 dark:text-slate-400">
+                {lang === 'id'
+                  ? 'Workers AI (Llama 3.1 8B Fast) & Gemini Lite · Cache KV 10 mnt'
+                  : 'Workers AI (Llama 3.1 8B Fast) & Gemini Lite · 10m KV Cache'}
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() =>
+                  onOpenWorkspaceAi({
+                    prompt:
+                      lang === 'id'
+                        ? 'Rangkum temuan penting dari berkas terbaru di ruang kerja VZ Desk saya dan sebutkan keterkaitan antar berkas.'
+                        : 'Summarize key findings across my recent VZ Desk workspace files and explain how they connect.',
+                    mode: 'fast',
+                    autoRun: true,
+                  })
+                }
+                className="px-2.5 py-1 rounded-md border border-slate-200 dark:border-[#232732] bg-slate-50 dark:bg-[#0D1018] hover:border-indigo-500 text-[11px] font-medium text-slate-700 dark:text-slate-200 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                {lang === 'id' ? 'Rangkum Lintas Berkas' : 'Synthesize Files'}
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  onOpenWorkspaceAi({
+                    prompt:
+                      lang === 'id'
+                        ? 'Audit konsistensi angka, formula Sheets/Math/Ekonometrics, dan kelengkapan daftar sitasi VZ Cite di seluruh berkas ruang kerja saya.'
+                        : 'Audit numbers, Sheets/Math/Ekonometrics formulas, and VZ Cite reference completeness across my workspace.',
+                    mode: 'audit',
+                    autoRun: true,
+                  })
+                }
+                className="px-2.5 py-1 rounded-md border border-slate-200 dark:border-[#232732] bg-slate-50 dark:bg-[#0D1018] hover:border-indigo-500 text-[11px] font-medium text-slate-700 dark:text-slate-200 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                {lang === 'id' ? 'Audit Data & VZ Cite' : 'Audit Data & Cite'}
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  onOpenWorkspaceAi({
+                    prompt:
+                      lang === 'id'
+                        ? 'Evaluasi artikel publikasi view.vz.gay di ruang kerja saya dan berikan saran peningkatan struktur serta SEO.'
+                        : 'Review my view.vz.gay published articles and suggest structural and SEO improvements.',
+                    mode: 'editorial',
+                    autoRun: true,
+                  })
+                }
+                className="px-2.5 py-1 rounded-md border border-slate-200 dark:border-[#232732] bg-slate-50 dark:bg-[#0D1018] hover:border-indigo-500 text-[11px] font-medium text-slate-700 dark:text-slate-200 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                {lang === 'id' ? 'Ulas view.vz.gay' : 'Review view.vz.gay'}
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Inline Custom Folder Creator */}
         {creatingFolder && (

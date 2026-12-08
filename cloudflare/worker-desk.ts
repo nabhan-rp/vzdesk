@@ -175,6 +175,21 @@ import {
   utf8ByteLength,
 } from '../src/utils/cowDeltaEngine';
 import { classifyExportFile, sanitizeVaultAuditMeta } from '../src/utils/logExportEngine';
+import {
+  AI_THINK_CACHE_TTL_SECONDS,
+  buildAiReasoningSystemInstruction,
+  buildAiThinkCacheKey,
+  extractReasoningTrace,
+  extractWorkersAiResponseText,
+  FALLBACK_GEMINI_SERVER_MODEL,
+  FALLBACK_WORKERS_AI_MODEL,
+  normalizeAiContextScope,
+  normalizeAiReasoningMode,
+  resolveAuthorizedAiModel,
+  resolveGeminiThinkingLevelForMode,
+  type AiProviderKind,
+  type AiThinkResponsePayload,
+} from '../src/utils/aiReasoningEngine';
 import type {
   AbuseModerationAction,
   AbuseReportRecord,
@@ -277,8 +292,13 @@ interface R2BucketBinding {
   list?(options?: { prefix?: string; limit?: number }): Promise<{ objects: Array<{ key: string; size?: number }> }>;
 }
 
+interface WorkersAiBinding {
+  run(model: string, input: Record<string, unknown>): Promise<unknown>;
+}
+
 export interface DeskWorkerEnv extends DeskMultiD1Bindings {
   ASSETS: Fetcher;
+  AI?: WorkersAiBinding;
   DESK_KV?: KVNamespace;
   DESK_R2?: R2BucketBinding;
   DESK_ROOMS?: DurableObjectNamespace;
@@ -299,6 +319,8 @@ export interface DeskWorkerEnv extends DeskMultiD1Bindings {
   FILES_ORIGIN?: string;
   GEMINI_API_KEY?: string;
   GEMINI_MODEL?: string;
+  CLOUDFLARE_ACCOUNT_ID?: string;
+  CLOUDFLARE_API_TOKEN?: string;
   BREVO_API_KEY?: string;
   BREVO_SENDER_EMAIL?: string;
   BREVO_SENDER_NAME?: string;
@@ -8919,14 +8941,14 @@ export default {
       return jsonRes({ storageMode: 'append_only', messages });
     }
 
-    // 8. Server-side Deep Thinking AI Assistant (Gemini REST API via GEMINI_API_KEY secret)
+    // 8. Server-side Multi-Model AI Reasoning (Cloudflare Workers AI default + Gemini/Gemma Lite + 10-min DESK_KV cache + Auto-Fallback)
     if (pathname === '/api/ai/think' && request.method === 'POST') {
       const auth = await verifyAuth0Bearer(request, env);
       const user = auth.user;
       if (!auth.authenticated || !user) {
         return buildWorkerUnauthorizedResponse(auth);
       }
-      const aiRateAllowed = await checkEdgeRateLimit(env, 'ai', user.sub, 20, 600);
+      const aiRateAllowed = await checkEdgeRateLimit(env, 'ai', user.sub, 30, 600);
       if (!aiRateAllowed) {
         return jsonRes(
           { error: 'Batas permintaan asisten AI tercapai sementara. Coba lagi dalam beberapa menit.' },
@@ -8940,15 +8962,13 @@ export default {
         docType?: DeskDocType;
         context?: string;
         lang?: string;
+        model?: string;
+        reasoningMode?: string;
+        scope?: string;
+        bypassCache?: boolean;
       };
       try {
-        body = (await request.json()) as {
-          prompt?: string;
-          docTitle?: string;
-          docType?: DeskDocType;
-          context?: string;
-          lang?: string;
-        };
+        body = (await request.json()) as typeof body;
       } catch {
         return jsonRes({ error: 'Invalid JSON payload.' }, 400);
       }
@@ -8958,65 +8978,238 @@ export default {
         return jsonRes({ error: 'Prompt is required (max 4000 characters).' }, 400);
       }
 
-      const apiKey = (env.GEMINI_API_KEY || '').trim();
-      if (!apiKey) {
-        return jsonRes(
-          { error: 'Layanan Asisten Penalaran AI belum diaktifkan (secret GEMINI_API_KEY belum terpasang).' },
-          503
-        );
+      const startedAt = Date.now();
+      const lang = body.lang === 'en' ? 'en' : 'id';
+      const reasoningMode = normalizeAiReasoningMode(body.reasoningMode);
+      const scope = normalizeAiContextScope(body.scope);
+      const requestedModelSpec = resolveAuthorizedAiModel(body.model);
+      const docContext = typeof body.context === 'string' ? body.context.slice(0, 12000) : '';
+      const bypassCache = Boolean(body.bypassCache);
+      const cacheKey = buildAiThinkCacheKey({
+        modelId: requestedModelSpec.id,
+        reasoningMode,
+        scope,
+        lang,
+        docType: body.docType || 'docs',
+        prompt,
+        context: docContext,
+      });
+
+      // Step 1: Check 10-minute DESK_KV Edge Cache (0 Neurons when hit!)
+      if (!bypassCache && env.DESK_KV) {
+        try {
+          const cachedRaw = (await env.DESK_KV.get(cacheKey, 'json')) as Partial<AiThinkResponsePayload> | null;
+          if (cachedRaw && typeof cachedRaw.text === 'string' && cachedRaw.text.trim()) {
+            return jsonRes({
+              text: cachedRaw.text,
+              reasoningTrace: cachedRaw.reasoningTrace ?? null,
+              model: cachedRaw.model || requestedModelSpec.id,
+              requestedModel: requestedModelSpec.id,
+              provider: (cachedRaw.provider as AiProviderKind) || requestedModelSpec.provider,
+              reasoningMode,
+              cached: true,
+              cacheTtlSeconds: AI_THINK_CACHE_TTL_SECONDS,
+              fallbackUsed: Boolean(cachedRaw.fallbackUsed),
+              fallbackReason: cachedRaw.fallbackReason ?? null,
+              latencyMs: Math.max(1, Date.now() - startedAt),
+            });
+          }
+        } catch {
+          // Proceed with live inference if KV read fails
+        }
       }
 
-      const modelName = (env.GEMINI_MODEL || 'gemini-2.5-flash').trim();
-      const langInstruction =
-        body.lang === 'en'
-          ? 'Respond clearly in concise, structured English.'
-          : 'Jawab dengan jelas, terstruktur, dan ringkas dalam Bahasa Indonesia.';
-      const docContext = typeof body.context === 'string' ? body.context.slice(0, 12000) : '';
+      const systemInstruction = buildAiReasoningSystemInstruction(
+        reasoningMode,
+        lang,
+        scope,
+        body.docType
+      );
       const fullPrompt = [
-        `Active VZ Desk file: "${body.docTitle || 'Untitled'}" (type: ${body.docType || 'docs'})`,
-        docContext ? `\n--- CURRENT FILE CONTENT ---\n${docContext}\n--- END CONTENT ---` : '',
+        scope === 'workspace'
+          ? `VZ Desk Cross-Workspace Query (17-App Hub · active focus: "${body.docTitle || 'Workspace Hub'}")`
+          : `Active VZ Desk file: "${body.docTitle || 'Untitled'}" (type: ${body.docType || 'docs'})`,
+        docContext ? `\n--- WORKSPACE / FILE CONTEXT ---\n${docContext}\n--- END CONTEXT ---` : '',
         `\nUser Request:\n${prompt}`,
       ].join('\n');
 
-      try {
+      const geminiApiKey = (env.GEMINI_API_KEY || '').trim();
+      const cfAccountId = (env.CLOUDFLARE_ACCOUNT_ID || '').trim();
+      const cfApiToken = (env.CLOUDFLARE_API_TOKEN || '').trim();
+
+      const runWorkersAiModel = async (
+        modelId: string
+      ): Promise<{ rawText: string; separateReasoning?: string }> => {
+        const maxTokens = reasoningMode === 'fast' ? 900 : reasoningMode === 'deep' ? 2200 : 1500;
+        const messages = [
+          { role: 'system', content: systemInstruction },
+          { role: 'user', content: fullPrompt },
+        ];
+        if (env.AI && typeof env.AI.run === 'function') {
+          const aiOutput = await env.AI.run(modelId, {
+            messages,
+            max_tokens: maxTokens,
+          });
+          return extractWorkersAiResponseText(aiOutput);
+        }
+        if (cfAccountId && cfApiToken) {
+          const cfRes = await fetch(
+            `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(cfAccountId)}/ai/run/${modelId}`,
+            {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${cfApiToken}`,
+              },
+              body: JSON.stringify({ messages, max_tokens: maxTokens }),
+            }
+          );
+          const cfData = await cfRes.json();
+          if (!cfRes.ok) {
+            throw new Error(`Cloudflare Workers AI HTTP ${cfRes.status}`);
+          }
+          return extractWorkersAiResponseText(cfData);
+        }
+        throw new Error('Workers AI binding [ai] belum aktif pada Worker ini.');
+      };
+
+      const runGeminiServerModel = async (
+        modelId: string
+      ): Promise<{ rawText: string; separateReasoning?: string }> => {
+        if (!geminiApiKey) {
+          throw new Error('Secret GEMINI_API_KEY belum terpasang di Cloudflare Worker.');
+        }
+        const modelSpec = resolveAuthorizedAiModel(modelId);
+        const thinkingLevel = resolveGeminiThinkingLevelForMode(modelSpec, reasoningMode);
+        const generationConfig: Record<string, unknown> = {};
+        if (thinkingLevel) {
+          generationConfig.thinkingConfig = { thinkingLevel };
+        }
         const geminiRes = await fetch(
-          `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelName)}:generateContent`,
+          `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelId)}:generateContent`,
           {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
-              'x-goog-api-key': apiKey,
+              'x-goog-api-key': geminiApiKey,
+              'User-Agent': 'aistudio-build',
             },
             body: JSON.stringify({
-              systemInstruction: {
-                parts: [
-                  {
-                    text: `You are the VZ Desk Deep Thinking assistant for desk.vz.gay (17-app hybrid Cloudflare Workers office suite with view.vz.gay UGC publishing, Auth0 galbay SSO, and VZ Mail/Links/Files sync). Provide practical, high-precision, directly usable output. ${langInstruction}`,
-                  },
-                ],
-              },
+              systemInstruction: { parts: [{ text: systemInstruction }] },
               contents: [{ role: 'user', parts: [{ text: fullPrompt }] }],
+              ...(Object.keys(generationConfig).length > 0 ? { generationConfig } : {}),
             }),
           }
         );
-
         const data = (await geminiRes.json()) as {
-          candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+          candidates?: Array<{ content?: { parts?: Array<{ text?: string; thought?: boolean }> } }>;
           error?: { message?: string };
         };
         if (!geminiRes.ok) {
-          return jsonRes({ error: data.error?.message || 'Failed to generate AI analysis.' }, geminiRes.status);
+          throw new Error(data.error?.message || `Gemini API HTTP ${geminiRes.status}`);
+        }
+        const parts = data.candidates?.[0]?.content?.parts || [];
+        const thoughtParts = parts.filter((p) => p.thought && p.text).map((p) => p.text || '');
+        const answerParts = parts.filter((p) => !p.thought && p.text).map((p) => p.text || '');
+        return {
+          rawText: answerParts.join('').trim(),
+          separateReasoning: thoughtParts.join('\n\n').trim() || undefined,
+        };
+      };
+
+      let executedModelId = requestedModelSpec.id;
+      let executedProvider: AiProviderKind = requestedModelSpec.provider;
+      let fallbackUsed = false;
+      let fallbackReason: string | null = null;
+      let rawOutput: { rawText: string; separateReasoning?: string } | null = null;
+
+      try {
+        if (requestedModelSpec.provider === 'workers-ai') {
+          try {
+            rawOutput = await runWorkersAiModel(requestedModelSpec.id);
+          } catch (primaryErr) {
+            const primaryMsg = primaryErr instanceof Error ? primaryErr.message : 'Workers AI error';
+            // Fallback 1: if user picked a heavier Workers AI model, try Llama 3.1 8B Fast first
+            if (requestedModelSpec.id !== FALLBACK_WORKERS_AI_MODEL && (env.AI || (cfAccountId && cfApiToken))) {
+              try {
+                rawOutput = await runWorkersAiModel(FALLBACK_WORKERS_AI_MODEL);
+                executedModelId = FALLBACK_WORKERS_AI_MODEL;
+                executedProvider = 'workers-ai';
+                fallbackUsed = true;
+                fallbackReason = `Dialihkan ke ${FALLBACK_WORKERS_AI_MODEL} (${primaryMsg})`;
+              } catch {
+                // Fall through to Gemini Lite fallback
+              }
+            }
+            // Fallback 2: fall back to Gemini Lite server if GEMINI_API_KEY is available
+            if (!rawOutput && geminiApiKey) {
+              rawOutput = await runGeminiServerModel(FALLBACK_GEMINI_SERVER_MODEL);
+              executedModelId = FALLBACK_GEMINI_SERVER_MODEL;
+              executedProvider = 'gemini-server';
+              fallbackUsed = true;
+              fallbackReason = `Auto-fallback ke ${FALLBACK_GEMINI_SERVER_MODEL} (${primaryMsg})`;
+            } else if (!rawOutput) {
+              throw primaryErr;
+            }
+          }
+        } else {
+          // Primary is Google Gemini / Gemma Lite Server -> auto-fallback to Workers AI if key missing or error
+          try {
+            rawOutput = await runGeminiServerModel(requestedModelSpec.id);
+          } catch (primaryErr) {
+            const primaryMsg = primaryErr instanceof Error ? primaryErr.message : 'Gemini API error';
+            if (env.AI || (cfAccountId && cfApiToken)) {
+              rawOutput = await runWorkersAiModel(FALLBACK_WORKERS_AI_MODEL);
+              executedModelId = FALLBACK_WORKERS_AI_MODEL;
+              executedProvider = 'workers-ai';
+              fallbackUsed = true;
+              fallbackReason = `Auto-fallback ke Workers AI (${primaryMsg})`;
+            } else {
+              throw primaryErr;
+            }
+          }
         }
 
-        const text =
-          data.candidates?.[0]?.content?.parts
-            ?.map((p) => p.text || '')
-            .join('')
-            .trim() || '';
-        return jsonRes({ text, model: modelName });
+        const parsedTrace = extractReasoningTrace(rawOutput.rawText);
+        const finalReasoningTrace =
+          rawOutput.separateReasoning || parsedTrace.reasoningTrace || null;
+        const finalAnswer = parsedTrace.answer || rawOutput.rawText || '';
+
+        const responsePayload: AiThinkResponsePayload = {
+          text: finalAnswer,
+          reasoningTrace: finalReasoningTrace,
+          model: executedModelId,
+          requestedModel: requestedModelSpec.id,
+          provider: executedProvider,
+          reasoningMode,
+          cached: false,
+          cacheTtlSeconds: AI_THINK_CACHE_TTL_SECONDS,
+          fallbackUsed,
+          fallbackReason,
+          latencyMs: Math.max(1, Date.now() - startedAt),
+        };
+
+        if (env.DESK_KV && finalAnswer.trim()) {
+          try {
+            await env.DESK_KV.put(cacheKey, JSON.stringify(responsePayload), {
+              expirationTtl: AI_THINK_CACHE_TTL_SECONDS,
+            });
+          } catch {
+            // Non-fatal KV cache write error
+          }
+        }
+
+        return jsonRes(responsePayload);
       } catch (err) {
         const message = err instanceof Error ? err.message : 'Failed to generate AI analysis.';
-        return jsonRes({ error: message }, 500);
+        return jsonRes(
+          {
+            error:
+              message ||
+              'Layanan Penalaran AI belum tersedia (aktifkan binding [ai] Workers AI atau pasang secret GEMINI_API_KEY).',
+          },
+          503
+        );
       }
     }
 

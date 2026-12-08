@@ -896,6 +896,29 @@ export function TopBar({
           </>
         )}
 
+        {!isEditor && (
+          <button
+            type="button"
+            data-testid="topbar-hub-ai-btn"
+            onClick={onToggleAi}
+            aria-pressed={aiOpen}
+            aria-label={t.topBar.aiThink}
+            title={
+              lang === 'id'
+                ? 'Penalaran AI Multi-Model (Workers AI & Gemini Lite)'
+                : 'Multi-Model AI Reasoning (Workers AI & Gemini Lite)'
+            }
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+              aiOpen
+                ? 'bg-indigo-600 border-indigo-600 text-white'
+                : 'border-indigo-200 dark:border-indigo-500/35 bg-indigo-50/70 dark:bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100/80 dark:hover:bg-indigo-500/20'
+            }`}
+          >
+            <BrainCircuit className="w-3.5 h-3.5 shrink-0" />
+            <span className="hidden lg:inline">{t.topBar.aiThink}</span>
+          </button>
+        )}
+
         {!isEditor && <PWAInstallButton lang={lang} compact />}
 
         {!isEditor && onOpenVzFilePicker && (

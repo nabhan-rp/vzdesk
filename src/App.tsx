@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AbuseInboxView } from './components/AbuseInboxView';
-import { AiThinkPanel } from './components/AiThinkPanel';
+import { AiThinkPanel, type AiPanelLaunchConfig } from './components/AiThinkPanel';
+import {
+  applyAiOutputToDocument,
+  type AiReasoningMode,
+} from './utils/aiReasoningEngine';
 import { AnfVaultView } from './components/AnfVaultView';
 import { AppHelpGuideModal } from './components/AppHelpGuideModal';
 import { Auth0Gate } from './components/Auth0Gate';
@@ -353,6 +357,7 @@ export default function App() {
   const [customFontsModalOpen, setCustomFontsModalOpen] = useState(false);
   const [bugReportModalOpen, setBugReportModalOpen] = useState(false);
   const [aiOpen, setAiOpen] = useState(false);
+  const [aiLaunchConfig, setAiLaunchConfig] = useState<AiPanelLaunchConfig | null>(null);
   const [activityOpen, setActivityOpen] = useState(false);
   const [shortcutsModalOpen, setShortcutsModalOpen] = useState(false);
   const [shortcutsRecording, setShortcutsRecording] = useState(false);
@@ -3989,23 +3994,31 @@ export default function App() {
     });
   };
 
+  const handleOpenWorkspaceAi = (opts?: {
+    prompt?: string;
+    mode?: AiReasoningMode;
+    autoRun?: boolean;
+  }) => {
+    setActivityOpen(false);
+    setAiLaunchConfig({
+      scope: 'workspace',
+      mode: opts?.mode,
+      prompt: opts?.prompt,
+      autoRun: opts?.autoRun,
+      nonce: Date.now(),
+    });
+    setAiOpen(true);
+  };
+
   const handleInsertAiText = (aiText: string) => {
     if (!activeDoc) return;
-    if (activeDoc.type === 'docs') {
-      const next = `${(activeDoc.docContent ?? '').trim()}\n\n${aiText.trim()}\n`;
-      patchActiveDocument({ docContent: next });
-    } else if (activeDoc.type === 'presentations' && activeDoc.presentationData) {
-      const next = `${activeDoc.presentationData.markdown.trim()}\n\n---\n\n${aiText.trim()}`;
-      patchActiveDocument({
-        presentationData: { ...activeDoc.presentationData, markdown: next },
-      });
-    } else if (activeDoc.type === 'diary' && activeDoc.diaryData) {
-      const entries = [...activeDoc.diaryData.entries];
-      if (entries.length > 0) {
-        entries[0] = { ...entries[0], body: `${entries[0].body.trim()}\n\n${aiText.trim()}` };
-        patchActiveDocument({ diaryData: { ...activeDoc.diaryData, entries } });
-      }
-    }
+    const applied = applyAiOutputToDocument(activeDoc, aiText, {
+      actorName: user?.name,
+      actorEmail: user?.email,
+    });
+    if (!applied) return;
+    patchActiveDocument(applied.patch);
+    showActionToast(lang === 'id' ? applied.summaryId : applied.summaryEn);
   };
 
   // Aggregate counts across all 17 document types
@@ -4633,6 +4646,7 @@ export default function App() {
                 externalOpenTemplatesNonce={homeTemplatesNonce}
                 externalOpenCitationsNonce={homeCitationsNonce}
                 externalTriggerOfficeImportNonce={homeOfficeImportNonce}
+                onOpenWorkspaceAi={handleOpenWorkspaceAi}
               />
             ))}
 
@@ -5034,9 +5048,15 @@ export default function App() {
         isOpen={aiOpen}
         lang={lang}
         activeDoc={activeDoc}
+        documents={documents}
         bearerToken={bearerToken}
+        launchConfig={aiLaunchConfig}
         onClose={() => setAiOpen(false)}
         onInsertText={handleInsertAiText}
+        onOpenDocument={(targetDoc) => {
+          setAiOpen(false);
+          handleOpenDocument(targetDoc);
+        }}
       />
 
       <DocumentActivityPanel

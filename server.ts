@@ -79,6 +79,21 @@ import {
   validateFormResponseFields,
 } from './src/utils/securityPolicy';
 import {
+  AI_THINK_CACHE_TTL_SECONDS,
+  buildAiReasoningSystemInstruction,
+  buildAiThinkCacheKey,
+  extractReasoningTrace,
+  extractWorkersAiResponseText,
+  FALLBACK_GEMINI_SERVER_MODEL,
+  FALLBACK_WORKERS_AI_MODEL,
+  normalizeAiContextScope,
+  normalizeAiReasoningMode,
+  resolveAuthorizedAiModel,
+  resolveGeminiThinkingLevelForMode,
+  type AiProviderKind,
+  type AiThinkResponsePayload,
+} from './src/utils/aiReasoningEngine';
+import {
   applyUserFormPreferencesToNewForm,
   evaluateFormAcceptanceGate,
   gradeFormSubmission,
@@ -5905,8 +5920,13 @@ async function startServer() {
     });
   });
 
-  // Server-side Deep Thinking AI route using @google/genai (Auth0 required + per-user rate limit)
+  // Server-side Multi-Model AI Reasoning route (Workers AI REST + @google/genai SDK + 10-min TTL cache + Auto-Fallback)
   const aiThinkRateLimit = new Map<string, { count: number; resetAt: number }>();
+  const aiThinkResponseCache = new Map<
+    string,
+    { payload: AiThinkResponsePayload; expiresAt: number }
+  >();
+
   app.post('/api/ai/think', authGuard, async (req, res) => {
     const caller = await resolveCallerFromRequest(req);
     if (caller.provider !== 'auth0' || !caller.sub) {
@@ -5917,7 +5937,7 @@ async function startServer() {
     const rateBucket = aiThinkRateLimit.get(caller.sub);
     if (!rateBucket || nowMs > rateBucket.resetAt) {
       aiThinkRateLimit.set(caller.sub, { count: 1, resetAt: nowMs + 10 * 60_000 });
-    } else if (rateBucket.count >= 20) {
+    } else if (rateBucket.count >= 30) {
       res.status(429).json({
         error: 'Batas permintaan asisten AI tercapai sementara. Coba lagi dalam beberapa menit.',
       });
@@ -5931,6 +5951,10 @@ async function startServer() {
       docType?: DeskDocType;
       context?: string;
       lang?: string;
+      model?: string;
+      reasoningMode?: string;
+      scope?: string;
+      bypassCache?: boolean;
     };
 
     const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : '';
@@ -5939,46 +5963,190 @@ async function startServer() {
       return;
     }
 
-    const ai = createGeminiClient();
-    if (!ai) {
-      res.status(503).json({
-        error: 'Layanan Asisten Penalaran AI sedang tidak tersedia sementara. Silakan coba lagi nanti.',
-      });
-      return;
+    const startedAt = Date.now();
+    const lang = body.lang === 'en' ? 'en' : 'id';
+    const reasoningMode = normalizeAiReasoningMode(body.reasoningMode);
+    const scope = normalizeAiContextScope(body.scope);
+    const requestedModelSpec = resolveAuthorizedAiModel(body.model);
+    const docContext = typeof body.context === 'string' ? body.context.slice(0, 12000) : '';
+    const bypassCache = Boolean(body.bypassCache);
+    const cacheKey = buildAiThinkCacheKey({
+      modelId: requestedModelSpec.id,
+      reasoningMode,
+      scope,
+      lang,
+      docType: body.docType || 'docs',
+      prompt,
+      context: docContext,
+    });
+
+    if (!bypassCache) {
+      const cachedEntry = aiThinkResponseCache.get(cacheKey);
+      if (cachedEntry && cachedEntry.expiresAt > nowMs) {
+        res.json({
+          ...cachedEntry.payload,
+          cached: true,
+          latencyMs: Math.max(1, Date.now() - startedAt),
+        });
+        return;
+      }
     }
 
-    const modelName = (process.env.GEMINI_MODEL || 'gemini-4-hydrogen').trim();
-    const langInstruction =
-      body.lang === 'en'
-        ? 'Respond clearly in concise, structured English.'
-        : 'Jawab dengan jelas, terstruktur, dan ringkas dalam Bahasa Indonesia.';
-
-    const docContext = typeof body.context === 'string' ? body.context.slice(0, 12000) : '';
+    const systemInstruction = buildAiReasoningSystemInstruction(
+      reasoningMode,
+      lang,
+      scope,
+      body.docType
+    );
     const fullPrompt = [
-      `Active VZ Desk file: "${body.docTitle || 'Untitled'}" (type: ${body.docType || 'docs'})`,
-      docContext ? `\n--- CURRENT FILE CONTENT ---\n${docContext}\n--- END CONTENT ---` : '',
+      scope === 'workspace'
+        ? `VZ Desk Cross-Workspace Query (17-App Hub · active focus: "${body.docTitle || 'Workspace Hub'}")`
+        : `Active VZ Desk file: "${body.docTitle || 'Untitled'}" (type: ${body.docType || 'docs'})`,
+      docContext ? `\n--- WORKSPACE / FILE CONTEXT ---\n${docContext}\n--- END CONTEXT ---` : '',
       `\nUser Request:\n${prompt}`,
     ].join('\n');
 
-    try {
-      const response = await ai.models.generateContent({
-        model: modelName,
+    const cfAccountId = (process.env.CLOUDFLARE_ACCOUNT_ID || '').trim();
+    const cfApiToken = (process.env.CLOUDFLARE_API_TOKEN || '').trim();
+    const geminiClient = createGeminiClient();
+
+    const runWorkersAiRest = async (
+      modelId: string
+    ): Promise<{ rawText: string; separateReasoning?: string }> => {
+      if (!cfAccountId || !cfApiToken) {
+        throw new Error('Workers AI binding hanya aktif di Cloudflare Worker (atau atur CLOUDFLARE_ACCOUNT_ID & CLOUDFLARE_API_TOKEN).');
+      }
+      const maxTokens = reasoningMode === 'fast' ? 900 : reasoningMode === 'deep' ? 2200 : 1500;
+      const cfRes = await fetch(
+        `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(cfAccountId)}/ai/run/${modelId}`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${cfApiToken}`,
+          },
+          body: JSON.stringify({
+            messages: [
+              { role: 'system', content: systemInstruction },
+              { role: 'user', content: fullPrompt },
+            ],
+            max_tokens: maxTokens,
+          }),
+        }
+      );
+      const cfData = await cfRes.json();
+      if (!cfRes.ok) {
+        throw new Error(`Cloudflare Workers AI HTTP ${cfRes.status}`);
+      }
+      return extractWorkersAiResponseText(cfData);
+    };
+
+    const runGeminiSdk = async (
+      modelId: string
+    ): Promise<{ rawText: string; separateReasoning?: string }> => {
+      if (!geminiClient) {
+        throw new Error('Secret GEMINI_API_KEY belum tersedia di server lokal.');
+      }
+      const modelSpec = resolveAuthorizedAiModel(modelId);
+      const thinkingLevelStr = resolveGeminiThinkingLevelForMode(modelSpec, reasoningMode);
+      const thinkingLevelEnum =
+        thinkingLevelStr === 'MINIMAL'
+          ? ThinkingLevel.MINIMAL
+          : thinkingLevelStr === 'LOW'
+          ? ThinkingLevel.LOW
+          : thinkingLevelStr === 'MEDIUM'
+          ? ThinkingLevel.MEDIUM
+          : thinkingLevelStr === 'HIGH'
+          ? ThinkingLevel.HIGH
+          : null;
+
+      const response = await geminiClient.models.generateContent({
+        model: modelSpec.id,
         contents: fullPrompt,
         config: {
-          systemInstruction: `You are the VZ Desk Deep Thinking assistant for desk.vz.gay (17-app hybrid Cloudflare Workers office suite with view.vz.gay UGC publishing, Auth0 galbay SSO, and VZ Mail/Links/Files sync). Provide practical, high-precision, directly usable output. ${langInstruction}`,
-          thinkingConfig: {
-            thinkingLevel: ThinkingLevel.HIGH,
-          },
+          systemInstruction,
+          ...(thinkingLevelEnum ? { thinkingConfig: { thinkingLevel: thinkingLevelEnum } } : {}),
         },
       });
+      return { rawText: (response.text ?? '').trim() };
+    };
 
-      res.json({
-        text: response.text ?? '',
-        model: modelName,
-      });
+    let executedModelId = requestedModelSpec.id;
+    let executedProvider: AiProviderKind = requestedModelSpec.provider;
+    let fallbackUsed = false;
+    let fallbackReason: string | null = null;
+    let rawOutput: { rawText: string; separateReasoning?: string } | null = null;
+
+    try {
+      if (requestedModelSpec.provider === 'workers-ai') {
+        try {
+          rawOutput = await runWorkersAiRest(requestedModelSpec.id);
+        } catch (primaryErr) {
+          const primaryMsg = primaryErr instanceof Error ? primaryErr.message : 'Workers AI unavailable';
+          if (geminiClient) {
+            rawOutput = await runGeminiSdk(FALLBACK_GEMINI_SERVER_MODEL);
+            executedModelId = FALLBACK_GEMINI_SERVER_MODEL;
+            executedProvider = 'gemini-server';
+            fallbackUsed = true;
+            fallbackReason = `Auto-fallback pratinjau lokal ke ${FALLBACK_GEMINI_SERVER_MODEL} (di produksi Cloudflare memakai binding [ai] Workers AI)`;
+          } else {
+            throw new Error(primaryMsg);
+          }
+        }
+      } else {
+        try {
+          rawOutput = await runGeminiSdk(requestedModelSpec.id);
+        } catch (primaryErr) {
+          const primaryMsg = primaryErr instanceof Error ? primaryErr.message : 'Gemini SDK error';
+          if (cfAccountId && cfApiToken) {
+            rawOutput = await runWorkersAiRest(FALLBACK_WORKERS_AI_MODEL);
+            executedModelId = FALLBACK_WORKERS_AI_MODEL;
+            executedProvider = 'workers-ai';
+            fallbackUsed = true;
+            fallbackReason = `Auto-fallback ke Workers AI (${primaryMsg})`;
+          } else {
+            throw primaryErr;
+          }
+        }
+      }
+
+      const parsedTrace = extractReasoningTrace(rawOutput.rawText);
+      const finalReasoningTrace =
+        rawOutput.separateReasoning || parsedTrace.reasoningTrace || null;
+      const finalAnswer = parsedTrace.answer || rawOutput.rawText || '';
+
+      const payload: AiThinkResponsePayload = {
+        text: finalAnswer,
+        reasoningTrace: finalReasoningTrace,
+        model: executedModelId,
+        requestedModel: requestedModelSpec.id,
+        provider: executedProvider,
+        reasoningMode,
+        cached: false,
+        cacheTtlSeconds: AI_THINK_CACHE_TTL_SECONDS,
+        fallbackUsed,
+        fallbackReason,
+        latencyMs: Math.max(1, Date.now() - startedAt),
+      };
+
+      if (finalAnswer.trim()) {
+        aiThinkResponseCache.set(cacheKey, {
+          payload,
+          expiresAt: Date.now() + AI_THINK_CACHE_TTL_SECONDS * 1000,
+        });
+        // Prune stale entries if cache grows large
+        if (aiThinkResponseCache.size > 200) {
+          const cutoff = Date.now();
+          for (const [k, entry] of aiThinkResponseCache.entries()) {
+            if (entry.expiresAt <= cutoff) aiThinkResponseCache.delete(k);
+          }
+        }
+      }
+
+      res.json(payload);
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Failed to generate AI analysis.';
-      const status = message.includes('429') ? 429 : message.includes('403') ? 403 : 500;
+      const status = message.includes('429') ? 429 : message.includes('403') ? 403 : 503;
       res.status(status).json({ error: message });
     }
   });
