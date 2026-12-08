@@ -64,6 +64,75 @@ export interface WorkspaceAiContextBundle {
   totalScannedDocs: number;
   totalCitationsIndexed: number;
   totalPublishedIndexed: number;
+  excludedEncryptedCount: number;
+  activeDocExcluded?: boolean;
+}
+
+export interface AiChatQuotedMessage {
+  messageId: string;
+  role: 'user' | 'assistant';
+  excerpt: string;
+  createdAt?: string;
+}
+
+export interface AiLinkedDocRef {
+  id: string;
+  title: string;
+  type: DeskDocType;
+  folder: string;
+}
+
+export interface AiMemoryOptimizationStats {
+  totalConsidered: number;
+  digestedCount: number;
+  verbatimCount: number;
+  rawChars: number;
+  optimizedChars: number;
+  charsSaved: number;
+}
+
+export interface AiChatMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  createdAt: string;
+  reasoningTrace?: string | null;
+  model?: string;
+  requestedModel?: string;
+  provider?: AiProviderKind;
+  reasoningMode?: AiReasoningMode;
+  cached?: boolean;
+  fallbackUsed?: boolean;
+  fallbackReason?: string | null;
+  latencyMs?: number;
+  quotedMessage?: AiChatQuotedMessage | null;
+  linkedDocs?: AiLinkedDocRef[];
+  citedDocs?: WorkspaceCitedDocument[];
+  memoryStats?: AiMemoryOptimizationStats;
+}
+
+export interface AiChatThread {
+  id: string;
+  title: string;
+  pinned: boolean;
+  modelId: string;
+  reasoningMode: AiReasoningMode;
+  scope: AiContextScope;
+  linkedDocIds: string[];
+  messages: AiChatMessage[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AiHistoryTurn {
+  role: 'user' | 'assistant';
+  content: string;
+}
+
+export interface ArisuOptimizedMemoryResult extends AiMemoryOptimizationStats {
+  memoryDigest: string;
+  historyMessages: AiHistoryTurn[];
+  deduplicatedLinkedDocIds: string[];
 }
 
 export interface AiThinkResponsePayload {
@@ -85,6 +154,34 @@ export const DEFAULT_AI_REASONING_MODEL = '@cf/meta/llama-3.1-8b-instruct-fast';
 export const FALLBACK_WORKERS_AI_MODEL = '@cf/meta/llama-3.1-8b-instruct-fast';
 export const FALLBACK_GEMINI_SERVER_MODEL = 'gemini-3.1-flash-lite';
 export const AI_THINK_CACHE_TTL_SECONDS = 600; // 10 minutes in DESK_KV
+export const AI_MEMORY_MAX_MESSAGES = 16;
+export const AI_MEMORY_RECENT_VERBATIM = 6;
+
+/**
+ * Apps in the "Komunikasi & Tim AES-256" section (VZ Chat, VZ Groups, VZ Contacts)
+ * are strictly excluded from AI reading, indexing, and @document linking.
+ */
+export const AI_EXCLUDED_DOC_TYPES = new Set<DeskDocType>(['chat', 'groups', 'contacts']);
+
+export const AI_CREATABLE_DOC_TYPES: DeskDocType[] = [
+  'docs',
+  'sheets',
+  'presentations',
+  'forms',
+  'flowcharts',
+];
+
+export function isAiExcludedDocType(docType?: string | null): boolean {
+  if (!docType) return false;
+  return AI_EXCLUDED_DOC_TYPES.has(docType as DeskDocType);
+}
+
+export function isAiExcludedDocument(
+  doc: Pick<DeskDocument, 'type' | 'commEncrypted'> | null | undefined
+): boolean {
+  if (!doc) return false;
+  return AI_EXCLUDED_DOC_TYPES.has(doc.type) || doc.commEncrypted === true;
+}
 
 export const AI_REASONING_MODELS: AiReasoningModelOption[] = [
   // Group 1: Cloudflare Workers AI — Fast & Low-Neuron (Included in 10,000 free Neurons/day; overage $0.011/1k Neurons on Workers Paid)
@@ -397,8 +494,8 @@ export function buildAiReasoningSystemInstruction(
 
   const scopeRule =
     scope === 'workspace'
-      ? 'You are reasoning across multiple files in the user’s VZ Desk 17-app workspace (including VZ Cite bibliography entries and view.vz.gay published articles). Explicitly cite matching document titles in bold when synthesizing findings across files.'
-      : `You are reasoning on the active VZ Desk file (app type: ${docType || 'docs'}). Tailor formatting so the user can directly apply or insert your output into ${docType || 'docs'}.`;
+      ? 'You are reasoning across non-encrypted files in the user’s VZ Desk workspace (excluding AES-256 encrypted Komunikasi & Tim apps: VZ Chat, VZ Groups, and VZ Contacts; including VZ Cite bibliography entries and view.vz.gay published articles). Explicitly cite matching document titles in bold when synthesizing findings across files.'
+      : `You are reasoning on the active non-encrypted VZ Desk file (app type: ${docType || 'docs'}). Tailor formatting so the user can directly apply or insert your output into ${docType || 'docs'}.`;
 
   let modeRule = '';
   switch (mode) {
@@ -469,9 +566,11 @@ export function buildAiThinkCacheKey(params: {
   docType?: string;
   prompt: string;
   context: string;
+  historyFingerprint?: string;
 }): string {
   const normalizedPrompt = params.prompt.trim().replace(/\s+/g, ' ').toLowerCase();
   const normalizedContext = params.context.trim().slice(0, 12000);
+  const normalizedHistory = (params.historyFingerprint || '').trim().slice(0, 4000);
   const fingerprint = computeDeterministicHashHex(
     [
       params.modelId.trim(),
@@ -481,9 +580,10 @@ export function buildAiThinkCacheKey(params: {
       params.docType || 'docs',
       normalizedPrompt,
       normalizedContext,
+      normalizedHistory,
     ].join('\u001f')
   );
-  return `ai_think:v2:${fingerprint}`;
+  return `ai_think:v3:${fingerprint}`;
 }
 
 /**
@@ -562,7 +662,7 @@ export function extractWorkersAiResponseText(aiResult: unknown): {
 }
 
 export function serializeDocumentForAi(doc: DeskDocument | null, maxChars = 6000): string {
-  if (!doc) return '';
+  if (!doc || isAiExcludedDocument(doc)) return '';
   const sections: string[] = [];
 
   if (doc.sharing?.visibility === 'published' && doc.sharing.publish) {
@@ -633,30 +733,6 @@ export function serializeDocumentForAi(doc: DeskDocument | null, maxChars = 6000
       .map((p) => `- ${p.title} (${p.docType}): ${p.views} views, avg ${p.avgDurationSec}s`)
       .join('\n');
     bodyText = `Domain: ${doc.metricsData.siteDomain} (${doc.metricsData.period})\nTop Pages:\n${top}${doc.metricsData.notes ? `\nNotes: ${doc.metricsData.notes}` : ''}`;
-  } else if (doc.type === 'chat' && doc.chatData) {
-    bodyText = doc.chatData.channels
-      .slice(0, 5)
-      .map((ch) => {
-        const msgs = ch.messages
-          .filter((m) => !m.isDeleted)
-          .slice(-8)
-          .map((m) => `  - ${m.senderName}: ${m.text}`)
-          .join('\n');
-        return `#${ch.name} (${ch.topic})\n${msgs}`;
-      })
-      .join('\n\n');
-  } else if (doc.type === 'groups' && doc.groupsData) {
-    bodyText = doc.groupsData.groups
-      .map(
-        (g) =>
-          `- ${g.name} (@${g.handle}): ${g.description} (${g.members.length} members)${g.rules ? ` | Rules: ${g.rules}` : ''}`
-      )
-      .join('\n');
-  } else if (doc.type === 'contacts' && doc.contactsData) {
-    bodyText = doc.contactsData.contacts
-      .slice(0, 20)
-      .map((c) => `- ${c.name} <${c.ssoEmail}> · ${c.org} (${c.role})${c.notes ? ` — ${c.notes}` : ''}`)
-      .join('\n');
   } else {
     const structured =
       doc.drawData ?? doc.craftData ?? doc.designData ?? doc.motionData;
@@ -680,53 +756,173 @@ function tokenizeQuery(query: string): string[] {
 }
 
 /**
+ * Filters workspace documents eligible for `@` or `+ Berkas` linking in the AI composer.
+ * Strictly excludes soft-deleted docs and AES-256 encrypted Komunikasi & Tim docs (VZ Chat, VZ Groups, VZ Contacts).
+ */
+export function filterLinkableWorkspaceDocuments(
+  documents: DeskDocument[],
+  query = '',
+  limit = 16
+): DeskDocument[] {
+  const cleanQuery = query.trim().toLowerCase();
+  const eligible = documents.filter((d) => !d.deletedAt && !isAiExcludedDocument(d));
+  if (!cleanQuery) {
+    return [...eligible]
+      .sort((a, b) => Date.parse(b.updatedAt || '') - Date.parse(a.updatedAt || ''))
+      .slice(0, limit);
+  }
+  const scored = eligible
+    .map((doc) => {
+      const titleLower = doc.title.toLowerCase();
+      const folderLower = (doc.folder || '').toLowerCase();
+      const typeLower = doc.type.toLowerCase();
+      const tagsLower = (doc.tags || []).join(' ').toLowerCase();
+      let score = 0;
+      if (titleLower === cleanQuery) score += 100;
+      else if (titleLower.startsWith(cleanQuery)) score += 60;
+      else if (titleLower.includes(cleanQuery)) score += 40;
+      if (typeLower.includes(cleanQuery)) score += 20;
+      if (folderLower.includes(cleanQuery)) score += 15;
+      if (tagsLower.includes(cleanQuery)) score += 12;
+      return { doc, score };
+    })
+    .filter((item) => item.score > 0);
+  scored.sort((a, b) => b.score - a.score || Date.parse(b.doc.updatedAt || '') - Date.parse(a.doc.updatedAt || ''));
+  return scored.slice(0, limit).map((item) => item.doc);
+}
+
+/**
  * Builds a ranked, token-budgeted context bundle for either the active document
- * or cross-workspace synthesis across all 17 VZ Desk apps, VZ Cite entries, and view.vz.gay articles.
+ * or cross-workspace synthesis across non-encrypted VZ Desk apps, VZ Cite entries, and view.vz.gay articles.
+ * Explicitly excludes AES-256 Komunikasi & Tim documents (`chat`, `groups`, `contacts`, or `commEncrypted: true`)
+ * and prioritizes deduplicated `@linked` (`pinnedDocIds`) documents.
  */
 export function buildWorkspaceAiContextBundle(params: {
   query: string;
   documents: DeskDocument[];
   activeDoc: DeskDocument | null;
   scope: AiContextScope;
+  pinnedDocIds?: string[];
   maxTotalChars?: number;
 }): WorkspaceAiContextBundle {
   const maxTotalChars = params.maxTotalChars ?? 11500;
   const liveDocs = params.documents.filter((d) => !d.deletedAt);
-  const totalCitationsIndexed = liveDocs.reduce(
+  const excludedEncryptedCount = liveDocs.filter((d) => isAiExcludedDocument(d)).length;
+  const indexableDocs = liveDocs.filter((d) => !isAiExcludedDocument(d));
+  const pinnedSet = new Set((params.pinnedDocIds || []).filter(Boolean));
+
+  const totalCitationsIndexed = indexableDocs.reduce(
     (sum, d) => sum + (d.docSettings?.citations?.items?.length ?? 0),
     0
   );
-  const totalPublishedIndexed = liveDocs.filter(
+  const totalPublishedIndexed = indexableDocs.filter(
     (d) => d.sharing?.visibility === 'published'
   ).length;
 
+  const docById = new Map(indexableDocs.map((d) => [d.id, d]));
+
   if (params.scope === 'active_doc' && params.activeDoc) {
-    const serialized = serializeDocumentForAi(params.activeDoc, maxTotalChars);
+    const activeExcluded = isAiExcludedDocument(params.activeDoc);
+    const selectedDocs: DeskDocument[] = [];
+    const seenIds = new Set<string>();
+
+    if (!activeExcluded) {
+      selectedDocs.push(params.activeDoc);
+      seenIds.add(params.activeDoc.id);
+    }
+    for (const pinnedId of pinnedSet) {
+      if (seenIds.has(pinnedId)) continue;
+      const linked = docById.get(pinnedId);
+      if (linked) {
+        selectedDocs.push(linked);
+        seenIds.add(linked.id);
+      }
+    }
+
+    if (selectedDocs.length === 0) {
+      return {
+        serializedContext: '',
+        matchedDocs: [],
+        totalScannedDocs: 0,
+        totalCitationsIndexed: 0,
+        totalPublishedIndexed: 0,
+        excludedEncryptedCount: Math.max(excludedEncryptedCount, activeExcluded ? 1 : 0),
+        activeDocExcluded: activeExcluded,
+      };
+    }
+
+    if (selectedDocs.length === 1 && !activeExcluded) {
+      const serialized = serializeDocumentForAi(selectedDocs[0], maxTotalChars);
+      return {
+        serializedContext: serialized,
+        matchedDocs: [
+          {
+            id: selectedDocs[0].id,
+            title: selectedDocs[0].title,
+            type: selectedDocs[0].type,
+            folder: selectedDocs[0].folder,
+            snippet: serialized.slice(0, 160).replace(/\s+/g, ' ').trim(),
+            score: 100,
+            isActive: true,
+            isPublished: selectedDocs[0].sharing?.visibility === 'published',
+            publishSlug: selectedDocs[0].sharing?.publish?.slug,
+            citationCount: selectedDocs[0].docSettings?.citations?.items?.length ?? 0,
+          },
+        ],
+        totalScannedDocs: 1,
+        totalCitationsIndexed: selectedDocs[0].docSettings?.citations?.items?.length ?? 0,
+        totalPublishedIndexed: selectedDocs[0].sharing?.visibility === 'published' ? 1 : 0,
+        excludedEncryptedCount,
+        activeDocExcluded: false,
+      };
+    }
+
+    // Active doc + explicitly @-linked non-encrypted documents (or @-linked docs when activeDoc is encrypted)
+    const contextParts: string[] = [];
+    const matchedDocs: WorkspaceCitedDocument[] = [];
+    let remainingChars = maxTotalChars;
+    const perDocCap = Math.max(1600, Math.floor(maxTotalChars / Math.max(1, selectedDocs.length)));
+
+    for (const doc of selectedDocs) {
+      if (remainingChars < 240) break;
+      const isPrimaryActive = Boolean(params.activeDoc && doc.id === params.activeDoc.id);
+      const serialized = serializeDocumentForAi(doc, Math.min(perDocCap, remainingChars - 120));
+      const tag = isPrimaryActive ? 'ACTIVE FILE' : 'LINKED FILE (@)';
+      const block = `=== ${tag}: "${doc.title}" | app: ${doc.type} | folder: ${doc.folder} ===\n${serialized}`;
+      contextParts.push(block);
+      remainingChars -= block.length + 2;
+      matchedDocs.push({
+        id: doc.id,
+        title: doc.title,
+        type: doc.type,
+        folder: doc.folder,
+        snippet: serialized.slice(0, 150).replace(/\s+/g, ' ').trim(),
+        score: isPrimaryActive ? 100 : 95,
+        isActive: isPrimaryActive,
+        isPublished: doc.sharing?.visibility === 'published',
+        publishSlug: doc.sharing?.publish?.slug,
+        citationCount: doc.docSettings?.citations?.items?.length ?? 0,
+      });
+    }
+
     return {
-      serializedContext: serialized,
-      matchedDocs: [
-        {
-          id: params.activeDoc.id,
-          title: params.activeDoc.title,
-          type: params.activeDoc.type,
-          folder: params.activeDoc.folder,
-          snippet: serialized.slice(0, 160).replace(/\s+/g, ' ').trim(),
-          score: 100,
-          isActive: true,
-          isPublished: params.activeDoc.sharing?.visibility === 'published',
-          publishSlug: params.activeDoc.sharing?.publish?.slug,
-          citationCount: params.activeDoc.docSettings?.citations?.items?.length ?? 0,
-        },
-      ],
-      totalScannedDocs: 1,
-      totalCitationsIndexed: params.activeDoc.docSettings?.citations?.items?.length ?? 0,
-      totalPublishedIndexed: params.activeDoc.sharing?.visibility === 'published' ? 1 : 0,
+      serializedContext: contextParts.join('\n\n'),
+      matchedDocs,
+      totalScannedDocs: selectedDocs.length,
+      totalCitationsIndexed: selectedDocs.reduce(
+        (sum, d) => sum + (d.docSettings?.citations?.items?.length ?? 0),
+        0
+      ),
+      totalPublishedIndexed: selectedDocs.filter((d) => d.sharing?.visibility === 'published').length,
+      excludedEncryptedCount: Math.max(excludedEncryptedCount, activeExcluded ? 1 : 0),
+      activeDocExcluded: activeExcluded,
     };
   }
 
   const queryTokens = tokenizeQuery(params.query);
-  const scored = liveDocs.map((doc) => {
-    const excerpt = serializeDocumentForAi(doc, 1600);
+  const scored = indexableDocs.map((doc) => {
+    const isPinned = pinnedSet.has(doc.id);
+    const excerpt = serializeDocumentForAi(doc, isPinned ? 2400 : 1600);
     const haystack = [
       doc.title,
       doc.type,
@@ -740,7 +936,10 @@ export function buildWorkspaceAiContextBundle(params: {
       .toLowerCase();
 
     let score = 0;
-    if (params.activeDoc && doc.id === params.activeDoc.id) score += 40;
+    if (isPinned) score += 1000;
+    if (params.activeDoc && !isAiExcludedDocument(params.activeDoc) && doc.id === params.activeDoc.id) {
+      score += 40;
+    }
     if (doc.starred) score += 6;
     if (doc.sharing?.visibility === 'published') score += 4;
     if ((doc.docSettings?.citations?.items?.length ?? 0) > 0) score += 3;
@@ -758,29 +957,29 @@ export function buildWorkspaceAiContextBundle(params: {
       if (haystack.includes(token)) score += 5;
     }
 
-    // Small recency boost
     const updatedMs = Date.parse(doc.updatedAt || '');
     if (Number.isFinite(updatedMs)) {
       score += Math.min(4, Math.max(0, (updatedMs - 1_700_000_000_000) / 1e11));
     }
 
-    return { doc, excerpt, score };
+    return { doc, excerpt, score, isPinned };
   });
 
   scored.sort((a, b) => b.score - a.score);
-  const selected = scored.slice(0, 7);
+  const selected = scored.slice(0, Math.max(7, pinnedSet.size + 4));
 
   const matchedDocs: WorkspaceCitedDocument[] = [];
   const contextParts: string[] = [
-    `[VZ DESK WORKSPACE SUMMARY: ${liveDocs.length} active files across 17 apps · ${totalPublishedIndexed} published on view.vz.gay · ${totalCitationsIndexed} VZ Cite references]`,
+    `[VZ DESK WORKSPACE SUMMARY: ${indexableDocs.length} indexable non-encrypted files · ${excludedEncryptedCount} AES-256 Komunikasi & Tim files excluded · ${totalPublishedIndexed} published on view.vz.gay · ${totalCitationsIndexed} VZ Cite references]`,
   ];
 
   let remainingChars = maxTotalChars - contextParts[0].length;
   for (const item of selected) {
     if (remainingChars < 240) break;
-    const perDocBudget = Math.min(1800, remainingChars - 120);
+    const perDocBudget = Math.min(item.isPinned ? 2400 : 1700, remainingChars - 120);
     const snippetFull = item.excerpt.slice(0, Math.max(160, perDocBudget));
-    const header = `=== FILE: "${item.doc.title}" | app: ${item.doc.type} | folder: ${item.doc.folder}${item.doc.sharing?.visibility === 'published' ? ` | published: view.vz.gay/${item.doc.sharing.publish?.slug || ''}` : ''} ===`;
+    const prefix = item.isPinned ? 'LINKED FILE (@)' : 'FILE';
+    const header = `=== ${prefix}: "${item.doc.title}" | app: ${item.doc.type} | folder: ${item.doc.folder}${item.doc.sharing?.visibility === 'published' ? ` | published: view.vz.gay/${item.doc.sharing.publish?.slug || ''}` : ''} ===`;
     const block = `${header}\n${snippetFull}`;
     contextParts.push(block);
     remainingChars -= block.length + 2;
@@ -802,10 +1001,143 @@ export function buildWorkspaceAiContextBundle(params: {
   return {
     serializedContext: contextParts.join('\n\n'),
     matchedDocs,
-    totalScannedDocs: liveDocs.length,
+    totalScannedDocs: indexableDocs.length,
     totalCitationsIndexed,
     totalPublishedIndexed,
+    excludedEncryptedCount,
+    activeDocExcluded: Boolean(params.activeDoc && isAiExcludedDocument(params.activeDoc)),
   };
+}
+
+/**
+ * Strips Chain-of-Thought tags (`<think>...</think>`) and oversized code blocks
+ * from older turns so Arisu Cloud-style deep optimized memory saves tokens/neurons.
+ */
+export function stripCotAndHeavyNoiseForMemory(rawText: string, maxChars = 1400): string {
+  const withoutCot = (rawText || '')
+    .replace(/<(?:think|thought)>[\s\S]*?<\/(?:think|thought)>/gi, '')
+    .replace(/^<(?:think|thought)>[\s\S]*$/i, '')
+    .replace(/```[\s\S]*?```/g, (block) => (block.length > 320 ? '[blok kode diringkas]' : block))
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+
+  if (withoutCot.length <= maxChars) return withoutCot;
+  return `${withoutCot.slice(0, maxChars - 1).trim()}…`;
+}
+
+/**
+ * Arisu Cloud-style Deep Optimized 16-Message Sliding Memory Pipeline:
+ * 1. Considers up to the last 16 messages in the active conversation.
+ * 2. Strips CoT traces (`<think>`) and verbose code fences from historical turns.
+ * 3. Compresses older turns (messages 1..10 of the 16-msg window) into a compact
+ *    `[Arisu Deep-Optimized Memory Digest]` (~130 chars/turn) preserving intent & conclusions.
+ * 4. Keeps the most recent 6 messages verbatim as structured multi-turn `historyMessages`
+ *    (preserving quoted reply excerpts).
+ * 5. Deduplicates `@linkedDocs` IDs across the turn & thread so each document is serialized once.
+ */
+export function buildArisuOptimizedMemoryContext(params: {
+  messages: AiChatMessage[];
+  currentLinkedDocIds?: string[];
+  maxMessages?: number;
+  recentVerbatimCount?: number;
+}): ArisuOptimizedMemoryResult {
+  const maxMessages = Math.max(1, Math.min(AI_MEMORY_MAX_MESSAGES, params.maxMessages ?? AI_MEMORY_MAX_MESSAGES));
+  const recentVerbatimCount = Math.max(
+    1,
+    Math.min(maxMessages, params.recentVerbatimCount ?? AI_MEMORY_RECENT_VERBATIM)
+  );
+
+  const windowSlice = (params.messages || []).slice(-maxMessages);
+  const rawChars = windowSlice.reduce(
+    (sum, m) => sum + (m.content?.length || 0) + (m.reasoningTrace?.length || 0),
+    0
+  );
+
+  const splitIndex = Math.max(0, windowSlice.length - recentVerbatimCount);
+  const olderTurns = windowSlice.slice(0, splitIndex);
+  const recentTurns = windowSlice.slice(splitIndex);
+
+  const digestLines: string[] = [];
+  for (let i = 0; i < olderTurns.length; i++) {
+    const msg = olderTurns[i];
+    const clean = stripCotAndHeavyNoiseForMemory(msg.content, 180)
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!clean) continue;
+    const roleTag = msg.role === 'user' ? 'U' : 'A';
+    const linkedTag =
+      msg.linkedDocs && msg.linkedDocs.length > 0
+        ? ` [@${msg.linkedDocs.map((d) => d.title).slice(0, 2).join(', @')}]`
+        : '';
+    const quoteTag = msg.quotedMessage
+      ? ` [kutip: "${msg.quotedMessage.excerpt.slice(0, 48).replace(/\s+/g, ' ')}"]`
+      : '';
+    digestLines.push(
+      `- #${i + 1} ${roleTag}${linkedTag}${quoteTag}: ${clean.slice(0, 130)}${clean.length > 130 ? '…' : ''}`
+    );
+  }
+
+  const memoryDigest =
+    digestLines.length > 0
+      ? `[Arisu Deep-Optimized Memory Digest (${olderTurns.length} giliran terdahulu diringkas)]\n${digestLines.join('\n')}`
+      : '';
+
+  const historyMessages: AiHistoryTurn[] = recentTurns
+    .map((msg) => {
+      const cleaned = stripCotAndHeavyNoiseForMemory(msg.content, 1350);
+      const quotePrefix = msg.quotedMessage
+        ? `[Membalas kutipan ${msg.quotedMessage.role === 'assistant' ? 'AI' : 'Pengguna'}: "${msg.quotedMessage.excerpt.slice(0, 180).replace(/\s+/g, ' ')}"]\n`
+        : '';
+      const linkedPrefix =
+        msg.linkedDocs && msg.linkedDocs.length > 0
+          ? `[Berkas tertaut: ${msg.linkedDocs.map((d) => `@${d.title}`).join(', ')}]\n`
+          : '';
+      return {
+        role: msg.role,
+        content: `${quotePrefix}${linkedPrefix}${cleaned}`.trim(),
+      };
+    })
+    .filter((turn) => turn.content.length > 0);
+
+  // Deduplicate @linkedDocs across current turn + active window (current turn takes priority)
+  const dedupeLinkedSet = new Set<string>();
+  for (const id of params.currentLinkedDocIds || []) {
+    if (id) dedupeLinkedSet.add(id);
+  }
+  for (let i = windowSlice.length - 1; i >= 0; i--) {
+    const linked = windowSlice[i].linkedDocs || [];
+    for (const ref of linked) {
+      if (ref?.id && !isAiExcludedDocType(ref.type)) {
+        dedupeLinkedSet.add(ref.id);
+      }
+    }
+  }
+
+  const optimizedChars =
+    memoryDigest.length + historyMessages.reduce((sum, turn) => sum + turn.content.length, 0);
+
+  return {
+    memoryDigest,
+    historyMessages,
+    deduplicatedLinkedDocIds: Array.from(dedupeLinkedSet),
+    totalConsidered: windowSlice.length,
+    digestedCount: olderTurns.length,
+    verbatimCount: historyMessages.length,
+    rawChars,
+    optimizedChars,
+    charsSaved: Math.max(0, rawChars - optimizedChars),
+  };
+}
+
+export function deriveAiThreadTitle(prompt: string, lang: Language = 'id'): string {
+  const cleaned = (prompt || '')
+    .replace(/^\s*#+\s*/, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) {
+    return lang === 'en' ? 'New AI Conversation' : 'Percakapan AI Baru';
+  }
+  return cleaned.length > 56 ? `${cleaned.slice(0, 55).trim()}…` : cleaned;
 }
 
 export function getSmartApplyActionMeta(

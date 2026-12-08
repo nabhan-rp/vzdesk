@@ -848,14 +848,19 @@ export function TopBar({
               onClick={onToggleAi}
               aria-pressed={aiOpen}
               aria-label={t.topBar.aiThink}
-              className={`hidden md:inline-flex items-center gap-1.5 p-1.5 sm:px-2 sm:py-1.5 rounded-lg border text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+              title={
+                lang === 'id'
+                  ? 'Penalaran AI Multi-Model (Workers AI & Gemini Lite)'
+                  : 'Multi-Model AI Reasoning (Workers AI & Gemini Lite)'
+              }
+              className={`hidden md:inline-flex items-center gap-1.5 px-2 py-1.5 rounded-lg border text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
                 aiOpen
                   ? 'bg-slate-900 dark:bg-white border-slate-900 dark:border-white text-white dark:text-slate-900'
                   : 'border-slate-200 dark:border-[#232732] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B]'
               }`}
             >
-              <BrainCircuit className="w-3.5 h-3.5" />
-              <span className="hidden 2xl:inline">{t.topBar.aiThink}</span>
+              <BrainCircuit className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden lg:inline">AI</span>
             </button>
 
             {onToggleFullscreen && (
@@ -915,7 +920,7 @@ export function TopBar({
             }`}
           >
             <BrainCircuit className="w-3.5 h-3.5 shrink-0" />
-            <span className="hidden lg:inline">{t.topBar.aiThink}</span>
+            <span className="hidden sm:inline">AI</span>
           </button>
         )}
 

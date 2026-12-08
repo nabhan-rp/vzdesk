@@ -183,10 +183,12 @@ import {
   extractWorkersAiResponseText,
   FALLBACK_GEMINI_SERVER_MODEL,
   FALLBACK_WORKERS_AI_MODEL,
+  isAiExcludedDocType,
   normalizeAiContextScope,
   normalizeAiReasoningMode,
   resolveAuthorizedAiModel,
   resolveGeminiThinkingLevelForMode,
+  type AiHistoryTurn,
   type AiProviderKind,
   type AiThinkResponsePayload,
 } from '../src/utils/aiReasoningEngine';
@@ -239,6 +241,14 @@ import {
   resolveServiceReadDbs,
 } from './d1/d1Router';
 import { loadUserCiteLibrary, saveUserCiteLibrary } from './d1/citeStore';
+import {
+  deleteAiThreadFromD1,
+  isValidAiThreadId,
+  listAiThreadsFromD1,
+  patchAiThreadMetaInD1,
+  sanitizeAiChatThread,
+  upsertAiThreadInD1,
+} from './d1/aiStore';
 import type { D1Database, DeskMultiD1Bindings } from './d1/types';
 
 export { DeskRoomDO };
@@ -299,6 +309,8 @@ interface WorkersAiBinding {
 export interface DeskWorkerEnv extends DeskMultiD1Bindings {
   ASSETS: Fetcher;
   AI?: WorkersAiBinding;
+  // Isolated 23rd D1 database (`vzdesk_ai_db`) dedicated strictly to multi-conversation AI history
+  DB_AI?: D1Database;
   DESK_KV?: KVNamespace;
   DESK_R2?: R2BucketBinding;
   DESK_ROOMS?: DurableObjectNamespace;
@@ -8941,7 +8953,68 @@ export default {
       return jsonRes({ storageMode: 'append_only', messages });
     }
 
-    // 8. Server-side Multi-Model AI Reasoning (Cloudflare Workers AI default + Gemini/Gemma Lite + 10-min DESK_KV cache + Auto-Fallback)
+    // 7b. Isolated 23rd D1 Database (`vzdesk_ai_db` · `DB_AI`) — Multi-Conversation AI History CRUD
+    //     Completely isolated from the 22 workspace/service D1 databases; gracefully degrades to `local_only` if unbound.
+    if (pathname === '/api/ai/threads' && request.method === 'GET') {
+      const auth = await verifyAuth0Bearer(request, env);
+      const user = auth.user;
+      if (!auth.authenticated || !user) {
+        return buildWorkerUnauthorizedResponse(auth);
+      }
+      const listed = await listAiThreadsFromD1(env.DB_AI, user.sub);
+      return jsonRes(listed);
+    }
+
+    if (pathname === '/api/ai/threads' && request.method === 'POST') {
+      const auth = await verifyAuth0Bearer(request, env);
+      const user = auth.user;
+      if (!auth.authenticated || !user) {
+        return buildWorkerUnauthorizedResponse(auth);
+      }
+      let rawBody: unknown;
+      try {
+        rawBody = await request.json();
+      } catch {
+        return jsonRes({ error: 'Invalid JSON payload.' }, 400);
+      }
+      const payloadObj = (rawBody && typeof rawBody === 'object' ? rawBody : {}) as { thread?: unknown };
+      const sanitized = sanitizeAiChatThread(payloadObj.thread ?? rawBody);
+      if (!sanitized) {
+        return jsonRes({ error: 'Invalid AI conversation thread payload.' }, 400);
+      }
+      const saved = await upsertAiThreadInD1(env.DB_AI, user.sub, user.email || '', sanitized);
+      return jsonRes(saved);
+    }
+
+    const aiThreadMatch = /^\/api\/ai\/threads\/([a-zA-Z0-9_-]{6,80})$/.exec(pathname);
+    if (aiThreadMatch && (request.method === 'PATCH' || request.method === 'DELETE')) {
+      const auth = await verifyAuth0Bearer(request, env);
+      const user = auth.user;
+      if (!auth.authenticated || !user) {
+        return buildWorkerUnauthorizedResponse(auth);
+      }
+      const threadId = aiThreadMatch[1];
+      if (!isValidAiThreadId(threadId)) {
+        return jsonRes({ error: 'Invalid AI thread ID.' }, 400);
+      }
+      if (request.method === 'DELETE') {
+        const deleted = await deleteAiThreadFromD1(env.DB_AI, user.sub, threadId);
+        return jsonRes(deleted);
+      }
+      let patchBody: { title?: string; pinned?: boolean };
+      try {
+        patchBody = (await request.json()) as { title?: string; pinned?: boolean };
+      } catch {
+        return jsonRes({ error: 'Invalid JSON payload.' }, 400);
+      }
+      const patched = await patchAiThreadMetaInD1(env.DB_AI, user.sub, threadId, {
+        title: typeof patchBody.title === 'string' ? patchBody.title : undefined,
+        pinned: typeof patchBody.pinned === 'boolean' ? patchBody.pinned : undefined,
+      });
+      return jsonRes(patched);
+    }
+
+    // 8. Server-side Multi-Model AI Reasoning (Cloudflare Workers AI default + Gemini/Gemma Lite + 10-min DESK_KV cache + Arisu 16-msg Memory + Auto-Fallback)
     if (pathname === '/api/ai/think' && request.method === 'POST') {
       const auth = await verifyAuth0Bearer(request, env);
       const user = auth.user;
@@ -8966,6 +9039,9 @@ export default {
         reasoningMode?: string;
         scope?: string;
         bypassCache?: boolean;
+        memoryDigest?: string;
+        quotedExcerpt?: string;
+        historyMessages?: AiHistoryTurn[];
       };
       try {
         body = (await request.json()) as typeof body;
@@ -8983,16 +9059,48 @@ export default {
       const reasoningMode = normalizeAiReasoningMode(body.reasoningMode);
       const scope = normalizeAiContextScope(body.scope);
       const requestedModelSpec = resolveAuthorizedAiModel(body.model);
-      const docContext = typeof body.context === 'string' ? body.context.slice(0, 12000) : '';
+      // Privacy guard: AES-256 Komunikasi & Tim (chat, groups, contacts) active docs are never readable by AI
+      const activeDocTypeExcluded = scope === 'active_doc' && isAiExcludedDocType(body.docType);
+      const docContext = activeDocTypeExcluded
+        ? ''
+        : typeof body.context === 'string'
+        ? body.context.slice(0, 12000)
+        : '';
+      const memoryDigest = typeof body.memoryDigest === 'string' ? body.memoryDigest.trim().slice(0, 2400) : '';
+      const quotedExcerpt = typeof body.quotedExcerpt === 'string' ? body.quotedExcerpt.trim().slice(0, 360) : '';
+      const safeHistory: AiHistoryTurn[] = Array.isArray(body.historyMessages)
+        ? body.historyMessages
+            .filter(
+              (m): m is AiHistoryTurn =>
+                Boolean(m) &&
+                (m.role === 'user' || m.role === 'assistant') &&
+                typeof m.content === 'string' &&
+                m.content.trim().length > 0
+            )
+            .slice(-8)
+            .map((m) => ({
+              role: m.role,
+              content: m.content.trim().slice(0, 1400),
+            }))
+        : [];
+      const historyFingerprint = [
+        memoryDigest,
+        quotedExcerpt,
+        ...safeHistory.map((h) => `${h.role}:${h.content}`),
+      ]
+        .filter(Boolean)
+        .join('\u001e');
+
       const bypassCache = Boolean(body.bypassCache);
       const cacheKey = buildAiThinkCacheKey({
         modelId: requestedModelSpec.id,
         reasoningMode,
         scope,
         lang,
-        docType: body.docType || 'docs',
+        docType: activeDocTypeExcluded ? 'docs' : body.docType || 'docs',
         prompt,
         context: docContext,
+        historyFingerprint,
       });
 
       // Step 1: Check 10-minute DESK_KV Edge Cache (0 Neurons when hit!)
@@ -9023,15 +9131,21 @@ export default {
         reasoningMode,
         lang,
         scope,
-        body.docType
+        activeDocTypeExcluded ? 'docs' : body.docType
       );
       const fullPrompt = [
         scope === 'workspace'
-          ? `VZ Desk Cross-Workspace Query (17-App Hub · active focus: "${body.docTitle || 'Workspace Hub'}")`
+          ? `VZ Desk Cross-Workspace Query (Non-Encrypted Workspace · active focus: "${body.docTitle || 'Workspace Hub'}")`
+          : activeDocTypeExcluded
+          ? `Active file is an AES-256 encrypted Komunikasi & Tim file and is NOT indexed or readable by AI.`
           : `Active VZ Desk file: "${body.docTitle || 'Untitled'}" (type: ${body.docType || 'docs'})`,
+        memoryDigest ? `\n${memoryDigest}` : '',
         docContext ? `\n--- WORKSPACE / FILE CONTEXT ---\n${docContext}\n--- END CONTEXT ---` : '',
+        quotedExcerpt ? `\n--- QUOTED MESSAGE BEING REPLIED TO ---\n"${quotedExcerpt}"\n--- END QUOTE ---` : '',
         `\nUser Request:\n${prompt}`,
-      ].join('\n');
+      ]
+        .filter(Boolean)
+        .join('\n');
 
       const geminiApiKey = (env.GEMINI_API_KEY || '').trim();
       const cfAccountId = (env.CLOUDFLARE_ACCOUNT_ID || '').trim();
@@ -9043,6 +9157,7 @@ export default {
         const maxTokens = reasoningMode === 'fast' ? 900 : reasoningMode === 'deep' ? 2200 : 1500;
         const messages = [
           { role: 'system', content: systemInstruction },
+          ...safeHistory.map((h) => ({ role: h.role, content: h.content })),
           { role: 'user', content: fullPrompt },
         ];
         if (env.AI && typeof env.AI.run === 'function') {
@@ -9085,6 +9200,13 @@ export default {
         if (thinkingLevel) {
           generationConfig.thinkingConfig = { thinkingLevel };
         }
+        const geminiContents = [
+          ...safeHistory.map((h) => ({
+            role: h.role === 'assistant' ? 'model' : 'user',
+            parts: [{ text: h.content }],
+          })),
+          { role: 'user', parts: [{ text: fullPrompt }] },
+        ];
         const geminiRes = await fetch(
           `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelId)}:generateContent`,
           {
@@ -9096,7 +9218,7 @@ export default {
             },
             body: JSON.stringify({
               systemInstruction: { parts: [{ text: systemInstruction }] },
-              contents: [{ role: 'user', parts: [{ text: fullPrompt }] }],
+              contents: geminiContents,
               ...(Object.keys(generationConfig).length > 0 ? { generationConfig } : {}),
             }),
           }

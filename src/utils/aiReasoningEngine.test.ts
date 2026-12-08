@@ -1,20 +1,28 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  AI_MEMORY_MAX_MESSAGES,
+  AI_MEMORY_RECENT_VERBATIM,
   AI_REASONING_MODELS,
   AI_THINK_CACHE_TTL_SECONDS,
   applyAiOutputToDocument,
   buildAiReasoningSystemInstruction,
   buildAiThinkCacheKey,
+  buildArisuOptimizedMemoryContext,
   buildWorkspaceAiContextBundle,
   DEFAULT_AI_REASONING_MODEL,
+  deriveAiThreadTitle,
   extractReasoningTrace,
   extractWorkersAiResponseText,
+  filterLinkableWorkspaceDocuments,
   getSmartApplyActionMeta,
+  isAiExcludedDocument,
   isAuthorizedAiModelId,
   normalizeAiReasoningMode,
   resolveAuthorizedAiModel,
   resolveGeminiThinkingLevelForMode,
+  serializeDocumentForAi,
+  type AiChatMessage,
 } from './aiReasoningEngine';
 import { ALL_DESK_DOC_TYPES, type DeskDocType, type DeskDocument } from '../types/desk';
 
@@ -62,17 +70,14 @@ test('Gemini thinkingLevel mapping respects per-model SDK constraints', () => {
   const flashLite = resolveAuthorizedAiModel('gemini-3.1-flash-lite');
   const gemmaServer = resolveAuthorizedAiModel('gemma-3-12b-it');
 
-  // gemini-4-hydrogen must NEVER use MINIMAL
   assert.equal(resolveGeminiThinkingLevelForMode(hydrogen, 'fast'), 'LOW');
   assert.equal(resolveGeminiThinkingLevelForMode(hydrogen, 'deep'), 'HIGH');
-  // gemini-3.1-flash-lite supports MINIMAL..HIGH
   assert.equal(resolveGeminiThinkingLevelForMode(flashLite, 'fast'), 'MINIMAL');
   assert.equal(resolveGeminiThinkingLevelForMode(flashLite, 'audit'), 'MEDIUM');
-  // gemma-3-12b-it does not support thinkingConfig
   assert.equal(resolveGeminiThinkingLevelForMode(gemmaServer, 'deep'), null);
 });
 
-test('cache key generation is deterministic, normalized, and uses 10-minute TTL', () => {
+test('cache key generation is deterministic, history-aware, and uses 10-minute TTL', () => {
   assert.equal(AI_THINK_CACHE_TTL_SECONDS, 600);
   const k1 = buildAiThinkCacheKey({
     modelId: DEFAULT_AI_REASONING_MODEL,
@@ -82,6 +87,7 @@ test('cache key generation is deterministic, normalized, and uses 10-minute TTL'
     docType: 'docs',
     prompt: '  Rangkum   laporan   keuangan  ',
     context: 'Pendapatan Q4 naik 18%',
+    historyFingerprint: 'turn1',
   });
   const k2 = buildAiThinkCacheKey({
     modelId: DEFAULT_AI_REASONING_MODEL,
@@ -91,20 +97,22 @@ test('cache key generation is deterministic, normalized, and uses 10-minute TTL'
     docType: 'docs',
     prompt: 'rangkum laporan keuangan',
     context: 'Pendapatan Q4 naik 18%',
+    historyFingerprint: 'turn1',
   });
   const k3 = buildAiThinkCacheKey({
-    modelId: '@cf/qwen/qwq-32b',
+    modelId: DEFAULT_AI_REASONING_MODEL,
     reasoningMode: 'deep',
     scope: 'workspace',
     lang: 'id',
     docType: 'docs',
     prompt: 'rangkum laporan keuangan',
     context: 'Pendapatan Q4 naik 18%',
+    historyFingerprint: 'turn2-different-history',
   });
 
   assert.equal(k1, k2);
   assert.notEqual(k1, k3);
-  assert.ok(k1.startsWith('ai_think:v2:'));
+  assert.ok(k1.startsWith('ai_think:v3:'));
 });
 
 test('extractReasoningTrace separates <think> blocks cleanly from DeepSeek R1 / QwQ output', () => {
@@ -134,7 +142,179 @@ test('extractWorkersAiResponseText handles standard, REST envelope, and OpenAI c
   assert.equal(openaiShape.separateReasoning, 'Analisis internal');
 });
 
-test('buildWorkspaceAiContextBundle ranks relevant documents across 17 apps, VZ Cite, and view.vz.gay', () => {
+test('AES-256 Komunikasi & Tim docs (chat, groups, contacts) and commEncrypted docs are NEVER read, indexed, or linkable by AI', () => {
+  const secretChat = makeDoc('chat', {
+    id: 'd_chat_secret',
+    title: 'Obrolan Rahasia Direksi',
+    commEncrypted: true,
+    chatData: {
+      channels: [
+        {
+          id: 'c1',
+          name: 'rahasia',
+          topic: 'Kode Rahasia',
+          messages: [
+            {
+              id: 'm1',
+              senderName: 'Admin',
+              senderEmail: 'admin@vz.gay',
+              text: 'TOKEN_RAHASIA_998877',
+              sentAt: '2026-12-08T01:00:00.000Z',
+            },
+          ],
+        },
+      ],
+    },
+  });
+  const secretGroups = makeDoc('groups', {
+    id: 'd_groups_secret',
+    title: 'Grup Keamanan Inti',
+    groupsData: {
+      groups: [
+        {
+          id: 'g1',
+          name: 'Tim Inti',
+          handle: 'inti',
+          description: 'Rahasia grup',
+          defaultRole: 'viewer',
+          rules: 'PASSWORD_GRUP_123',
+          members: [],
+        },
+      ],
+    },
+  });
+  const secretContacts = makeDoc('contacts', {
+    id: 'd_contacts_secret',
+    title: 'Kontak Pribadi VIP',
+    contactsData: {
+      contacts: [
+        {
+          id: 'ct1',
+          name: 'Budi VIP',
+          ssoEmail: 'budi@vz.gay',
+          org: 'VIP',
+          role: 'CEO',
+          groupTag: 'VIP',
+          notes: 'PIN_RAHASIA_4455',
+        },
+      ],
+    },
+  });
+  const encryptedCustomDoc = makeDoc('docs', {
+    id: 'd_enc_doc',
+    title: 'Catatan Terenkripsi Khusus',
+    commEncrypted: true,
+    docContent: 'ISI_TERENKRIPSI_JANGAN_BACA',
+  });
+  const normalDoc = makeDoc('docs', {
+    id: 'd_public_doc',
+    title: 'Laporan Fiskal 2026',
+    docContent: 'Total pendapatan Q4 adalah Rp 450 juta.',
+  });
+
+  // 1. Direct exclusion checks & serializer returns empty string
+  assert.equal(isAiExcludedDocument(secretChat), true);
+  assert.equal(isAiExcludedDocument(secretGroups), true);
+  assert.equal(isAiExcludedDocument(secretContacts), true);
+  assert.equal(isAiExcludedDocument(encryptedCustomDoc), true);
+  assert.equal(isAiExcludedDocument(normalDoc), false);
+
+  assert.equal(serializeDocumentForAi(secretChat), '');
+  assert.equal(serializeDocumentForAi(secretGroups), '');
+  assert.equal(serializeDocumentForAi(secretContacts), '');
+  assert.equal(serializeDocumentForAi(encryptedCustomDoc), '');
+  assert.ok(serializeDocumentForAi(normalDoc).includes('Rp 450 juta'));
+
+  // 2. Workspace bundle excludes all 4 encrypted docs even if explicitly passed in pinnedDocIds
+  const allDocs = [secretChat, secretGroups, secretContacts, encryptedCustomDoc, normalDoc];
+  const bundle = buildWorkspaceAiContextBundle({
+    query: 'TOKEN_RAHASIA_998877 PASSWORD_GRUP_123 PIN_RAHASIA_4455 fiskal',
+    documents: allDocs,
+    activeDoc: secretChat,
+    scope: 'workspace',
+    pinnedDocIds: ['d_chat_secret', 'd_groups_secret', 'd_contacts_secret', 'd_public_doc'],
+  });
+
+  assert.equal(bundle.excludedEncryptedCount, 4);
+  assert.equal(bundle.totalScannedDocs, 1);
+  assert.equal(bundle.matchedDocs.length, 1);
+  assert.equal(bundle.matchedDocs[0].id, 'd_public_doc');
+  assert.equal(bundle.serializedContext.includes('TOKEN_RAHASIA_998877'), false);
+  assert.equal(bundle.serializedContext.includes('PASSWORD_GRUP_123'), false);
+  assert.equal(bundle.serializedContext.includes('PIN_RAHASIA_4455'), false);
+  assert.equal(bundle.serializedContext.includes('ISI_TERENKRIPSI_JANGAN_BACA'), false);
+
+  // 3. active_doc scope on encrypted VZ Chat returns empty context and marks activeDocExcluded
+  const activeBundle = buildWorkspaceAiContextBundle({
+    query: 'rangkum chat ini',
+    documents: allDocs,
+    activeDoc: secretChat,
+    scope: 'active_doc',
+  });
+  assert.equal(activeBundle.activeDocExcluded, true);
+  assert.equal(activeBundle.serializedContext, '');
+  assert.equal(activeBundle.matchedDocs.length, 0);
+
+  // 4. @ / + Berkas document linker strictly excludes Komunikasi & Tim + commEncrypted docs
+  const linkable = filterLinkableWorkspaceDocuments(allDocs, '');
+  assert.equal(linkable.length, 1);
+  assert.equal(linkable[0].id, 'd_public_doc');
+});
+
+test('Arisu Cloud-style Deep Optimized 16-message memory compresses turns 1..10, keeps last 6 verbatim, strips CoT, and deduplicates @linkedDocs', () => {
+  assert.equal(AI_MEMORY_MAX_MESSAGES, 16);
+  assert.equal(AI_MEMORY_RECENT_VERBATIM, 6);
+
+  const messages: AiChatMessage[] = Array.from({ length: 20 }, (_, i) => {
+    const isUser = i % 2 === 0;
+    return {
+      id: `m_${i + 1}`,
+      role: isUser ? 'user' : 'assistant',
+      content: isUser
+        ? `Pertanyaan giliran ${i + 1} mengenai proyeksi fiskal dan target Q${(i % 4) + 1}`
+        : `<think>Analisis internal panjang giliran ${i + 1} yang tidak perlu dikirim ulang penuh ke prompt.</think>\nJawaban giliran ${i + 1}: Proyeksi stabil naik ${(i + 1) * 2}%.`,
+      createdAt: `2026-12-08T00:${String(i).padStart(2, '0')}:00.000Z`,
+      linkedDocs:
+        i === 6 || i === 18
+          ? [{ id: 'd_report', title: 'Laporan Fiskal 2026', type: 'docs', folder: 'Riset' }]
+          : i === 19
+          ? [{ id: 'd_chat_secret', title: 'Chat Rahasia', type: 'chat', folder: 'Tim' }]
+          : undefined,
+      quotedMessage:
+        i === 18
+          ? {
+              messageId: 'm_16',
+              role: 'assistant',
+              excerpt: 'Proyeksi stabil naik 32%.',
+            }
+          : null,
+    };
+  });
+
+  const mem = buildArisuOptimizedMemoryContext({
+    messages,
+    currentLinkedDocIds: ['d_report', 'd_sheet'],
+  });
+
+  // Only last 16 messages (m_5 .. m_20) considered -> 10 digested + 6 verbatim
+  assert.equal(mem.totalConsidered, 16);
+  assert.equal(mem.digestedCount, 10);
+  assert.equal(mem.verbatimCount, 6);
+  assert.ok(mem.memoryDigest.includes('[Arisu Deep-Optimized Memory Digest (10 giliran terdahulu diringkas)]'));
+  // CoT <think> tags stripped from both digest and verbatim history
+  assert.equal(mem.memoryDigest.includes('<think>'), false);
+  for (const turn of mem.historyMessages) {
+    assert.equal(turn.content.includes('<think>'), false);
+  }
+  // Quoted reply preserved in recent verbatim turn
+  assert.ok(mem.historyMessages.some((t) => t.content.includes('Membalas kutipan AI: "Proyeksi stabil naik 32%."')));
+  // Linked docs deduplicated and encrypted chat doc excluded
+  assert.deepEqual(mem.deduplicatedLinkedDocIds, ['d_report', 'd_sheet']);
+  assert.ok(mem.charsSaved > 0);
+  assert.equal(deriveAiThreadTitle('  Analisis proyeksi Q4   untuk dewan direksi  '), 'Analisis proyeksi Q4 untuk dewan direksi');
+});
+
+test('buildWorkspaceAiContextBundle ranks relevant documents and prioritizes @linked pinnedDocIds', () => {
   const docs: DeskDocument[] = [
     makeDoc('docs', {
       id: 'd_report',
@@ -201,12 +381,15 @@ test('buildWorkspaceAiContextBundle ranks relevant documents across 17 apps, VZ 
     documents: docs,
     activeDoc: null,
     scope: 'workspace',
+    pinnedDocIds: ['d_diary'],
   });
 
   assert.equal(bundle.totalScannedDocs, 3);
   assert.equal(bundle.totalCitationsIndexed, 1);
   assert.equal(bundle.totalPublishedIndexed, 1);
-  assert.equal(bundle.matchedDocs[0].id, 'd_report');
+  // Explicitly @-linked document is always prioritized first
+  assert.equal(bundle.matchedDocs[0].id, 'd_diary');
+  assert.ok(bundle.serializedContext.includes('LINKED FILE (@): "Catatan Liburan"'));
   assert.ok(bundle.serializedContext.includes('Laporan Fiskal 2026'));
   assert.ok(bundle.serializedContext.includes('BPS Indonesia'));
 });
@@ -260,4 +443,5 @@ test('mode normalization and system prompt construction work cleanly', () => {
   const sys = buildAiReasoningSystemInstruction('audit', 'id', 'workspace', 'sheets');
   assert.ok(sys.includes('VZ Desk Penalaran AI'));
   assert.ok(sys.includes('Markdown table'));
+  assert.ok(sys.includes('excluding AES-256 encrypted Komunikasi & Tim'));
 });

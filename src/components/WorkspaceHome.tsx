@@ -1745,8 +1745,8 @@ export function WorkspaceHome({
                 }
                 title={
                   lang === 'id'
-                    ? 'Penalaran AI Multi-Model (Workers AI & Gemini Lite) lintas 17 aplikasi, VZ Cite & view.vz.gay'
-                    : 'Multi-Model AI Reasoning (Workers AI & Gemini Lite) across 17 apps, VZ Cite & view.vz.gay'
+                    ? 'Penalaran AI Multi-Model (Workers AI & Gemini Lite) lintas berkas non-terenkripsi, VZ Cite & view.vz.gay'
+                    : 'Multi-Model AI Reasoning (Workers AI & Gemini Lite) across non-encrypted files, VZ Cite & view.vz.gay'
                 }
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0"
               >
@@ -1756,9 +1756,7 @@ export function WorkspaceHome({
                     ? lang === 'id'
                       ? 'Tanya AI'
                       : 'Ask AI'
-                    : lang === 'id'
-                    ? 'Penalaran AI'
-                    : 'AI Reasoning'}
+                    : 'AI'}
                 </span>
               </button>
             )}
@@ -1774,13 +1772,13 @@ export function WorkspaceHome({
             <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-600 dark:text-slate-300 min-w-0">
               <BrainCircuit className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
               <span className="font-medium text-slate-900 dark:text-white">
-                {lang === 'id' ? 'Penelusuran & Sintesis AI Lintas 17 Aplikasi' : 'Cross-Workspace AI Search & Synthesis'}
+                {lang === 'id' ? 'Penelusuran & Sintesis AI Lintas Ruang Kerja' : 'Cross-Workspace AI Search & Synthesis'}
               </span>
               <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">·</span>
               <span className="font-mono tabular-nums text-[11px] text-slate-500 dark:text-slate-400">
                 {lang === 'id'
-                  ? 'Workers AI (Llama 3.1 8B Fast) & Gemini Lite · Cache KV 10 mnt'
-                  : 'Workers AI (Llama 3.1 8B Fast) & Gemini Lite · 10m KV Cache'}
+                  ? 'Workers AI & Gemini Lite · Memori 16 · Komunikasi AES-256 dikecualikan'
+                  : 'Workers AI & Gemini Lite · 16-Msg Memory · AES-256 Comm excluded'}
               </span>
             </div>
             <div className="flex flex-wrap items-center gap-1.5">

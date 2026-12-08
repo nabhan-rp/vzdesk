@@ -3,6 +3,7 @@ import { AbuseInboxView } from './components/AbuseInboxView';
 import { AiThinkPanel, type AiPanelLaunchConfig } from './components/AiThinkPanel';
 import {
   applyAiOutputToDocument,
+  isAiExcludedDocument,
   type AiReasoningMode,
 } from './utils/aiReasoningEngine';
 import { AnfVaultView } from './components/AnfVaultView';
@@ -4011,7 +4012,7 @@ export default function App() {
   };
 
   const handleInsertAiText = (aiText: string) => {
-    if (!activeDoc) return;
+    if (!activeDoc || isAiExcludedDocument(activeDoc)) return;
     const applied = applyAiOutputToDocument(activeDoc, aiText, {
       actorName: user?.name,
       actorEmail: user?.email,
@@ -4020,6 +4021,61 @@ export default function App() {
     patchActiveDocument(applied.patch);
     showActionToast(lang === 'id' ? applied.summaryId : applied.summaryEn);
   };
+
+  const handleCreateDocumentFromAi = useCallback(
+    async (targetType: DeskDocType, customTitle: string, aiText: string) => {
+      if (!user || isAiExcludedDocument({ type: targetType })) return;
+      const cleanTitle =
+        customTitle.trim().slice(0, 96) ||
+        (lang === 'id'
+          ? `Hasil AI — ${DESK_COPY[lang].docTypes[targetType].label}`
+          : `AI Draft — ${DESK_COPY[lang].docTypes[targetType].label}`);
+
+      const basePayload = createDefaultPayloadForType(targetType, cleanTitle);
+      const virtualDoc: DeskDocument = {
+        id: `ai_new_${Date.now()}`,
+        type: targetType,
+        title: cleanTitle,
+        folder: 'AI Drafts',
+        tags: ['penalaran-ai'],
+        starred: false,
+        version: 1,
+        ownerName: user.name,
+        ownerEmail: user.email,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+        sharing: {
+          visibility: 'private',
+          allowedEmails: [],
+          allowedGroupIds: [],
+          unlistedToken: 'tok_tmp',
+          unlistedCanEdit: false,
+        },
+        ...basePayload,
+      };
+      const applied = applyAiOutputToDocument(virtualDoc, aiText, {
+        actorName: user.name,
+        actorEmail: user.email,
+      });
+      const extraPayload: Partial<DeskDocument> = {
+        ...basePayload,
+        ...(applied?.patch || {}),
+        tags: ['penalaran-ai'],
+      };
+      await handleCreateDocumentWithProfile(
+        targetType,
+        targetType === 'docs' ? 'flexi' : undefined,
+        extraPayload,
+        cleanTitle
+      );
+      showActionToast(
+        lang === 'id'
+          ? `Berkas baru "${cleanTitle}" dibuat dari hasil Penalaran AI.`
+          : `Created new "${cleanTitle}" file from AI Reasoning.`
+      );
+    },
+    [handleCreateDocumentWithProfile, lang, showActionToast, user]
+  );
 
   // Aggregate counts across all 17 document types
   const counts = useMemo(() => {
@@ -5049,10 +5105,12 @@ export default function App() {
         lang={lang}
         activeDoc={activeDoc}
         documents={documents}
+        userId={user?.sub || user?.email || null}
         bearerToken={bearerToken}
         launchConfig={aiLaunchConfig}
         onClose={() => setAiOpen(false)}
         onInsertText={handleInsertAiText}
+        onCreateDocumentFromAi={handleCreateDocumentFromAi}
         onOpenDocument={(targetDoc) => {
           setAiOpen(false);
           handleOpenDocument(targetDoc);

@@ -251,3 +251,15 @@ new_sqlite_classes = ["DeskRoomDO"]
 [ai]
 binding = "AI"
 
+# 7. Isolated 23rd Cloudflare D1 Database for Multi-Conversation AI History (`vzdesk_ai_db` · binding `DB_AI`)
+#    Completely separate from the 22 workspace/service D1 databases above so AI chat history never mixes
+#    with documents and cannot impact workspace data. Auto-DDL creates `ai_chat_threads` on first access.
+#    Activate cross-device cloud sync by running:
+#      npx wrangler d1 create vzdesk_ai_db
+#    Then uncomment the block below and paste your returned `database_id`:
+ [[d1_databases]]
+ binding = "DB_AI"
+ database_name = "vzdesk_ai_db"
+ database_id = "ff3d3e1f-7f77-4ee5-90e9-58df0500bd6b"
+
+

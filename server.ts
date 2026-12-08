@@ -86,13 +86,17 @@ import {
   extractWorkersAiResponseText,
   FALLBACK_GEMINI_SERVER_MODEL,
   FALLBACK_WORKERS_AI_MODEL,
+  isAiExcludedDocType,
   normalizeAiContextScope,
   normalizeAiReasoningMode,
   resolveAuthorizedAiModel,
   resolveGeminiThinkingLevelForMode,
+  type AiChatThread,
+  type AiHistoryTurn,
   type AiProviderKind,
   type AiThinkResponsePayload,
 } from './src/utils/aiReasoningEngine';
+import { isValidAiThreadId, sanitizeAiChatThread } from './cloudflare/d1/aiStore';
 import {
   applyUserFormPreferencesToNewForm,
   evaluateFormAcceptanceGate,
@@ -228,6 +232,8 @@ const VAULT_BACKUPS_FILE = path.join(DATA_DIR, 'vault-backups.store');
 const WORKSPACE_ASSETS_META_FILE = path.join(DATA_DIR, 'workspace-assets.store');
 const WORKSPACE_FONTS_META_FILE = path.join(DATA_DIR, 'workspace-fonts.store');
 const USER_FORM_PREFERENCES_FILE = path.join(DATA_DIR, 'user-form-preferences.store');
+// Isolated local mirror of 23rd D1 database (`vzdesk_ai_db` · `DB_AI`) — completely separate from workspace.store
+const AI_THREADS_FILE = path.join(DATA_DIR, 'vzdesk-ai-threads.store');
 const R2_ASSETS_DIR = path.resolve(DATA_DIR, 'r2-assets');
 const R2_FONTS_DIR = path.resolve(DATA_DIR, 'r2-fonts');
 const R2_OBJECT_ID_PATTERN = /^(ast|fnt)_[a-zA-Z0-9_-]{8,72}$/;
@@ -5920,7 +5926,124 @@ async function startServer() {
     });
   });
 
-  // Server-side Multi-Model AI Reasoning route (Workers AI REST + @google/genai SDK + 10-min TTL cache + Auto-Fallback)
+  // Isolated 23rd D1 database local mirror (`vzdesk_ai_db` · `DB_AI`) — completely separate from workspace.store
+  const loadIsolatedAiThreadsMap = (): Record<string, AiChatThread[]> => {
+    try {
+      if (fs.existsSync(AI_THREADS_FILE)) {
+        const parsed = JSON.parse(fs.readFileSync(AI_THREADS_FILE, 'utf8')) as unknown;
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          return parsed as Record<string, AiChatThread[]>;
+        }
+      }
+    } catch {
+      // ignore corrupted AI thread cache without affecting workspace.store
+    }
+    return {};
+  };
+
+  const isolatedAiThreadsBySub = loadIsolatedAiThreadsMap();
+  const persistIsolatedAiThreads = () => {
+    try {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+      fs.writeFileSync(AI_THREADS_FILE, JSON.stringify(isolatedAiThreadsBySub, null, 2), 'utf8');
+    } catch {
+      // Non-fatal isolated AI thread write error
+    }
+  };
+
+  app.get('/api/ai/threads', authGuard, async (req, res) => {
+    const caller = await resolveCallerFromRequest(req);
+    if (caller.provider !== 'auth0' || !caller.sub) {
+      res.status(401).json({ error: 'Auth0 SSO sign-in required.' });
+      return;
+    }
+    const list = [...(isolatedAiThreadsBySub[caller.sub] || [])].sort(
+      (a, b) => Number(b.pinned) - Number(a.pinned) || b.updatedAt.localeCompare(a.updatedAt)
+    );
+    res.json({
+      bound: true,
+      storageMode: 'd1_isolated',
+      databaseName: 'vzdesk_ai_db',
+      threads: list,
+    });
+  });
+
+  app.post('/api/ai/threads', authGuard, async (req, res) => {
+    const caller = await resolveCallerFromRequest(req);
+    if (caller.provider !== 'auth0' || !caller.sub) {
+      res.status(401).json({ error: 'Auth0 SSO sign-in required.' });
+      return;
+    }
+    const payload = (req.body && typeof req.body === 'object' ? req.body : {}) as { thread?: unknown };
+    const sanitized = sanitizeAiChatThread(payload.thread ?? req.body);
+    if (!sanitized) {
+      res.status(400).json({ error: 'Invalid AI conversation thread payload.' });
+      return;
+    }
+    const existing = isolatedAiThreadsBySub[caller.sub] || [];
+    const idx = existing.findIndex((t) => t.id === sanitized.id);
+    if (idx >= 0) {
+      existing[idx] = sanitized;
+    } else {
+      existing.unshift(sanitized);
+    }
+    isolatedAiThreadsBySub[caller.sub] = existing.slice(0, 100);
+    persistIsolatedAiThreads();
+    res.json({
+      bound: true,
+      storageMode: 'd1_isolated',
+      databaseName: 'vzdesk_ai_db',
+      thread: sanitized,
+    });
+  });
+
+  app.patch('/api/ai/threads/:id', authGuard, async (req, res) => {
+    const caller = await resolveCallerFromRequest(req);
+    if (caller.provider !== 'auth0' || !caller.sub) {
+      res.status(401).json({ error: 'Auth0 SSO sign-in required.' });
+      return;
+    }
+    const threadId = String(req.params.id || '');
+    if (!isValidAiThreadId(threadId)) {
+      res.status(400).json({ error: 'Invalid AI thread ID.' });
+      return;
+    }
+    const list = isolatedAiThreadsBySub[caller.sub] || [];
+    const found = list.find((t) => t.id === threadId);
+    if (!found) {
+      res.json({ bound: true, storageMode: 'd1_isolated', databaseName: 'vzdesk_ai_db', updated: false });
+      return;
+    }
+    const patchBody = req.body as { title?: string; pinned?: boolean };
+    if (typeof patchBody.title === 'string' && patchBody.title.trim()) {
+      found.title = patchBody.title.trim().slice(0, 120);
+    }
+    if (typeof patchBody.pinned === 'boolean') {
+      found.pinned = patchBody.pinned;
+    }
+    found.updatedAt = new Date().toISOString();
+    persistIsolatedAiThreads();
+    res.json({ bound: true, storageMode: 'd1_isolated', databaseName: 'vzdesk_ai_db', updated: true });
+  });
+
+  app.delete('/api/ai/threads/:id', authGuard, async (req, res) => {
+    const caller = await resolveCallerFromRequest(req);
+    if (caller.provider !== 'auth0' || !caller.sub) {
+      res.status(401).json({ error: 'Auth0 SSO sign-in required.' });
+      return;
+    }
+    const threadId = String(req.params.id || '');
+    if (!isValidAiThreadId(threadId)) {
+      res.status(400).json({ error: 'Invalid AI thread ID.' });
+      return;
+    }
+    const list = isolatedAiThreadsBySub[caller.sub] || [];
+    isolatedAiThreadsBySub[caller.sub] = list.filter((t) => t.id !== threadId);
+    persistIsolatedAiThreads();
+    res.json({ bound: true, storageMode: 'd1_isolated', databaseName: 'vzdesk_ai_db', deleted: true });
+  });
+
+  // Server-side Multi-Model AI Reasoning route (Workers AI REST + @google/genai SDK + 10-min TTL cache + Arisu 16-msg Memory + Auto-Fallback)
   const aiThinkRateLimit = new Map<string, { count: number; resetAt: number }>();
   const aiThinkResponseCache = new Map<
     string,
@@ -5955,6 +6078,9 @@ async function startServer() {
       reasoningMode?: string;
       scope?: string;
       bypassCache?: boolean;
+      memoryDigest?: string;
+      quotedExcerpt?: string;
+      historyMessages?: AiHistoryTurn[];
     };
 
     const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : '';
@@ -5968,16 +6094,47 @@ async function startServer() {
     const reasoningMode = normalizeAiReasoningMode(body.reasoningMode);
     const scope = normalizeAiContextScope(body.scope);
     const requestedModelSpec = resolveAuthorizedAiModel(body.model);
-    const docContext = typeof body.context === 'string' ? body.context.slice(0, 12000) : '';
+    const activeDocTypeExcluded = scope === 'active_doc' && isAiExcludedDocType(body.docType);
+    const docContext = activeDocTypeExcluded
+      ? ''
+      : typeof body.context === 'string'
+      ? body.context.slice(0, 12000)
+      : '';
+    const memoryDigest = typeof body.memoryDigest === 'string' ? body.memoryDigest.trim().slice(0, 2400) : '';
+    const quotedExcerpt = typeof body.quotedExcerpt === 'string' ? body.quotedExcerpt.trim().slice(0, 360) : '';
+    const safeHistory: AiHistoryTurn[] = Array.isArray(body.historyMessages)
+      ? body.historyMessages
+          .filter(
+            (m): m is AiHistoryTurn =>
+              Boolean(m) &&
+              (m.role === 'user' || m.role === 'assistant') &&
+              typeof m.content === 'string' &&
+              m.content.trim().length > 0
+          )
+          .slice(-8)
+          .map((m) => ({
+            role: m.role,
+            content: m.content.trim().slice(0, 1400),
+          }))
+      : [];
+    const historyFingerprint = [
+      memoryDigest,
+      quotedExcerpt,
+      ...safeHistory.map((h) => `${h.role}:${h.content}`),
+    ]
+      .filter(Boolean)
+      .join('\u001e');
+
     const bypassCache = Boolean(body.bypassCache);
     const cacheKey = buildAiThinkCacheKey({
       modelId: requestedModelSpec.id,
       reasoningMode,
       scope,
       lang,
-      docType: body.docType || 'docs',
+      docType: activeDocTypeExcluded ? 'docs' : body.docType || 'docs',
       prompt,
       context: docContext,
+      historyFingerprint,
     });
 
     if (!bypassCache) {
@@ -5996,15 +6153,21 @@ async function startServer() {
       reasoningMode,
       lang,
       scope,
-      body.docType
+      activeDocTypeExcluded ? 'docs' : body.docType
     );
     const fullPrompt = [
       scope === 'workspace'
-        ? `VZ Desk Cross-Workspace Query (17-App Hub · active focus: "${body.docTitle || 'Workspace Hub'}")`
+        ? `VZ Desk Cross-Workspace Query (Non-Encrypted Workspace · active focus: "${body.docTitle || 'Workspace Hub'}")`
+        : activeDocTypeExcluded
+        ? `Active file is an AES-256 encrypted Komunikasi & Tim file and is NOT indexed or readable by AI.`
         : `Active VZ Desk file: "${body.docTitle || 'Untitled'}" (type: ${body.docType || 'docs'})`,
+      memoryDigest ? `\n${memoryDigest}` : '',
       docContext ? `\n--- WORKSPACE / FILE CONTEXT ---\n${docContext}\n--- END CONTEXT ---` : '',
+      quotedExcerpt ? `\n--- QUOTED MESSAGE BEING REPLIED TO ---\n"${quotedExcerpt}"\n--- END QUOTE ---` : '',
       `\nUser Request:\n${prompt}`,
-    ].join('\n');
+    ]
+      .filter(Boolean)
+      .join('\n');
 
     const cfAccountId = (process.env.CLOUDFLARE_ACCOUNT_ID || '').trim();
     const cfApiToken = (process.env.CLOUDFLARE_API_TOKEN || '').trim();
@@ -6028,6 +6191,7 @@ async function startServer() {
           body: JSON.stringify({
             messages: [
               { role: 'system', content: systemInstruction },
+              ...safeHistory.map((h) => ({ role: h.role, content: h.content })),
               { role: 'user', content: fullPrompt },
             ],
             max_tokens: maxTokens,
@@ -6060,9 +6224,17 @@ async function startServer() {
           ? ThinkingLevel.HIGH
           : null;
 
+      const contents = [
+        ...safeHistory.map((h) => ({
+          role: h.role === 'assistant' ? 'model' : 'user',
+          parts: [{ text: h.content }],
+        })),
+        { role: 'user', parts: [{ text: fullPrompt }] },
+      ];
+
       const response = await geminiClient.models.generateContent({
         model: modelSpec.id,
-        contents: fullPrompt,
+        contents,
         config: {
           systemInstruction,
           ...(thinkingLevelEnum ? { thinkingConfig: { thinkingLevel: thinkingLevelEnum } } : {}),
