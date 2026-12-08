@@ -446,3 +446,43 @@ export async function deleteAiThreadFromD1(
     return { bound: false, storageMode: 'local_only', databaseName: 'vzdesk_ai_db', deleted: false };
   }
 }
+
+/**
+ * Isolated KV Namespace surface (`DESK_AI_KV`) dedicated exclusively to VZ Desk AI
+ * (10-minute response edge cache & AI per-user rate-limiting).
+ * Never reads from or writes to the shared workspace `DESK_KV` namespace.
+ */
+export interface AiKvNamespace {
+  get(key: string, type?: 'text' | 'json'): Promise<unknown>;
+  put(key: string, value: string, options?: { expirationTtl?: number }): Promise<void>;
+}
+
+export async function readAiEdgeCacheFromKv<T>(
+  aiKv: AiKvNamespace | undefined,
+  cacheKey: string
+): Promise<T | null> {
+  if (!aiKv || !cacheKey) return null;
+  try {
+    const raw = (await aiKv.get(cacheKey, 'json')) as T | null;
+    return raw ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export async function writeAiEdgeCacheToKv(
+  aiKv: AiKvNamespace | undefined,
+  cacheKey: string,
+  payload: unknown,
+  ttlSeconds: number
+): Promise<boolean> {
+  if (!aiKv || !cacheKey) return false;
+  try {
+    await aiKv.put(cacheKey, JSON.stringify(payload), {
+      expirationTtl: Math.max(60, Math.round(ttlSeconds)),
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}

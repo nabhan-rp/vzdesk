@@ -153,7 +153,7 @@ export interface AiThinkResponsePayload {
 export const DEFAULT_AI_REASONING_MODEL = '@cf/meta/llama-3.1-8b-instruct-fast';
 export const FALLBACK_WORKERS_AI_MODEL = '@cf/meta/llama-3.1-8b-instruct-fast';
 export const FALLBACK_GEMINI_SERVER_MODEL = 'gemini-3.1-flash-lite';
-export const AI_THINK_CACHE_TTL_SECONDS = 600; // 10 minutes in DESK_KV
+export const AI_THINK_CACHE_TTL_SECONDS = 600; // 10 minutes in isolated DESK_AI_KV
 export const AI_MEMORY_MAX_MESSAGES = 16;
 export const AI_MEMORY_RECENT_VERBATIM = 6;
 

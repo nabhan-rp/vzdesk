@@ -5964,6 +5964,8 @@ async function startServer() {
       bound: true,
       storageMode: 'd1_isolated',
       databaseName: 'vzdesk_ai_db',
+      kvBound: true,
+      kvNamespace: 'DESK_AI_KV',
       threads: list,
     });
   });

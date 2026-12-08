@@ -262,4 +262,14 @@ binding = "AI"
  database_name = "vzdesk_ai_db"
  database_id = "ff3d3e1f-7f77-4ee5-90e9-58df0500bd6b"
 
+# 7b. Isolated Cloudflare KV Namespace for AI Edge Cache (10-min TTL) & AI Rate-Limit (`DESK_AI_KV`)
+#     Completely separate from `DESK_KV` (assets/fonts/moderation) so AI cache & rate-limit keys
+#     never mix with workspace data. Activate isolated AI KV caching by running:
+#       npx wrangler kv namespace create DESK_AI_KV
+#     Then uncomment the block below and paste your returned `id`:
+ [[kv_namespaces]]
+ binding = "DESK_AI_KV"
+ id = "2cd418948e394a74b43fb6f682abda3b"
+
+
 

@@ -5,8 +5,11 @@ import {
   deleteAiThreadFromD1,
   listAiThreadsFromD1,
   patchAiThreadMetaInD1,
+  readAiEdgeCacheFromKv,
   sanitizeAiChatThread,
   upsertAiThreadInD1,
+  writeAiEdgeCacheToKv,
+  type AiKvNamespace,
 } from './aiStore';
 
 interface StoredRow {
@@ -211,3 +214,50 @@ test('aiStore isolates threads per Auth0 owner_sub, runs Auto-DDL on DB_AI only,
   const aliceAfterDel = await listAiThreadsFromD1(db, 'auth0|alice');
   assert.equal(aliceAfterDel.threads.length, 0);
 });
+
+test('DESK_AI_KV edge cache helpers isolate AI cache with TTL and gracefully skip when unbound or throwing', async () => {
+  // Unbound DESK_AI_KV returns null / false cleanly without throwing
+  assert.equal(await readAiEdgeCacheFromKv(undefined, 'ai_think:v3:abc'), null);
+  assert.equal(await writeAiEdgeCacheToKv(undefined, 'ai_think:v3:abc', { text: 'ok' }, 600), false);
+
+  // Bound isolated DESK_AI_KV stores & retrieves payload with TTL
+  const store = new Map<string, { value: string; ttl?: number }>();
+  const mockAiKv: AiKvNamespace = {
+    async get(key, type) {
+      const entry = store.get(key);
+      if (!entry) return null;
+      return type === 'json' ? JSON.parse(entry.value) : entry.value;
+    },
+    async put(key, value, options) {
+      store.set(key, { value, ttl: options?.expirationTtl });
+    },
+  };
+
+  const wrote = await writeAiEdgeCacheToKv(
+    mockAiKv,
+    'ai_think:v3:isolated',
+    { text: 'Ringkasan Q4', model: '@cf/meta/llama-3.1-8b-instruct-fast' },
+    600
+  );
+  assert.equal(wrote, true);
+  assert.equal(store.get('ai_think:v3:isolated')?.ttl, 600);
+
+  const cached = await readAiEdgeCacheFromKv<{ text: string; model: string }>(
+    mockAiKv,
+    'ai_think:v3:isolated'
+  );
+  assert.equal(cached?.text, 'Ringkasan Q4');
+
+  // Circuit-breaker: throwing KV never crashes caller
+  const failingKv: AiKvNamespace = {
+    async get() {
+      throw new Error('KV quota exceeded');
+    },
+    async put() {
+      throw new Error('KV quota exceeded');
+    },
+  };
+  assert.equal(await readAiEdgeCacheFromKv(failingKv, 'ai_think:v3:isolated'), null);
+  assert.equal(await writeAiEdgeCacheToKv(failingKv, 'ai_think:v3:isolated', { text: 'x' }, 600), false);
+});
+

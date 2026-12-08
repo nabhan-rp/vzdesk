@@ -246,8 +246,10 @@ import {
   isValidAiThreadId,
   listAiThreadsFromD1,
   patchAiThreadMetaInD1,
+  readAiEdgeCacheFromKv,
   sanitizeAiChatThread,
   upsertAiThreadInD1,
+  writeAiEdgeCacheToKv,
 } from './d1/aiStore';
 import type { D1Database, DeskMultiD1Bindings } from './d1/types';
 
@@ -309,8 +311,9 @@ interface WorkersAiBinding {
 export interface DeskWorkerEnv extends DeskMultiD1Bindings {
   ASSETS: Fetcher;
   AI?: WorkersAiBinding;
-  // Isolated 23rd D1 database (`vzdesk_ai_db`) dedicated strictly to multi-conversation AI history
+  // Isolated 23rd D1 database (`vzdesk_ai_db`) & isolated KV (`DESK_AI_KV`) dedicated strictly to AI
   DB_AI?: D1Database;
+  DESK_AI_KV?: KVNamespace;
   DESK_KV?: KVNamespace;
   DESK_R2?: R2BucketBinding;
   DESK_ROOMS?: DurableObjectNamespace;
@@ -2148,10 +2151,12 @@ async function checkEdgeRateLimit(
   const now = Date.now();
   const windowMs = windowSec * 1000;
 
-  if (env.DESK_KV) {
+  // Strict KV isolation: AI rate-limit uses dedicated `DESK_AI_KV` only (never touches shared `DESK_KV`)
+  const targetKv = scope === 'ai' ? env.DESK_AI_KV : env.DESK_KV;
+  if (targetKv) {
     const kvKey = `rl:${scope}:${ipHash}`;
     try {
-      const raw = await env.DESK_KV.get(kvKey, 'text');
+      const raw = await targetKv.get(kvKey, 'text');
       const timestamps = typeof raw === 'string' && raw
         ? (JSON.parse(raw) as number[]).filter((ts) => typeof ts === 'number' && now - ts < windowMs)
         : [];
@@ -2159,7 +2164,7 @@ async function checkEdgeRateLimit(
         return false;
       }
       timestamps.push(now);
-      await env.DESK_KV.put(kvKey, JSON.stringify(timestamps), { expirationTtl: windowSec + 60 });
+      await targetKv.put(kvKey, JSON.stringify(timestamps), { expirationTtl: windowSec + 60 });
       return true;
     } catch {
       // Fall through to in-memory isolate rate limit
@@ -8962,7 +8967,11 @@ export default {
         return buildWorkerUnauthorizedResponse(auth);
       }
       const listed = await listAiThreadsFromD1(env.DB_AI, user.sub);
-      return jsonRes(listed);
+      return jsonRes({
+        ...listed,
+        kvBound: Boolean(env.DESK_AI_KV),
+        kvNamespace: 'DESK_AI_KV',
+      });
     }
 
     if (pathname === '/api/ai/threads' && request.method === 'POST') {
@@ -9103,27 +9112,26 @@ export default {
         historyFingerprint,
       });
 
-      // Step 1: Check 10-minute DESK_KV Edge Cache (0 Neurons when hit!)
-      if (!bypassCache && env.DESK_KV) {
-        try {
-          const cachedRaw = (await env.DESK_KV.get(cacheKey, 'json')) as Partial<AiThinkResponsePayload> | null;
-          if (cachedRaw && typeof cachedRaw.text === 'string' && cachedRaw.text.trim()) {
-            return jsonRes({
-              text: cachedRaw.text,
-              reasoningTrace: cachedRaw.reasoningTrace ?? null,
-              model: cachedRaw.model || requestedModelSpec.id,
-              requestedModel: requestedModelSpec.id,
-              provider: (cachedRaw.provider as AiProviderKind) || requestedModelSpec.provider,
-              reasoningMode,
-              cached: true,
-              cacheTtlSeconds: AI_THINK_CACHE_TTL_SECONDS,
-              fallbackUsed: Boolean(cachedRaw.fallbackUsed),
-              fallbackReason: cachedRaw.fallbackReason ?? null,
-              latencyMs: Math.max(1, Date.now() - startedAt),
-            });
-          }
-        } catch {
-          // Proceed with live inference if KV read fails
+      // Step 1: Check 10-minute isolated DESK_AI_KV Edge Cache (0 Neurons when hit; never touches DESK_KV!)
+      if (!bypassCache) {
+        const cachedRaw = await readAiEdgeCacheFromKv<Partial<AiThinkResponsePayload>>(
+          env.DESK_AI_KV,
+          cacheKey
+        );
+        if (cachedRaw && typeof cachedRaw.text === 'string' && cachedRaw.text.trim()) {
+          return jsonRes({
+            text: cachedRaw.text,
+            reasoningTrace: cachedRaw.reasoningTrace ?? null,
+            model: cachedRaw.model || requestedModelSpec.id,
+            requestedModel: requestedModelSpec.id,
+            provider: (cachedRaw.provider as AiProviderKind) || requestedModelSpec.provider,
+            reasoningMode,
+            cached: true,
+            cacheTtlSeconds: AI_THINK_CACHE_TTL_SECONDS,
+            fallbackUsed: Boolean(cachedRaw.fallbackUsed),
+            fallbackReason: cachedRaw.fallbackReason ?? null,
+            latencyMs: Math.max(1, Date.now() - startedAt),
+          });
         }
       }
 
@@ -9311,14 +9319,13 @@ export default {
           latencyMs: Math.max(1, Date.now() - startedAt),
         };
 
-        if (env.DESK_KV && finalAnswer.trim()) {
-          try {
-            await env.DESK_KV.put(cacheKey, JSON.stringify(responsePayload), {
-              expirationTtl: AI_THINK_CACHE_TTL_SECONDS,
-            });
-          } catch {
-            // Non-fatal KV cache write error
-          }
+        if (finalAnswer.trim()) {
+          await writeAiEdgeCacheToKv(
+            env.DESK_AI_KV,
+            cacheKey,
+            responsePayload,
+            AI_THINK_CACHE_TTL_SECONDS
+          );
         }
 
         return jsonRes(responsePayload);
