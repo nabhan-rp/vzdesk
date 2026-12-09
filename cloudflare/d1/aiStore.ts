@@ -114,6 +114,7 @@ export function sanitizeAiChatMessage(raw: unknown): AiChatMessage | null {
           role: (rawQuote.role === 'user' ? 'user' : 'assistant') as 'user' | 'assistant',
           excerpt: rawQuote.excerpt.slice(0, 400),
           createdAt: typeof rawQuote.createdAt === 'string' ? rawQuote.createdAt.slice(0, 40) : undefined,
+          ...(rawQuote.isPartialSelection === true ? { isPartialSelection: true } : {}),
         }
       : null;
 

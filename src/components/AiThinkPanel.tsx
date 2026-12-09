@@ -39,8 +39,10 @@ import {
   AI_REASONING_MODELS,
   buildArisuOptimizedMemoryContext,
   buildWorkspaceAiContextBundle,
+  computeFloatingQuotePosition,
   DEFAULT_AI_REASONING_MODEL,
   deriveAiThreadTitle,
+  extractSelectedQuoteExcerpt,
   filterLinkableWorkspaceDocuments,
   getSmartApplyActionMeta,
   isAiExcludedDocument,
@@ -224,12 +226,22 @@ export function AiThinkPanel({
   const [appliedMsgId, setAppliedMsgId] = useState<string | null>(null);
   const [createFileMenuMsgId, setCreateFileMenuMsgId] = useState<string | null>(null);
   const [creatingFileType, setCreatingFileType] = useState<DeskDocType | null>(null);
+  const [selectionQuotePopup, setSelectionQuotePopup] = useState<{
+    messageId: string;
+    role: 'user' | 'assistant';
+    excerpt: string;
+    createdAt?: string;
+    left: number;
+    top: number;
+    placement: 'above' | 'below';
+  } | null>(null);
 
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
   const lastHandledNonceRef = useRef<number>(0);
   const hasSyncedCloudRef = useRef<string>('');
+  const messagesContainerRef = useRef<HTMLDivElement | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
@@ -303,6 +315,114 @@ export function AiThinkPanel({
     () => threads.find((th) => th.id === activeThreadId) || null,
     [threads, activeThreadId]
   );
+
+  // Detect highlighted text inside any single AI/User message bubble (ChatGPT & Gemini style quote selection)
+  const syncSelectionQuotePopup = useCallback(() => {
+    const container = messagesContainerRef.current;
+    if (!container || !isOpen || historyOpen) {
+      setSelectionQuotePopup(null);
+      return;
+    }
+
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
+      setSelectionQuotePopup(null);
+      return;
+    }
+
+    const getQuoteHost = (node: Node | null): HTMLElement | null => {
+      if (!node) return null;
+      const el = node.nodeType === Node.TEXT_NODE ? node.parentElement : (node as HTMLElement);
+      if (!el || typeof el.closest !== 'function') return null;
+      return el.closest<HTMLElement>('[data-ai-quote-msg-id]');
+    };
+
+    const anchorHost = getQuoteHost(sel.anchorNode);
+    const focusHost = getQuoteHost(sel.focusNode);
+    if (!anchorHost || !focusHost || anchorHost !== focusHost || !container.contains(anchorHost)) {
+      setSelectionQuotePopup(null);
+      return;
+    }
+
+    const excerpt = extractSelectedQuoteExcerpt(sel.toString(), 360);
+    if (!excerpt) {
+      setSelectionQuotePopup(null);
+      return;
+    }
+
+    const range = sel.getRangeAt(0);
+    let rect = range.getBoundingClientRect();
+    if (rect.width === 0 && rect.height === 0) {
+      const clientRects = range.getClientRects();
+      if (clientRects.length > 0) {
+        rect = clientRects[0];
+      }
+    }
+    if (rect.width === 0 && rect.height === 0) {
+      setSelectionQuotePopup(null);
+      return;
+    }
+
+    const containerRect = container.getBoundingClientRect();
+    const pos = computeFloatingQuotePosition({
+      selectionRect: {
+        left: rect.left,
+        right: rect.right,
+        top: rect.top,
+        bottom: rect.bottom,
+        width: rect.width,
+        height: rect.height,
+      },
+      containerRect: {
+        left: containerRect.left,
+        top: containerRect.top,
+        width: containerRect.width,
+        height: containerRect.height,
+      },
+      scrollTop: container.scrollTop,
+    });
+
+    const msgId = anchorHost.getAttribute('data-ai-quote-msg-id') || '';
+    const rawRole = anchorHost.getAttribute('data-ai-quote-msg-role');
+    const createdAt = anchorHost.getAttribute('data-ai-quote-msg-created') || undefined;
+    if (!msgId) {
+      setSelectionQuotePopup(null);
+      return;
+    }
+
+    setSelectionQuotePopup({
+      messageId: msgId,
+      role: rawRole === 'user' ? 'user' : 'assistant',
+      excerpt,
+      createdAt,
+      left: pos.left,
+      top: pos.top,
+      placement: pos.placement,
+    });
+  }, [historyOpen, isOpen]);
+
+  useEffect(() => {
+    if (!isOpen || historyOpen) {
+      setSelectionQuotePopup(null);
+      return;
+    }
+    const handleSelectionChange = () => {
+      syncSelectionQuotePopup();
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setSelectionQuotePopup(null);
+    };
+    document.addEventListener('selectionchange', handleSelectionChange);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('selectionchange', handleSelectionChange);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [isOpen, historyOpen, syncSelectionQuotePopup]);
+
+  useEffect(() => {
+    setSelectionQuotePopup(null);
+  }, [activeThreadId]);
 
   // Auto-scroll to latest message when messages change
   useEffect(() => {
@@ -817,7 +937,30 @@ export function AiThinkPanel({
     }
   };
 
+  const handleApplySelectedQuote = () => {
+    if (!selectionQuotePopup) return;
+    setQuotedReply({
+      messageId: selectionQuotePopup.messageId,
+      role: selectionQuotePopup.role,
+      excerpt: selectionQuotePopup.excerpt,
+      createdAt: selectionQuotePopup.createdAt,
+      isPartialSelection: true,
+    });
+    setSelectionQuotePopup(null);
+    try {
+      window.getSelection()?.removeAllRanges();
+    } catch {
+      // ignore
+    }
+    window.setTimeout(() => textareaRef.current?.focus(), 30);
+  };
+
   const handleQuoteMessage = (msg: AiChatMessage) => {
+    // If the user already highlighted text inside this specific message, quote only the selected text
+    if (selectionQuotePopup && selectionQuotePopup.messageId === msg.id) {
+      handleApplySelectedQuote();
+      return;
+    }
     const cleanExcerpt = msg.content
       .replace(/[#*_`>]+/g, ' ')
       .replace(/\s+/g, ' ')
@@ -828,7 +971,9 @@ export function AiThinkPanel({
       role: msg.role,
       excerpt: cleanExcerpt,
       createdAt: msg.createdAt,
+      isPartialSelection: false,
     });
+    setSelectionQuotePopup(null);
     window.setTimeout(() => textareaRef.current?.focus(), 30);
   };
 
@@ -1042,7 +1187,7 @@ export function AiThinkPanel({
                     {lang === 'id' ? 'Mode Penalaran Terarah' : 'Guided Reasoning Mode'}
                   </span>
                   <span className="font-mono tabular-nums">
-                    {lang === 'id' ? 'Arisu Memori 16 · Cache KV 10 mnt' : 'Arisu 16-Msg · 10m KV Cache'}
+                    {lang === 'id' ? 'Memori 16 Pesan · Cache KV 10 mnt' : '16-Msg Memory · 10m KV Cache'}
                   </span>
                 </div>
                 <div
@@ -1249,9 +1394,36 @@ export function AiThinkPanel({
       ) : (
         /* Active Conversation Stream */
         <div
+          ref={messagesContainerRef}
           data-testid="ai-messages-list"
-          className="flex-1 overflow-y-auto px-3.5 py-3.5 space-y-4"
+          onMouseUp={syncSelectionQuotePopup}
+          onKeyUp={syncSelectionQuotePopup}
+          className="relative flex-1 overflow-y-auto px-3.5 py-3.5 space-y-4"
         >
+          {/* Floating ChatGPT/Gemini-style Quote Selected Text Button */}
+          {selectionQuotePopup && (
+            <div
+              data-testid="ai-quote-selection-popover"
+              style={{
+                left: `${selectionQuotePopup.left}px`,
+                top: `${selectionQuotePopup.top}px`,
+              }}
+              className="absolute z-30 pointer-events-auto"
+            >
+              <button
+                type="button"
+                data-testid="ai-quote-selection-btn"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={handleApplySelectedQuote}
+                aria-label={lang === 'id' ? 'Kutip teks terpilih' : 'Quote selected text'}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-900 dark:bg-indigo-600 hover:bg-slate-800 dark:hover:bg-indigo-500 text-white text-xs font-medium shadow-lg border border-slate-700/80 dark:border-indigo-400/40 whitespace-nowrap cursor-pointer transition-colors"
+              >
+                <Quote className="w-3.5 h-3.5 shrink-0" />
+                <span>{lang === 'id' ? 'Kutip pilihan' : 'Quote selection'}</span>
+              </button>
+            </div>
+          )}
+
           {/* Active Thread Title Bar (if in an existing thread) */}
           {activeThread && currentMessages.length > 0 && (
             <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-100 dark:border-[#1D2230]">
@@ -1284,8 +1456,8 @@ export function AiThinkPanel({
                 </p>
                 <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
                   {lang === 'id'
-                    ? 'Ketik @ atau tekan + Berkas untuk menautkan dokumen spesifik. Riwayat tersimpan permanen per akun dengan memori Arisu 16 pesan terakhir.'
-                    : 'Type @ or click + File to attach specific workspace documents. History persists per account with Arisu 16-message deep memory.'}
+                    ? 'Ketik @ atau tekan + Berkas untuk menautkan dokumen spesifik, atau blok sebagian teks pada pesan untuk mengutip teks terpilih.'
+                    : 'Type @ or click + File to attach specific documents, or highlight any text inside a message to quote only your selection.'}
                 </p>
               </div>
 
@@ -1338,7 +1510,11 @@ export function AiThinkPanel({
                         <div className="inline-flex items-center gap-1 font-medium opacity-90">
                           <CornerDownRight className="w-3 h-3" />
                           <span>
-                            {msg.quotedMessage.role === 'assistant'
+                            {msg.quotedMessage.isPartialSelection
+                              ? lang === 'id'
+                                ? `Teks terpilih · ${msg.quotedMessage.role === 'assistant' ? 'Penalaran AI' : 'Anda'}`
+                                : `Selected text · ${msg.quotedMessage.role === 'assistant' ? 'AI Reasoning' : 'You'}`
+                              : msg.quotedMessage.role === 'assistant'
                               ? 'Penalaran AI'
                               : lang === 'id'
                               ? 'Anda'
@@ -1363,7 +1539,14 @@ export function AiThinkPanel({
                       </div>
                     )}
 
-                    <p className="whitespace-pre-wrap break-words">{msg.content}</p>
+                    <p
+                      data-ai-quote-msg-id={msg.id}
+                      data-ai-quote-msg-role="user"
+                      data-ai-quote-msg-created={msg.createdAt}
+                      className="whitespace-pre-wrap break-words select-text"
+                    >
+                      {msg.content}
+                    </p>
                   </div>
 
                   <div className="flex items-center gap-2 pr-1 text-[11px] text-slate-400">
@@ -1419,8 +1602,13 @@ export function AiThinkPanel({
                   </div>
                 )}
 
-                {/* Main Markdown Answer */}
-                <div className="p-3.5 rounded-2xl rounded-tl-sm bg-slate-50/80 dark:bg-[#0D1018] border border-slate-200 dark:border-[#232836]">
+                {/* Main Markdown Answer (selectable for ChatGPT/Gemini-style selected-text quote) */}
+                <div
+                  data-ai-quote-msg-id={msg.id}
+                  data-ai-quote-msg-role="assistant"
+                  data-ai-quote-msg-created={msg.createdAt}
+                  className="p-3.5 rounded-2xl rounded-tl-sm bg-slate-50/80 dark:bg-[#0D1018] border border-slate-200 dark:border-[#232836] select-text"
+                >
                   <MarkdownRenderer markdown={msg.content} compact />
                 </div>
 
@@ -1612,8 +1800,8 @@ export function AiThinkPanel({
                 <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
                   {contextScope === 'workspace'
                     ? lang === 'id'
-                      ? `Memindai ${indexableDocCount} berkas non-terenkripsi · Arisu Memori 16`
-                      : `Scanning ${indexableDocCount} non-encrypted files · Arisu 16-Msg Memory`
+                      ? `Memindai ${indexableDocCount} berkas non-terenkripsi · Memori 16 pesan`
+                      : `Scanning ${indexableDocCount} non-encrypted files · 16-Msg Memory`
                     : t.thinking}
                 </div>
               </div>
@@ -1733,11 +1921,15 @@ export function AiThinkPanel({
             >
               <div className="min-w-0">
                 <div className="font-medium text-indigo-700 dark:text-indigo-300">
-                  {lang === 'id'
+                  {quotedReply.isPartialSelection
+                    ? lang === 'id'
+                      ? `Membalas kutipan teks terpilih · ${quotedReply.role === 'assistant' ? 'Penalaran AI' : 'Anda'}`
+                      : `Replying to selected text · ${quotedReply.role === 'assistant' ? 'AI Reasoning' : 'your message'}`
+                    : lang === 'id'
                     ? `Membalas kutipan ${quotedReply.role === 'assistant' ? 'Penalaran AI' : 'Anda'}`
                     : `Replying to ${quotedReply.role === 'assistant' ? 'AI Reasoning' : 'your message'}`}
                 </div>
-                <p className="text-slate-600 dark:text-slate-300 truncate">{quotedReply.excerpt}</p>
+                <p className="text-slate-600 dark:text-slate-300 line-clamp-2">&ldquo;{quotedReply.excerpt}&rdquo;</p>
               </div>
               <button
                 type="button"

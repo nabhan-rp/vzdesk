@@ -170,6 +170,12 @@ test('aiStore isolates threads per Auth0 owner_sub, runs Auto-DDL on DB_AI only,
         role: 'user',
         content: 'Bandingkan laporan Q4',
         createdAt: '2026-12-08T01:00:00.000Z',
+        quotedMessage: {
+          messageId: 'msg_0',
+          role: 'assistant',
+          excerpt: 'margin kotor naik 14%',
+          isPartialSelection: true,
+        },
         linkedDocs: [
           { id: 'd_report', title: 'Laporan Fiskal', type: 'docs', folder: 'Riset' },
           { id: 'd_chat', title: 'Chat Rahasia', type: 'chat', folder: 'Tim' },
@@ -182,6 +188,8 @@ test('aiStore isolates threads per Auth0 owner_sub, runs Auto-DDL on DB_AI only,
   // Encrypted chat doc must be stripped even at persistence sanitization layer
   assert.equal(sanitized.messages[0].linkedDocs?.length, 1);
   assert.equal(sanitized.messages[0].linkedDocs?.[0].id, 'd_report');
+  assert.equal(sanitized.messages[0].quotedMessage?.excerpt, 'margin kotor naik 14%');
+  assert.equal(sanitized.messages[0].quotedMessage?.isPartialSelection, true);
 
   const saved = await upsertAiThreadInD1(db, 'auth0|alice', 'alice@vz.gay', sanitized);
   assert.equal(saved.bound, true);

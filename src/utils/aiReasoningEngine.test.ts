@@ -10,9 +10,11 @@ import {
   buildAiThinkCacheKey,
   buildArisuOptimizedMemoryContext,
   buildWorkspaceAiContextBundle,
+  computeFloatingQuotePosition,
   DEFAULT_AI_REASONING_MODEL,
   deriveAiThreadTitle,
   extractReasoningTrace,
+  extractSelectedQuoteExcerpt,
   extractWorkersAiResponseText,
   filterLinkableWorkspaceDocuments,
   getSmartApplyActionMeta,
@@ -300,7 +302,8 @@ test('Arisu Cloud-style Deep Optimized 16-message memory compresses turns 1..10,
   assert.equal(mem.totalConsidered, 16);
   assert.equal(mem.digestedCount, 10);
   assert.equal(mem.verbatimCount, 6);
-  assert.ok(mem.memoryDigest.includes('[Arisu Deep-Optimized Memory Digest (10 giliran terdahulu diringkas)]'));
+  assert.ok(mem.memoryDigest.includes('[Ringkasan Memori Percakapan (10 giliran terdahulu diringkas)]'));
+  assert.equal(/arisu/i.test(mem.memoryDigest), false);
   // CoT <think> tags stripped from both digest and verbatim history
   assert.equal(mem.memoryDigest.includes('<think>'), false);
   for (const turn of mem.historyMessages) {
@@ -445,3 +448,57 @@ test('mode normalization and system prompt construction work cleanly', () => {
   assert.ok(sys.includes('Markdown table'));
   assert.ok(sys.includes('excluding AES-256 encrypted Komunikasi & Tim'));
 });
+
+test('extractSelectedQuoteExcerpt normalizes whitespace, rejects empty/1-char noise, and truncates cleanly', () => {
+  assert.equal(extractSelectedQuoteExcerpt(''), null);
+  assert.equal(extractSelectedQuoteExcerpt('   \n\t  '), null);
+  assert.equal(extractSelectedQuoteExcerpt('a'), null);
+  assert.equal(
+    extractSelectedQuoteExcerpt('  Proyeksi   Q4\n\nnaik   32%  '),
+    'Proyeksi Q4 naik 32%'
+  );
+
+  const longText = 'A'.repeat(420);
+  const truncated = extractSelectedQuoteExcerpt(longText, 120);
+  assert.ok(truncated);
+  assert.equal(truncated.length, 120);
+  assert.ok(truncated.endsWith('…'));
+});
+
+test('computeFloatingQuotePosition centers above selection, clamps horizontally inside panel, and flips below near top', () => {
+  const containerRect = { left: 960, top: 100, width: 480, height: 700 };
+
+  // Normal centered selection with room above -> placed above selection
+  const abovePos = computeFloatingQuotePosition({
+    selectionRect: { left: 1120, right: 1280, top: 260, bottom: 280, width: 160, height: 20 },
+    containerRect,
+    scrollTop: 50,
+    popoverWidth: 138,
+    popoverHeight: 34,
+  });
+  assert.equal(abovePos.placement, 'above');
+  assert.equal(abovePos.left, 171); // center = 1120-960 + 80 = 240; 240 - 69 = 171
+  assert.equal(abovePos.top, 168); // relTop = 160 + 50 = 210; 210 - 34 - 8 = 168
+
+  // Selection near far-right edge -> clamped so popover stays inside 480px panel
+  const clampedRight = computeFloatingQuotePosition({
+    selectionRect: { left: 1410, right: 1435, top: 260, bottom: 280, width: 25, height: 20 },
+    containerRect,
+    scrollTop: 0,
+    popoverWidth: 138,
+    popoverHeight: 34,
+  });
+  assert.equal(clampedRight.left, 480 - 138 - 8);
+
+  // Selection very close to top of visible container -> flips below selection
+  const belowPos = computeFloatingQuotePosition({
+    selectionRect: { left: 1000, right: 1100, top: 112, bottom: 132, width: 100, height: 20 },
+    containerRect,
+    scrollTop: 100,
+    popoverWidth: 138,
+    popoverHeight: 34,
+  });
+  assert.equal(belowPos.placement, 'below');
+  assert.equal(belowPos.top, 140); // relBottom = (132 - 100) + 100 = 132; + 8 = 140
+});
+

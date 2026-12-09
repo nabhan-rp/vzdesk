@@ -73,6 +73,8 @@ export interface AiChatQuotedMessage {
   role: 'user' | 'assistant';
   excerpt: string;
   createdAt?: string;
+  /** True when the user highlighted & quoted only a specific text selection (ChatGPT/Gemini style). */
+  isPartialSelection?: boolean;
 }
 
 export interface AiLinkedDocRef {
@@ -1079,7 +1081,7 @@ export function buildArisuOptimizedMemoryContext(params: {
 
   const memoryDigest =
     digestLines.length > 0
-      ? `[Arisu Deep-Optimized Memory Digest (${olderTurns.length} giliran terdahulu diringkas)]\n${digestLines.join('\n')}`
+      ? `[Ringkasan Memori Percakapan (${olderTurns.length} giliran terdahulu diringkas)]\n${digestLines.join('\n')}`
       : '';
 
   const historyMessages: AiHistoryTurn[] = recentTurns
@@ -1808,3 +1810,82 @@ export function applyAiOutputToDocument(
     }
   }
 }
+
+/**
+ * Normalizes user-highlighted text from a chat bubble into a clean quote excerpt.
+ * Returns null if the selection is empty or too short (< 2 meaningful chars)
+ * so accidental single-character clicks never trigger the floating quote button.
+ */
+export function extractSelectedQuoteExcerpt(rawSelectedText: string, maxChars = 360): string | null {
+  const normalized = (rawSelectedText || '')
+    .replace(/\r\n?/g, '\n')
+    .replace(/[ \t\f\v]+/g, ' ')
+    .replace(/\n{2,}/g, ' ')
+    .replace(/\n/g, ' ')
+    .trim();
+
+  if (normalized.length < 2) return null;
+  if (normalized.length <= maxChars) return normalized;
+  return `${normalized.slice(0, Math.max(1, maxChars - 1)).trim()}…`;
+}
+
+export interface FloatingQuoteRect {
+  left: number;
+  right: number;
+  top: number;
+  bottom: number;
+  width: number;
+  height: number;
+}
+
+export interface FloatingQuotePosition {
+  left: number;
+  top: number;
+  placement: 'above' | 'below';
+}
+
+/**
+ * Computes scroll-container-relative coordinates for the ChatGPT/Gemini-style
+ * floating "Quote selection" button so it stays horizontally clamped inside
+ * the side panel and flips below when near the top of the scroll area.
+ */
+export function computeFloatingQuotePosition(params: {
+  selectionRect: FloatingQuoteRect;
+  containerRect: { left: number; top: number; width: number; height: number };
+  scrollTop: number;
+  popoverWidth?: number;
+  popoverHeight?: number;
+  padding?: number;
+}): FloatingQuotePosition {
+  const popoverWidth = params.popoverWidth ?? 138;
+  const popoverHeight = params.popoverHeight ?? 34;
+  const padding = params.padding ?? 8;
+
+  const selCenterX =
+    params.selectionRect.left - params.containerRect.left + params.selectionRect.width / 2;
+  const maxLeft = Math.max(padding, params.containerRect.width - popoverWidth - padding);
+  const clampedLeft = Math.round(
+    Math.min(maxLeft, Math.max(padding, selCenterX - popoverWidth / 2))
+  );
+
+  const relTop = params.selectionRect.top - params.containerRect.top + params.scrollTop;
+  const relBottom = params.selectionRect.bottom - params.containerRect.top + params.scrollTop;
+
+  const visibleTopOffset = params.selectionRect.top - params.containerRect.top;
+  const canPlaceAbove = visibleTopOffset >= popoverHeight + padding + 4;
+
+  if (canPlaceAbove) {
+    return {
+      left: clampedLeft,
+      top: Math.max(padding, Math.round(relTop - popoverHeight - 8)),
+      placement: 'above',
+    };
+  }
+
+  return {
+    left: clampedLeft,
+    top: Math.round(relBottom + 8),
+    placement: 'below',
+  };
+}
+
