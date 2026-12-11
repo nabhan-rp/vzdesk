@@ -13,7 +13,6 @@
     "test": "tsx --test src/utils/deskEngine.test.ts src/utils/hybridEngine.test.ts src/utils/shortcutsActivity.test.ts"
   },
   "dependencies": {
-    "@auth0/auth0-react": "^2.30.0",
     "@google/genai": "^3.6.1",
     "@tailwindcss/vite": "^4.3.3",
     "@types/katex": "^0.16.8",

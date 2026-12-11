@@ -1,5 +1,6 @@
 /**
- * Centralized Auth0 JWT Verification Middleware for Express (`server.ts`).
+ * Centralized VZ Account (OIDC ES256/RS256 JWKS + HttpOnly Session Cookie)
+ * Verification Middleware for Express (`server.ts`).
  * Policy: Strict in production (NODE_ENV=production or non-localhost host) with
  * automatic local dev fallback ONLY on localhost/127.0.0.1 in non-production mode.
  */
@@ -13,6 +14,7 @@ import {
   type Auth0Jwk,
   type VerifiedDeskUser,
 } from './auth0JwtVerify';
+import { isAllowedVzDeskHost, parseSessionCookie } from './vzOidcAuth';
 
 export interface ExpressAuthOptions {
   domain?: string;
@@ -21,6 +23,9 @@ export interface ExpressAuthOptions {
   strictLocal?: boolean;
   fetchFn?: typeof fetch;
   jwksOverride?: { keys: Auth0Jwk[] };
+  resolveSessionCookie?: (
+    rawSessionToken: string
+  ) => Promise<{ user: VerifiedDeskUser; accessToken?: string } | null>;
 }
 
 export interface ExpressAuthContext {
@@ -45,6 +50,32 @@ function isStrictLocalhostExpressRequest(req: Request, isProduction: boolean, st
   return hostIsLocal && socketIsLocal;
 }
 
+function isMutatingMethod(method: string | undefined): boolean {
+  const upper = (method || 'GET').toUpperCase();
+  return upper === 'POST' || upper === 'PUT' || upper === 'PATCH' || upper === 'DELETE';
+}
+
+function isTrustedExpressCsrfOrigin(req: Request): boolean {
+  const origin = typeof req.headers.origin === 'string' ? req.headers.origin : '';
+  const referer = typeof req.headers.referer === 'string' ? req.headers.referer : '';
+  const candidate = origin || referer;
+  if (!candidate) {
+    return Boolean(req.headers['x-requested-with']);
+  }
+  try {
+    const parsed = new URL(candidate);
+    const reqHost = (req.headers.host || req.hostname || '').toLowerCase();
+    if (parsed.host.toLowerCase() === reqHost) return true;
+    const host = parsed.hostname.toLowerCase();
+    if (isAllowedVzDeskHost(host) || host === 'vz.gay' || host.endsWith('.vz.gay')) {
+      return parsed.protocol === 'https:';
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 export async function resolveExpressAuth(
   req: Request,
   options: ExpressAuthOptions = {}
@@ -53,13 +84,22 @@ export async function resolveExpressAuth(
   const strictLocal = options.strictLocal ?? process.env.AUTH0_STRICT_LOCAL === 'true';
   const domain = (
     options.domain ||
+    process.env.OIDC_ISSUER ||
     process.env.AUTH0_DOMAIN ||
     process.env.VITE_AUTH0_DOMAIN ||
     'accounts.vz.gay'
-  ).trim();
+  )
+    .trim()
+    .replace(/^https?:\/\//i, '')
+    .replace(/\/+$/, '');
   const audience =
-    (options.audience ?? process.env.AUTH0_AUDIENCE ?? process.env.VITE_AUTH0_AUDIENCE ?? '').trim() ||
-    undefined;
+    (
+      options.audience ??
+      process.env.OIDC_AUDIENCE ??
+      process.env.AUTH0_AUDIENCE ??
+      process.env.VITE_AUTH0_AUDIENCE ??
+      ''
+    ).trim() || undefined;
 
   const rawToken = extractBearerToken(
     typeof req.headers.authorization === 'string' ? req.headers.authorization : undefined
@@ -86,10 +126,41 @@ export async function resolveExpressAuth(
       wwwAuthenticate: buildWwwAuthenticateHeader(
         'desk.vz.gay',
         'invalid_token',
-        verified.errorDescription || 'Invalid or expired Auth0 Bearer token'
+        verified.errorDescription || 'Invalid or expired VZ Account Bearer token'
       ),
-      errorMessage: verified.errorDescription || 'Invalid or expired Auth0 Bearer token.',
+      errorMessage: verified.errorDescription || 'Sesi Akun VZ tidak valid atau telah kedaluwarsa.',
     };
+  }
+
+  // Fallback to HttpOnly session cookie
+  const cookieHeader = typeof req.headers.cookie === 'string' ? req.headers.cookie : undefined;
+  const sessionToken = parseSessionCookie(cookieHeader);
+  if (sessionToken && options.resolveSessionCookie) {
+    if (isMutatingMethod(req.method) && !isTrustedExpressCsrfOrigin(req)) {
+      return {
+        authenticated: false,
+        user: null,
+        rawToken: null,
+        wwwAuthenticate: buildWwwAuthenticateHeader(
+          'desk.vz.gay',
+          'invalid_request',
+          'Cross-site request origin blocked'
+        ),
+        errorMessage: 'Permintaan lintas domain tidak diizinkan.',
+      };
+    }
+    const resolved = await options.resolveSessionCookie(sessionToken);
+    if (resolved && resolved.user) {
+      return {
+        authenticated: true,
+        user: {
+          ...resolved.user,
+          provider: 'vzaccounts',
+          authMethod: 'session-cookie',
+        },
+        rawToken: resolved.accessToken ?? null,
+      };
+    }
   }
 
   if (isStrictLocalhostExpressRequest(req, isProd, strictLocal)) {
@@ -107,9 +178,9 @@ export async function resolveExpressAuth(
     wwwAuthenticate: buildWwwAuthenticateHeader(
       'desk.vz.gay',
       'invalid_token',
-      'Auth0 Bearer token required'
+      'VZ Account sign-in required'
     ),
-    errorMessage: 'Auth0 SSO sign-in required.',
+    errorMessage: 'Masuk dengan Akun VZ diperlukan.',
   };
 }
 
@@ -123,10 +194,10 @@ export function requireDeskAuth(
       res.setHeader(
         'WWW-Authenticate',
         auth.wwwAuthenticate ||
-          buildWwwAuthenticateHeader('desk.vz.gay', 'invalid_token', 'Auth0 Bearer token required')
+          buildWwwAuthenticateHeader('desk.vz.gay', 'invalid_token', 'VZ Account sign-in required')
       );
       res.status(401).json({
-        error: options.unauthorizedMessage || auth.errorMessage || 'Auth0 SSO sign-in required.',
+        error: options.unauthorizedMessage || auth.errorMessage || 'Masuk dengan Akun VZ diperlukan.',
       });
       return;
     }

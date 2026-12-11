@@ -298,7 +298,7 @@ test('staging hardening: deprecated deploy paths redirect silently and public co
     /LINKS_KV/,
     /DeskRoomDO/,
     /VITE_AUTH0_CLIENT_ID/,
-    /myaccount\.vz\.gay/i,
+    /INTERNAL_RPC_SECRET/,
     /nabhanraflipratama/i,
     /Cloudflare Workers Stack/i,
     /\(404\)/,

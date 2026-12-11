@@ -57,7 +57,29 @@ import {
   authenticateWorkerRequest,
   buildWorkerUnauthorizedResponse,
 } from '../src/utils/workerAuthMiddleware';
-import type { VerifiedDeskUser } from '../src/utils/auth0JwtVerify';
+import {
+  fetchVzAccountUserInfo,
+  verifyAuth0Token,
+  type VerifiedDeskUser,
+} from '../src/utils/auth0JwtVerify';
+import {
+  assertStrictlyReadOnlySelectSql,
+  buildDeskSessionCookie,
+  buildDualIdentityCandidates,
+  buildUserSummaryResponse,
+  buildVzAuthorizeUrl,
+  constantTimeEqual,
+  generatePkceCodeVerifier,
+  generateRandomOidcToken,
+  matchesDualIdentityOwner,
+  normalizeIssuerUrl,
+  parseSessionCookie,
+  resolveVzOidcRedirectUri,
+  sanitizeVzDeskReturnTo,
+  VZ_ACCOUNTS_ISSUER,
+  VZ_DESK_OIDC_CLIENT_ID,
+  VZ_MYACCOUNT_URL,
+} from '../src/utils/vzOidcAuth';
 import {
   filterMailPacketsForUser,
   filterShortlinksForUser,
@@ -317,12 +339,19 @@ export interface DeskWorkerEnv extends DeskMultiD1Bindings {
   DESK_KV?: KVNamespace;
   DESK_R2?: R2BucketBinding;
   DESK_ROOMS?: DurableObjectNamespace;
-  // Existing Galbay Ecosystem Bindings (zero code merge, preserves existing data)
+  // Existing Ecosystem Service Bindings
+  VZACCOUNTS?: Fetcher;
   VZMAIL_SERVICE?: Fetcher;
   LINKS_DB?: D1Database;
   LINKS_KV?: KVNamespace;
   FILES_DB?: D1Database;
   // Config vars & secrets
+  OIDC_ISSUER?: string;
+  OIDC_CLIENT_ID?: string;
+  OIDC_AUDIENCE?: string;
+  OIDC_REDIRECT_URI?: string;
+  MYACCOUNT_URL?: string;
+  INTERNAL_RPC_SECRET?: string;
   AUTH0_DOMAIN?: string;
   AUTH0_CLIENT_ID?: string;
   AUTH0_AUDIENCE?: string;
@@ -2303,11 +2332,292 @@ function applyDocumentPayloadPatch(
   };
 }
 
+interface StoredOidcPkceState {
+  codeVerifier: string;
+  nonce: string;
+  returnTo: string;
+  redirectUri: string;
+  clientId: string;
+  createdAt: number;
+}
+
+interface StoredDeskSession {
+  user: VerifiedDeskUser;
+  accessToken?: string;
+  createdAt: number;
+  expiresAt: number;
+}
+
+const OIDC_PKCE_MEM_FALLBACK = new Map<string, StoredOidcPkceState>();
+const OIDC_SESSION_MEM_FALLBACK = new Map<string, StoredDeskSession>();
+const DESK_SESSION_TTL_SEC = 60 * 60 * 24 * 14; // 14 days
+
+function resolveWorkerOidcConfig(env: DeskWorkerEnv) {
+  const issuer = normalizeIssuerUrl(env.OIDC_ISSUER || env.AUTH0_DOMAIN || VZ_ACCOUNTS_ISSUER);
+  const domain = issuer.replace(/^https?:\/\//i, '').replace(/\/+$/, '');
+  const clientId = (env.OIDC_CLIENT_ID || env.AUTH0_CLIENT_ID || VZ_DESK_OIDC_CLIENT_ID).trim();
+  const audience = (env.OIDC_AUDIENCE || env.AUTH0_AUDIENCE || '').trim();
+  const myAccountUrl = (env.MYACCOUNT_URL || VZ_MYACCOUNT_URL).trim();
+  return { issuer, domain, clientId, audience, myAccountUrl };
+}
+
+async function saveWorkerOidcPkceState(
+  env: DeskWorkerEnv,
+  state: string,
+  payload: StoredOidcPkceState
+): Promise<void> {
+  if (env.DESK_KV) {
+    await env.DESK_KV.put(`oidc_pkce:${state}`, JSON.stringify(payload), { expirationTtl: 600 });
+    return;
+  }
+  OIDC_PKCE_MEM_FALLBACK.set(state, payload);
+}
+
+async function consumeWorkerOidcPkceState(
+  env: DeskWorkerEnv,
+  state: string
+): Promise<StoredOidcPkceState | null> {
+  if (env.DESK_KV) {
+    const raw = await env.DESK_KV.get(`oidc_pkce:${state}`, 'text');
+    await env.DESK_KV.delete(`oidc_pkce:${state}`);
+    if (typeof raw !== 'string' || !raw) return null;
+    try {
+      return JSON.parse(raw) as StoredOidcPkceState;
+    } catch {
+      return null;
+    }
+  }
+  const mem = OIDC_PKCE_MEM_FALLBACK.get(state) || null;
+  OIDC_PKCE_MEM_FALLBACK.delete(state);
+  if (mem && Date.now() - mem.createdAt > 10 * 60 * 1000) return null;
+  return mem;
+}
+
+async function saveWorkerDeskSession(
+  env: DeskWorkerEnv,
+  rawSessionToken: string,
+  session: StoredDeskSession
+): Promise<void> {
+  const tokenHash = await sha256Hex(rawSessionToken);
+  if (env.DESK_KV) {
+    await env.DESK_KV.put(`desk_sess:${tokenHash}`, JSON.stringify(session), {
+      expirationTtl: DESK_SESSION_TTL_SEC,
+    });
+    return;
+  }
+  OIDC_SESSION_MEM_FALLBACK.set(tokenHash, session);
+}
+
+async function resolveWorkerDeskSession(
+  env: DeskWorkerEnv,
+  rawSessionToken: string
+): Promise<{ user: VerifiedDeskUser; accessToken?: string } | null> {
+  const tokenHash = await sha256Hex(rawSessionToken);
+  let stored: StoredDeskSession | null = null;
+  if (env.DESK_KV) {
+    const raw = await env.DESK_KV.get(`desk_sess:${tokenHash}`, 'text');
+    if (typeof raw === 'string' && raw) {
+      try {
+        stored = JSON.parse(raw) as StoredDeskSession;
+      } catch {
+        stored = null;
+      }
+    }
+  } else {
+    stored = OIDC_SESSION_MEM_FALLBACK.get(tokenHash) || null;
+  }
+  if (!stored || !stored.user || !stored.user.sub) return null;
+  if (stored.expiresAt && stored.expiresAt < Date.now()) {
+    await deleteWorkerDeskSession(env, rawSessionToken);
+    return null;
+  }
+  return { user: stored.user, accessToken: stored.accessToken };
+}
+
+async function deleteWorkerDeskSession(env: DeskWorkerEnv, rawSessionToken: string): Promise<void> {
+  const tokenHash = await sha256Hex(rawSessionToken);
+  if (env.DESK_KV) {
+    await env.DESK_KV.delete(`desk_sess:${tokenHash}`);
+  }
+  OIDC_SESSION_MEM_FALLBACK.delete(tokenHash);
+}
+
+function decodeJwtPayloadUnsafe(jwt: string): Record<string, unknown> | null {
+  try {
+    const parts = jwt.split('.');
+    if (parts.length !== 3) return null;
+    const norm = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    const padded = norm + '='.repeat((4 - (norm.length % 4)) % 4);
+    const jsonStr = atob(padded);
+    return JSON.parse(jsonStr) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+}
+
 async function verifyAuth0Bearer(
   request: Request,
   env: DeskWorkerEnv
 ) {
-  return authenticateWorkerRequest(request, env);
+  return authenticateWorkerRequest(request, env, {
+    resolveSessionCookie: (rawSessionToken) => resolveWorkerDeskSession(env, rawSessionToken),
+  });
+}
+
+function isWorkerUserAdmin(user: VerifiedAuth0User | null, env: DeskWorkerEnv): boolean {
+  if (!user) return false;
+  const trustedEmail = getTrustedAuthEmail(user);
+  return (
+    isOwnerSsoEmail(trustedEmail, env.ADMIN_OWNER_EMAIL) ||
+    isOwnerSsoEmail(user.vzMail, env.ADMIN_OWNER_EMAIL)
+  );
+}
+
+/**
+ * Strictly read-only D1 summary handler for Service Binding calls from `vzdashboard` (`myaccount.vz.gay`).
+ * Never runs DDL or write queries; every SELECT is parameterized and guarded by `assertStrictlyReadOnlySelectSql`.
+ */
+async function handleInternalUserSummary(request: Request, env: DeskWorkerEnv): Promise<Response> {
+  const expectedSecret = (env.INTERNAL_RPC_SECRET || '').trim();
+  const providedSecret = request.headers.get('X-VZ-Internal-Secret') || '';
+  if (!expectedSecret || !constantTimeEqual(providedSecret, expectedSecret)) {
+    return jsonRes({ ok: false, error: 'Unauthorized internal RPC request.' }, 401);
+  }
+
+  const userSub = (request.headers.get('X-VZ-User-Sub') || '').trim();
+  const legacySub = (request.headers.get('X-VZ-Legacy-Sub') || '').trim();
+  const userEmail = (request.headers.get('X-VZ-User-Email') || '').trim();
+  const vzMail = (
+    request.headers.get('X-VZ-Mail') ||
+    request.headers.get('X-VZ-User-VzMail') ||
+    ''
+  ).trim();
+
+  const candidates = buildDualIdentityCandidates({
+    sub: userSub,
+    legacyAuth0Sub: legacySub,
+    email: userEmail,
+    vzMail,
+  });
+
+  if (candidates.subs.length === 0 && candidates.emails.length === 0) {
+    return jsonRes(
+      buildUserSummaryResponse({
+        documentCount: 0,
+        sharedCount: 0,
+        publishedCount: 0,
+        lastActivityAt: null,
+      })
+    );
+  }
+
+  const NO_MATCH = '__vz_no_match__';
+  const sub0 = candidates.subs[0] || NO_MATCH;
+  const sub1 = candidates.subs[1] || sub0;
+  const email0 = candidates.emails[0] || NO_MATCH;
+  const email1 = candidates.emails[1] || email0;
+
+  const ownedDocsSql = `SELECT id, visibility, updated_at, payload_json FROM documents WHERE (owner_sub IN (?, ?) OR LOWER(owner_email) IN (?, ?))`;
+  const sharedDocsSql = `SELECT DISTINCT document_id FROM document_acl_emails WHERE LOWER(sso_email) IN (?, ?)`;
+
+  if (
+    !assertStrictlyReadOnlySelectSql(ownedDocsSql).safe ||
+    !assertStrictlyReadOnlySelectSql(sharedDocsSql).safe
+  ) {
+    return jsonRes({ ok: false, error: 'Read-only SQL guard rejected query.' }, 500);
+  }
+
+  const ownedDocIds = new Set<string>();
+  const publishedDocIds = new Set<string>();
+  const sharedDocIds = new Set<string>();
+  let maxUpdatedAt: string | null = null;
+
+  const docTargets = resolveAllDocumentReadDbs(env);
+  await mapWithConcurrency(docTargets, DEFAULT_D1_CONCURRENCY, async (target) => {
+    try {
+      const ownedRes = await target.db
+        .prepare(ownedDocsSql)
+        .bind(sub0, sub1, email0, email1)
+        .all<{ id: string; visibility?: string; updated_at?: string; payload_json?: string }>();
+      for (const row of ownedRes.results || []) {
+        if (!row.id) continue;
+        // Skip soft-deleted documents in Recycle Bin
+        if (typeof row.payload_json === 'string' && row.payload_json.includes('"deletedAt"')) {
+          try {
+            const parsed = JSON.parse(row.payload_json) as { deletedAt?: string | null };
+            if (parsed.deletedAt) continue;
+          } catch {
+            // Keep row if payload is stub/non-JSON
+          }
+        }
+        ownedDocIds.add(row.id);
+        if (row.visibility === 'published') {
+          publishedDocIds.add(row.id);
+        }
+        if (typeof row.updated_at === 'string' && row.updated_at.trim()) {
+          if (!maxUpdatedAt || row.updated_at > maxUpdatedAt) {
+            maxUpdatedAt = row.updated_at;
+          }
+        }
+      }
+    } catch {
+      // Shard may not have tables initialized yet — skip without any write/DDL
+    }
+
+    if (candidates.emails.length > 0) {
+      try {
+        const sharedRes = await target.db
+          .prepare(sharedDocsSql)
+          .bind(email0, email1)
+          .all<{ document_id: string }>();
+        for (const row of sharedRes.results || []) {
+          if (row.document_id) sharedDocIds.add(row.document_id);
+        }
+      } catch {
+        // Skip uninitialized shard cleanly
+      }
+    }
+  });
+
+  // Remove any doc IDs that the user owns from the shared-with-me count
+  for (const ownedId of ownedDocIds) {
+    sharedDocIds.delete(ownedId);
+  }
+
+  // Count active entries in `document_publications` belonging to user's owned documents
+  const ownedIdArray = Array.from(ownedDocIds);
+  if (ownedIdArray.length > 0) {
+    const pubTargets = resolveServiceReadDbs(env, 'pub');
+    const BATCH_SIZE = 40;
+    for (let i = 0; i < ownedIdArray.length; i += BATCH_SIZE) {
+      const batch = ownedIdArray.slice(i, i + BATCH_SIZE);
+      const placeholders = batch.map(() => '?').join(', ');
+      const pubSql = `SELECT DISTINCT document_id FROM document_publications WHERE document_id IN (${placeholders})`;
+      if (!assertStrictlyReadOnlySelectSql(pubSql).safe) continue;
+      for (const target of pubTargets) {
+        try {
+          const pubRes = await target.db
+            .prepare(pubSql)
+            .bind(...batch)
+            .all<{ document_id: string }>();
+          for (const row of pubRes.results || []) {
+            if (row.document_id) publishedDocIds.add(row.document_id);
+          }
+        } catch {
+          // Skip uninitialized publication shard cleanly
+        }
+      }
+    }
+  }
+
+  return jsonRes(
+    buildUserSummaryResponse({
+      documentCount: ownedDocIds.size,
+      sharedCount: sharedDocIds.size,
+      publishedCount: publishedDocIds.size,
+      lastActivityAt: maxUpdatedAt,
+    })
+  );
 }
 
 
@@ -3451,6 +3761,9 @@ function resolveWorkerChatAccess(
 ): ChatAccessResolution {
   const isOwner = canUserManageDoc(doc, user, env);
   const trustedEmail = user ? getTrustedAuthEmail(user) : undefined;
+  const userEmails = [trustedEmail, user?.vzMail]
+    .filter((e): e is string => Boolean(e && e.trim()))
+    .map((e) => normalizeSsoEmail(e));
   let hasFullRoomViaGroupOrBucket = false;
   let roomGroupRole: ShareRole | undefined;
 
@@ -3460,22 +3773,34 @@ function resolveWorkerChatAccess(
   } else if (!isOwner && user) {
     if (doc.sharedBucketId) {
       const bucket = buckets.find((b) => b.id === doc.sharedBucketId);
-      if (isUserInSharedBucket(bucket, { sub: user.sub, email: trustedEmail }, allDocs)) {
+      if (
+        isUserInSharedBucket(
+          bucket,
+          {
+            sub: user.sub,
+            legacyAuth0Sub: user.legacyAuth0Sub,
+            email: trustedEmail,
+            vzMail: user.vzMail,
+          },
+          allDocs
+        )
+      ) {
         hasFullRoomViaGroupOrBucket = true;
         roomGroupRole = 'editor';
       }
     }
-    if (!hasFullRoomViaGroupOrBucket && doc.sharing.allowedGroupIds.length > 0 && trustedEmail) {
-      const normalized = normalizeSsoEmail(trustedEmail);
+    if (!hasFullRoomViaGroupOrBucket && doc.sharing.allowedGroupIds.length > 0 && userEmails.length > 0) {
       const groupEmails = collectOwnerScopedGroupMemberEmails(doc, allDocs);
       const inGroup = doc.sharing.allowedGroupIds.some((gid) =>
-        (groupEmails[gid] || []).some((m) => normalizeSsoEmail(m) === normalized)
+        (groupEmails[gid] || []).some((m) => userEmails.includes(normalizeSsoEmail(m)))
       );
       if (inGroup) {
         hasFullRoomViaGroupOrBucket = true;
         const evalAcc = evaluateDocumentAccess(doc, {
           sub: user.sub,
+          legacyAuth0Sub: user.legacyAuth0Sub,
           email: trustedEmail,
+          vzMail: user.vzMail,
           groupMemberEmails: groupEmails,
         });
         roomGroupRole = evalAcc.role === 'editor' ? 'editor' : 'viewer';
@@ -3485,7 +3810,7 @@ function resolveWorkerChatAccess(
 
   return resolveChatAccessForCaller(doc, {
     isOwner,
-    callerEmail: trustedEmail,
+    callerEmail: trustedEmail || user?.vzMail,
     hasFullRoomViaGroupOrBucket,
     roomGroupRole,
     channelShareToken,
@@ -3507,16 +3832,29 @@ function canUserReadDoc(
   if (doc.sharing.visibility === 'published') return true;
   if (!user) return false;
   const trustedEmail = getTrustedAuthEmail(user);
-  if (isOwnerSsoEmail(trustedEmail, env.ADMIN_OWNER_EMAIL)) return true;
+  if (isWorkerUserAdmin(user, env)) return true;
   if (doc.sharedBucketId) {
     const bucket = buckets.find((b) => b.id === doc.sharedBucketId);
-    if (isUserInSharedBucket(bucket, { sub: user.sub, email: trustedEmail }, allDocs)) {
+    if (
+      isUserInSharedBucket(
+        bucket,
+        {
+          sub: user.sub,
+          legacyAuth0Sub: user.legacyAuth0Sub,
+          email: trustedEmail,
+          vzMail: user.vzMail,
+        },
+        allDocs
+      )
+    ) {
       return true;
     }
   }
   const access = evaluateDocumentAccess(doc, {
     sub: user.sub,
+    legacyAuth0Sub: user.legacyAuth0Sub,
     email: trustedEmail,
+    vzMail: user.vzMail,
     groupMemberEmails: collectOwnerScopedGroupMemberEmails(doc, allDocs),
   });
   if (access.allowed) return true;
@@ -3533,11 +3871,14 @@ function isDocStrictlyOwnedByUser(
   if (!user) return false;
   if (isStarterSeedDocument(doc)) return false;
   const trustedEmail = getTrustedAuthEmail(user);
-  const callerEmail = normalizeSsoEmail(trustedEmail || '');
-  const ownerEmail = normalizeSsoEmail(doc.ownerEmail || '');
-  return (
-    (Boolean(user.sub) && Boolean(doc.ownerSub) && user.sub === doc.ownerSub) ||
-    (Boolean(callerEmail) && Boolean(ownerEmail) && callerEmail === ownerEmail)
+  return matchesDualIdentityOwner(
+    { ownerSub: doc.ownerSub, ownerEmail: doc.ownerEmail },
+    {
+      sub: user.sub,
+      legacyAuth0Sub: user.legacyAuth0Sub,
+      email: trustedEmail,
+      vzMail: user.vzMail,
+    }
   );
 }
 
@@ -3547,8 +3888,7 @@ function canUserManageDoc(
   env: DeskWorkerEnv
 ): boolean {
   if (!user) return false;
-  const trustedEmail = getTrustedAuthEmail(user);
-  if (isOwnerSsoEmail(trustedEmail, env.ADMIN_OWNER_EMAIL)) return true;
+  if (isWorkerUserAdmin(user, env)) return true;
   return isDocStrictlyOwnedByUser(doc, user);
 }
 
@@ -3601,18 +3941,31 @@ function canUserWriteDoc(
   if (!user) return false;
   if (doc.deletedAt) return false;
   const trustedEmail = getTrustedAuthEmail(user);
-  if (isOwnerSsoEmail(trustedEmail, env.ADMIN_OWNER_EMAIL)) return true;
+  if (isWorkerUserAdmin(user, env)) return true;
   // Starter seed documents are strictly read-only for regular users (client forks on edit)
   if (isStarterSeedDocument(doc)) return false;
   if (doc.sharedBucketId) {
     const bucket = buckets.find((b) => b.id === doc.sharedBucketId);
-    if (isUserInSharedBucket(bucket, { sub: user.sub, email: trustedEmail }, allDocs)) {
+    if (
+      isUserInSharedBucket(
+        bucket,
+        {
+          sub: user.sub,
+          legacyAuth0Sub: user.legacyAuth0Sub,
+          email: trustedEmail,
+          vzMail: user.vzMail,
+        },
+        allDocs
+      )
+    ) {
       return true;
     }
   }
   const access = evaluateDocumentAccess(doc, {
     sub: user.sub,
+    legacyAuth0Sub: user.legacyAuth0Sub,
     email: trustedEmail,
+    vzMail: user.vzMail,
     groupMemberEmails: collectOwnerScopedGroupMemberEmails(doc, allDocs),
   });
   if (access.allowed && (access.role === 'owner' || access.role === 'editor')) return true;
@@ -3770,21 +4123,265 @@ export default {
       });
     }
 
+    // Internal Service Binding RPC for vzdashboard (myaccount.vz.gay) — strictly read-only
+    if (pathname === '/internal/v1/user-summary' && request.method === 'GET') {
+      return handleInternalUserSummary(request, env);
+    }
+
     if (pathname === '/api/auth/config' && request.method === 'GET') {
-      const domain = (env.AUTH0_DOMAIN || 'accounts.vz.gay').trim();
-      const clientId = (env.AUTH0_CLIENT_ID || '').trim();
-      const audience = (env.AUTH0_AUDIENCE || '').trim();
+      const oidc = resolveWorkerOidcConfig(env);
+      const callbackUrl = resolveVzOidcRedirectUri(request.url, env.OIDC_REDIRECT_URI);
       return jsonRes({
-        configured: Boolean(domain && clientId),
-        domain,
-        clientId,
-        audience,
-        callbackUrl: effectiveOrigin,
+        configured: Boolean(oidc.domain && oidc.clientId),
+        issuer: oidc.issuer,
+        domain: oidc.domain,
+        clientId: oidc.clientId,
+        audience: oidc.audience,
+        callbackUrl,
         appUrl: effectiveOrigin,
+        myAccountUrl: oidc.myAccountUrl,
         ugcCanonicalHost: UGC_CANONICAL_HOST,
         ugcAliasHost: UGC_ALIAS_HOST,
-        accountPortalStatus: 'local-panel',
+        accountPortalStatus: 'external',
       });
+    }
+
+    // Start OIDC PKCE (S256) flow from desk.vz.gay or ANY of the 22 VZ Desk subdomains
+    if (pathname === '/api/auth/oidc/start' && request.method === 'POST') {
+      const oidc = resolveWorkerOidcConfig(env);
+      let body: { returnTo?: string; screenHint?: 'login' | 'signup' } = {};
+      try {
+        body = (await request.json()) as { returnTo?: string; screenHint?: 'login' | 'signup' };
+      } catch {
+        // Optional body
+      }
+      const redirectUri = resolveVzOidcRedirectUri(request.url, env.OIDC_REDIRECT_URI);
+      const returnTo = sanitizeVzDeskReturnTo(body.returnTo, effectiveOrigin);
+      const state = generateRandomOidcToken(24);
+      const nonce = generateRandomOidcToken(24);
+      const codeVerifier = generatePkceCodeVerifier();
+
+      await saveWorkerOidcPkceState(env, state, {
+        codeVerifier,
+        nonce,
+        returnTo,
+        redirectUri,
+        clientId: oidc.clientId,
+        createdAt: Date.now(),
+      });
+
+      const authorizeUrl = await buildVzAuthorizeUrl({
+        issuer: oidc.issuer,
+        clientId: oidc.clientId,
+        redirectUri,
+        state,
+        nonce,
+        codeVerifier,
+        screenHint: body.screenHint,
+      });
+
+      return jsonRes({ ok: true, authorizeUrl });
+    }
+
+    // OIDC PKCE Callback (desk.vz.gay/auth/callback or preview host /auth/callback)
+    if (pathname === '/auth/callback' && request.method === 'GET') {
+      const oidc = resolveWorkerOidcConfig(env);
+      const oauthError = url.searchParams.get('error');
+      const oauthErrorDesc = url.searchParams.get('error_description');
+      const code = (url.searchParams.get('code') || '').trim();
+      const state = (url.searchParams.get('state') || '').trim();
+
+      const redirectWithError = (targetBase: string, msg: string) => {
+        const dest = new URL(sanitizeVzDeskReturnTo(targetBase, effectiveOrigin));
+        dest.searchParams.set('auth_error', msg.slice(0, 180));
+        return Response.redirect(dest.toString(), 302);
+      };
+
+      const pkceState = state ? await consumeWorkerOidcPkceState(env, state) : null;
+      const returnTarget = pkceState?.returnTo || `${effectiveOrigin}/`;
+
+      if (oauthError) {
+        return redirectWithError(
+          returnTarget,
+          oauthErrorDesc || 'Proses masuk Akun VZ dibatalkan.'
+        );
+      }
+      if (!code || !pkceState) {
+        return redirectWithError(
+          returnTarget,
+          'Sesi masuk tidak valid atau telah kedaluwarsa. Silakan coba masuk kembali.'
+        );
+      }
+
+      const tokenForm = new URLSearchParams({
+        grant_type: 'authorization_code',
+        code,
+        client_id: pkceState.clientId,
+        redirect_uri: pkceState.redirectUri,
+        code_verifier: pkceState.codeVerifier,
+      });
+
+      let tokenRes: Response;
+      try {
+        tokenRes = env.VZACCOUNTS
+          ? await env.VZACCOUNTS.fetch('https://vzaccounts.internal/oauth/token', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/x-www-form-urlencoded',
+                Accept: 'application/json',
+              },
+              body: tokenForm.toString(),
+            })
+          : await fetch(`${oidc.issuer}/oauth/token`, {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/x-www-form-urlencoded',
+                Accept: 'application/json',
+              },
+              body: tokenForm.toString(),
+            });
+      } catch {
+        return redirectWithError(returnTarget, 'Gagal menghubungi server Akun VZ.');
+      }
+
+      if (!tokenRes.ok) {
+        return redirectWithError(returnTarget, 'Penukaran kode masuk Akun VZ gagal.');
+      }
+
+      const tokenPayload = (await tokenRes.json()) as {
+        access_token?: string;
+        id_token?: string;
+      };
+      const accessToken = (tokenPayload.access_token || '').trim();
+      const idToken = (tokenPayload.id_token || '').trim();
+      const primaryToken = idToken || accessToken;
+      if (!primaryToken) {
+        return redirectWithError(returnTarget, 'Token Akun VZ tidak ditemukan.');
+      }
+
+      // Verify JWT cryptographically against accounts.vz.gay JWKS (or VZACCOUNTS binding)
+      const verified = await verifyAuth0Token(primaryToken, {
+        domain: oidc.domain,
+        audience: idToken ? pkceState.clientId : oidc.audience || undefined,
+        accountsBinding: env.VZACCOUNTS,
+      });
+
+      if (!verified.ok || !verified.user) {
+        return redirectWithError(returnTarget, 'Verifikasi tanda tangan Akun VZ gagal.');
+      }
+
+      // Enforce OIDC nonce binding on ID Token when present
+      if (idToken) {
+        const rawPayload = decodeJwtPayloadUnsafe(idToken);
+        if (
+          rawPayload &&
+          typeof rawPayload.nonce === 'string' &&
+          rawPayload.nonce !== pkceState.nonce
+        ) {
+          return redirectWithError(returnTarget, 'Validasi keamanan sesi masuk gagal.');
+        }
+      }
+
+      let sessionUser: VerifiedDeskUser = verified.user;
+      if (accessToken) {
+        const enriched = await fetchVzAccountUserInfo(
+          oidc.domain,
+          accessToken,
+          globalThis.fetch,
+          env.VZACCOUNTS
+        );
+        if (enriched && enriched.sub === sessionUser.sub) {
+          sessionUser = {
+            ...sessionUser,
+            legacyAuth0Sub: enriched.legacyAuth0Sub ?? sessionUser.legacyAuth0Sub,
+            email: enriched.email ?? sessionUser.email,
+            vzMail: enriched.vzMail ?? sessionUser.vzMail,
+            emailVerified: enriched.emailVerified ?? sessionUser.emailVerified,
+            name: enriched.name ?? sessionUser.name,
+            username: enriched.username ?? sessionUser.username,
+            picture: enriched.picture ?? sessionUser.picture,
+          };
+        }
+      }
+
+      const rawSessionToken = generateRandomOidcToken(32);
+      await saveWorkerDeskSession(env, rawSessionToken, {
+        user: sessionUser,
+        accessToken: accessToken || idToken,
+        createdAt: Date.now(),
+        expiresAt: Date.now() + DESK_SESSION_TTL_SEC * 1000,
+      });
+
+      const cookieHeader = buildDeskSessionCookie({
+        token: rawSessionToken,
+        hostname,
+        maxAgeSec: DESK_SESSION_TTL_SEC,
+        isHttps,
+      });
+
+      const headers = new Headers({
+        Location: sanitizeVzDeskReturnTo(returnTarget, effectiveOrigin),
+        'Cache-Control': 'no-store',
+      });
+      headers.append('Set-Cookie', cookieHeader);
+      return new Response(null, { status: 302, headers });
+    }
+
+    // Current VZ Account session check (used on mount by SPA across desk.vz.gay and all subdomains)
+    if (pathname === '/api/auth/session' && request.method === 'GET') {
+      const sessionCookie = parseSessionCookie(request.headers.get('cookie'));
+      if (sessionCookie) {
+        const resolved = await resolveWorkerDeskSession(env, sessionCookie);
+        if (resolved && resolved.user) {
+          return jsonRes({
+            authenticated: true,
+            user: {
+              sub: resolved.user.sub,
+              legacyAuth0Sub: resolved.user.legacyAuth0Sub,
+              email: resolved.user.email || '',
+              vzMail: resolved.user.vzMail || '',
+              emailVerified: resolved.user.emailVerified,
+              name: resolved.user.name || '',
+              username: resolved.user.username || '',
+              picture: resolved.user.picture || '',
+            },
+            accessToken: resolved.accessToken || null,
+          });
+        }
+      }
+      return jsonRes({ authenticated: false, user: null, accessToken: null });
+    }
+
+    // Logout: delete KV session and clear .vz.gay + host-only cookies
+    if (pathname === '/api/auth/logout' && request.method === 'POST') {
+      const oidc = resolveWorkerOidcConfig(env);
+      const sessionCookie = parseSessionCookie(request.headers.get('cookie'));
+      if (sessionCookie) {
+        await deleteWorkerDeskSession(env, sessionCookie);
+      }
+      let body: { returnTo?: string } = {};
+      try {
+        body = (await request.json()) as { returnTo?: string };
+      } catch {
+        // Optional
+      }
+      const postLogoutRedirect = sanitizeVzDeskReturnTo(body.returnTo, effectiveOrigin);
+      const logoutUrl = `${oidc.issuer}/oauth/logout?post_logout_redirect_uri=${encodeURIComponent(postLogoutRedirect)}`;
+
+      const headers = new Headers({
+        'Content-Type': 'application/json; charset=utf-8',
+        'Cache-Control': 'no-store',
+        'X-Content-Type-Options': 'nosniff',
+      });
+      headers.append(
+        'Set-Cookie',
+        buildDeskSessionCookie({ token: '', hostname, clear: true, isHttps })
+      );
+      headers.append(
+        'Set-Cookie',
+        buildDeskSessionCookie({ token: '', hostname: 'localhost', clear: true, isHttps })
+      );
+      return new Response(JSON.stringify({ ok: true, logoutUrl }), { status: 200, headers });
     }
 
     if (pathname === '/api/auth/me' && request.method === 'GET') {
@@ -3795,10 +4392,13 @@ export default {
       const activeBan = await getActiveBanForWorkerUser(env, user);
       return jsonRes({
         authenticated: true,
-        isOwner: isOwnerSsoEmail(getTrustedAuthEmail(user), env.ADMIN_OWNER_EMAIL),
+        isOwner: isWorkerUserAdmin(user, env),
         sub: user.sub,
+        legacyAuth0Sub: user.legacyAuth0Sub || '',
         email: user.email || '',
+        vzMail: user.vzMail || '',
         name: user.name || '',
+        username: user.username || '',
         banned: activeBan
           ? {
               reason: activeBan.reason,
@@ -3812,7 +4412,7 @@ export default {
       const auth = await verifyAuth0Bearer(request, env);
       const user = auth.user;
       if (!auth.authenticated || !user) {
-        return buildWorkerUnauthorizedResponse(auth, 'Auth0 SSO sign-in required for realtime collaboration.');
+        return buildWorkerUnauthorizedResponse(auth, 'Masuk dengan Akun VZ diperlukan untuk kolaborasi waktu nyata.');
       }
       if (!env.DESK_ROOMS) {
         return jsonRes({ error: 'Realtime collaboration service temporarily unavailable.' }, 503);
@@ -3867,9 +4467,9 @@ export default {
       return jsonRes({ ticket, canWrite, expiresInSec: 60 }, 201);
     }
 
-    if (pathname === '/api/auth/session') {
+    if (pathname === '/api/auth/session' && request.method === 'POST') {
       return jsonRes(
-        { error: 'Local collaborator sessions are disabled. Please sign in with Auth0 SSO (accounts.vz.gay).' },
+        { error: 'Sesi lokal tidak tersedia. Silakan masuk dengan Akun VZ.' },
         410
       );
     }
@@ -5389,7 +5989,9 @@ export default {
         const check = validateOwnershipTransfer({
           doc: existing,
           callerEmail: trustedEmail,
+          callerVzMail: user.vzMail,
           callerSub: user.sub,
+          callerLegacySub: user.legacyAuth0Sub,
           isAdmin: isAdminCaller,
           targetEmail: typeof body.targetEmail === 'string' ? body.targetEmail : '',
         });

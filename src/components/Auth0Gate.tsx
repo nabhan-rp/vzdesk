@@ -118,7 +118,7 @@ export function Auth0Gate({
               <AlertCircle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
               <div className="min-w-0">
                 <div className="font-semibold">
-                  {lang === 'id' ? 'Autentikasi Auth0 gagal' : 'Auth0 authentication error'}
+                  {lang === 'id' ? 'Autentikasi Akun VZ gagal' : 'VZ Account sign-in error'}
                 </div>
                 <p className="mt-0.5 break-words">{auth0Error}</p>
               </div>
@@ -159,8 +159,8 @@ export function Auth0Gate({
               {!auth0Config.configured && (
                 <p className="pt-1 text-xs text-amber-700 dark:text-amber-300 leading-relaxed">
                   {lang === 'id'
-                    ? 'Konfigurasi klien Auth0 belum aktif pada server ini. Pastikan domain dan Client ID aplikasi SPA telah terpasang.'
-                    : 'Auth0 client configuration is not active on this server yet. Ensure the SPA domain and Client ID are configured.'}
+                    ? 'Layanan masuk Akun VZ belum aktif pada server ini. Silakan coba beberapa saat lagi.'
+                    : 'VZ Account sign-in is not active on this server yet. Please try again shortly.'}
                 </p>
               )}
             </div>

@@ -1485,20 +1485,25 @@ export interface CollaboratorPresence {
 export interface AuthUser {
   id: string;
   sub?: string;
+  legacyAuth0Sub?: string;
   name: string;
   email: string;
-  provider: 'workspace' | 'auth0';
+  vzMail?: string;
+  username?: string;
+  provider: 'vzaccounts' | 'workspace' | 'auth0';
   color: string;
   picture?: string;
 }
 
 export interface Auth0PublicConfig {
   configured: boolean;
+  issuer?: string;
   domain: string;
   clientId: string;
   audience: string;
   callbackUrl: string;
   appUrl: string;
+  myAccountUrl?: string;
   ugcCanonicalHost: string;
   ugcAliasHost: string;
   accountPortalStatus: 'local-panel' | 'external';

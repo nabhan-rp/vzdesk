@@ -7,6 +7,7 @@ import {
   Calculator,
   ClipboardList,
   Cloud,
+  ExternalLink,
   FileUp,
   FolderOpen,
   Globe,
@@ -263,8 +264,8 @@ export function DedicatedAppSidebarContent({
           </span>
         </button>
         <div className="px-2 flex items-center justify-between text-[10px] font-mono text-slate-500 dark:text-slate-400">
-          <span className="truncate">{identity.dbShardName}</span>
-          <span>{lang === 'id' ? 'Terisolasi' : 'Isolated'}</span>
+          <span className="truncate">{hostContext.hostname}</span>
+          <span>{lang === 'id' ? 'Ruang Khusus' : 'Focused'}</span>
         </div>
       </div>
 
@@ -465,7 +466,7 @@ export function DedicatedAppSidebarContent({
                 <span className="inline-flex items-center gap-2.5 truncate">
                   <HardDrive className="w-4 h-4 shrink-0" />
                   <span className="truncate">
-                    {lang === 'id' ? 'Drive & Aset R2' : 'Drive & R2 Assets'}
+                    {lang === 'id' ? 'Drive & Aset Ruang Kerja' : 'Drive & Workspace Assets'}
                   </span>
                 </span>
               </button>
@@ -587,8 +588,20 @@ export function DedicatedAppSidebarContent({
         )}
       </nav>
 
-      {/* Compact Footer: Bug Report & SSO Account */}
+      {/* Compact Footer: Manage VZ Account, Bug Report & Account Settings */}
       <div className="p-3 border-t border-slate-200 dark:border-[#232732] space-y-1 text-xs">
+        <a
+          href="https://myaccount.vz.gay"
+          target="_blank"
+          rel="noopener noreferrer"
+          data-testid="sidebar-myaccount-link"
+          className="flex items-center justify-between px-2.5 py-1.5 rounded-md text-blue-700 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-500/10 font-medium transition-colors"
+        >
+          <span className="truncate">
+            {lang === 'id' ? 'Kelola Akun VZ' : 'Manage VZ Account'}
+          </span>
+          <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+        </a>
         {onOpenBugReport && (
           <button
             type="button"

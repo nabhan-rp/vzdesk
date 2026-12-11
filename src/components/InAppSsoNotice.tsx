@@ -36,8 +36,8 @@ export function InAppSsoNotice({ lang, userAgentOverride }: InAppSsoNoticeProps)
         <div className="min-w-0 space-y-1">
           <div className="font-semibold">
             {isId
-              ? `SSO dibatasi di browser bawaan ${info.appName}`
-              : `SSO is restricted inside ${info.appName}'s in-app browser`}
+              ? `Masuk Akun VZ dibatasi di browser bawaan ${info.appName}`
+              : `VZ Account sign-in is restricted inside ${info.appName}'s in-app browser`}
           </div>
           <p className="text-[11px] leading-relaxed text-amber-900/90 dark:text-amber-200/90">
             {isId ? info.hintId : info.hintEn}

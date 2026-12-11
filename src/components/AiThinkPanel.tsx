@@ -1187,7 +1187,7 @@ export function AiThinkPanel({
                     {lang === 'id' ? 'Mode Penalaran Terarah' : 'Guided Reasoning Mode'}
                   </span>
                   <span className="font-mono tabular-nums">
-                    {lang === 'id' ? 'Memori 16 Pesan · Cache KV 10 mnt' : '16-Msg Memory · 10m KV Cache'}
+                    {lang === 'id' ? 'Memori 16 Pesan · Cache 10 mnt' : '16-Msg Memory · 10m Cache'}
                   </span>
                 </div>
                 <div
@@ -1257,11 +1257,11 @@ export function AiThinkPanel({
             <span>
               {cloudStorageMode === 'd1_isolated'
                 ? lang === 'id'
-                  ? 'Tersinkron Cloud D1 · vzdesk_ai_db (Terisolasi)'
-                  : 'Cloud D1 Synced · vzdesk_ai_db (Isolated)'
+                  ? 'Tersinkron lintas perangkat'
+                  : 'Synced across devices'
                 : lang === 'id'
-                ? 'Cache Lokal · Siap sinkron D1 vzdesk_ai_db'
-                : 'Local Cache · Ready for D1 vzdesk_ai_db'}
+                ? 'Tersimpan lokal di perangkat ini'
+                : 'Saved locally on this device'}
             </span>
             {syncingThreads && <Loader2 className="w-3 h-3 animate-spin text-indigo-500" />}
           </div>
@@ -1620,8 +1620,8 @@ export function AiThinkPanel({
                     <span>
                       {msg.cached
                         ? lang === 'id'
-                          ? 'Cache KV (0 Neuron)'
-                          : 'KV Cache (0 Neurons)'
+                          ? 'Cache cepat'
+                          : 'Cached'
                         : lang === 'id'
                         ? 'Langsung'
                         : 'Live'}
@@ -1683,8 +1683,8 @@ export function AiThinkPanel({
                       onClick={handleBypassCacheRegenerate}
                       title={
                         lang === 'id'
-                          ? 'Penalaran ulang tanpa cache KV 10 menit'
-                          : 'Regenerate bypassing 10-minute KV cache'
+                          ? 'Penalaran ulang segar tanpa cache'
+                          : 'Regenerate fresh without cache'
                       }
                       className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-200 dark:border-[#232836] text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1C212E] cursor-pointer whitespace-nowrap disabled:opacity-50"
                     >

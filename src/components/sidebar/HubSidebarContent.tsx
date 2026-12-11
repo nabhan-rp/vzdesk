@@ -699,8 +699,20 @@ export function HubSidebarContent({
         </div>
       </nav>
 
-      {/* Bottom Portal & SSO Account Panel */}
+      {/* Bottom Portal & VZ Account Links */}
       <div className="p-3 border-t border-slate-200 dark:border-[#232732] space-y-1 text-xs">
+        <a
+          href="https://myaccount.vz.gay"
+          target="_blank"
+          rel="noopener noreferrer"
+          data-testid="sidebar-myaccount-link"
+          className="flex items-center justify-between px-2.5 py-1.5 rounded-md text-blue-700 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-500/10 font-medium transition-colors"
+        >
+          <span className="truncate">
+            {lang === 'id' ? 'Kelola Akun VZ' : 'Manage VZ Account'}
+          </span>
+          <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+        </a>
         <a
           href="https://vz.gay"
           target="_blank"

@@ -272,20 +272,38 @@ export function evaluateDocumentAccess(
   doc: DeskDocument,
   caller: {
     sub?: string;
+    legacyAuth0Sub?: string;
     email?: string;
+    vzMail?: string;
     shareToken?: string;
     viaUgcSlug?: string;
     groupMemberEmails?: Record<string, string[]>;
   }
 ): AccessEvaluation {
   const sharing = doc.sharing;
-  const callerEmail = caller.email ? normalizeSsoEmail(caller.email) : '';
-  const ownerEmail = normalizeSsoEmail(doc.ownerEmail || '');
+  const callerEmails = new Set<string>();
+  if (caller.email) {
+    const clean = normalizeSsoEmail(caller.email);
+    if (clean) callerEmails.add(clean);
+  }
+  if (caller.vzMail) {
+    const cleanVz = normalizeSsoEmail(caller.vzMail);
+    if (cleanVz) callerEmails.add(cleanVz);
+  }
+  const callerSubs = new Set<string>();
+  if (caller.sub && caller.sub.trim()) callerSubs.add(caller.sub.trim());
+  if (caller.legacyAuth0Sub && caller.legacyAuth0Sub.trim()) {
+    callerSubs.add(caller.legacyAuth0Sub.trim());
+  }
 
-  // 1. Owner match by Auth0 sub or verified SSO email
+  const ownerEmail = normalizeSsoEmail(doc.ownerEmail || '');
+  const ownerSub = (doc.ownerSub || '').trim();
+
+  // 1. Dual-Identity Owner match:
+  //    owner_sub IN (vzSub, legacyAuth0Sub) OR lower(owner_email) IN (primaryEmail, vzMail)
   if (
-    (caller.sub && doc.ownerSub && caller.sub === doc.ownerSub) ||
-    (callerEmail && ownerEmail && callerEmail === ownerEmail)
+    (ownerSub && callerSubs.has(ownerSub)) ||
+    (ownerEmail && callerEmails.has(ownerEmail))
   ) {
     return {
       allowed: true,
@@ -325,10 +343,10 @@ export function evaluateDocumentAccess(
     };
   }
 
-  // 4. Restricted to specific Auth0 SSO emails (explicitly NOT @imy.li alias unless registered as SSO email)
-  if (sharing.visibility === 'restricted' && callerEmail) {
-    const directGrant = sharing.allowedEmails.find(
-      (g) => normalizeSsoEmail(g.email) === callerEmail
+  // 4. Restricted to specific verified account emails (matches primaryEmail or verified vzMail)
+  if (sharing.visibility === 'restricted' && callerEmails.size > 0) {
+    const directGrant = sharing.allowedEmails.find((g) =>
+      callerEmails.has(normalizeSsoEmail(g.email))
     );
     if (directGrant) {
       return {
@@ -342,7 +360,7 @@ export function evaluateDocumentAccess(
     if (caller.groupMemberEmails && sharing.allowedGroupIds.length > 0) {
       for (const gid of sharing.allowedGroupIds) {
         const members = caller.groupMemberEmails[gid] || [];
-        if (members.some((m) => normalizeSsoEmail(m) === callerEmail)) {
+        if (members.some((m) => callerEmails.has(normalizeSsoEmail(m)))) {
           return {
             allowed: true,
             role: 'viewer',

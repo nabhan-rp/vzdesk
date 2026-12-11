@@ -1,12 +1,20 @@
-import { Auth0Provider, useAuth0 } from '@auth0/auth0-react';
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { Auth0PublicConfig } from '../types/desk';
+import {
+  VZ_ACCOUNTS_ISSUER,
+  VZ_DESK_CANONICAL_CALLBACK_URL,
+  VZ_DESK_OIDC_CLIENT_ID,
+  VZ_MYACCOUNT_URL,
+} from '../utils/vzOidcAuth';
 
 export interface Auth0BridgeUser {
   sub?: string;
+  legacyAuth0Sub?: string;
   name?: string;
   nickname?: string;
+  username?: string;
   email?: string;
+  vzMail?: string;
   email_verified?: boolean;
   picture?: string;
 }
@@ -24,20 +32,37 @@ export interface Auth0BridgeState {
   getAccessToken: () => Promise<string | null>;
 }
 
+interface SessionApiPayload {
+  authenticated?: boolean;
+  user?: {
+    sub?: string;
+    legacyAuth0Sub?: string;
+    name?: string;
+    username?: string;
+    email?: string;
+    vzMail?: string;
+    emailVerified?: boolean;
+    picture?: string;
+  } | null;
+  accessToken?: string | null;
+}
+
 const DEFAULT_PUBLIC_CONFIG: Auth0PublicConfig = {
-  configured: false,
+  configured: true,
+  issuer: VZ_ACCOUNTS_ISSUER,
   domain: 'accounts.vz.gay',
-  clientId: '',
+  clientId: VZ_DESK_OIDC_CLIENT_ID,
   audience: '',
-  callbackUrl: typeof window !== 'undefined' ? window.location.origin : 'https://desk.vz.gay',
+  callbackUrl: VZ_DESK_CANONICAL_CALLBACK_URL,
   appUrl: typeof window !== 'undefined' ? window.location.origin : 'https://desk.vz.gay',
+  myAccountUrl: VZ_MYACCOUNT_URL,
   ugcCanonicalHost: 'view.vz.gay',
   ugcAliasHost: 'pub.vz.gay',
-  accountPortalStatus: 'local-panel',
+  accountPortalStatus: 'external',
 };
 
 const DEFAULT_BRIDGE_STATE: Auth0BridgeState = {
-  configured: false,
+  configured: true,
   isLoading: true,
   isAuthenticated: false,
   user: null,
@@ -51,105 +76,195 @@ const DEFAULT_BRIDGE_STATE: Auth0BridgeState = {
 
 const Auth0BridgeContext = createContext<Auth0BridgeState>(DEFAULT_BRIDGE_STATE);
 
-function ActiveAuth0Bridge({
-  config,
-  children,
-}: {
-  config: Auth0PublicConfig;
-  children: ReactNode;
-}) {
-  const {
-    isLoading,
-    isAuthenticated,
-    user,
-    error,
-    loginWithRedirect,
-    logout,
-    getAccessTokenSilently,
-  } = useAuth0();
+function consumeCallbackAuthErrorFromUrl(): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const url = new URL(window.location.href);
+    const err = url.searchParams.get('auth_error');
+    if (!err) return null;
+    url.searchParams.delete('auth_error');
+    const clean = `${url.pathname}${url.search}${url.hash}` || '/';
+    window.history.replaceState({}, document.title, clean);
+    return err.slice(0, 200);
+  } catch {
+    return null;
+  }
+}
 
-  const [loadingTimedOut, setLoadingTimedOut] = useState(false);
+export function Auth0BridgeProvider({ children }: { children: ReactNode }) {
+  const [config, setConfig] = useState<Auth0PublicConfig>(DEFAULT_PUBLIC_CONFIG);
+  const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(false);
+  const [user, setUser] = useState<Auth0BridgeUser | null>(null);
+  const [error, setError] = useState<string | null>(() => consumeCallbackAuthErrorFromUrl());
+
+  // Access token kept strictly in React memory (never localStorage/sessionStorage)
+  const accessTokenRef = useRef<string | null>(null);
+
+  const hydrateSession = useCallback(async (): Promise<string | null> => {
+    try {
+      const res = await fetch('/api/auth/session', {
+        method: 'GET',
+        credentials: 'include',
+        cache: 'no-store',
+        headers: { Accept: 'application/json' },
+      });
+      if (!res.ok) {
+        accessTokenRef.current = null;
+        setIsAuthenticated(false);
+        setUser(null);
+        return null;
+      }
+      const data = (await res.json()) as SessionApiPayload;
+      if (data.authenticated && data.user && data.user.sub) {
+        const mapped: Auth0BridgeUser = {
+          sub: data.user.sub,
+          legacyAuth0Sub: data.user.legacyAuth0Sub,
+          name: data.user.name || data.user.username || data.user.email,
+          nickname: data.user.username,
+          username: data.user.username,
+          email: data.user.email,
+          vzMail: data.user.vzMail,
+          email_verified: data.user.emailVerified,
+          picture: data.user.picture,
+        };
+        const token = typeof data.accessToken === 'string' && data.accessToken.trim() ? data.accessToken.trim() : null;
+        accessTokenRef.current = token;
+        setUser(mapped);
+        setIsAuthenticated(true);
+        return token;
+      }
+      accessTokenRef.current = null;
+      setIsAuthenticated(false);
+      setUser(null);
+      return null;
+    } catch {
+      return accessTokenRef.current;
+    }
+  }, []);
 
   useEffect(() => {
-    if (!isLoading) {
-      setLoadingTimedOut(false);
-      return;
-    }
-    const timer = window.setTimeout(() => {
-      setLoadingTimedOut(true);
-    }, 6000);
-    return () => window.clearTimeout(timer);
-  }, [isLoading]);
+    let active = true;
+    const bootstrap = async () => {
+      try {
+        const [configRes] = await Promise.all([
+          fetch('/api/auth/config', { cache: 'no-store', credentials: 'include' }).catch(() => null),
+          hydrateSession(),
+        ]);
 
-  const effectiveLoading = isLoading && !loadingTimedOut;
-  const audience = config.audience.trim();
+        if (!active) return;
+
+        if (configRes && configRes.ok) {
+          const data = (await configRes.json()) as Partial<Auth0PublicConfig>;
+          const domain = (data.domain || 'accounts.vz.gay')
+            .trim()
+            .replace(/^https?:\/\//i, '')
+            .replace(/\/+$/, '');
+          setConfig({
+            ...DEFAULT_PUBLIC_CONFIG,
+            ...data,
+            issuer: (data.issuer || `https://${domain}`).trim(),
+            domain,
+            clientId: (data.clientId || VZ_DESK_OIDC_CLIENT_ID).trim(),
+            audience: (data.audience || '').trim(),
+            myAccountUrl: (data.myAccountUrl || VZ_MYACCOUNT_URL).trim(),
+            configured: data.configured !== false,
+            accountPortalStatus: 'external',
+          });
+        }
+      } catch {
+        if (active) {
+          setError('Tidak dapat memuat pengaturan Akun VZ. Silakan coba lagi.');
+        }
+      } finally {
+        if (active) setIsLoading(false);
+      }
+    };
+
+    void bootstrap();
+    return () => {
+      active = false;
+    };
+  }, [hydrateSession]);
+
+  const startOidcFlow = useCallback(async (screenHint?: 'login' | 'signup') => {
+    setError(null);
+    try {
+      const returnTo = typeof window !== 'undefined' ? window.location.href : 'https://desk.vz.gay/';
+      const res = await fetch('/api/auth/oidc/start', {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+        },
+        body: JSON.stringify({ returnTo, screenHint }),
+      });
+
+      const payload = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        authorizeUrl?: string;
+        error?: string;
+      };
+
+      if (!res.ok || !payload.authorizeUrl) {
+        setError(payload.error || 'Tidak dapat memulai proses masuk Akun VZ.');
+        return;
+      }
+
+      window.location.assign(payload.authorizeUrl);
+    } catch {
+      setError('Gagal terhubung ke layanan Akun VZ. Periksa koneksi Anda.');
+    }
+  }, []);
 
   const loginWithAuth0 = useCallback(async () => {
-    await loginWithRedirect({
-      appState: {
-        returnTo: `${window.location.pathname}${window.location.search}`,
-      },
-      authorizationParams: {
-        redirect_uri: window.location.origin,
-        scope: 'openid profile email',
-        ...(audience ? { audience } : {}),
-      },
-    });
-  }, [audience, loginWithRedirect]);
+    await startOidcFlow('login');
+  }, [startOidcFlow]);
 
   const signupWithAuth0 = useCallback(async () => {
-    await loginWithRedirect({
-      appState: {
-        returnTo: `${window.location.pathname}${window.location.search}`,
-      },
-      authorizationParams: {
-        redirect_uri: window.location.origin,
-        scope: 'openid profile email',
-        screen_hint: 'signup',
-        ...(audience ? { audience } : {}),
-      },
-    });
-  }, [audience, loginWithRedirect]);
+    await startOidcFlow('signup');
+  }, [startOidcFlow]);
 
   const logoutAuth0 = useCallback(() => {
-    logout({
-      logoutParams: {
-        returnTo: window.location.origin,
+    accessTokenRef.current = null;
+    setIsAuthenticated(false);
+    setUser(null);
+
+    const returnTo = typeof window !== 'undefined' ? window.location.origin : 'https://desk.vz.gay';
+    void fetch('/api/auth/logout', {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'XMLHttpRequest',
       },
-    });
-  }, [logout]);
+      body: JSON.stringify({ returnTo }),
+    })
+      .then((res) => (res.ok ? (res.json() as Promise<{ logoutUrl?: string }>) : null))
+      .then((data) => {
+        if (data?.logoutUrl && typeof window !== 'undefined') {
+          window.location.assign(data.logoutUrl);
+        }
+      })
+      .catch(() => {
+        // Local session already cleared
+      });
+  }, []);
 
   const getAccessToken = useCallback(async (): Promise<string | null> => {
     if (!isAuthenticated) return null;
-    try {
-      const token = await getAccessTokenSilently({
-        authorizationParams: {
-          scope: 'openid profile email',
-          ...(audience ? { audience } : {}),
-        },
-      });
-      return token ?? null;
-    } catch {
-      return null;
-    }
-  }, [audience, getAccessTokenSilently, isAuthenticated]);
+    if (accessTokenRef.current) return accessTokenRef.current;
+    return hydrateSession();
+  }, [hydrateSession, isAuthenticated]);
 
   const value = useMemo<Auth0BridgeState>(
     () => ({
-      configured: true,
-      isLoading: effectiveLoading,
+      configured: config.configured,
+      isLoading,
       isAuthenticated,
-      user: user
-        ? {
-            sub: user.sub,
-            name: user.name,
-            nickname: user.nickname,
-            email: user.email,
-            email_verified: user.email_verified,
-            picture: user.picture,
-          }
-        : null,
-      error: error ? error.message : null,
+      user,
+      error,
       config,
       loginWithAuth0,
       signupWithAuth0,
@@ -158,10 +273,10 @@ function ActiveAuth0Bridge({
     }),
     [
       config,
-      effectiveLoading,
       error,
       getAccessToken,
       isAuthenticated,
+      isLoading,
       loginWithAuth0,
       logoutAuth0,
       signupWithAuth0,
@@ -170,117 +285,6 @@ function ActiveAuth0Bridge({
   );
 
   return <Auth0BridgeContext.Provider value={value}>{children}</Auth0BridgeContext.Provider>;
-}
-
-function getBuildTimeConfig(): Auth0PublicConfig | null {
-  const domain = (import.meta.env.VITE_AUTH0_DOMAIN || 'accounts.vz.gay').trim();
-  const clientId = (import.meta.env.VITE_AUTH0_CLIENT_ID || '').trim();
-  const audience = (import.meta.env.VITE_AUTH0_AUDIENCE || '').trim();
-  if (!domain || !clientId) return null;
-  const origin = typeof window !== 'undefined' ? window.location.origin : 'https://desk.vz.gay';
-  return {
-    configured: true,
-    domain,
-    clientId,
-    audience,
-    callbackUrl: origin,
-    appUrl: origin,
-    ugcCanonicalHost: 'view.vz.gay',
-    ugcAliasHost: 'pub.vz.gay',
-    accountPortalStatus: 'local-panel',
-  };
-}
-
-export function Auth0BridgeProvider({ children }: { children: ReactNode }) {
-  const buildConfig = useMemo(() => getBuildTimeConfig(), []);
-  const [runtimeConfig, setRuntimeConfig] = useState<Auth0PublicConfig | null>(buildConfig);
-  const [bootstrapping, setBootstrapping] = useState<boolean>(!buildConfig);
-  const [bootstrapError, setBootstrapError] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (buildConfig) {
-      setBootstrapping(false);
-      return;
-    }
-    let active = true;
-    fetch('/api/auth/config', { cache: 'no-store' })
-      .then((res) => (res.ok ? (res.json() as Promise<Auth0PublicConfig>) : null))
-      .then((data) => {
-        if (!active) return;
-        if (data && data.domain && data.clientId) {
-          setRuntimeConfig({
-            ...DEFAULT_PUBLIC_CONFIG,
-            ...data,
-            domain: data.domain.trim(),
-            clientId: data.clientId.trim(),
-            audience: (data.audience || '').trim(),
-            configured: true,
-          });
-        } else {
-          setRuntimeConfig(data ? { ...DEFAULT_PUBLIC_CONFIG, ...data, configured: false } : null);
-        }
-      })
-      .catch(() => {
-        if (active) {
-          setBootstrapError('Tidak dapat memuat konfigurasi Auth0 SSO dari server.');
-        }
-      })
-      .finally(() => {
-        if (active) setBootstrapping(false);
-      });
-
-    return () => {
-      active = false;
-    };
-  }, [buildConfig]);
-
-  const fallbackState = useMemo<Auth0BridgeState>(
-    () => ({
-      ...DEFAULT_BRIDGE_STATE,
-      configured: false,
-      isLoading: bootstrapping,
-      error: bootstrapError,
-      config: runtimeConfig ?? DEFAULT_PUBLIC_CONFIG,
-    }),
-    [bootstrapError, bootstrapping, runtimeConfig]
-  );
-
-  if (bootstrapping || !runtimeConfig || !runtimeConfig.configured || !runtimeConfig.clientId) {
-    return (
-      <Auth0BridgeContext.Provider value={fallbackState}>
-        {children}
-      </Auth0BridgeContext.Provider>
-    );
-  }
-
-  const audience = runtimeConfig.audience.trim();
-
-  return (
-    <Auth0Provider
-      domain={runtimeConfig.domain}
-      clientId={runtimeConfig.clientId}
-      authorizationParams={{
-        redirect_uri: window.location.origin,
-        scope: 'openid profile email',
-        ...(audience ? { audience } : {}),
-      }}
-      cacheLocation="memory"
-      useRefreshTokens
-      useRefreshTokensFallback
-      authorizeTimeoutInSeconds={15}
-      onRedirectCallback={(appState) => {
-        const target =
-          typeof appState?.returnTo === 'string' &&
-          appState.returnTo.startsWith('/') &&
-          !appState.returnTo.startsWith('//')
-            ? appState.returnTo
-            : window.location.pathname || '/';
-        window.history.replaceState({}, document.title, target);
-      }}
-    >
-      <ActiveAuth0Bridge config={runtimeConfig}>{children}</ActiveAuth0Bridge>
-    </Auth0Provider>
-  );
 }
 
 export function useAuth0Bridge(): Auth0BridgeState {

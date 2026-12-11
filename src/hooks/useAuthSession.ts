@@ -36,13 +36,18 @@ export function useAuthSession() {
   const activeUser = useMemo<AuthUser | null>(() => {
     if (auth0.isAuthenticated && auth0.user) {
       const cleanEmail = auth0.user.email ? normalizeSsoEmail(auth0.user.email) : '';
-      const displayName = auth0.user.name || auth0.user.nickname || cleanEmail || 'Pengguna SSO';
+      const cleanVzMail = auth0.user.vzMail ? normalizeSsoEmail(auth0.user.vzMail) : undefined;
+      const displayName =
+        auth0.user.name || auth0.user.username || auth0.user.nickname || cleanEmail || 'Pengguna Akun VZ';
       return {
-        id: auth0.user.sub || 'auth0_user',
+        id: auth0.user.sub || 'vz_user',
         sub: auth0.user.sub,
+        legacyAuth0Sub: auth0.user.legacyAuth0Sub,
         name: displayName,
-        email: cleanEmail,
-        provider: 'auth0',
+        email: cleanEmail || cleanVzMail || '',
+        vzMail: cleanVzMail,
+        username: auth0.user.username || auth0.user.nickname,
+        provider: 'vzaccounts',
         color: pickColor(auth0.user.sub || cleanEmail || displayName),
         picture: auth0.user.picture,
       };

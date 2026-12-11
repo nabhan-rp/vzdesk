@@ -133,24 +133,35 @@ export function collectOwnerScopedGroupMemberEmails(
  */
 export function isUserInSharedBucket(
   bucket: SharedBucket | undefined,
-  caller: { sub?: string; email?: string } | null | undefined,
+  caller: { sub?: string; legacyAuth0Sub?: string; email?: string; vzMail?: string } | null | undefined,
   allDocs: DeskDocument[]
 ): boolean {
   if (!bucket || !caller) return false;
-  const sub = (caller.sub || '').trim();
-  const email = (caller.email || '').trim().toLowerCase();
-  if (sub && bucket.ownerSub && sub === bucket.ownerSub) return true;
-  if (email && bucket.ownerEmail && email === bucket.ownerEmail.toLowerCase()) return true;
-  if (email && (bucket.memberEmails || []).some((e) => e.trim().toLowerCase() === email)) {
+  const subs = new Set<string>();
+  if (caller.sub && caller.sub.trim()) subs.add(caller.sub.trim());
+  if (caller.legacyAuth0Sub && caller.legacyAuth0Sub.trim()) {
+    subs.add(caller.legacyAuth0Sub.trim());
+  }
+  const emails = new Set<string>();
+  if (caller.email && caller.email.trim()) emails.add(caller.email.trim().toLowerCase());
+  if (caller.vzMail && caller.vzMail.trim()) emails.add(caller.vzMail.trim().toLowerCase());
+
+  if (bucket.ownerSub && subs.has(bucket.ownerSub.trim())) return true;
+  if (bucket.ownerEmail && emails.has(bucket.ownerEmail.trim().toLowerCase())) return true;
+  if (
+    emails.size > 0 &&
+    (bucket.memberEmails || []).some((e) => emails.has(e.trim().toLowerCase()))
+  ) {
     return true;
   }
-  if (email && (bucket.memberGroupIds || []).length > 0) {
+  if (emails.size > 0 && (bucket.memberGroupIds || []).length > 0) {
     const ownerGroups = collectOwnerScopedGroupMemberEmails(
       { ownerSub: bucket.ownerSub, ownerEmail: bucket.ownerEmail },
       allDocs
     );
     for (const gid of bucket.memberGroupIds || []) {
-      if ((ownerGroups[gid] || []).includes(email)) return true;
+      const members = ownerGroups[gid] || [];
+      if (members.some((m) => emails.has(m.trim().toLowerCase()))) return true;
     }
   }
   return false;

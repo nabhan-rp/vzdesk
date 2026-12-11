@@ -133,7 +133,9 @@ export function isCitationLibraryDocument(doc: DeskDocument): boolean {
 export interface OwnershipValidationInput {
   doc: Pick<DeskDocument, 'ownerEmail' | 'ownerSub' | 'type' | 'title'>;
   callerEmail?: string;
+  callerVzMail?: string;
   callerSub?: string;
+  callerLegacySub?: string;
   isAdmin?: boolean;
   targetEmail: string;
 }
@@ -146,11 +148,17 @@ export function validateOwnershipTransfer(
   input: OwnershipValidationInput
 ): OwnershipValidationResult {
   const callerEmail = normalizeOwnerEmail(input.callerEmail);
+  const callerVzMail = normalizeOwnerEmail(input.callerVzMail);
   const ownerEmail = normalizeOwnerEmail(input.doc.ownerEmail);
+  const ownerSub = (input.doc.ownerSub || '').trim();
   const isOwner =
     Boolean(input.isAdmin) ||
-    (Boolean(input.callerSub) && Boolean(input.doc.ownerSub) && input.callerSub === input.doc.ownerSub) ||
-    (Boolean(callerEmail) && Boolean(ownerEmail) && callerEmail === ownerEmail);
+    (Boolean(ownerSub) &&
+      ((Boolean(input.callerSub) && input.callerSub === ownerSub) ||
+        (Boolean(input.callerLegacySub) && input.callerLegacySub === ownerSub))) ||
+    (Boolean(ownerEmail) &&
+      ((Boolean(callerEmail) && callerEmail === ownerEmail) ||
+        (Boolean(callerVzMail) && callerVzMail === ownerEmail)));
 
   if (!isOwner) {
     return {

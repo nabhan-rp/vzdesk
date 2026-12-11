@@ -1,16 +1,25 @@
 /**
- * Centralized Auth0 RS256 JWKS JWT & Opaque Access Token Verifier
- * Works identically in Cloudflare Workers and Node.js (Express) using Web Crypto API.
+ * Centralized VZ Account (ES256) & Legacy RS256 JWKS JWT / Opaque Access Token Verifier.
+ * Works identically in Cloudflare Workers (including VZACCOUNTS Service Binding) and Node.js (Express)
+ * using standard Web Crypto API.
  */
 import { normalizeSsoEmail } from './hybridRouter';
 
 export interface VerifiedDeskUser {
   sub: string;
+  legacyAuth0Sub?: string;
   email?: string;
+  vzMail?: string;
   emailVerified?: boolean;
   name?: string;
-  provider: 'auth0';
-  authMethod: 'jwt-jwks' | 'userinfo' | 'local-dev-fallback';
+  username?: string;
+  picture?: string;
+  provider: 'vzaccounts' | 'auth0';
+  authMethod: 'jwt-jwks' | 'userinfo' | 'session-cookie' | 'local-dev-fallback';
+}
+
+export interface AccountsServiceBindingLike {
+  fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response>;
 }
 
 export interface Auth0VerifyConfig {
@@ -18,6 +27,7 @@ export interface Auth0VerifyConfig {
   audience?: string;
   clockSkewSec?: number;
   fetchFn?: typeof fetch;
+  accountsBinding?: AccountsServiceBindingLike;
   jwksOverride?: { keys: Auth0Jwk[] };
 }
 
@@ -26,9 +36,16 @@ export interface Auth0Jwk {
   kid?: string;
   use?: string;
   alg?: string;
+  // RSA fields
   n?: string;
   e?: string;
+  // EC (ES256 P-256) fields
+  crv?: string;
+  x?: string;
+  y?: string;
 }
+
+export type VzAccountJwk = Auth0Jwk;
 
 export interface Auth0VerifyResult {
   ok: boolean;
@@ -66,11 +83,14 @@ export function isLocalDevHostname(hostname: string | undefined | null): boolean
 
 export function createLocalDevFallbackUser(): VerifiedDeskUser {
   return {
-    sub: 'auth0|local-dev-preview',
+    sub: 'vz_local_dev_preview',
+    legacyAuth0Sub: 'auth0|local-dev-preview',
     email: 'dev@localhost.vz.gay',
+    vzMail: 'dev@imy.li',
     emailVerified: true,
     name: 'Local Dev Preview',
-    provider: 'auth0',
+    username: 'localdev',
+    provider: 'vzaccounts',
     authMethod: 'local-dev-fallback',
   };
 }
@@ -78,7 +98,7 @@ export function createLocalDevFallbackUser(): VerifiedDeskUser {
 export function buildWwwAuthenticateHeader(
   realm = 'desk.vz.gay',
   error: 'invalid_token' | 'invalid_request' = 'invalid_token',
-  description = 'Valid Auth0 Bearer token is required'
+  description = 'Valid VZ Account token is required'
 ): string {
   const safeRealm = realm.replace(/[^a-zA-Z0-9._-]/g, '');
   const safeDesc = description.replace(/["\\\r\n]/g, ' ').trim().slice(0, 140);
@@ -120,21 +140,57 @@ async function sha256Hex(input: string): Promise<string> {
     .join('');
 }
 
+function extractClaimString(payload: Record<string, unknown>, keys: string[]): string | undefined {
+  for (const key of keys) {
+    const val = payload[key];
+    if (typeof val === 'string' && val.trim()) {
+      return val.trim();
+    }
+  }
+  return undefined;
+}
+
+function buildAbortTimeout(ms: number): AbortSignal | undefined {
+  return typeof AbortSignal !== 'undefined' && 'timeout' in AbortSignal
+    ? AbortSignal.timeout(ms)
+    : undefined;
+}
+
+async function fetchFromAccounts(
+  domain: string,
+  path: string,
+  init: RequestInit,
+  fetchFn: typeof fetch,
+  accountsBinding?: AccountsServiceBindingLike
+): Promise<Response> {
+  if (accountsBinding) {
+    return accountsBinding.fetch(`https://vzaccounts.internal${path}`, init);
+  }
+  return fetchFn(`https://${domain}${path}`, init);
+}
+
 async function fetchJwksForDomain(
   domain: string,
   fetchFn: typeof fetch,
-  forceRefresh = false
+  forceRefresh = false,
+  accountsBinding?: AccountsServiceBindingLike
 ): Promise<Auth0Jwk[] | null> {
-  const key = domain.toLowerCase();
+  const key = `${accountsBinding ? 'binding:' : ''}${domain.toLowerCase()}`;
   const cached = JWKS_CACHE.get(key);
   if (!forceRefresh && cached && cached.expiresAt > Date.now()) {
     return cached.keys;
   }
   try {
-    const res = await fetchFn(`https://${domain}/.well-known/jwks.json`, {
-      headers: { Accept: 'application/json' },
-      signal: typeof AbortSignal !== 'undefined' && 'timeout' in AbortSignal ? AbortSignal.timeout(4000) : undefined,
-    });
+    const res = await fetchFromAccounts(
+      domain,
+      '/.well-known/jwks.json',
+      {
+        headers: { Accept: 'application/json' },
+        signal: buildAbortTimeout(4000),
+      },
+      fetchFn,
+      accountsBinding
+    );
     if (!res.ok) return null;
     const data = (await res.json()) as { keys?: Auth0Jwk[] };
     if (!Array.isArray(data.keys) || data.keys.length === 0) return null;
@@ -145,36 +201,52 @@ async function fetchJwksForDomain(
   }
 }
 
-async function fetchUserInfo(
+export async function fetchVzAccountUserInfo(
   domain: string,
   token: string,
-  fetchFn: typeof fetch
+  fetchFn: typeof fetch = globalThis.fetch,
+  accountsBinding?: AccountsServiceBindingLike
 ): Promise<VerifiedDeskUser | null> {
-  const cacheKey = await sha256Hex(`${domain}:${token}`);
+  const cacheKey = await sha256Hex(`${accountsBinding ? 'binding:' : ''}${domain}:${token}`);
   const cached = USERINFO_CACHE.get(cacheKey);
   if (cached && cached.expiresAt > Date.now()) {
     return cached.user;
   }
   try {
-    const res = await fetchFn(`https://${domain}/userinfo`, {
+    const init: RequestInit = {
       headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
-      signal: typeof AbortSignal !== 'undefined' && 'timeout' in AbortSignal ? AbortSignal.timeout(4000) : undefined,
-    });
-    if (!res.ok) return null;
-    const info = (await res.json()) as {
-      sub?: string;
-      email?: string;
-      email_verified?: boolean;
-      name?: string;
+      signal: buildAbortTimeout(4000),
     };
-    if (!info.sub || typeof info.sub !== 'string') return null;
+    let res = await fetchFromAccounts(domain, '/oauth/userinfo', init, fetchFn, accountsBinding);
+    if (res.status === 404 && !accountsBinding) {
+      res = await fetchFromAccounts(domain, '/userinfo', init, fetchFn, undefined);
+    }
+    if (!res.ok) return null;
+    const info = (await res.json()) as Record<string, unknown>;
+    const sub = extractClaimString(info, ['sub']);
+    if (!sub) return null;
+
+    const rawEmail = extractClaimString(info, ['email', 'https://vz.gay/email']);
+    const rawVzMail = extractClaimString(info, ['vz_mail', 'vzMail', 'https://vz.gay/vz_mail']);
+    const legacySub = extractClaimString(info, [
+      'legacy_auth0_sub',
+      'legacy_sub',
+      'https://vz.gay/legacy_auth0_sub',
+    ]);
+    const name = extractClaimString(info, ['name', 'preferred_username', 'https://vz.gay/name']);
+    const username = extractClaimString(info, ['preferred_username', 'username']);
+    const picture = extractClaimString(info, ['picture']);
 
     const user: VerifiedDeskUser = {
-      sub: info.sub,
-      email: typeof info.email === 'string' ? normalizeSsoEmail(info.email) : undefined,
-      emailVerified: info.email_verified,
-      name: typeof info.name === 'string' ? info.name : undefined,
-      provider: 'auth0',
+      sub,
+      legacyAuth0Sub: legacySub,
+      email: rawEmail ? normalizeSsoEmail(rawEmail) : undefined,
+      vzMail: rawVzMail ? normalizeSsoEmail(rawVzMail) : undefined,
+      emailVerified: typeof info.email_verified === 'boolean' ? info.email_verified : undefined,
+      name,
+      username,
+      picture,
+      provider: 'vzaccounts',
       authMethod: 'userinfo',
     };
 
@@ -190,10 +262,10 @@ async function fetchUserInfo(
 }
 
 /**
- * Verifies an Auth0 Bearer token:
- * 1. If 3-segment JWT: performs strict RS256 JWKS cryptographic verification, issuer, audience, exp/nbf checks.
- *    Never falls back on forged/expired/invalid JWTs.
- * 2. If opaque Auth0 SPA access token (non-JWT): verifies via Auth0 /userinfo with short TTL cache.
+ * Verifies a VZ Account (ES256) or legacy RS256 Bearer/ID JWT:
+ * 1. If 3-segment JWT: performs strict ES256 (ECDSA P-256 SHA-256) or RS256 JWKS verification,
+ *    issuer, audience, exp/nbf checks. Never falls back on forged/expired/invalid JWTs.
+ * 2. If opaque access token (non-JWT): verifies via /oauth/userinfo (or /userinfo) with short TTL cache.
  */
 export async function verifyAuth0Token(
   token: string,
@@ -206,13 +278,13 @@ export async function verifyAuth0Token(
 
   const domain = config.domain.trim().replace(/^https?:\/\//i, '').replace(/\/+$/, '');
   if (!domain) {
-    return { ok: false, user: null, errorCode: 'invalid_token', errorDescription: 'Auth0 domain not configured' };
+    return { ok: false, user: null, errorCode: 'invalid_token', errorDescription: 'OIDC issuer domain not configured' };
   }
 
   const fetchFn = config.fetchFn ?? globalThis.fetch;
   const parts = cleanToken.split('.');
 
-  // Case 1: Standard 3-segment JWT -> STRICT RS256 JWKS verification
+  // Case 1: Standard 3-segment JWT -> STRICT ES256 or RS256 JWKS verification
   if (parts.length === 3) {
     const [encodedHeader, encodedPayload, encodedSignature] = parts;
     if (!encodedHeader || !encodedPayload || !encodedSignature) {
@@ -235,12 +307,13 @@ export async function verifyAuth0Token(
       return { ok: false, user: null, errorCode: 'malformed_token', errorDescription: 'Invalid JWT JSON encoding' };
     }
 
-    if (header.alg !== 'RS256') {
+    const alg = header.alg;
+    if (alg !== 'ES256' && alg !== 'RS256') {
       return {
         ok: false,
         user: null,
         errorCode: 'invalid_token',
-        errorDescription: 'Unsupported JWT algorithm (RS256 required)',
+        errorDescription: 'Unsupported JWT algorithm (ES256 or RS256 required)',
       };
     }
 
@@ -282,16 +355,22 @@ export async function verifyAuth0Token(
       return { ok: false, user: null, errorCode: 'invalid_token', errorDescription: 'JWT missing sub claim' };
     }
 
+    const expectedKty = alg === 'ES256' ? 'EC' : 'RSA';
+    const matchKey = (k: Auth0Jwk): boolean => {
+      if (k.kty !== expectedKty) return false;
+      if (alg === 'ES256' && k.crv && k.crv !== 'P-256') return false;
+      if (header.kid && k.kid && k.kid !== header.kid) return false;
+      return true;
+    };
+
     // Locate signing JWK (with 1 cache refresh retry on unknown kid for key rotation)
-    let jwks = config.jwksOverride?.keys ?? (await fetchJwksForDomain(domain, fetchFn, false));
-    let matchingJwk = jwks?.find(
-      (k) => k.kty === 'RSA' && (!header.kid || !k.kid || k.kid === header.kid)
-    );
+    let jwks =
+      config.jwksOverride?.keys ??
+      (await fetchJwksForDomain(domain, fetchFn, false, config.accountsBinding));
+    let matchingJwk = jwks?.find(matchKey);
     if (!matchingJwk && !config.jwksOverride) {
-      jwks = await fetchJwksForDomain(domain, fetchFn, true);
-      matchingJwk = jwks?.find(
-        (k) => k.kty === 'RSA' && (!header.kid || !k.kid || k.kid === header.kid)
-      );
+      jwks = await fetchJwksForDomain(domain, fetchFn, true, config.accountsBinding);
+      matchingJwk = jwks?.find(matchKey);
     }
 
     if (!matchingJwk) {
@@ -299,22 +378,29 @@ export async function verifyAuth0Token(
         ok: false,
         user: null,
         errorCode: jwks ? 'invalid_token' : 'jwks_unavailable',
-        errorDescription: jwks ? 'No matching signing key (kid) in JWKS' : 'Unable to fetch Auth0 JWKS',
+        errorDescription: jwks ? 'No matching signing key (kid) in JWKS' : 'Unable to fetch JWKS',
       };
     }
 
     try {
+      const importParams: EcKeyImportParams | RsaHashedImportParams =
+        alg === 'ES256'
+          ? { name: 'ECDSA', namedCurve: 'P-256' }
+          : { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' };
+      const verifyParams: EcdsaParams | AlgorithmIdentifier =
+        alg === 'ES256' ? { name: 'ECDSA', hash: 'SHA-256' } : 'RSASSA-PKCS1-v1_5';
+
       const cryptoKey = await globalThis.crypto.subtle.importKey(
         'jwk',
         matchingJwk as JsonWebKey,
-        { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' },
+        importParams,
         false,
         ['verify']
       );
       const signingInput = new TextEncoder().encode(`${encodedHeader}.${encodedPayload}`);
       const sigBytes = base64UrlToUint8Array(encodedSignature);
       const valid = await globalThis.crypto.subtle.verify(
-        'RSASSA-PKCS1-v1_5',
+        verifyParams,
         cryptoKey,
         toArrayBuffer(sigBytes),
         toArrayBuffer(signingInput)
@@ -324,7 +410,7 @@ export async function verifyAuth0Token(
           ok: false,
           user: null,
           errorCode: 'invalid_token',
-          errorDescription: 'Invalid JWT RS256 signature',
+          errorDescription: `Invalid JWT ${alg} signature`,
         };
       }
     } catch {
@@ -336,37 +422,45 @@ export async function verifyAuth0Token(
       };
     }
 
-    const rawEmail =
-      (typeof payload.email === 'string' && payload.email) ||
-      (typeof payload['https://vz.gay/email'] === 'string' &&
-        (payload['https://vz.gay/email'] as string)) ||
-      undefined;
-    const rawName =
-      (typeof payload.name === 'string' && payload.name) ||
-      (typeof payload['https://vz.gay/name'] === 'string' &&
-        (payload['https://vz.gay/name'] as string)) ||
-      undefined;
+    const rawEmail = extractClaimString(payload, ['email', 'https://vz.gay/email']);
+    const rawVzMail = extractClaimString(payload, ['vz_mail', 'vzMail', 'https://vz.gay/vz_mail']);
+    const rawLegacySub = extractClaimString(payload, [
+      'legacy_auth0_sub',
+      'legacy_sub',
+      'https://vz.gay/legacy_auth0_sub',
+    ]);
+    const rawName = extractClaimString(payload, ['name', 'preferred_username', 'https://vz.gay/name']);
+    const rawUsername = extractClaimString(payload, ['preferred_username', 'username']);
+    const rawPicture = extractClaimString(payload, ['picture']);
     const rawEmailVerified =
       typeof payload.email_verified === 'boolean' ? payload.email_verified : undefined;
 
     let verifiedUser: VerifiedDeskUser = {
       sub: payload.sub,
+      legacyAuth0Sub: rawLegacySub,
       email: rawEmail ? normalizeSsoEmail(rawEmail) : undefined,
+      vzMail: rawVzMail ? normalizeSsoEmail(rawVzMail) : undefined,
       emailVerified: rawEmailVerified,
       name: rawName,
-      provider: 'auth0',
+      username: rawUsername,
+      picture: rawPicture,
+      provider: alg === 'ES256' || domain === 'accounts.vz.gay' ? 'vzaccounts' : 'auth0',
       authMethod: 'jwt-jwks',
     };
 
-    // If a valid RS256 access token omits email/name claims, opportunistically enrich via /userinfo
-    if (!verifiedUser.email && !config.jwksOverride) {
-      const profile = await fetchUserInfo(domain, cleanToken, fetchFn);
+    // If a valid access token omits email or vzMail, opportunistically enrich via /oauth/userinfo
+    if ((!verifiedUser.email || !verifiedUser.vzMail) && !config.jwksOverride) {
+      const profile = await fetchVzAccountUserInfo(domain, cleanToken, fetchFn, config.accountsBinding);
       if (profile && profile.sub === verifiedUser.sub) {
         verifiedUser = {
           ...verifiedUser,
+          legacyAuth0Sub: profile.legacyAuth0Sub ?? verifiedUser.legacyAuth0Sub,
           email: profile.email ?? verifiedUser.email,
+          vzMail: profile.vzMail ?? verifiedUser.vzMail,
           emailVerified: profile.emailVerified ?? verifiedUser.emailVerified,
           name: profile.name ?? verifiedUser.name,
+          username: profile.username ?? verifiedUser.username,
+          picture: profile.picture ?? verifiedUser.picture,
         };
       }
     }
@@ -374,15 +468,18 @@ export async function verifyAuth0Token(
     return { ok: true, user: verifiedUser };
   }
 
-  // Case 2: Opaque Auth0 SPA access token -> validate via /userinfo
-  const profile = await fetchUserInfo(domain, cleanToken, fetchFn);
+  // Case 2: Opaque access token -> validate via /oauth/userinfo
+  const profile = await fetchVzAccountUserInfo(domain, cleanToken, fetchFn, config.accountsBinding);
   if (!profile) {
     return {
       ok: false,
       user: null,
       errorCode: 'invalid_token',
-      errorDescription: 'Auth0 access token could not be verified',
+      errorDescription: 'Access token could not be verified',
     };
   }
   return { ok: true, user: profile };
 }
+
+export const verifyVzAccountToken = verifyAuth0Token;
+

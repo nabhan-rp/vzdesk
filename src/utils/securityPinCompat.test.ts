@@ -180,6 +180,131 @@ test('Auth0 JWT verification validates RS256 signatures and enforces iss/aud/exp
   assert.equal(expiredRes.errorCode, 'expired_token');
 });
 
+async function generateTestEcP256Jwks(kid = 'vzaccounts-es256-1') {
+  const keyPair = await globalThis.crypto.subtle.generateKey(
+    {
+      name: 'ECDSA',
+      namedCurve: 'P-256',
+    },
+    true,
+    ['sign', 'verify']
+  );
+
+  const exportedPub = (await globalThis.crypto.subtle.exportKey('jwk', keyPair.publicKey)) as Auth0Jwk;
+  const jwk: Auth0Jwk = {
+    kty: 'EC',
+    crv: 'P-256',
+    use: 'sig',
+    alg: 'ES256',
+    kid,
+    x: exportedPub.x,
+    y: exportedPub.y,
+  };
+
+  async function signEs256Jwt(payload: Record<string, unknown>): Promise<string> {
+    const header = { alg: 'ES256', typ: 'JWT', kid };
+    const encodedHeader = toBase64Url(JSON.stringify(header));
+    const encodedPayload = toBase64Url(JSON.stringify(payload));
+    const signingInput = `${encodedHeader}.${encodedPayload}`;
+    const sigBuf = await globalThis.crypto.subtle.sign(
+      { name: 'ECDSA', hash: 'SHA-256' },
+      keyPair.privateKey,
+      new TextEncoder().encode(signingInput)
+    );
+    return `${signingInput}.${toBase64Url(new Uint8Array(sigBuf))}`;
+  }
+
+  return { jwks: { keys: [jwk] }, signEs256Jwt };
+}
+
+test('VZ Account ES256 (P-256) JWT verification via VZACCOUNTS Service Binding extracts dual-identity claims and enforces CSRF on cookie mutations', async () => {
+  clearAuth0VerifyCaches();
+  const { jwks, signEs256Jwt } = await generateTestEcP256Jwks();
+  const nowSec = Math.floor(Date.now() / 1000);
+
+  let jwksFetchedViaBinding = false;
+  const mockBinding = {
+    fetch: async (input: RequestInfo | URL) => {
+      const targetUrl = typeof input === 'string' ? input : input.toString();
+      if (targetUrl === 'https://vzaccounts.internal/.well-known/jwks.json') {
+        jwksFetchedViaBinding = true;
+        return new Response(JSON.stringify(jwks), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response('Not Found', { status: 404 });
+    },
+  };
+
+  const es256Token = await signEs256Jwt({
+    iss: 'https://accounts.vz.gay',
+    sub: 'vz_usr_9988',
+    legacy_auth0_sub: 'auth0|legacy-9988',
+    aud: 'vzdesk',
+    email: 'Nabhan@Example.COM',
+    vz_mail: 'nabhan@imy.li',
+    preferred_username: 'nabhan',
+    name: 'Nabhan VZ',
+    email_verified: true,
+    exp: nowSec + 3600,
+  });
+
+  const verified = await verifyAuth0Token(es256Token, {
+    domain: 'accounts.vz.gay',
+    audience: 'vzdesk',
+    accountsBinding: mockBinding,
+  });
+
+  assert.equal(verified.ok, true);
+  assert.equal(jwksFetchedViaBinding, true);
+  assert.equal(verified.user?.provider, 'vzaccounts');
+  assert.equal(verified.user?.sub, 'vz_usr_9988');
+  assert.equal(verified.user?.legacyAuth0Sub, 'auth0|legacy-9988');
+  assert.equal(verified.user?.email, 'nabhan@example.com');
+  assert.equal(verified.user?.vzMail, 'nabhan@imy.li');
+  assert.equal(verified.user?.username, 'nabhan');
+
+  // Cookie session on cross-subdomain request works on GET & trusted-origin POST, blocked on evil-origin POST
+  const cookieResolver = async (token: string) =>
+    token === 'valid-sess-cookie'
+      ? {
+          user: verified.user!,
+          accessToken: es256Token,
+        }
+      : null;
+
+  const evilPost = new Request('https://sheets.vz.gay/api/documents', {
+    method: 'POST',
+    headers: {
+      Cookie: 'vzdesk_session=valid-sess-cookie',
+      Origin: 'https://evil.example.com',
+    },
+  });
+  const blockedCsrf = await authenticateWorkerRequest(
+    evilPost,
+    { OIDC_ISSUER: 'https://accounts.vz.gay' },
+    { resolveSessionCookie: cookieResolver }
+  );
+  assert.equal(blockedCsrf.authenticated, false);
+
+  const trustedPost = new Request('https://sheets.vz.gay/api/documents', {
+    method: 'POST',
+    headers: {
+      Cookie: 'vzdesk_session=valid-sess-cookie',
+      Origin: 'https://sheets.vz.gay',
+    },
+  });
+  const allowedCsrf = await authenticateWorkerRequest(
+    trustedPost,
+    { OIDC_ISSUER: 'https://accounts.vz.gay' },
+    { resolveSessionCookie: cookieResolver }
+  );
+  assert.equal(allowedCsrf.authenticated, true);
+  assert.equal(allowedCsrf.user?.authMethod, 'session-cookie');
+  assert.equal(allowedCsrf.user?.vzMail, 'nabhan@imy.li');
+});
+
 test('Worker auth middleware is strict in production (ignores spoofed X-Forwarded-Host) and falls back only on localhost', async () => {
   clearAuth0VerifyCaches();
   const { jwks, signJwt } = await generateTestRsaJwks();

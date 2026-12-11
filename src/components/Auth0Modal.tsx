@@ -31,7 +31,8 @@ interface Auth0ModalProps {
   onSignOut: () => void;
 }
 
-const GALBAY_SERVICES = [
+const ECOSYSTEM_SERVICES = [
+  { name: 'Akun Saya', host: 'myaccount.vz.gay', href: 'https://myaccount.vz.gay' },
   { name: 'VZ Desk (17 Apps)', host: 'desk.vz.gay + *.vz.gay' },
   { name: 'VZ View (UGC SEO)', host: 'view.vz.gay + pub.vz.gay' },
   { name: 'VZ Mail', host: 'mail.vz.gay' },
@@ -96,7 +97,7 @@ export function Auth0Modal({
     if (!email) {
       setBlockFeedback({
         kind: 'error',
-        text: isId ? 'Masukkan alamat email SSO yang ingin diblokir.' : 'Enter an SSO email address to block.',
+        text: isId ? 'Masukkan alamat email Akun VZ yang ingin diblokir.' : 'Enter a VZ Account email address to block.',
       });
       return;
     }
@@ -175,7 +176,7 @@ export function Auth0Modal({
           <button
             type="button"
             onClick={onClose}
-            aria-label="Close SSO Account panel"
+            aria-label={isId ? 'Tutup panel Akun VZ' : 'Close VZ Account panel'}
             className="p-1.5 rounded-lg text-slate-400 hover:text-slate-900 dark:hover:text-white cursor-pointer"
           >
             <X className="w-4 h-4" />
@@ -194,7 +195,7 @@ export function Auth0Modal({
                   : 'border-transparent text-slate-500 hover:text-slate-900 dark:hover:text-white'
               }`}
             >
-              {isId ? 'Akun SSO' : 'SSO Account'}
+              {isId ? 'Akun VZ' : 'VZ Account'}
             </button>
             <button
               type="button"
@@ -246,7 +247,7 @@ export function Auth0Modal({
                     required
                     value={blockEmailInput}
                     onChange={(e) => setBlockEmailInput(e.target.value)}
-                    placeholder={isId ? 'Email SSO yang diblokir...' : 'SSO email to block...'}
+                    placeholder={isId ? 'Email Akun VZ yang diblokir...' : 'VZ Account email to block...'}
                     className="px-3 py-2 rounded-lg bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] text-xs font-mono text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-rose-600/40"
                   />
                   <input
@@ -322,8 +323,8 @@ export function Auth0Modal({
                   </div>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400">
                     {isId
-                      ? 'Anda dapat memblokir email SSO dari formulir di atas, daftar Dibagikan ke Saya, VZ Chat, atau VZ Contacts.'
-                      : 'You can block SSO emails above or from Shared With Me, VZ Chat, and VZ Contacts.'}
+                      ? 'Anda dapat memblokir email Akun VZ dari formulir di atas, daftar Dibagikan ke Saya, VZ Chat, atau VZ Contacts.'
+                      : 'You can block VZ Account emails above or from Shared With Me, VZ Chat, and VZ Contacts.'}
                   </p>
                 </div>
               ) : (
@@ -389,7 +390,7 @@ export function Auth0Modal({
                     ) : (
                       <div
                         className="w-11 h-11 rounded-full flex items-center justify-center text-sm font-semibold text-white shrink-0"
-                        style={{ backgroundColor: user.color }}
+                        style={{ backgroundColor: user.color || '#2563EB' }}
                       >
                         {getInitials(user.name)}
                       </div>
@@ -402,22 +403,31 @@ export function Auth0Modal({
                         </span>
                         <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400 font-mono text-[11px] shrink-0">
                           <CheckCircle2 className="w-3.5 h-3.5" />
-                          <span>SSO</span>
+                          <span>{isId ? 'Akun VZ' : 'VZ Account'}</span>
                         </span>
                       </div>
                       <div className="font-mono text-xs text-slate-600 dark:text-slate-300 truncate">
                         {user.email}
                       </div>
-                      {user.sub && (
+                      {user.vzMail && user.vzMail.toLowerCase() !== user.email.toLowerCase() && (
                         <div className="mt-0.5 font-mono text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                          {user.sub}
+                          {user.vzMail}
                         </div>
                       )}
                     </div>
                   </div>
 
-                  <div className="flex items-center justify-between gap-3 pt-3 border-t border-slate-100 dark:border-[#1E232D] text-xs text-slate-500 dark:text-slate-400">
-                    <span className="font-mono truncate">{auth0Config.domain}</span>
+                  <div className="flex flex-wrap items-center justify-between gap-2.5 pt-3 border-t border-slate-100 dark:border-[#1E232D] text-xs">
+                    <a
+                      href={auth0Config.myAccountUrl || 'https://myaccount.vz.gay'}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      data-testid="auth-modal-myaccount-link"
+                      className="py-1.5 px-3 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium inline-flex items-center gap-1.5 transition-colors shrink-0 whitespace-nowrap"
+                    >
+                      <span>{isId ? 'Kelola Akun VZ' : 'Manage VZ Account'}</span>
+                      <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                    </a>
                     <button
                       type="button"
                       onClick={() => {
@@ -460,23 +470,34 @@ export function Auth0Modal({
                 </div>
               )}
 
-              {/* Connected Galbay SSO Services Matrix */}
+              {/* Connected vz.gay Ecosystem Services Matrix */}
               <div className="pt-4 border-t border-slate-200 dark:border-[#232732] space-y-2.5">
                 <div className="text-xs font-medium text-slate-700 dark:text-slate-300">
                   {isId
-                    ? 'Layanan Ekosistem vz.gay (1 Akun Galbay SSO)'
-                    : 'Connected vz.gay Ecosystem Services (1 Galbay SSO Account)'}
+                    ? 'Layanan Ekosistem vz.gay (1 Akun VZ)'
+                    : 'Connected vz.gay Ecosystem Services (1 VZ Account)'}
                 </div>
                 <div className="divide-y divide-slate-100 dark:divide-[#1E232D] border-t border-b border-slate-200 dark:border-[#232732] text-xs">
-                  {GALBAY_SERVICES.map((svc) => (
+                  {ECOSYSTEM_SERVICES.map((svc) => (
                     <div key={svc.name} className="py-2.5 flex items-center justify-between gap-2">
                       <div className="min-w-0">
-                        <span className="font-medium text-slate-900 dark:text-white">{svc.name}</span>
+                        {svc.href ? (
+                          <a
+                            href={svc.href}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="font-medium text-blue-600 dark:text-blue-400 hover:underline"
+                          >
+                            {svc.name}
+                          </a>
+                        ) : (
+                          <span className="font-medium text-slate-900 dark:text-white">{svc.name}</span>
+                        )}
                         <span className="ml-2 font-mono text-[11px] text-slate-500">{svc.host}</span>
                       </div>
                       <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400 font-mono text-[11px] shrink-0">
                         <CheckCircle2 className="w-3.5 h-3.5" />
-                        <span>SSO</span>
+                        <span>{isId ? 'Aktif' : 'Active'}</span>
                       </span>
                     </div>
                   ))}

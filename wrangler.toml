@@ -75,8 +75,13 @@ PORTAL_URL = "https://vz.gay"
 ANF_INTERNAL_HOST = "anf.vz.gay"
 UGC_CANONICAL_HOST = "view.vz.gay"
 UGC_ALIAS_HOST = "pub.vz.gay"
+# Akun VZ OIDC PKCE (S256) & Ecosystem Profile Portal
+OIDC_ISSUER = "https://accounts.vz.gay"
+OIDC_CLIENT_ID = "vzdesk"
+OIDC_REDIRECT_URI = "https://desk.vz.gay/auth/callback"
+MYACCOUNT_URL = "https://myaccount.vz.gay"
 AUTH0_DOMAIN = "accounts.vz.gay"
-AUTH0_CLIENT_ID = "SD97tiMzc5D7oIrpVVWf6UN5xX0xjLBO"
+AUTH0_CLIENT_ID = "vzdesk"
 AUTH0_AUDIENCE = ""
 MAIL_ORIGIN = "https://mail.vz.gay"
 LINKS_ORIGIN = "https://links.vz.gay"
@@ -84,10 +89,15 @@ FILES_ORIGIN = "https://files.vz.gay"
 BREVO_SENDER_EMAIL = "noreply@imy.li"
 BREVO_SENDER_NAME = "VZ Desk Moderation & Trust"
 BREVO_MODERATION_RECIPIENTS = "abuse@imy.li,legal@vz.gay"
-# Note: AUTH0_CLIENT_ID is a public Auth0 SPA identifier (Token Endpoint Auth Method = none).
-# Keep private secrets like GEMINI_API_KEY and BREVO_API_KEY exclusively in Cloudflare Secrets:
+# Keep private secrets exclusively in Cloudflare Secrets:
+# npx wrangler secret put INTERNAL_RPC_SECRET
 # npx wrangler secret put GEMINI_API_KEY
 # npx wrangler secret put BREVO_API_KEY
+#
+# Optional Cloudflare Service Binding to `vzaccounts` Worker for zero-latency JWKS/Token/UserInfo:
+# [[services]]
+# binding = "VZACCOUNTS"
+# service = "vzaccounts"
 
 # =============================================================================
 # 1. MODULAR 22-DATABASE CLOUDFLARE D1 TOPOLOGY (22 × 10 GB = 220 GB · Zero-CLI Auto-DDL)

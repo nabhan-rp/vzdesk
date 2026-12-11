@@ -5,6 +5,7 @@ import {
   ChevronRight,
   Cloud,
   CloudOff,
+  ExternalLink,
   FileUp,
   Globe,
   HelpCircle,
@@ -158,6 +159,34 @@ export function TopBar({
   const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
   const [presencePopoverOpen, setPresencePopoverOpen] = useState(false);
   const presenceContainerRef = useRef<HTMLDivElement | null>(null);
+  const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  const [avatarFailed, setAvatarFailed] = useState(false);
+  const accountMenuContainerRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    setAvatarFailed(false);
+  }, [user?.picture]);
+
+  useEffect(() => {
+    if (!accountMenuOpen) return;
+    const onPointerDown = (event: MouseEvent) => {
+      if (
+        accountMenuContainerRef.current &&
+        !accountMenuContainerRef.current.contains(event.target as Node)
+      ) {
+        setAccountMenuOpen(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setAccountMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [accountMenuOpen]);
   const [titleDraft, setTitleDraft] = useState(activeDoc?.title ?? '');
   const titleDraftRef = useRef(titleDraft);
   const isTitleFocusedRef = useRef(false);
@@ -850,8 +879,8 @@ export function TopBar({
               aria-label={t.topBar.aiThink}
               title={
                 lang === 'id'
-                  ? 'Penalaran AI Multi-Model (Workers AI & Gemini Lite)'
-                  : 'Multi-Model AI Reasoning (Workers AI & Gemini Lite)'
+                  ? 'Penalaran AI Multi-Model'
+                  : 'Multi-Model AI Reasoning'
               }
               className={`hidden md:inline-flex items-center gap-1.5 px-2 py-1.5 rounded-lg border text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
                 aiOpen
@@ -910,8 +939,8 @@ export function TopBar({
             aria-label={t.topBar.aiThink}
             title={
               lang === 'id'
-                ? 'Penalaran AI Multi-Model (Workers AI & Gemini Lite)'
-                : 'Multi-Model AI Reasoning (Workers AI & Gemini Lite)'
+                ? 'Penalaran AI Multi-Model'
+                : 'Multi-Model AI Reasoning'
             }
             className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
               aiOpen
@@ -1000,20 +1029,105 @@ export function TopBar({
           {isDark ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
         </button>
 
-        {/* Account button shown on Home/Workspace views, intentionally hidden inside Editor to prevent title clipping */}
+        {/* Account / Avatar menu shown on Home/Workspace views, intentionally hidden inside Editor to prevent title clipping */}
         {!isEditor && (
-          <button
-            type="button"
-            onClick={onOpenAuth}
-            data-testid="topbar-account-btn"
-            aria-label={isSignedIn && user ? user.name : t.topBar.authSignIn}
-            className="inline-flex items-center gap-1.5 px-2 sm:px-3 py-1.5 rounded-lg bg-slate-900 dark:bg-white text-white dark:text-slate-900 hover:bg-slate-800 dark:hover:bg-slate-100 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap"
-          >
-            <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
-            <span className="hidden sm:inline max-w-[140px] truncate">
-              {isSignedIn && user ? user.name : t.topBar.authSignIn}
-            </span>
-          </button>
+          <div ref={accountMenuContainerRef} className="relative">
+            <button
+              type="button"
+              onClick={() => {
+                if (isSignedIn && user) {
+                  setAccountMenuOpen((prev) => !prev);
+                } else {
+                  onOpenAuth();
+                }
+              }}
+              data-testid="topbar-account-btn"
+              aria-haspopup={isSignedIn && user ? 'menu' : undefined}
+              aria-expanded={isSignedIn && user ? accountMenuOpen : undefined}
+              aria-label={isSignedIn && user ? user.name : t.topBar.authSignIn}
+              className="inline-flex items-center gap-1.5 px-2 sm:px-3 py-1.5 rounded-lg bg-slate-900 dark:bg-white text-white dark:text-slate-900 hover:bg-slate-800 dark:hover:bg-slate-100 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap"
+            >
+              {isSignedIn && user ? (
+                user.picture && !avatarFailed ? (
+                  <img
+                    src={user.picture}
+                    alt={user.name}
+                    referrerPolicy="no-referrer"
+                    onError={() => setAvatarFailed(true)}
+                    className="w-4 h-4 rounded-full object-cover shrink-0"
+                  />
+                ) : (
+                  <span
+                    aria-hidden="true"
+                    className="w-4 h-4 rounded-full inline-flex items-center justify-center text-[9px] font-semibold text-white shrink-0"
+                    style={{ backgroundColor: user.color || '#2563EB' }}
+                  >
+                    {(user.name || 'VZ').trim().slice(0, 2).toUpperCase()}
+                  </span>
+                )
+              ) : (
+                <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+              )}
+              <span className="hidden sm:inline max-w-[140px] truncate">
+                {isSignedIn && user ? user.name : t.topBar.authSignIn}
+              </span>
+            </button>
+
+            {isSignedIn && user && accountMenuOpen && (
+              <div
+                role="menu"
+                data-testid="topbar-account-menu"
+                className="absolute right-0 mt-1.5 w-64 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] shadow-xl py-1.5 z-50"
+              >
+                <div className="px-3.5 py-2.5 border-b border-slate-100 dark:border-[#1E232D]">
+                  <div className="text-xs font-semibold text-slate-900 dark:text-white truncate">
+                    {user.name}
+                  </div>
+                  <div className="font-mono text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                    {user.email}
+                  </div>
+                  {user.vzMail && user.vzMail.toLowerCase() !== user.email.toLowerCase() && (
+                    <div className="font-mono text-[11px] text-blue-600 dark:text-blue-400 truncate mt-0.5">
+                      {user.vzMail}
+                    </div>
+                  )}
+                </div>
+
+                <div className="p-1.5 space-y-0.5">
+                  <a
+                    href="https://myaccount.vz.gay"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    role="menuitem"
+                    data-testid="topbar-myaccount-link"
+                    onClick={() => setAccountMenuOpen(false)}
+                    className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-xs font-medium text-blue-700 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-500/10 transition-colors"
+                  >
+                    <span className="truncate">
+                      {lang === 'id' ? 'Kelola Akun VZ' : 'Manage VZ Account'}
+                    </span>
+                    <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                  </a>
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    data-testid="topbar-open-account-modal-btn"
+                    onClick={() => {
+                      setAccountMenuOpen(false);
+                      onOpenAuth();
+                    }}
+                    className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1C202B] transition-colors cursor-pointer"
+                  >
+                    <span className="truncate">
+                      {lang === 'id' ? 'Pengaturan & Daftar Blokir' : 'Account & Blocked Users'}
+                    </span>
+                    <ShieldCheck className="w-3.5 h-3.5 shrink-0 text-slate-400" />
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
         )}
       </div>
 
