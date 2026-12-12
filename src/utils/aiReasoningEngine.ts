@@ -19,6 +19,7 @@ export type AiModelGroupId = 'workers-ai-fast' | 'workers-ai-reasoning' | 'gemin
 export type AiReasoningMode = 'fast' | 'deep' | 'audit' | 'editorial';
 export type AiContextScope = 'active_doc' | 'workspace';
 export type GeminiThinkingSupport = 'none' | 'minimal_to_high' | 'low_to_xhigh';
+export type WorkersAiApiFormat = 'chat' | 'responses';
 
 export interface AiReasoningModelOption {
   id: string;
@@ -31,6 +32,10 @@ export interface AiReasoningModelOption {
   billingNoteEn: string;
   supportsCotTags: boolean;
   geminiThinkingSupport: GeminiThinkingSupport;
+  /** Cloudflare Workers AI protocol format: standard `messages` vs OpenAI Responses API `input`. */
+  workersAiApiFormat?: WorkersAiApiFormat;
+  /** True when the Workers AI model supports native `reasoning_effort` / `reasoning.effort`. */
+  workersAiReasoningEffort?: boolean;
   recommendedForId: string;
   recommendedForEn: string;
 }
@@ -124,6 +129,8 @@ export interface AiChatThread {
   messages: AiChatMessage[];
   createdAt: string;
   updatedAt: string;
+  /** Soft-delete ISO timestamp when moved to Recycle Bin (14-day retention in isolated DB_AI). */
+  deletedAt?: string | null;
 }
 
 export interface AiHistoryTurn {
@@ -198,41 +205,14 @@ export const AI_REASONING_MODELS: AiReasoningModelOption[] = [
     billingNoteEn: 'Low Neurons · 10k free/day',
     supportsCotTags: false,
     geminiThinkingSupport: 'none',
-    recommendedForId: 'Default cepat & hemat kuota untuk ringkasan, draf, dan pencarian lintas berkas.',
-    recommendedForEn: 'Fast, low-neuron default for summaries, drafts, and workspace synthesis.',
+    workersAiApiFormat: 'chat',
+    recommendedForId: 'Default cepat & stabil untuk ringkasan, draf, dan pencarian lintas berkas.',
+    recommendedForEn: 'Fast, stable low-neuron default for summaries, drafts, and workspace synthesis.',
   },
   {
-    id: '@cf/google/gemma-3-12b-it',
-    label: 'Gemma 3 12B IT',
-    shortLabel: 'Gemma 3 12B IT',
-    provider: 'workers-ai',
-    group: 'workers-ai-fast',
-    neuronTier: 'low',
-    billingNoteId: 'Hemat Neuron · 10rb gratis/hari',
-    billingNoteEn: 'Low Neurons · 10k free/day',
-    supportsCotTags: false,
-    geminiThinkingSupport: 'none',
-    recommendedForId: 'Kualitas bahasa Indonesia & editorial halus langsung di Workers AI.',
-    recommendedForEn: 'Polished multilingual writing and analysis directly on Workers AI.',
-  },
-  {
-    id: '@cf/google/gemma-7b-it-lora',
-    label: 'Gemma 7B IT',
-    shortLabel: 'Gemma 7B IT',
-    provider: 'workers-ai',
-    group: 'workers-ai-fast',
-    neuronTier: 'low',
-    billingNoteId: 'Hemat Neuron · 10rb gratis/hari',
-    billingNoteEn: 'Low Neurons · 10k free/day',
-    supportsCotTags: false,
-    geminiThinkingSupport: 'none',
-    recommendedForId: 'Ringan untuk catatan cepat, revisi paragraf, dan poin presentasi.',
-    recommendedForEn: 'Lightweight for quick notes, edits, and slide bullet generation.',
-  },
-  {
-    id: '@cf/meta/llama-3.2-3b-instruct',
-    label: 'Llama 3.2 3B Instruct',
-    shortLabel: 'Llama 3.2 3B',
+    id: '@cf/ibm-granite/granite-4.0-h-micro',
+    label: 'Granite 4.0 Micro (Ultra Hemat)',
+    shortLabel: 'Granite 4.0 Micro',
     provider: 'workers-ai',
     group: 'workers-ai-fast',
     neuronTier: 'low',
@@ -240,13 +220,44 @@ export const AI_REASONING_MODELS: AiReasoningModelOption[] = [
     billingNoteEn: 'Ultra-Low Neurons',
     supportsCotTags: false,
     geminiThinkingSupport: 'none',
-    recommendedForId: 'Konsumsi neuron terendah untuk klasifikasi cepat & draf singkat.',
-    recommendedForEn: 'Lowest neuron usage for rapid classification and short drafts.',
+    workersAiApiFormat: 'chat',
+    recommendedForId: 'Konsumsi neuron paling hemat untuk catatan cepat, klasifikasi, dan revisi singkat.',
+    recommendedForEn: 'Ultra-low neuron consumption for quick notes, classification, and short edits.',
   },
   {
-    id: '@cf/mistral/mistral-7b-instruct-v0.2',
-    label: 'Mistral 7B Instruct v0.2',
-    shortLabel: 'Mistral 7B v0.2',
+    id: '@cf/meta/llama-4-scout-17b-16e-instruct',
+    label: 'Llama 4 Scout 17B (131K Konteks)',
+    shortLabel: 'Llama 4 Scout 17B',
+    provider: 'workers-ai',
+    group: 'workers-ai-fast',
+    neuronTier: 'low',
+    billingNoteId: 'Hemat Neuron · 131K konteks',
+    billingNoteEn: 'Low Neurons · 131K context',
+    supportsCotTags: false,
+    geminiThinkingSupport: 'none',
+    workersAiApiFormat: 'chat',
+    recommendedForId: 'Arsitektur MoE Meta generasi baru untuk analisis dokumen panjang & sintesis cepat.',
+    recommendedForEn: 'Next-gen Meta MoE architecture for long-document analysis and fast synthesis.',
+  },
+  {
+    id: '@cf/google/gemma-4-26b-a4b-it',
+    label: 'Gemma 4 26B A4B IT',
+    shortLabel: 'Gemma 4 26B IT',
+    provider: 'workers-ai',
+    group: 'workers-ai-fast',
+    neuronTier: 'low',
+    billingNoteId: 'Hemat Neuron · MoE 4B aktif',
+    billingNoteEn: 'Efficient MoE · 4B active',
+    supportsCotTags: false,
+    geminiThinkingSupport: 'none',
+    workersAiApiFormat: 'chat',
+    recommendedForId: 'Kualitas bahasa Indonesia & editorial halus generasi Gemma 4 langsung di Workers AI.',
+    recommendedForEn: 'Polished multilingual writing and editorial refinement directly on Workers AI.',
+  },
+  {
+    id: '@cf/mistralai/mistral-small-3.1-24b-instruct',
+    label: 'Mistral Small 3.1 24B',
+    shortLabel: 'Mistral Small 3.1',
     provider: 'workers-ai',
     group: 'workers-ai-fast',
     neuronTier: 'low',
@@ -254,52 +265,91 @@ export const AI_REASONING_MODELS: AiReasoningModelOption[] = [
     billingNoteEn: 'Low Neurons · 10k free/day',
     supportsCotTags: false,
     geminiThinkingSupport: 'none',
-    recommendedForId: 'Terstruktur untuk garis besar laporan, SOP, dan diagram alir.',
-    recommendedForEn: 'Structured output for reports, SOPs, and flowchart steps.',
+    workersAiApiFormat: 'chat',
+    recommendedForId: 'Terstruktur untuk garis besar laporan, SOP, formulir, dan diagram alir.',
+    recommendedForEn: 'Structured output for reports, SOPs, forms, and flowchart steps.',
   },
   {
-    id: '@cf/qwen/qwen1.5-7b-chat-awq',
-    label: 'Qwen 1.5 7B Chat AWQ',
-    shortLabel: 'Qwen 1.5 7B AWQ',
+    id: '@cf/openai/gpt-oss-20b',
+    label: 'GPT-OSS 20B (128K · Cepat)',
+    shortLabel: 'GPT-OSS 20B',
     provider: 'workers-ai',
     group: 'workers-ai-fast',
     neuronTier: 'low',
-    billingNoteId: 'Hemat Neuron · 10rb gratis/hari',
-    billingNoteEn: 'Low Neurons · 10k free/day',
-    supportsCotTags: false,
+    billingNoteId: 'Efisien · 128K konteks',
+    billingNoteEn: 'Efficient · 128K context',
+    supportsCotTags: true,
     geminiThinkingSupport: 'none',
-    recommendedForId: 'Cepat untuk olah tabel CSV, rumus dasar, dan tanya-jawab ringkas.',
-    recommendedForEn: 'Snappy for CSV tables, basic formulas, and concise Q&A.',
+    workersAiApiFormat: 'responses',
+    workersAiReasoningEffort: true,
+    recommendedForId: 'Model open-weight OpenAI berlatensi rendah dengan penalaran ringkas & tabel rapi.',
+    recommendedForEn: 'Low-latency OpenAI open-weight model with crisp reasoning and clean tables.',
   },
 
-  // Group 2: Cloudflare Workers AI — Deep Reasoning & STEM (Shares 10k free daily Neurons, higher neuron consumption per token -> pay-as-you-go $0.011/1k over 10k/day)
+  // Group 2: Cloudflare Workers AI — Deep Reasoning & Frontier (Shares 10k free daily Neurons, higher neuron consumption per token -> pay-as-you-go $0.011/1k over 10k/day)
   {
-    id: '@cf/deepseek-ai/deepseek-r1-distill-qwen-32b',
-    label: 'DeepSeek R1 Distill Qwen 32B (CoT)',
-    shortLabel: 'DeepSeek R1 32B',
+    id: '@cf/deepseek-ai/deepseek-v4.1-flash-1017',
+    label: 'DeepSeek V4.1 Flash (1M · CoT)',
+    shortLabel: 'DeepSeek V4.1 Flash',
     provider: 'workers-ai',
     group: 'workers-ai-reasoning',
     neuronTier: 'high',
-    billingNoteId: 'Neuron Tinggi · 10rb gratis/hari lalu PAYG',
-    billingNoteEn: 'Higher Neurons · 10k free/day then PAYG',
+    billingNoteId: 'Penalaran 1M Konteks · PAYG',
+    billingNoteEn: '1M Context Reasoning · PAYG',
     supportsCotTags: true,
     geminiThinkingSupport: 'none',
-    recommendedForId: 'Penalaran bertahap (Chain-of-Thought) untuk audit argumen & analisis mendalam.',
-    recommendedForEn: 'Chain-of-Thought step-by-step reasoning for deep audits and analysis.',
+    workersAiApiFormat: 'chat',
+    workersAiReasoningEffort: true,
+    recommendedForId: 'Penerus resmi DeepSeek R1 dengan penalaran bertahap (reasoning_effort) & konteks 1M token.',
+    recommendedForEn: 'Official successor to DeepSeek R1 with native reasoning_effort and 1M context.',
   },
   {
-    id: '@cf/qwen/qwq-32b',
-    label: 'Qwen QwQ 32B (STEM & Logika)',
-    shortLabel: 'Qwen QwQ 32B',
+    id: '@cf/qwen/qwen3.8-27b',
+    label: 'Qwen 3.8 27B (262K · STEM)',
+    shortLabel: 'Qwen 3.8 27B',
     provider: 'workers-ai',
     group: 'workers-ai-reasoning',
     neuronTier: 'high',
-    billingNoteId: 'Neuron Tinggi · 10rb gratis/hari lalu PAYG',
-    billingNoteEn: 'Higher Neurons · 10k free/day then PAYG',
+    billingNoteId: 'Penalaran STEM · 262K konteks',
+    billingNoteEn: 'STEM Reasoning · 262K context',
     supportsCotTags: true,
     geminiThinkingSupport: 'none',
-    recommendedForId: 'Spesialis penalaran VZ Math, VZ Ekonometrics, rumus Sheets, dan logika.',
-    recommendedForEn: 'Specialized for VZ Math, VZ Ekonometrics, formulas, and logic.',
+    workersAiApiFormat: 'chat',
+    workersAiReasoningEffort: true,
+    recommendedForId: 'Penerus QwQ 32B untuk VZ Math, VZ Ekonometrics, rumus Sheets, dan logika analitik.',
+    recommendedForEn: 'Successor to QwQ 32B for VZ Math, VZ Ekonometrics, formulas, and analytic logic.',
+  },
+  {
+    id: '@cf/openai/gpt-oss-120b',
+    label: 'GPT-OSS 120B (128K · Mendalam)',
+    shortLabel: 'GPT-OSS 120B',
+    provider: 'workers-ai',
+    group: 'workers-ai-reasoning',
+    neuronTier: 'high',
+    billingNoteId: 'Neuron Tinggi · 128K konteks',
+    billingNoteEn: 'High Reasoning · 128K context',
+    supportsCotTags: true,
+    geminiThinkingSupport: 'none',
+    workersAiApiFormat: 'responses',
+    workersAiReasoningEffort: true,
+    recommendedForId: 'Penalaran produksi kelas berat OpenAI open-weight untuk audit argumen & strategi.',
+    recommendedForEn: 'Production-grade OpenAI open-weight high-reasoning model for deep audits.',
+  },
+  {
+    id: '@cf/zai-org/glm-5.3',
+    label: 'GLM 5.3 (1M · Analitik)',
+    shortLabel: 'GLM 5.3',
+    provider: 'workers-ai',
+    group: 'workers-ai-reasoning',
+    neuronTier: 'high',
+    billingNoteId: 'Konteks 1M+ · Penalaran & Struktur',
+    billingNoteEn: '1M+ Context · Structured Reasoning',
+    supportsCotTags: true,
+    geminiThinkingSupport: 'none',
+    workersAiApiFormat: 'chat',
+    workersAiReasoningEffort: true,
+    recommendedForId: 'Sintesis terstruktur lintas banyak berkas, audit kode/rumus, dan konteks sangat luas.',
+    recommendedForEn: 'Structured synthesis across many files, formula audits, and 1M+ context.',
   },
   {
     id: '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
@@ -312,8 +362,9 @@ export const AI_REASONING_MODELS: AiReasoningModelOption[] = [
     billingNoteEn: 'Higher Neurons · 10k free/day then PAYG',
     supportsCotTags: false,
     geminiThinkingSupport: 'none',
-    recommendedForId: 'Sintesis mendalam lintas banyak berkas 17 aplikasi dan naskah panjang.',
-    recommendedForEn: 'High-accuracy synthesis across multiple workspace documents.',
+    workersAiApiFormat: 'chat',
+    recommendedForId: 'Model stabil andalan untuk sintesis mendalam lintas banyak berkas dan naskah panjang.',
+    recommendedForEn: 'Proven stable model for high-accuracy synthesis across workspace documents.',
   },
 
   // Group 3: Google Gemini / Gemma Lite Server (Uses GEMINI_API_KEY secret on server; no expensive flagship models)
@@ -438,6 +489,30 @@ export const AI_REASONING_MODES: AiReasoningModeOption[] = [
   },
 ];
 
+/**
+ * Transparent migration map from retired/deprecated Cloudflare Workers AI model IDs
+ * (including the 2025-10-01 and 2026-11-20 catalog deprecations returning HTTP 410 / 5028)
+ * to their active 2026 successors so saved browser prefs and D1 threads never fail.
+ */
+export const DEPRECATED_AI_MODEL_MIGRATIONS: Record<string, string> = {
+  '@cf/deepseek-ai/deepseek-r1-distill-qwen-32b': '@cf/deepseek-ai/deepseek-v4.1-flash-1017',
+  '@cf/deepseek-ai/deepseek-v4-pro-0813': '@cf/deepseek-ai/deepseek-v4.1-flash-1017',
+  '@cf/deepseek-ai/deepseek-v4-flash-0731': '@cf/deepseek-ai/deepseek-v4.1-flash-1017',
+  '@cf/qwen/qwq-32b': '@cf/qwen/qwen3.8-27b',
+  '@cf/qwen/qwen3-30b-a3b-fp8': '@cf/qwen/qwen3.8-27b',
+  '@cf/qwen/qwen1.5-7b-chat-awq': '@cf/qwen/qwen3.8-27b',
+  '@cf/google/gemma-3-12b-it': '@cf/google/gemma-4-26b-a4b-it',
+  '@cf/google/gemma-7b-it-lora': '@cf/google/gemma-4-26b-a4b-it',
+  '@cf/google/gemma-2b-it-lora': '@cf/google/gemma-4-26b-a4b-it',
+  '@cf/meta/llama-3.2-3b-instruct': '@cf/ibm-granite/granite-4.0-h-micro',
+  '@cf/meta/llama-3.2-1b-instruct': '@cf/ibm-granite/granite-4.0-h-micro',
+  '@cf/meta/llama-3.1-8b-instruct-fp8': '@cf/meta/llama-3.1-8b-instruct-fast',
+  '@cf/mistral/mistral-7b-instruct-v0.2': '@cf/mistralai/mistral-small-3.1-24b-instruct',
+  '@hf/mistral/mistral-7b-instruct-v0.2': '@cf/mistralai/mistral-small-3.1-24b-instruct',
+  '@cf/zai-org/glm-5.2': '@cf/zai-org/glm-5.3',
+  '@cf/zai-org/glm-5.3-flash': '@cf/zai-org/glm-5.3',
+};
+
 const MODEL_BY_ID = new Map<string, AiReasoningModelOption>(
   AI_REASONING_MODELS.map((m) => [m.id, m])
 );
@@ -448,6 +523,10 @@ export function resolveAuthorizedAiModel(requestedModel?: string | null): AiReas
   const clean = (requestedModel || '').trim();
   if (clean && MODEL_BY_ID.has(clean)) {
     return MODEL_BY_ID.get(clean)!;
+  }
+  const migrated = clean ? DEPRECATED_AI_MODEL_MIGRATIONS[clean] : undefined;
+  if (migrated && MODEL_BY_ID.has(migrated)) {
+    return MODEL_BY_ID.get(migrated)!;
   }
   return MODEL_BY_ID.get(DEFAULT_AI_REASONING_MODEL)!;
 }
@@ -464,6 +543,56 @@ export function normalizeAiReasoningMode(mode?: string | null): AiReasoningMode 
 
 export function normalizeAiContextScope(scope?: string | null): AiContextScope {
   return scope === 'workspace' ? 'workspace' : 'active_doc';
+}
+
+export function resolveWorkersAiReasoningEffort(
+  mode: AiReasoningMode
+): 'low' | 'medium' | 'high' {
+  if (mode === 'fast' || mode === 'editorial') return 'low';
+  if (mode === 'audit') return 'medium';
+  return 'high';
+}
+
+/**
+ * Builds the exact Cloudflare Workers AI `env.AI.run(modelId, payload)` request body
+ * tailored to either standard Chat Completions (`messages` + optional `reasoning_effort`)
+ * or OpenAI Responses API (`input` + `instructions` + `reasoning: { effort }`, used by GPT-OSS 20B/120B).
+ */
+export function buildWorkersAiRunPayload(params: {
+  model: AiReasoningModelOption;
+  reasoningMode: AiReasoningMode;
+  systemInstruction: string;
+  historyMessages: AiHistoryTurn[];
+  userPrompt: string;
+}): Record<string, unknown> {
+  const maxTokens =
+    params.reasoningMode === 'fast' ? 900 : params.reasoningMode === 'deep' ? 2200 : 1500;
+  const effort = resolveWorkersAiReasoningEffort(params.reasoningMode);
+
+  if (params.model.workersAiApiFormat === 'responses') {
+    return {
+      instructions: params.systemInstruction,
+      input: [
+        ...params.historyMessages.map((h) => ({ role: h.role, content: h.content })),
+        { role: 'user', content: params.userPrompt },
+      ],
+      reasoning: { effort },
+      max_output_tokens: maxTokens,
+    };
+  }
+
+  const payload: Record<string, unknown> = {
+    messages: [
+      { role: 'system', content: params.systemInstruction },
+      ...params.historyMessages.map((h) => ({ role: h.role, content: h.content })),
+      { role: 'user', content: params.userPrompt },
+    ],
+    max_tokens: maxTokens,
+  };
+  if (params.model.workersAiReasoningEffort) {
+    payload.reasoning_effort = effort;
+  }
+  return payload;
 }
 
 export function resolveGeminiThinkingLevelForMode(
@@ -622,7 +751,9 @@ export function extractReasoningTrace(rawText: string): {
 }
 
 /**
- * Extracts text content (and optional reasoning_content) from heterogeneous Cloudflare Workers AI responses.
+ * Extracts text content (and optional reasoning_content / Responses API reasoning summaries)
+ * from heterogeneous Cloudflare Workers AI responses (Chat Completions, Responses API for GPT-OSS,
+ * and legacy `{ response }` envelopes).
  */
 export function extractWorkersAiResponseText(aiResult: unknown): {
   rawText: string;
@@ -637,11 +768,93 @@ export function extractWorkersAiResponseText(aiResult: unknown): {
   if (obj.result && typeof obj.result === 'object') {
     return extractWorkersAiResponseText(obj.result);
   }
-  // OpenAI-compatible choices array (used by DeepSeek R1, QwQ, Llama 3.3, Gemma 3)
+  // OpenAI Responses API format (used by @cf/openai/gpt-oss-20b & @cf/openai/gpt-oss-120b)
+  if (Array.isArray(obj.output) && obj.output.length > 0) {
+    const answerParts: string[] = [];
+    const reasoningParts: string[] = [];
+    for (const rawItem of obj.output) {
+      if (!rawItem || typeof rawItem !== 'object') continue;
+      const item = rawItem as Record<string, unknown>;
+      const itemType = typeof item.type === 'string' ? item.type : '';
+      if (itemType === 'reasoning') {
+        const blocks = Array.isArray(item.summary)
+          ? item.summary
+          : Array.isArray(item.content)
+          ? item.content
+          : [];
+        for (const blk of blocks) {
+          if (typeof blk === 'string' && blk.trim()) {
+            reasoningParts.push(blk.trim());
+          } else if (blk && typeof blk === 'object') {
+            const b = blk as Record<string, unknown>;
+            const txt =
+              typeof b.text === 'string'
+                ? b.text
+                : typeof b.reasoning === 'string'
+                ? b.reasoning
+                : '';
+            if (txt.trim()) reasoningParts.push(txt.trim());
+          }
+        }
+        if (typeof item.text === 'string' && item.text.trim()) {
+          reasoningParts.push(item.text.trim());
+        }
+      } else if (itemType === 'message' || Array.isArray(item.content)) {
+        const blocks = Array.isArray(item.content) ? item.content : [];
+        for (const blk of blocks) {
+          if (typeof blk === 'string' && blk.trim()) {
+            answerParts.push(blk.trim());
+          } else if (blk && typeof blk === 'object') {
+            const b = blk as Record<string, unknown>;
+            const bType = typeof b.type === 'string' ? b.type : '';
+            const txt =
+              typeof b.text === 'string'
+                ? b.text
+                : typeof b.output_text === 'string'
+                ? b.output_text
+                : '';
+            if (!txt.trim()) continue;
+            if (bType === 'reasoning' || bType === 'reasoning_text') {
+              reasoningParts.push(txt.trim());
+            } else {
+              answerParts.push(txt.trim());
+            }
+          }
+        }
+      }
+    }
+    const combinedAnswer =
+      answerParts.join('\n').trim() ||
+      (typeof obj.output_text === 'string' ? obj.output_text.trim() : '');
+    const combinedReasoning = reasoningParts.join('\n\n').trim() || undefined;
+    if (combinedAnswer || combinedReasoning) {
+      return {
+        rawText: combinedAnswer,
+        separateReasoning: combinedReasoning,
+      };
+    }
+  }
+  if (typeof obj.output_text === 'string' && obj.output_text.trim()) {
+    return { rawText: obj.output_text.trim() };
+  }
+  // OpenAI-compatible choices array (used by DeepSeek V4.1, Qwen 3.8, GLM 5.3, Llama 3.3/4, Gemma 4, Mistral Small 3.1)
   if (Array.isArray(obj.choices) && obj.choices.length > 0) {
     const first = obj.choices[0] as Record<string, unknown>;
     const msg = (first.message || first) as Record<string, unknown>;
-    const content = typeof msg.content === 'string' ? msg.content : '';
+    let content = '';
+    if (typeof msg.content === 'string') {
+      content = msg.content;
+    } else if (Array.isArray(msg.content)) {
+      content = msg.content
+        .map((part) => {
+          if (typeof part === 'string') return part;
+          if (part && typeof part === 'object' && typeof (part as Record<string, unknown>).text === 'string') {
+            return String((part as Record<string, unknown>).text);
+          }
+          return '';
+        })
+        .join('');
+    }
     const reasoning =
       typeof msg.reasoning_content === 'string'
         ? msg.reasoning_content

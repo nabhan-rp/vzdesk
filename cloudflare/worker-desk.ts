@@ -201,6 +201,7 @@ import {
   AI_THINK_CACHE_TTL_SECONDS,
   buildAiReasoningSystemInstruction,
   buildAiThinkCacheKey,
+  buildWorkersAiRunPayload,
   extractReasoningTrace,
   extractWorkersAiResponseText,
   FALLBACK_GEMINI_SERVER_MODEL,
@@ -265,11 +266,14 @@ import {
 import { loadUserCiteLibrary, saveUserCiteLibrary } from './d1/citeStore';
 import {
   deleteAiThreadFromD1,
+  emptyTrashedAiThreadsInD1,
   isValidAiThreadId,
   listAiThreadsFromD1,
   patchAiThreadMetaInD1,
   readAiEdgeCacheFromKv,
+  restoreAiThreadInD1,
   sanitizeAiChatThread,
+  softDeleteAiThreadInD1,
   upsertAiThreadInD1,
   writeAiEdgeCacheToKv,
 } from './d1/aiStore';
@@ -9610,6 +9614,31 @@ export default {
       return jsonRes(saved);
     }
 
+    if (pathname === '/api/ai/threads/empty-trash' && request.method === 'POST') {
+      const auth = await verifyAuth0Bearer(request, env);
+      const user = auth.user;
+      if (!auth.authenticated || !user) {
+        return buildWorkerUnauthorizedResponse(auth);
+      }
+      const emptied = await emptyTrashedAiThreadsInD1(env.DB_AI, user.sub);
+      return jsonRes(emptied);
+    }
+
+    const aiThreadRestoreMatch = /^\/api\/ai\/threads\/([a-zA-Z0-9_-]{6,80})\/restore$/.exec(pathname);
+    if (aiThreadRestoreMatch && request.method === 'POST') {
+      const auth = await verifyAuth0Bearer(request, env);
+      const user = auth.user;
+      if (!auth.authenticated || !user) {
+        return buildWorkerUnauthorizedResponse(auth);
+      }
+      const threadId = aiThreadRestoreMatch[1];
+      if (!isValidAiThreadId(threadId)) {
+        return jsonRes({ error: 'Invalid AI thread ID.' }, 400);
+      }
+      const restored = await restoreAiThreadInD1(env.DB_AI, user.sub, threadId);
+      return jsonRes(restored);
+    }
+
     const aiThreadMatch = /^\/api\/ai\/threads\/([a-zA-Z0-9_-]{6,80})$/.exec(pathname);
     if (aiThreadMatch && (request.method === 'PATCH' || request.method === 'DELETE')) {
       const auth = await verifyAuth0Bearer(request, env);
@@ -9622,8 +9651,15 @@ export default {
         return jsonRes({ error: 'Invalid AI thread ID.' }, 400);
       }
       if (request.method === 'DELETE') {
-        const deleted = await deleteAiThreadFromD1(env.DB_AI, user.sub, threadId);
-        return jsonRes(deleted);
+        const isPermanent =
+          url.searchParams.get('permanent') === '1' ||
+          url.searchParams.get('permanent') === 'true';
+        if (isPermanent) {
+          const deleted = await deleteAiThreadFromD1(env.DB_AI, user.sub, threadId);
+          return jsonRes(deleted);
+        }
+        const softDeleted = await softDeleteAiThreadInD1(env.DB_AI, user.sub, threadId);
+        return jsonRes(softDeleted);
       }
       let patchBody: { title?: string; pinned?: boolean };
       try {
@@ -9777,29 +9813,28 @@ export default {
       const runWorkersAiModel = async (
         modelId: string
       ): Promise<{ rawText: string; separateReasoning?: string }> => {
-        const maxTokens = reasoningMode === 'fast' ? 900 : reasoningMode === 'deep' ? 2200 : 1500;
-        const messages = [
-          { role: 'system', content: systemInstruction },
-          ...safeHistory.map((h) => ({ role: h.role, content: h.content })),
-          { role: 'user', content: fullPrompt },
-        ];
+        const modelSpec = resolveAuthorizedAiModel(modelId);
+        const runPayload = buildWorkersAiRunPayload({
+          model: modelSpec,
+          reasoningMode,
+          systemInstruction,
+          historyMessages: safeHistory,
+          userPrompt: fullPrompt,
+        });
         if (env.AI && typeof env.AI.run === 'function') {
-          const aiOutput = await env.AI.run(modelId, {
-            messages,
-            max_tokens: maxTokens,
-          });
+          const aiOutput = await env.AI.run(modelSpec.id, runPayload);
           return extractWorkersAiResponseText(aiOutput);
         }
         if (cfAccountId && cfApiToken) {
           const cfRes = await fetch(
-            `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(cfAccountId)}/ai/run/${modelId}`,
+            `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(cfAccountId)}/ai/run/${modelSpec.id}`,
             {
               method: 'POST',
               headers: {
                 'Content-Type': 'application/json',
                 Authorization: `Bearer ${cfApiToken}`,
               },
-              body: JSON.stringify({ messages, max_tokens: maxTokens }),
+              body: JSON.stringify(runPayload),
             }
           );
           const cfData = await cfRes.json();

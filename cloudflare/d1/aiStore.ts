@@ -20,6 +20,8 @@ import {
 const THREAD_ID_PATTERN = /^[a-zA-Z0-9_-]{6,80}$/;
 const MAX_THREADS_PER_USER = 100;
 const MAX_MESSAGES_PER_THREAD = 200;
+export const AI_RECYCLE_BIN_RETENTION_DAYS = 14;
+const AI_RECYCLE_BIN_RETENTION_MS = AI_RECYCLE_BIN_RETENTION_DAYS * 24 * 60 * 60 * 1000;
 
 const initializedAiDbs = new WeakSet<D1Database>();
 
@@ -47,15 +49,32 @@ export async function ensureAiDbSchemaReady(db: D1Database): Promise<boolean> {
           messages_json TEXT NOT NULL DEFAULT '[]',
           message_count INTEGER NOT NULL DEFAULT 0,
           created_at TEXT NOT NULL,
-          updated_at TEXT NOT NULL
+          updated_at TEXT NOT NULL,
+          deleted_at TEXT DEFAULT NULL
         )`
       )
       .run();
+
+    // Idempotent zero-CLI migration for existing production vzdesk_ai_db tables
+    try {
+      await db
+        .prepare(`ALTER TABLE ai_chat_threads ADD COLUMN deleted_at TEXT DEFAULT NULL`)
+        .run();
+    } catch {
+      // Column already exists — safe to ignore
+    }
 
     await db
       .prepare(
         `CREATE INDEX IF NOT EXISTS idx_ai_chat_threads_owner
          ON ai_chat_threads (owner_sub, pinned DESC, updated_at DESC)`
+      )
+      .run();
+
+    await db
+      .prepare(
+        `CREATE INDEX IF NOT EXISTS idx_ai_chat_threads_owner_deleted
+         ON ai_chat_threads (owner_sub, deleted_at, updated_at DESC)`
       )
       .run();
 
@@ -186,11 +205,13 @@ export function sanitizeAiChatThread(raw: unknown): AiChatThread | null {
     typeof obj.createdAt === 'string' && obj.createdAt.trim() ? obj.createdAt.trim().slice(0, 40) : now;
   const updatedAt =
     typeof obj.updatedAt === 'string' && obj.updatedAt.trim() ? obj.updatedAt.trim().slice(0, 40) : now;
+  const deletedAt =
+    typeof obj.deletedAt === 'string' && obj.deletedAt.trim() ? obj.deletedAt.trim().slice(0, 40) : null;
 
   return {
     id,
     title,
-    pinned,
+    pinned: deletedAt ? false : pinned,
     modelId,
     reasoningMode,
     scope,
@@ -198,6 +219,7 @@ export function sanitizeAiChatThread(raw: unknown): AiChatThread | null {
     messages,
     createdAt,
     updatedAt,
+    deletedAt,
   };
 }
 
@@ -215,6 +237,7 @@ interface AiThreadD1Row {
   message_count: number;
   created_at: string;
   updated_at: string;
+  deleted_at?: string | null;
 }
 
 function rowToAiThread(row: AiThreadD1Row): AiChatThread {
@@ -242,7 +265,7 @@ function rowToAiThread(row: AiThreadD1Row): AiChatThread {
   return {
     id: row.id,
     title: row.title,
-    pinned: Boolean(row.pinned),
+    pinned: Boolean(row.pinned) && !row.deleted_at,
     modelId: resolveAuthorizedAiModel(row.model_id).id,
     reasoningMode: normalizeAiReasoningMode(row.reasoning_mode),
     scope: normalizeAiContextScope(row.scope),
@@ -250,19 +273,41 @@ function rowToAiThread(row: AiThreadD1Row): AiChatThread {
     messages,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
+    deletedAt: row.deleted_at || null,
   };
+}
+
+export async function purgeExpiredTrashedAiThreadsInD1(
+  db: D1Database,
+  ownerSub: string,
+  nowMs = Date.now()
+): Promise<void> {
+  try {
+    const cutoffIso = new Date(nowMs - AI_RECYCLE_BIN_RETENTION_MS).toISOString();
+    await db
+      .prepare(
+        `DELETE FROM ai_chat_threads
+         WHERE owner_sub = ? AND deleted_at IS NOT NULL AND deleted_at < ?`
+      )
+      .bind(ownerSub, cutoffIso)
+      .run();
+  } catch {
+    // Non-fatal maintenance sweep
+  }
 }
 
 export async function listAiThreadsFromD1(
   db: D1Database | undefined,
-  ownerSub: string
-): Promise<AiThreadStoreStatus & { threads: AiChatThread[] }> {
+  ownerSub: string,
+  opts?: { nowMs?: number }
+): Promise<AiThreadStoreStatus & { threads: AiChatThread[]; trashedThreads: AiChatThread[] }> {
   if (!db) {
     return {
       bound: false,
       storageMode: 'local_only',
       databaseName: 'vzdesk_ai_db',
       threads: [],
+      trashedThreads: [],
     };
   }
   const ready = await ensureAiDbSchemaReady(db);
@@ -272,13 +317,17 @@ export async function listAiThreadsFromD1(
       storageMode: 'local_only',
       databaseName: 'vzdesk_ai_db',
       threads: [],
+      trashedThreads: [],
     };
   }
+  const nowMs = opts?.nowMs ?? Date.now();
   try {
+    await purgeExpiredTrashedAiThreadsInD1(db, ownerSub, nowMs);
+
     const res = await db
       .prepare(
         `SELECT id, owner_sub, owner_email, title, pinned, model_id, reasoning_mode, scope,
-                linked_doc_ids_json, messages_json, message_count, created_at, updated_at
+                linked_doc_ids_json, messages_json, message_count, created_at, updated_at, deleted_at
          FROM ai_chat_threads
          WHERE owner_sub = ?
          ORDER BY pinned DESC, updated_at DESC
@@ -287,11 +336,29 @@ export async function listAiThreadsFromD1(
       .bind(ownerSub, MAX_THREADS_PER_USER)
       .all<AiThreadD1Row>();
 
+    const all = (res.results || []).map(rowToAiThread);
+    const cutoffMs = nowMs - AI_RECYCLE_BIN_RETENTION_MS;
+    const threads: AiChatThread[] = [];
+    const trashedThreads: AiChatThread[] = [];
+    for (const item of all) {
+      if (item.deletedAt) {
+        const delMs = Date.parse(item.deletedAt);
+        if (Number.isFinite(delMs) && delMs < cutoffMs) continue;
+        trashedThreads.push(item);
+      } else {
+        threads.push(item);
+      }
+    }
+    trashedThreads.sort((a, b) =>
+      (b.deletedAt || b.updatedAt).localeCompare(a.deletedAt || a.updatedAt)
+    );
+
     return {
       bound: true,
       storageMode: 'd1_isolated',
       databaseName: 'vzdesk_ai_db',
-      threads: (res.results || []).map(rowToAiThread),
+      threads,
+      trashedThreads,
     };
   } catch {
     return {
@@ -299,6 +366,7 @@ export async function listAiThreadsFromD1(
       storageMode: 'local_only',
       databaseName: 'vzdesk_ai_db',
       threads: [],
+      trashedThreads: [],
     };
   }
 }
@@ -332,8 +400,8 @@ export async function upsertAiThreadInD1(
       .prepare(
         `INSERT INTO ai_chat_threads (
           id, owner_sub, owner_email, title, pinned, model_id, reasoning_mode, scope,
-          linked_doc_ids_json, messages_json, message_count, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          linked_doc_ids_json, messages_json, message_count, created_at, updated_at, deleted_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
           title = excluded.title,
           pinned = excluded.pinned,
@@ -343,7 +411,8 @@ export async function upsertAiThreadInD1(
           linked_doc_ids_json = excluded.linked_doc_ids_json,
           messages_json = excluded.messages_json,
           message_count = excluded.message_count,
-          updated_at = excluded.updated_at
+          updated_at = excluded.updated_at,
+          deleted_at = excluded.deleted_at
         WHERE ai_chat_threads.owner_sub = excluded.owner_sub`
       )
       .bind(
@@ -351,7 +420,7 @@ export async function upsertAiThreadInD1(
         ownerSub,
         ownerEmail,
         thread.title,
-        thread.pinned ? 1 : 0,
+        thread.pinned && !thread.deletedAt ? 1 : 0,
         thread.modelId,
         thread.reasoningMode,
         thread.scope,
@@ -359,7 +428,8 @@ export async function upsertAiThreadInD1(
         JSON.stringify(thread.messages),
         thread.messages.length,
         thread.createdAt,
-        thread.updatedAt
+        thread.updatedAt,
+        thread.deletedAt ?? null
       )
       .run();
 
@@ -394,7 +464,10 @@ export async function patchAiThreadMetaInD1(
   }
   try {
     const existing = await db
-      .prepare(`SELECT title, pinned FROM ai_chat_threads WHERE id = ? AND owner_sub = ? LIMIT 1`)
+      .prepare(
+        `SELECT title, pinned FROM ai_chat_threads
+         WHERE id = ? AND owner_sub = ? AND deleted_at IS NULL LIMIT 1`
+      )
       .bind(threadId, ownerSub)
       .first<{ title: string; pinned: number }>();
 
@@ -414,7 +487,7 @@ export async function patchAiThreadMetaInD1(
       .prepare(
         `UPDATE ai_chat_threads
          SET title = ?, pinned = ?, updated_at = ?
-         WHERE id = ? AND owner_sub = ?`
+         WHERE id = ? AND owner_sub = ? AND deleted_at IS NULL`
       )
       .bind(nextTitle, nextPinned, now, threadId, ownerSub)
       .run();
@@ -425,26 +498,163 @@ export async function patchAiThreadMetaInD1(
   }
 }
 
+export async function softDeleteAiThreadInD1(
+  db: D1Database | undefined,
+  ownerSub: string,
+  threadId: string,
+  nowIso = new Date().toISOString()
+): Promise<AiThreadStoreStatus & { deleted: boolean; softDeleted: boolean; deletedAt: string | null }> {
+  if (!db) {
+    return {
+      bound: false,
+      storageMode: 'local_only',
+      databaseName: 'vzdesk_ai_db',
+      deleted: false,
+      softDeleted: false,
+      deletedAt: null,
+    };
+  }
+  const ready = await ensureAiDbSchemaReady(db);
+  if (!ready) {
+    return {
+      bound: false,
+      storageMode: 'local_only',
+      databaseName: 'vzdesk_ai_db',
+      deleted: false,
+      softDeleted: false,
+      deletedAt: null,
+    };
+  }
+  try {
+    await db
+      .prepare(
+        `UPDATE ai_chat_threads
+         SET deleted_at = ?, pinned = 0, updated_at = ?
+         WHERE id = ? AND owner_sub = ?`
+      )
+      .bind(nowIso, nowIso, threadId, ownerSub)
+      .run();
+    return {
+      bound: true,
+      storageMode: 'd1_isolated',
+      databaseName: 'vzdesk_ai_db',
+      deleted: true,
+      softDeleted: true,
+      deletedAt: nowIso,
+    };
+  } catch {
+    return {
+      bound: false,
+      storageMode: 'local_only',
+      databaseName: 'vzdesk_ai_db',
+      deleted: false,
+      softDeleted: false,
+      deletedAt: null,
+    };
+  }
+}
+
+export async function restoreAiThreadInD1(
+  db: D1Database | undefined,
+  ownerSub: string,
+  threadId: string,
+  nowIso = new Date().toISOString()
+): Promise<AiThreadStoreStatus & { restored: boolean }> {
+  if (!db) {
+    return { bound: false, storageMode: 'local_only', databaseName: 'vzdesk_ai_db', restored: false };
+  }
+  const ready = await ensureAiDbSchemaReady(db);
+  if (!ready) {
+    return { bound: false, storageMode: 'local_only', databaseName: 'vzdesk_ai_db', restored: false };
+  }
+  try {
+    const existing = await db
+      .prepare(`SELECT id FROM ai_chat_threads WHERE id = ? AND owner_sub = ? LIMIT 1`)
+      .bind(threadId, ownerSub)
+      .first<{ id: string }>();
+    if (!existing) {
+      return { bound: true, storageMode: 'd1_isolated', databaseName: 'vzdesk_ai_db', restored: false };
+    }
+    await db
+      .prepare(
+        `UPDATE ai_chat_threads
+         SET deleted_at = NULL, updated_at = ?
+         WHERE id = ? AND owner_sub = ?`
+      )
+      .bind(nowIso, threadId, ownerSub)
+      .run();
+    return { bound: true, storageMode: 'd1_isolated', databaseName: 'vzdesk_ai_db', restored: true };
+  } catch {
+    return { bound: false, storageMode: 'local_only', databaseName: 'vzdesk_ai_db', restored: false };
+  }
+}
+
 export async function deleteAiThreadFromD1(
   db: D1Database | undefined,
   ownerSub: string,
   threadId: string
-): Promise<AiThreadStoreStatus & { deleted: boolean }> {
+): Promise<AiThreadStoreStatus & { deleted: boolean; permanent: boolean }> {
   if (!db) {
-    return { bound: false, storageMode: 'local_only', databaseName: 'vzdesk_ai_db', deleted: false };
+    return {
+      bound: false,
+      storageMode: 'local_only',
+      databaseName: 'vzdesk_ai_db',
+      deleted: false,
+      permanent: false,
+    };
   }
   const ready = await ensureAiDbSchemaReady(db);
   if (!ready) {
-    return { bound: false, storageMode: 'local_only', databaseName: 'vzdesk_ai_db', deleted: false };
+    return {
+      bound: false,
+      storageMode: 'local_only',
+      databaseName: 'vzdesk_ai_db',
+      deleted: false,
+      permanent: false,
+    };
   }
   try {
     await db
       .prepare(`DELETE FROM ai_chat_threads WHERE id = ? AND owner_sub = ?`)
       .bind(threadId, ownerSub)
       .run();
-    return { bound: true, storageMode: 'd1_isolated', databaseName: 'vzdesk_ai_db', deleted: true };
+    return {
+      bound: true,
+      storageMode: 'd1_isolated',
+      databaseName: 'vzdesk_ai_db',
+      deleted: true,
+      permanent: true,
+    };
   } catch {
-    return { bound: false, storageMode: 'local_only', databaseName: 'vzdesk_ai_db', deleted: false };
+    return {
+      bound: false,
+      storageMode: 'local_only',
+      databaseName: 'vzdesk_ai_db',
+      deleted: false,
+      permanent: false,
+    };
+  }
+}
+
+export async function emptyTrashedAiThreadsInD1(
+  db: D1Database | undefined,
+  ownerSub: string
+): Promise<AiThreadStoreStatus & { emptied: boolean }> {
+  if (!db) {
+    return { bound: false, storageMode: 'local_only', databaseName: 'vzdesk_ai_db', emptied: false };
+  }
+  const ready = await ensureAiDbSchemaReady(db);
+  if (!ready) {
+    return { bound: false, storageMode: 'local_only', databaseName: 'vzdesk_ai_db', emptied: false };
+  }
+  try {
+    await db
+      .prepare(`DELETE FROM ai_chat_threads WHERE owner_sub = ? AND deleted_at IS NOT NULL`)
+      .bind(ownerSub)
+      .run();
+    return { bound: true, storageMode: 'd1_isolated', databaseName: 'vzdesk_ai_db', emptied: true };
+  } catch {
+    return { bound: false, storageMode: 'local_only', databaseName: 'vzdesk_ai_db', emptied: false };
   }
 }
 

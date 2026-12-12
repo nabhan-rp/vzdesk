@@ -6,6 +6,7 @@ import {
   ChevronDown,
   ChevronRight,
   ChevronUp,
+  Clock,
   Copy,
   CornerDownRight,
   ExternalLink,
@@ -23,6 +24,7 @@ import {
   Plus,
   Quote,
   RefreshCw,
+  RotateCcw,
   Search,
   Send,
   SlidersHorizontal,
@@ -57,6 +59,20 @@ import {
   type AiReasoningMode,
   type AiThinkResponsePayload,
 } from '../utils/aiReasoningEngine';
+import {
+  AI_THREAD_RETENTION_DAYS,
+  AI_THREADS_UPDATED_EVENT,
+  emptyTrashedAiThreadsInList,
+  getAiThreadRecycleBinDaysRemaining,
+  mergeCloudAndLocalAiThreads,
+  partitionAiThreads,
+  permanentlyDeleteAiThreadInList,
+  readCachedAiThreads,
+  restoreAiThreadInList,
+  softDeleteAiThreadInList,
+  sortAiThreads,
+  writeCachedAiThreads,
+} from '../utils/aiThreadStore';
 import { copyTextToClipboard } from '../utils/browserCompat';
 import { MarkdownRenderer } from './editors/MarkdownRenderer';
 
@@ -80,11 +96,11 @@ interface AiThinkPanelProps {
   onInsertText: (text: string) => void;
   onCreateDocumentFromAi?: (type: DeskDocType, title: string, aiText: string) => Promise<void> | void;
   onOpenDocument?: (doc: DeskDocument) => void;
+  onOpenRecycleBin?: () => void;
 }
 
 const STORAGE_MODEL_KEY = 'vz_desk_ai_model_v2';
 const STORAGE_MODE_KEY = 'vz_desk_ai_mode_v2';
-const STORAGE_THREADS_PREFIX = 'vz_desk_ai_threads_v1::';
 
 const MODEL_GROUP_ORDER: AiModelGroupId[] = [
   'workers-ai-fast',
@@ -115,48 +131,6 @@ function readSavedMode(): AiReasoningMode {
   }
 }
 
-function getThreadsCacheKey(userId?: string | null): string {
-  const clean = (userId || 'local').trim().replace(/[^a-zA-Z0-9_|@.-]/g, '_').slice(0, 64);
-  return `${STORAGE_THREADS_PREFIX}${clean}`;
-}
-
-function readCachedThreads(userId?: string | null): AiChatThread[] {
-  try {
-    const raw = window.localStorage.getItem(getThreadsCacheKey(userId));
-    if (!raw) return [];
-    const parsed = JSON.parse(raw) as unknown;
-    return Array.isArray(parsed) ? (parsed as AiChatThread[]) : [];
-  } catch {
-    return [];
-  }
-}
-
-function writeCachedThreads(userId: string | null | undefined, threads: AiChatThread[]): void {
-  try {
-    window.localStorage.setItem(getThreadsCacheKey(userId), JSON.stringify(threads.slice(0, 100)));
-  } catch {
-    // ignore quota errors
-  }
-}
-
-function sortThreads(threads: AiChatThread[]): AiChatThread[] {
-  return [...threads].sort(
-    (a, b) => Number(b.pinned) - Number(a.pinned) || b.updatedAt.localeCompare(a.updatedAt)
-  );
-}
-
-function mergeCloudAndLocalThreads(cloud: AiChatThread[], local: AiChatThread[]): AiChatThread[] {
-  const map = new Map<string, AiChatThread>();
-  for (const t of local) map.set(t.id, t);
-  for (const t of cloud) {
-    const existing = map.get(t.id);
-    if (!existing || t.updatedAt >= existing.updatedAt) {
-      map.set(t.id, t);
-    }
-  }
-  return sortThreads(Array.from(map.values())).slice(0, 100);
-}
-
 function formatShortTime(iso: string, lang: Language): string {
   const ts = Date.parse(iso);
   if (!Number.isFinite(ts)) return '';
@@ -183,6 +157,7 @@ export function AiThinkPanel({
   onInsertText,
   onCreateDocumentFromAi,
   onOpenDocument,
+  onOpenRecycleBin,
 }: AiThinkPanelProps) {
   const t = DESK_COPY[lang].ai;
   const activeDocIsExcluded = isAiExcludedDocument(activeDoc);
@@ -202,15 +177,22 @@ export function AiThinkPanel({
 
   // Multi-conversation state (synced to isolated D1 vzdesk_ai_db + per-account localStorage cache)
   const [threads, setThreads] = useState<AiChatThread[]>(() =>
-    typeof window !== 'undefined' ? readCachedThreads(userId) : []
+    typeof window !== 'undefined' ? readCachedAiThreads(userId) : []
   );
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyTab, setHistoryTab] = useState<'active' | 'trash'>('active');
   const [historySearch, setHistorySearch] = useState('');
   const [cloudStorageMode, setCloudStorageMode] = useState<'d1_isolated' | 'local_only'>('local_only');
   const [syncingThreads, setSyncingThreads] = useState(false);
   const [renamingThreadId, setRenamingThreadId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
+  const [confirmPurgeThreadId, setConfirmPurgeThreadId] = useState<string | null>(null);
+  const [confirmEmptyTrash, setConfirmEmptyTrash] = useState(false);
+  const [recentlyTrashedThread, setRecentlyTrashedThread] = useState<{
+    id: string;
+    title: string;
+  } | null>(null);
 
   // Composer state: prompt, quoted reply, @linkedDocs, and file picker
   const [prompt, setPrompt] = useState('');
@@ -245,13 +227,29 @@ export function AiThinkPanel({
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
-  // Reload local cache if account switches
+  // Reload local cache if account switches & stay in sync with RecycleBinView mutations
   useEffect(() => {
     if (typeof window === 'undefined') return;
-    const cached = readCachedThreads(userId);
+    const cached = readCachedAiThreads(userId);
+    const { active } = partitionAiThreads(cached);
     setThreads(cached);
-    setActiveThreadId(cached[0]?.id ?? null);
+    setActiveThreadId(active[0]?.id ?? null);
     hasSyncedCloudRef.current = '';
+  }, [userId]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleExternalSync = () => {
+      const latest = readCachedAiThreads(userId);
+      setThreads(latest);
+      setActiveThreadId((cur) => {
+        if (!cur) return cur;
+        const found = latest.find((item) => item.id === cur && !item.deletedAt);
+        return found ? cur : null;
+      });
+    };
+    window.addEventListener(AI_THREADS_UPDATED_EVENT, handleExternalSync);
+    return () => window.removeEventListener(AI_THREADS_UPDATED_EVENT, handleExternalSync);
   }, [userId]);
 
   // Keep scope valid if activeDoc is null or an AES-256 encrypted Komunikasi & Tim doc
@@ -267,7 +265,7 @@ export function AiThinkPanel({
     return headers;
   }, [bearerToken]);
 
-  // Fetch isolated D1 (`vzdesk_ai_db`) thread history when panel opens
+  // Fetch isolated D1 (`vzdesk_ai_db`) thread history (active + 14-day Recycle Bin) when panel opens
   useEffect(() => {
     if (!isOpen) return;
     const syncKey = `${userId || 'local'}::${bearerToken ? 'tok' : 'notok'}`;
@@ -286,15 +284,20 @@ export function AiThinkPanel({
           bound?: boolean;
           storageMode?: 'd1_isolated' | 'local_only';
           threads?: AiChatThread[];
+          trashedThreads?: AiChatThread[];
         };
       })
       .then((data) => {
         if (cancelled || !data) return;
         setCloudStorageMode(data.storageMode === 'd1_isolated' && data.bound ? 'd1_isolated' : 'local_only');
-        if (Array.isArray(data.threads)) {
+        const cloudCombined = [
+          ...(Array.isArray(data.threads) ? data.threads : []),
+          ...(Array.isArray(data.trashedThreads) ? data.trashedThreads : []),
+        ];
+        if (cloudCombined.length > 0 || Array.isArray(data.threads)) {
           setThreads((prev) => {
-            const merged = mergeCloudAndLocalThreads(data.threads || [], prev);
-            writeCachedThreads(userId, merged);
+            const merged = mergeCloudAndLocalAiThreads(cloudCombined, prev);
+            writeCachedAiThreads(userId, merged);
             return merged;
           });
         }
@@ -311,9 +314,14 @@ export function AiThinkPanel({
     };
   }, [isOpen, userId, bearerToken, buildAuthHeaders]);
 
+  const { active: activeThreads, trashed: trashedThreads } = useMemo(
+    () => partitionAiThreads(threads),
+    [threads]
+  );
+
   const activeThread = useMemo(
-    () => threads.find((th) => th.id === activeThreadId) || null,
-    [threads, activeThreadId]
+    () => activeThreads.find((th) => th.id === activeThreadId) || null,
+    [activeThreads, activeThreadId]
   );
 
   // Detect highlighted text inside any single AI/User message bubble (ChatGPT & Gemini style quote selection)
@@ -490,11 +498,11 @@ export function AiThinkPanel({
   const persistLocalAndCloud = useCallback(
     (updatedThread: AiChatThread) => {
       setThreads((prev) => {
-        const next = sortThreads([
+        const next = sortAiThreads([
           updatedThread,
           ...prev.filter((item) => item.id !== updatedThread.id),
         ]);
-        writeCachedThreads(userId, next);
+        writeCachedAiThreads(userId, next);
         return next;
       });
       void syncThreadToCloud(updatedThread);
@@ -534,6 +542,7 @@ export function AiThinkPanel({
   };
 
   const handleSelectThread = (thread: AiChatThread) => {
+    if (thread.deletedAt) return;
     setActiveThreadId(thread.id);
     setSelectedModel(resolveAuthorizedAiModel(thread.modelId).id);
     setReasoningMode(normalizeAiReasoningMode(thread.reasoningMode));
@@ -554,15 +563,16 @@ export function AiThinkPanel({
   };
 
   const handleTogglePinThread = (thread: AiChatThread) => {
+    if (thread.deletedAt) return;
     const nextPinned = !thread.pinned;
     const now = new Date().toISOString();
     setThreads((prev) => {
-      const next = sortThreads(
+      const next = sortAiThreads(
         prev.map((item) =>
           item.id === thread.id ? { ...item, pinned: nextPinned, updatedAt: now } : item
         )
       );
-      writeCachedThreads(userId, next);
+      writeCachedAiThreads(userId, next);
       return next;
     });
     void fetch(`/api/ai/threads/${encodeURIComponent(thread.id)}`, {
@@ -578,10 +588,10 @@ export function AiThinkPanel({
     if (!clean) return;
     const now = new Date().toISOString();
     setThreads((prev) => {
-      const next = sortThreads(
+      const next = sortAiThreads(
         prev.map((item) => (item.id === threadId ? { ...item, title: clean, updatedAt: now } : item))
       );
-      writeCachedThreads(userId, next);
+      writeCachedAiThreads(userId, next);
       return next;
     });
     void fetch(`/api/ai/threads/${encodeURIComponent(threadId)}`, {
@@ -592,9 +602,11 @@ export function AiThinkPanel({
   };
 
   const handleDeleteThread = (threadId: string) => {
+    const target = threads.find((item) => item.id === threadId);
+    const nowIso = new Date().toISOString();
     setThreads((prev) => {
-      const next = prev.filter((item) => item.id !== threadId);
-      writeCachedThreads(userId, next);
+      const next = softDeleteAiThreadInList(prev, threadId, nowIso);
+      writeCachedAiThreads(userId, next);
       return next;
     });
     if (activeThreadId === threadId) {
@@ -602,8 +614,55 @@ export function AiThinkPanel({
       setQuotedReply(null);
       setLinkedDocIds([]);
     }
+    if (target) {
+      setRecentlyTrashedThread({ id: target.id, title: target.title });
+    }
     void fetch(`/api/ai/threads/${encodeURIComponent(threadId)}`, {
       method: 'DELETE',
+      headers: buildAuthHeaders(),
+    }).catch(() => {});
+  };
+
+  const handleRestoreThread = (threadId: string) => {
+    const nowIso = new Date().toISOString();
+    setThreads((prev) => {
+      const next = restoreAiThreadInList(prev, threadId, nowIso);
+      writeCachedAiThreads(userId, next);
+      return next;
+    });
+    setConfirmPurgeThreadId((cur) => (cur === threadId ? null : cur));
+    setRecentlyTrashedThread((cur) => (cur?.id === threadId ? null : cur));
+    void fetch(`/api/ai/threads/${encodeURIComponent(threadId)}/restore`, {
+      method: 'POST',
+      headers: buildAuthHeaders(),
+    }).catch(() => {});
+  };
+
+  const handlePermanentDeleteThread = (threadId: string) => {
+    setThreads((prev) => {
+      const next = permanentlyDeleteAiThreadInList(prev, threadId);
+      writeCachedAiThreads(userId, next);
+      return next;
+    });
+    setConfirmPurgeThreadId(null);
+    setRecentlyTrashedThread((cur) => (cur?.id === threadId ? null : cur));
+    void fetch(`/api/ai/threads/${encodeURIComponent(threadId)}?permanent=1`, {
+      method: 'DELETE',
+      headers: buildAuthHeaders(),
+    }).catch(() => {});
+  };
+
+  const handleEmptyAiTrash = () => {
+    setThreads((prev) => {
+      const next = emptyTrashedAiThreadsInList(prev);
+      writeCachedAiThreads(userId, next);
+      return next;
+    });
+    setConfirmEmptyTrash(false);
+    setConfirmPurgeThreadId(null);
+    setRecentlyTrashedThread(null);
+    void fetch('/api/ai/threads/empty-trash', {
+      method: 'POST',
       headers: buildAuthHeaders(),
     }).catch(() => {});
   };
@@ -890,7 +949,8 @@ export function AiThinkPanel({
   const smartApplyMeta =
     activeDoc && !activeDocIsExcluded ? getSmartApplyActionMeta(activeDoc.type, lang) : null;
 
-  const filteredThreads = threads.filter((th) => {
+  const visibleHistoryList = historyTab === 'trash' ? trashedThreads : activeThreads;
+  const filteredThreads = visibleHistoryList.filter((th) => {
     const q = historySearch.trim().toLowerCase();
     if (!q) return true;
     return (
@@ -1032,8 +1092,8 @@ export function AiThinkPanel({
           >
             <History className="w-3.5 h-3.5 shrink-0" />
             <span>{lang === 'id' ? 'Riwayat' : 'History'}</span>
-            {threads.length > 0 && (
-              <span className="font-mono tabular-nums text-[11px] opacity-80">({threads.length})</span>
+            {activeThreads.length > 0 && (
+              <span className="font-mono tabular-nums text-[11px] opacity-80">({activeThreads.length})</span>
             )}
           </button>
           <button
@@ -1239,41 +1299,198 @@ export function AiThinkPanel({
                 data-testid="ai-history-search-input"
                 value={historySearch}
                 onChange={(e) => setHistorySearch(e.target.value)}
-                placeholder={lang === 'id' ? 'Cari riwayat percakapan...' : 'Search conversations...'}
+                placeholder={
+                  historyTab === 'trash'
+                    ? lang === 'id'
+                      ? 'Cari di sampah percakapan AI...'
+                      : 'Search trashed AI chats...'
+                    : lang === 'id'
+                    ? 'Cari riwayat percakapan...'
+                    : 'Search conversations...'
+                }
                 className="w-full pl-8 pr-3 py-1.5 rounded-lg bg-white dark:bg-[#131722] border border-slate-200 dark:border-[#252B3B] text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
               />
             </div>
             <button
               type="button"
               onClick={handleStartNewChat}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-medium cursor-pointer whitespace-nowrap"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-medium cursor-pointer whitespace-nowrap shrink-0"
             >
               <Plus className="w-3.5 h-3.5" />
               <span>{lang === 'id' ? 'Chat Baru' : 'New Chat'}</span>
             </button>
           </div>
 
-          <div className="flex items-center justify-between text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 px-0.5">
-            <span>
-              {cloudStorageMode === 'd1_isolated'
-                ? lang === 'id'
-                  ? 'Tersinkron lintas perangkat'
-                  : 'Synced across devices'
-                : lang === 'id'
-                ? 'Tersimpan lokal di perangkat ini'
-                : 'Saved locally on this device'}
-            </span>
-            {syncingThreads && <Loader2 className="w-3 h-3 animate-spin text-indigo-500" />}
+          {/* Segmented Active vs Recycle Bin (Sampah) Tabs */}
+          <div className="flex items-center justify-between gap-2">
+            <div
+              role="tablist"
+              aria-label={lang === 'id' ? 'Filter riwayat percakapan AI' : 'AI conversation history filter'}
+              className="inline-flex items-center gap-1 p-1 rounded-lg bg-slate-200/70 dark:bg-[#161B26]"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={historyTab === 'active'}
+                data-testid="ai-history-tab-active"
+                onClick={() => {
+                  setHistoryTab('active');
+                  setConfirmPurgeThreadId(null);
+                  setConfirmEmptyTrash(false);
+                }}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  historyTab === 'active'
+                    ? 'bg-white dark:bg-[#1F2533] text-slate-900 dark:text-white shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                }`}
+              >
+                <MessageSquare className="w-3 h-3" />
+                <span>{lang === 'id' ? 'Aktif' : 'Active'}</span>
+                <span className="font-mono tabular-nums text-[11px] opacity-80">({activeThreads.length})</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={historyTab === 'trash'}
+                data-testid="ai-history-tab-trash"
+                onClick={() => {
+                  setHistoryTab('trash');
+                  setRenamingThreadId(null);
+                }}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  historyTab === 'trash'
+                    ? 'bg-white dark:bg-[#1F2533] text-rose-600 dark:text-rose-400 shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                }`}
+              >
+                <Trash2 className="w-3 h-3" />
+                <span>{lang === 'id' ? 'Sampah' : 'Trash'}</span>
+                <span className="font-mono tabular-nums text-[11px] opacity-80">({trashedThreads.length})</span>
+              </button>
+            </div>
+
+            <div className="flex items-center gap-1.5 text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 min-w-0">
+              <span className="truncate">
+                {cloudStorageMode === 'd1_isolated'
+                  ? lang === 'id'
+                    ? 'Sinkron Cloud'
+                    : 'Cloud Synced'
+                  : lang === 'id'
+                  ? 'Cache Lokal'
+                  : 'Local Cache'}
+              </span>
+              {syncingThreads && <Loader2 className="w-3 h-3 animate-spin text-indigo-500 shrink-0" />}
+            </div>
           </div>
+
+          {/* Undo Soft-Delete Banner */}
+          {recentlyTrashedThread && historyTab === 'active' && (
+            <div
+              data-testid="ai-trash-undo-banner"
+              className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-white dark:bg-[#131722] border border-slate-200 dark:border-[#252B3B] text-xs"
+            >
+              <div className="min-w-0">
+                <p className="text-slate-700 dark:text-slate-200 truncate">
+                  {lang === 'id'
+                    ? `"${recentlyTrashedThread.title}" dipindahkan ke Recycle Bin (${AI_THREAD_RETENTION_DAYS} hari).`
+                    : `"${recentlyTrashedThread.title}" moved to Recycle Bin (${AI_THREAD_RETENTION_DAYS} days).`}
+                </p>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  data-testid="ai-trash-undo-btn"
+                  onClick={() => handleRestoreThread(recentlyTrashedThread.id)}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-500/25 font-medium whitespace-nowrap cursor-pointer"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  <span>{lang === 'id' ? 'Pulihkan' : 'Undo'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRecentlyTrashedThread(null)}
+                  aria-label={lang === 'id' ? 'Tutup notifikasi' : 'Dismiss notice'}
+                  className="p-1 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Trash Tab Actions Bar */}
+          {historyTab === 'trash' && (
+            <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-white dark:bg-[#131722] border border-slate-200 dark:border-[#232836] text-[11px] text-slate-500 dark:text-slate-400">
+              <span>
+                {lang === 'id'
+                  ? `Disimpan ${AI_THREAD_RETENTION_DAYS} hari sebelum dihapus permanen.`
+                  : `Kept for ${AI_THREAD_RETENTION_DAYS} days before automatic purge.`}
+              </span>
+              <div className="flex items-center gap-2 shrink-0">
+                {onOpenRecycleBin && (
+                  <button
+                    type="button"
+                    data-testid="ai-open-unified-recycle-bin-btn"
+                    onClick={() => {
+                      onClose();
+                      onOpenRecycleBin();
+                    }}
+                    className="inline-flex items-center gap-1 text-indigo-600 dark:text-indigo-400 hover:underline font-medium whitespace-nowrap cursor-pointer"
+                  >
+                    <span>{lang === 'id' ? 'Recycle Bin Terpadu' : 'Unified Bin'}</span>
+                    <ExternalLink className="w-3 h-3" />
+                  </button>
+                )}
+                {trashedThreads.length > 0 && (
+                  confirmEmptyTrash ? (
+                    <div className="inline-flex items-center gap-1">
+                      <button
+                        type="button"
+                        data-testid="ai-empty-trash-confirm-btn"
+                        onClick={handleEmptyAiTrash}
+                        className="px-2 py-0.5 rounded-md bg-rose-600 hover:bg-rose-700 text-white font-semibold whitespace-nowrap cursor-pointer"
+                      >
+                        {lang === 'id' ? 'Ya, Kosongkan' : 'Confirm'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmEmptyTrash(false)}
+                        className="px-1.5 py-0.5 rounded-md border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 cursor-pointer"
+                      >
+                        {lang === 'id' ? 'Batal' : 'Cancel'}
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      data-testid="ai-empty-trash-btn"
+                      onClick={() => setConfirmEmptyTrash(true)}
+                      className="text-rose-600 dark:text-rose-400 hover:underline font-medium whitespace-nowrap cursor-pointer"
+                    >
+                      {lang === 'id' ? 'Kosongkan' : 'Empty'}
+                    </button>
+                  )
+                )}
+              </div>
+            </div>
+          )}
 
           {filteredThreads.length === 0 ? (
             <div className="py-12 text-center space-y-2">
-              <MessageSquare className="w-7 h-7 text-slate-300 dark:text-slate-600 mx-auto" />
+              {historyTab === 'trash' ? (
+                <Trash2 className="w-7 h-7 text-slate-300 dark:text-slate-600 mx-auto" />
+              ) : (
+                <MessageSquare className="w-7 h-7 text-slate-300 dark:text-slate-600 mx-auto" />
+              )}
               <p className="text-xs text-slate-500 dark:text-slate-400">
                 {historySearch.trim()
                   ? lang === 'id'
                     ? 'Tidak ada percakapan yang cocok dengan pencarian.'
                     : 'No matching conversations found.'
+                  : historyTab === 'trash'
+                  ? lang === 'id'
+                    ? 'Sampah percakapan AI kosong. Percakapan yang dihapus akan tersimpan di sini selama 14 hari.'
+                    : 'AI conversation trash is empty. Deleted conversations stay here for 14 days.'
                   : lang === 'id'
                   ? 'Belum ada riwayat percakapan tersimpan. Mulai obrolan pertama Anda.'
                   : 'No saved conversations yet. Start your first AI chat.'}
@@ -1282,12 +1499,19 @@ export function AiThinkPanel({
           ) : (
             <div className="space-y-1.5">
               {filteredThreads.map((thread) => {
-                const isSelected = thread.id === activeThreadId;
-                const isRenaming = renamingThreadId === thread.id;
+                const isSelected = historyTab === 'active' && thread.id === activeThreadId;
+                const isRenaming = historyTab === 'active' && renamingThreadId === thread.id;
+                const isTrashed = historyTab === 'trash';
+                const daysLeft = isTrashed ? getAiThreadRecycleBinDaysRemaining(thread) : 0;
+
                 return (
                   <div
                     key={thread.id}
-                    data-testid={`ai-thread-row-${thread.id}`}
+                    data-testid={
+                      isTrashed
+                        ? `ai-trashed-thread-row-${thread.id}`
+                        : `ai-thread-row-${thread.id}`
+                    }
                     className={`rounded-xl border transition-colors ${
                       isSelected
                         ? 'bg-indigo-50/70 dark:bg-indigo-500/10 border-indigo-300 dark:border-indigo-500/40'
@@ -1322,6 +1546,24 @@ export function AiThinkPanel({
                             <Check className="w-3.5 h-3.5" />
                           </button>
                         </form>
+                      ) : isTrashed ? (
+                        <div className="flex-1 min-w-0">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span className="text-xs font-medium text-slate-900 dark:text-slate-100 truncate">
+                              {thread.title}
+                            </span>
+                          </div>
+                          <div className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 font-mono tabular-nums text-[11px] text-slate-500 dark:text-slate-400">
+                            <span>{thread.messages.length} {lang === 'id' ? 'pesan' : 'msgs'}</span>
+                            <span aria-hidden="true">·</span>
+                            <span>{resolveAuthorizedAiModel(thread.modelId).shortLabel}</span>
+                            <span aria-hidden="true">·</span>
+                            <span className="inline-flex items-center gap-1 text-amber-600 dark:text-amber-400 font-sans font-medium">
+                              <Clock className="w-3 h-3" />
+                              {lang === 'id' ? `Sisa ${daysLeft} hari` : `${daysLeft}d left`}
+                            </span>
+                          </div>
+                        </div>
                       ) : (
                         <button
                           type="button"
@@ -1347,42 +1589,85 @@ export function AiThinkPanel({
                       )}
 
                       {!isRenaming && (
-                        <div className="flex items-center gap-0.5 shrink-0">
-                          <button
-                            type="button"
-                            onClick={() => handleTogglePinThread(thread)}
-                            aria-label={
-                              thread.pinned
-                                ? `Lepas sematan "${thread.title}"`
-                                : `Sematkan "${thread.title}"`
-                            }
-                            title={thread.pinned ? (lang === 'id' ? 'Lepas sematan' : 'Unpin') : (lang === 'id' ? 'Sematkan' : 'Pin')}
-                            className="p-1.5 rounded-md text-slate-500 hover:text-indigo-600 dark:text-slate-400 dark:hover:text-indigo-400 hover:bg-slate-100 dark:hover:bg-[#1C212E] cursor-pointer"
-                          >
-                            {thread.pinned ? <PinOff className="w-3.5 h-3.5" /> : <Pin className="w-3.5 h-3.5" />}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setRenamingThreadId(thread.id);
-                              setRenameDraft(thread.title);
-                            }}
-                            aria-label={`Ganti judul "${thread.title}"`}
-                            title={lang === 'id' ? 'Ganti judul' : 'Rename'}
-                            className="p-1.5 rounded-md text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-[#1C212E] cursor-pointer"
-                          >
-                            <Pencil className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteThread(thread.id)}
-                            aria-label={`Hapus "${thread.title}"`}
-                            title={lang === 'id' ? 'Hapus percakapan' : 'Delete conversation'}
-                            className="p-1.5 rounded-md text-slate-500 hover:text-rose-600 dark:text-slate-400 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/10 cursor-pointer"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
+                        isTrashed ? (
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => handleRestoreThread(thread.id)}
+                              aria-label={`Pulihkan "${thread.title}"`}
+                              title={lang === 'id' ? 'Pulihkan percakapan' : 'Restore conversation'}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-900/60 text-[11px] font-medium whitespace-nowrap cursor-pointer"
+                            >
+                              <RotateCcw className="w-3 h-3" />
+                              <span>{lang === 'id' ? 'Pulihkan' : 'Restore'}</span>
+                            </button>
+                            {confirmPurgeThreadId === thread.id ? (
+                              <div className="inline-flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => handlePermanentDeleteThread(thread.id)}
+                                  className="px-2 py-1 rounded-md bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-semibold whitespace-nowrap cursor-pointer"
+                                >
+                                  {lang === 'id' ? 'Hapus' : 'Purge'}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmPurgeThreadId(null)}
+                                  className="px-1.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 text-[11px] text-slate-600 dark:text-slate-300 cursor-pointer"
+                                >
+                                  {lang === 'id' ? 'Batal' : 'No'}
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmPurgeThreadId(thread.id)}
+                                aria-label={`Hapus permanen "${thread.title}"`}
+                                title={lang === 'id' ? 'Hapus permanen' : 'Delete permanently'}
+                                className="p-1.5 rounded-md text-slate-500 hover:text-rose-600 dark:text-slate-400 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/10 cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
+                        ) : (
+                          <div className="flex items-center gap-0.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => handleTogglePinThread(thread)}
+                              aria-label={
+                                thread.pinned
+                                  ? `Lepas sematan "${thread.title}"`
+                                  : `Sematkan "${thread.title}"`
+                              }
+                              title={thread.pinned ? (lang === 'id' ? 'Lepas sematan' : 'Unpin') : (lang === 'id' ? 'Sematkan' : 'Pin')}
+                              className="p-1.5 rounded-md text-slate-500 hover:text-indigo-600 dark:text-slate-400 dark:hover:text-indigo-400 hover:bg-slate-100 dark:hover:bg-[#1C212E] cursor-pointer"
+                            >
+                              {thread.pinned ? <PinOff className="w-3.5 h-3.5" /> : <Pin className="w-3.5 h-3.5" />}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setRenamingThreadId(thread.id);
+                                setRenameDraft(thread.title);
+                              }}
+                              aria-label={`Ganti judul "${thread.title}"`}
+                              title={lang === 'id' ? 'Ganti judul' : 'Rename'}
+                              className="p-1.5 rounded-md text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-[#1C212E] cursor-pointer"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteThread(thread.id)}
+                              aria-label={`Pindahkan "${thread.title}" ke Recycle Bin`}
+                              title={lang === 'id' ? 'Pindahkan ke Recycle Bin' : 'Move to Recycle Bin'}
+                              className="p-1.5 rounded-md text-slate-500 hover:text-rose-600 dark:text-slate-400 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/10 cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        )
                       )}
                     </div>
                   </div>

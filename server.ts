@@ -105,6 +105,7 @@ import {
   AI_THINK_CACHE_TTL_SECONDS,
   buildAiReasoningSystemInstruction,
   buildAiThinkCacheKey,
+  buildWorkersAiRunPayload,
   extractReasoningTrace,
   extractWorkersAiResponseText,
   FALLBACK_GEMINI_SERVER_MODEL,
@@ -6366,22 +6367,46 @@ async function startServer() {
     }
   };
 
+  const AI_TRASH_RETENTION_MS = 14 * 24 * 60 * 60 * 1000;
+  const sweepExpiredAiThreadsForSub = (sub: string) => {
+    const list = isolatedAiThreadsBySub[sub];
+    if (!Array.isArray(list)) return [];
+    const cutoff = Date.now() - AI_TRASH_RETENTION_MS;
+    const cleaned = list.filter((t) => {
+      if (!t.deletedAt) return true;
+      const ts = Date.parse(t.deletedAt);
+      return !Number.isFinite(ts) || ts >= cutoff;
+    });
+    if (cleaned.length !== list.length) {
+      isolatedAiThreadsBySub[sub] = cleaned;
+      persistIsolatedAiThreads();
+    }
+    return cleaned;
+  };
+
   app.get('/api/ai/threads', authGuard, async (req, res) => {
     const caller = await resolveCallerFromRequest(req);
     if (caller.provider !== 'auth0' || !caller.sub) {
       res.status(401).json({ error: 'Auth0 SSO sign-in required.' });
       return;
     }
-    const list = [...(isolatedAiThreadsBySub[caller.sub] || [])].sort(
-      (a, b) => Number(b.pinned) - Number(a.pinned) || b.updatedAt.localeCompare(a.updatedAt)
-    );
+    const all = sweepExpiredAiThreadsForSub(caller.sub);
+    const active = all
+      .filter((t) => !t.deletedAt)
+      .sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updatedAt.localeCompare(a.updatedAt));
+    const trashed = all
+      .filter((t) => Boolean(t.deletedAt))
+      .sort((a, b) =>
+        (b.deletedAt || b.updatedAt).localeCompare(a.deletedAt || a.updatedAt)
+      );
     res.json({
       bound: true,
       storageMode: 'd1_isolated',
       databaseName: 'vzdesk_ai_db',
       kvBound: true,
       kvNamespace: 'DESK_AI_KV',
-      threads: list,
+      threads: active,
+      trashedThreads: trashed,
     });
   });
 
@@ -6414,7 +6439,19 @@ async function startServer() {
     });
   });
 
-  app.patch('/api/ai/threads/:id', authGuard, async (req, res) => {
+  app.post('/api/ai/threads/empty-trash', authGuard, async (req, res) => {
+    const caller = await resolveCallerFromRequest(req);
+    if (caller.provider !== 'auth0' || !caller.sub) {
+      res.status(401).json({ error: 'Auth0 SSO sign-in required.' });
+      return;
+    }
+    const list = isolatedAiThreadsBySub[caller.sub] || [];
+    isolatedAiThreadsBySub[caller.sub] = list.filter((t) => !t.deletedAt);
+    persistIsolatedAiThreads();
+    res.json({ bound: true, storageMode: 'd1_isolated', databaseName: 'vzdesk_ai_db', emptied: true });
+  });
+
+  app.post('/api/ai/threads/:id/restore', authGuard, async (req, res) => {
     const caller = await resolveCallerFromRequest(req);
     if (caller.provider !== 'auth0' || !caller.sub) {
       res.status(401).json({ error: 'Auth0 SSO sign-in required.' });
@@ -6427,6 +6464,29 @@ async function startServer() {
     }
     const list = isolatedAiThreadsBySub[caller.sub] || [];
     const found = list.find((t) => t.id === threadId);
+    if (!found) {
+      res.json({ bound: true, storageMode: 'd1_isolated', databaseName: 'vzdesk_ai_db', restored: false });
+      return;
+    }
+    found.deletedAt = null;
+    found.updatedAt = new Date().toISOString();
+    persistIsolatedAiThreads();
+    res.json({ bound: true, storageMode: 'd1_isolated', databaseName: 'vzdesk_ai_db', restored: true });
+  });
+
+  app.patch('/api/ai/threads/:id', authGuard, async (req, res) => {
+    const caller = await resolveCallerFromRequest(req);
+    if (caller.provider !== 'auth0' || !caller.sub) {
+      res.status(401).json({ error: 'Auth0 SSO sign-in required.' });
+      return;
+    }
+    const threadId = String(req.params.id || '');
+    if (!isValidAiThreadId(threadId)) {
+      res.status(400).json({ error: 'Invalid AI thread ID.' });
+      return;
+    }
+    const list = isolatedAiThreadsBySub[caller.sub] || [];
+    const found = list.find((t) => t.id === threadId && !t.deletedAt);
     if (!found) {
       res.json({ bound: true, storageMode: 'd1_isolated', databaseName: 'vzdesk_ai_db', updated: false });
       return;
@@ -6454,10 +6514,37 @@ async function startServer() {
       res.status(400).json({ error: 'Invalid AI thread ID.' });
       return;
     }
+    const isPermanent =
+      req.query.permanent === '1' || req.query.permanent === 'true';
     const list = isolatedAiThreadsBySub[caller.sub] || [];
-    isolatedAiThreadsBySub[caller.sub] = list.filter((t) => t.id !== threadId);
-    persistIsolatedAiThreads();
-    res.json({ bound: true, storageMode: 'd1_isolated', databaseName: 'vzdesk_ai_db', deleted: true });
+    if (isPermanent) {
+      isolatedAiThreadsBySub[caller.sub] = list.filter((t) => t.id !== threadId);
+      persistIsolatedAiThreads();
+      res.json({
+        bound: true,
+        storageMode: 'd1_isolated',
+        databaseName: 'vzdesk_ai_db',
+        deleted: true,
+        permanent: true,
+      });
+      return;
+    }
+    const nowIso = new Date().toISOString();
+    const found = list.find((t) => t.id === threadId);
+    if (found) {
+      found.deletedAt = nowIso;
+      found.pinned = false;
+      found.updatedAt = nowIso;
+      persistIsolatedAiThreads();
+    }
+    res.json({
+      bound: true,
+      storageMode: 'd1_isolated',
+      databaseName: 'vzdesk_ai_db',
+      deleted: true,
+      softDeleted: true,
+      deletedAt: nowIso,
+    });
   });
 
   // Server-side Multi-Model AI Reasoning route (Workers AI REST + @google/genai SDK + 10-min TTL cache + Arisu 16-msg Memory + Auto-Fallback)
@@ -6596,23 +6683,23 @@ async function startServer() {
       if (!cfAccountId || !cfApiToken) {
         throw new Error('Workers AI binding hanya aktif di Cloudflare Worker (atau atur CLOUDFLARE_ACCOUNT_ID & CLOUDFLARE_API_TOKEN).');
       }
-      const maxTokens = reasoningMode === 'fast' ? 900 : reasoningMode === 'deep' ? 2200 : 1500;
+      const modelSpec = resolveAuthorizedAiModel(modelId);
+      const runPayload = buildWorkersAiRunPayload({
+        model: modelSpec,
+        reasoningMode,
+        systemInstruction,
+        historyMessages: safeHistory,
+        userPrompt: fullPrompt,
+      });
       const cfRes = await fetch(
-        `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(cfAccountId)}/ai/run/${modelId}`,
+        `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(cfAccountId)}/ai/run/${modelSpec.id}`,
         {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${cfApiToken}`,
           },
-          body: JSON.stringify({
-            messages: [
-              { role: 'system', content: systemInstruction },
-              ...safeHistory.map((h) => ({ role: h.role, content: h.content })),
-              { role: 'user', content: fullPrompt },
-            ],
-            max_tokens: maxTokens,
-          }),
+          body: JSON.stringify(runPayload),
         }
       );
       const cfData = await cfRes.json();

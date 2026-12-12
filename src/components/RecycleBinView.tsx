@@ -1,7 +1,8 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   AlertTriangle,
   ArrowUpRight,
+  BrainCircuit,
   Clock,
   FileImage,
   FileText,
@@ -18,6 +19,22 @@ import type {
   UserCustomFont,
   WorkspaceAssetItem,
 } from '../types/desk';
+import {
+  resolveAuthorizedAiModel,
+  type AiChatThread,
+} from '../utils/aiReasoningEngine';
+import {
+  AI_THREADS_UPDATED_EVENT,
+  emptyTrashedAiThreadsInList,
+  getAiThreadPreviewSnippet,
+  getAiThreadRecycleBinDaysRemaining,
+  mergeCloudAndLocalAiThreads,
+  partitionAiThreads,
+  permanentlyDeleteAiThreadInList,
+  readCachedAiThreads,
+  restoreAiThreadInList,
+  writeCachedAiThreads,
+} from '../utils/aiThreadStore';
 import {
   deleteUserCustomFontPermanently,
   emptyTrashedUserCustomFonts,
@@ -40,6 +57,8 @@ import {
 interface RecycleBinViewProps {
   trashedDocs: DeskDocument[];
   lang: Language;
+  userId?: string | null;
+  bearerToken?: string | null;
   scopedAppType?: DeskDocType | null;
   scopedAppLabel?: string;
   scopedDisclaimer?: string;
@@ -61,6 +80,8 @@ function computeDaysLeftFromIso(iso?: string): number {
 export const RecycleBinView: React.FC<RecycleBinViewProps> = ({
   trashedDocs,
   lang,
+  userId = null,
+  bearerToken = null,
   scopedAppType = null,
   scopedAppLabel,
   scopedDisclaimer,
@@ -71,12 +92,15 @@ export const RecycleBinView: React.FC<RecycleBinViewProps> = ({
   onEmptyTrash,
 }) => {
   const isScoped = Boolean(scopedAppType);
-  const [activeCategory, setActiveCategory] = useState<'all' | 'docs' | 'assets' | 'fonts'>('all');
+  const [activeCategory, setActiveCategory] = useState<'all' | 'docs' | 'assets' | 'fonts' | 'ai'>('all');
   const [trashedAssets, setTrashedAssets] = useState<WorkspaceAssetItem[]>(() =>
     loadTrashedWorkspaceAssets()
   );
   const [trashedFonts, setTrashedFonts] = useState<UserCustomFont[]>(() =>
     loadTrashedUserCustomFonts()
+  );
+  const [trashedAiThreads, setTrashedAiThreads] = useState<AiChatThread[]>(() =>
+    partitionAiThreads(readCachedAiThreads(userId)).trashed
   );
   const [confirmSingleId, setConfirmSingleId] = useState<string | null>(null);
   const [emptyModalOpen, setEmptyModalOpen] = useState(false);
@@ -84,27 +108,93 @@ export const RecycleBinView: React.FC<RecycleBinViewProps> = ({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const syncLocalTrash = () => {
+  const buildAiAuthHeaders = useCallback((): Record<string, string> => {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (bearerToken) headers.Authorization = `Bearer ${bearerToken}`;
+    return headers;
+  }, [bearerToken]);
+
+  const syncLocalTrash = useCallback(() => {
     setTrashedAssets(loadTrashedWorkspaceAssets());
     setTrashedFonts(loadTrashedUserCustomFonts());
-  };
+    setTrashedAiThreads(partitionAiThreads(readCachedAiThreads(userId)).trashed);
+  }, [userId]);
 
   useEffect(() => {
     syncLocalTrash();
     window.addEventListener('vz:workspace-assets-updated', syncLocalTrash);
     window.addEventListener('vz:custom-fonts-updated', syncLocalTrash);
+    window.addEventListener(AI_THREADS_UPDATED_EVENT, syncLocalTrash);
     return () => {
       window.removeEventListener('vz:workspace-assets-updated', syncLocalTrash);
       window.removeEventListener('vz:custom-fonts-updated', syncLocalTrash);
+      window.removeEventListener(AI_THREADS_UPDATED_EVENT, syncLocalTrash);
     };
-  }, []);
+  }, [syncLocalTrash]);
+
+  // Hydrate soft-deleted AI conversations from isolated DB_AI (vzdesk_ai_db) for cross-device sync
+  useEffect(() => {
+    if (isScoped) return;
+    let cancelled = false;
+    fetch('/api/ai/threads', {
+      method: 'GET',
+      headers: buildAiAuthHeaders(),
+    })
+      .then(async (res) => {
+        if (!res.ok) return null;
+        return (await res.json()) as {
+          threads?: AiChatThread[];
+          trashedThreads?: AiChatThread[];
+        };
+      })
+      .then((data) => {
+        if (cancelled || !data) return;
+        const cloudCombined = [
+          ...(Array.isArray(data.threads) ? data.threads : []),
+          ...(Array.isArray(data.trashedThreads) ? data.trashedThreads : []),
+        ];
+        if (cloudCombined.length > 0 || Array.isArray(data.trashedThreads)) {
+          const merged = mergeCloudAndLocalAiThreads(cloudCombined, readCachedAiThreads(userId));
+          writeCachedAiThreads(userId, merged, { silent: true });
+          setTrashedAiThreads(partitionAiThreads(merged).trashed);
+        }
+      })
+      .catch(() => {
+        // Keep local cache intact when offline
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isScoped, userId, buildAiAuthHeaders]);
+
+  const handleRestoreAiThread = (threadId: string) => {
+    const next = restoreAiThreadInList(readCachedAiThreads(userId), threadId);
+    writeCachedAiThreads(userId, next);
+    setTrashedAiThreads(partitionAiThreads(next).trashed);
+    setConfirmSingleId((cur) => (cur === `ai-${threadId}` ? null : cur));
+    void fetch(`/api/ai/threads/${encodeURIComponent(threadId)}/restore`, {
+      method: 'POST',
+      headers: buildAiAuthHeaders(),
+    }).catch(() => {});
+  };
+
+  const handleDeleteAiThreadPermanent = (threadId: string) => {
+    const next = permanentlyDeleteAiThreadInList(readCachedAiThreads(userId), threadId);
+    writeCachedAiThreads(userId, next);
+    setTrashedAiThreads(partitionAiThreads(next).trashed);
+    setConfirmSingleId(null);
+    void fetch(`/api/ai/threads/${encodeURIComponent(threadId)}?permanent=1`, {
+      method: 'DELETE',
+      headers: buildAiAuthHeaders(),
+    }).catch(() => {});
+  };
 
   const visibleTrashedDocs = isScoped
     ? trashedDocs.filter((doc) => doc.type === scopedAppType)
     : trashedDocs;
   const totalItemsCount = isScoped
     ? visibleTrashedDocs.length
-    : visibleTrashedDocs.length + trashedAssets.length + trashedFonts.length;
+    : visibleTrashedDocs.length + trashedAssets.length + trashedFonts.length + trashedAiThreads.length;
 
   const handleEmptyAll = async () => {
     if (!isValidEmptyTrashConfirmation(confirmPhrase)) {
@@ -124,6 +214,14 @@ export const RecycleBinView: React.FC<RecycleBinViewProps> = ({
       if (!isScoped) {
         emptyTrashedWorkspaceAssets();
         emptyTrashedUserCustomFonts();
+        if (trashedAiThreads.length > 0) {
+          const nextAi = emptyTrashedAiThreadsInList(readCachedAiThreads(userId));
+          writeCachedAiThreads(userId, nextAi);
+          await fetch('/api/ai/threads/empty-trash', {
+            method: 'POST',
+            headers: buildAiAuthHeaders(),
+          }).catch(() => {});
+        }
         syncLocalTrash();
       }
       setEmptyModalOpen(false);
@@ -138,6 +236,7 @@ export const RecycleBinView: React.FC<RecycleBinViewProps> = ({
   const showDocs = isScoped || activeCategory === 'all' || activeCategory === 'docs';
   const showAssets = !isScoped && (activeCategory === 'all' || activeCategory === 'assets');
   const showFonts = !isScoped && (activeCategory === 'all' || activeCategory === 'fonts');
+  const showAi = !isScoped && (activeCategory === 'all' || activeCategory === 'ai');
   const appLabel = scopedAppLabel || (scopedAppType ? `VZ ${scopedAppType}` : 'VZ Desk');
 
   return (
@@ -154,8 +253,8 @@ export const RecycleBinView: React.FC<RecycleBinViewProps> = ({
                   ? `Tempat Sampah ${appLabel} (Retensi ${RECYCLE_BIN_RETENTION_DAYS} Hari)`
                   : `${appLabel} Recycle Bin (${RECYCLE_BIN_RETENTION_DAYS}-Day Retention)`
                 : lang === 'id'
-                ? 'Recycle Bin Terpadu — Dokumen, Aset Gambar & Font Kustom (Retensi 14 Hari)'
-                : 'Unified Recycle Bin — Documents, Image Assets & Custom Fonts (14-Day Retention)'}
+                ? 'Recycle Bin Terpadu — Dokumen, Aset, Font & Percakapan AI (Retensi 14 Hari)'
+                : 'Unified Recycle Bin — Documents, Assets, Fonts & AI Chats (14-Day Retention)'}
             </h1>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
               {isScoped
@@ -164,8 +263,8 @@ export const RecycleBinView: React.FC<RecycleBinViewProps> = ({
                     ? `Tempat Sampah ini hanya menampilkan file ${appLabel} yang dihapus. File yang dihapus dari aplikasi lain tersimpan terpisah di Hub desk.vz.gay.`
                     : `This Recycle Bin only displays deleted ${appLabel} files. Deleted files from other apps remain separate in the desk.vz.gay Hub.`)
                 : lang === 'id'
-                ? `Semua operasi hapus (dokumen, aset gambar /assets, maupun font kustom /fonts) disimpan selama ${RECYCLE_BIN_RETENTION_DAYS} hari sebelum dihapus permanen untuk mencegah kehilangan data.`
-                : `All deleted documents, image assets, and custom fonts are kept for ${RECYCLE_BIN_RETENTION_DAYS} days before permanent purge.`}
+                ? `Semua operasi hapus (dokumen, aset gambar /assets, font kustom /fonts, maupun percakapan AI) disimpan selama ${RECYCLE_BIN_RETENTION_DAYS} hari sebelum dihapus permanen untuk mencegah kehilangan data.`
+                : `All deleted documents, image assets, custom fonts, and AI conversations are kept for ${RECYCLE_BIN_RETENTION_DAYS} days before permanent purge.`}
             </p>
           </div>
         </div>
@@ -289,8 +388,23 @@ export const RecycleBinView: React.FC<RecycleBinViewProps> = ({
             }`}
           >
             <Type className="w-3.5 h-3.5 text-indigo-600" />
-            <span>
+            <span className="tabular-nums">
               {lang === 'id' ? 'Font Kustom' : 'Custom Fonts'} ({trashedFonts.length})
+            </span>
+          </button>
+          <button
+            type="button"
+            data-testid="recycle-bin-tab-ai"
+            onClick={() => setActiveCategory('ai')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              activeCategory === 'ai'
+                ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
+            }`}
+          >
+            <BrainCircuit className="w-3.5 h-3.5 text-violet-600 dark:text-violet-400" />
+            <span className="tabular-nums">
+              {lang === 'id' ? 'Percakapan AI' : 'AI Chats'} ({trashedAiThreads.length})
             </span>
           </button>
         </div>
@@ -317,8 +431,8 @@ export const RecycleBinView: React.FC<RecycleBinViewProps> = ({
                 ? `Tempat Sampah ini hanya menampilkan file ${appLabel} yang dihapus. File yang dihapus dari aplikasi lain tidak tampil di sini.`
                 : `This Recycle Bin only displays deleted ${appLabel} files. Deleted files from other applications are not shown here.`
               : lang === 'id'
-              ? 'Dokumen, aset gambar (/assets), atau font kustom (/fonts) yang Anda hapus akan muncul di sini selama 14 hari.'
-              : 'Documents, image assets (/assets), or custom fonts (/fonts) you delete will stay here for 14 days before permanent removal.'}
+              ? 'Dokumen, aset gambar (/assets), font kustom (/fonts), atau percakapan AI yang Anda hapus akan muncul di sini selama 14 hari.'
+              : 'Documents, image assets (/assets), custom fonts (/fonts), or AI conversations you delete will stay here for 14 days before permanent removal.'}
           </p>
         </div>
       ) : (
@@ -537,6 +651,106 @@ export const RecycleBinView: React.FC<RecycleBinViewProps> = ({
                 </div>
               );
             })}
+
+          {/* 4. TRASHED AI CONVERSATIONS (Isolated DB_AI · 14-day retention) */}
+          {showAi &&
+            trashedAiThreads.map((thread) => {
+              const daysLeft = getAiThreadRecycleBinDaysRemaining(thread);
+              const modelSpec = resolveAuthorizedAiModel(thread.modelId);
+              const preview = getAiThreadPreviewSnippet(thread);
+              const confirmKey = `ai-${thread.id}`;
+              return (
+                <div
+                  key={confirmKey}
+                  data-testid={`trashed-ai-thread-${thread.id}`}
+                  className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-50/70 dark:hover:bg-slate-800/40"
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <BrainCircuit className="w-4 h-4 text-violet-600 dark:text-violet-400 shrink-0" />
+                      <span className="text-sm font-semibold text-slate-900 dark:text-white truncate">
+                        {thread.title}
+                      </span>
+                      <span className="text-[11px] font-mono text-slate-500 whitespace-nowrap shrink-0">
+                        · {lang === 'id' ? 'Percakapan AI' : 'AI Chat'}
+                      </span>
+                    </div>
+                    {preview && (
+                      <p className="text-xs text-slate-500 dark:text-slate-400 truncate mt-1 max-w-2xl">
+                        {preview}
+                      </p>
+                    )}
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 mt-1 font-mono tabular-nums">
+                      <span>
+                        {thread.messages.length} {lang === 'id' ? 'pesan' : 'messages'}
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span>{modelSpec.shortLabel}</span>
+                      <span aria-hidden="true">·</span>
+                      <span className="inline-flex items-center gap-1 text-amber-600 dark:text-amber-400 font-sans font-medium">
+                        <Clock className="w-3 h-3" />
+                        {lang === 'id'
+                          ? `Hapus permanen dalam ${daysLeft} hari`
+                          : `Permanent purge in ${daysLeft} days`}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      data-testid={`restore-ai-thread-btn-${thread.id}`}
+                      onClick={() => handleRestoreAiThread(thread.id)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300 hover:bg-blue-100 text-xs font-semibold whitespace-nowrap cursor-pointer"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      <span>{lang === 'id' ? 'Pulihkan' : 'Restore'}</span>
+                    </button>
+                    {confirmSingleId === confirmKey ? (
+                      <div className="inline-flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          data-testid={`confirm-purge-ai-thread-btn-${thread.id}`}
+                          onClick={() => handleDeleteAiThreadPermanent(thread.id)}
+                          className="px-2.5 py-1.5 rounded-lg bg-rose-600 text-white text-xs font-semibold whitespace-nowrap cursor-pointer"
+                        >
+                          {lang === 'id' ? 'Ya, Hapus Permanen' : 'Confirm Purge'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmSingleId(null)}
+                          className="px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs whitespace-nowrap cursor-pointer"
+                        >
+                          {lang === 'id' ? 'Batal' : 'Cancel'}
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        data-testid={`purge-ai-thread-btn-${thread.id}`}
+                        onClick={() => setConfirmSingleId(confirmKey)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-rose-200 dark:border-rose-900/60 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 text-xs font-medium whitespace-nowrap cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>{lang === 'id' ? 'Hapus Permanen' : 'Delete Forever'}</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+
+          {/* Empty active filter category notice when totalItemsCount > 0 */}
+          {activeCategory === 'ai' && trashedAiThreads.length === 0 && (
+            <div className="p-10 text-center space-y-1.5">
+              <BrainCircuit className="w-7 h-7 text-slate-300 dark:text-slate-600 mx-auto" />
+              <p className="text-xs font-medium text-slate-600 dark:text-slate-300">
+                {lang === 'id'
+                  ? 'Tidak ada percakapan AI di Recycle Bin.'
+                  : 'No deleted AI conversations in Recycle Bin.'}
+              </p>
+            </div>
+          )}
         </div>
       )}
 
@@ -555,8 +769,8 @@ export const RecycleBinView: React.FC<RecycleBinViewProps> = ({
                 </h2>
                 <p className="text-xs text-slate-500 mt-1">
                   {lang === 'id'
-                    ? `Tindakan ini akan menghapus ${totalItemsCount} item (dokumen, aset gambar, dan font kustom) secara permanen dan tidak dapat dibatalkan.`
-                    : `This will permanently erase ${totalItemsCount} items (documents, image assets, and custom fonts) and cannot be undone.`}
+                    ? `Tindakan ini akan menghapus ${totalItemsCount} item (dokumen, aset gambar, font kustom, dan percakapan AI) secara permanen dan tidak dapat dibatalkan.`
+                    : `This will permanently erase ${totalItemsCount} items (documents, image assets, custom fonts, and AI conversations) and cannot be undone.`}
                 </p>
               </div>
             </div>

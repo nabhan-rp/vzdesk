@@ -9,9 +9,11 @@ import {
   buildAiReasoningSystemInstruction,
   buildAiThinkCacheKey,
   buildArisuOptimizedMemoryContext,
+  buildWorkersAiRunPayload,
   buildWorkspaceAiContextBundle,
   computeFloatingQuotePosition,
   DEFAULT_AI_REASONING_MODEL,
+  DEPRECATED_AI_MODEL_MIGRATIONS,
   deriveAiThreadTitle,
   extractReasoningTrace,
   extractSelectedQuoteExcerpt,
@@ -23,6 +25,7 @@ import {
   normalizeAiReasoningMode,
   resolveAuthorizedAiModel,
   resolveGeminiThinkingLevelForMode,
+  resolveWorkersAiReasoningEffort,
   serializeDocumentForAi,
   type AiChatMessage,
 } from './aiReasoningEngine';
@@ -52,19 +55,127 @@ function makeDoc(type: DeskDocType, overrides: Partial<DeskDocument> = {}): Desk
   };
 }
 
-test('model allowlist contains default Workers AI Llama 3.1 8B Fast, CoT models, and Gemini/Gemma Lite without flagship models', () => {
+test('model allowlist contains active 2026 Workers AI models (Llama 3.1/3.3, Llama 4 Scout, Gemma 4, DeepSeek V4.1, Qwen 3.8, GPT-OSS 20B/120B, GLM 5.3) and migrates deprecated IDs', () => {
   assert.equal(DEFAULT_AI_REASONING_MODEL, '@cf/meta/llama-3.1-8b-instruct-fast');
   assert.equal(resolveAuthorizedAiModel().id, DEFAULT_AI_REASONING_MODEL);
   assert.equal(resolveAuthorizedAiModel('gemini-4-neon').id, DEFAULT_AI_REASONING_MODEL);
   assert.equal(resolveAuthorizedAiModel('gemini-1.5-pro').id, DEFAULT_AI_REASONING_MODEL);
-  assert.equal(isAuthorizedAiModelId('@cf/deepseek-ai/deepseek-r1-distill-qwen-32b'), true);
-  assert.equal(isAuthorizedAiModelId('@cf/qwen/qwq-32b'), true);
-  assert.equal(isAuthorizedAiModelId('@cf/meta/llama-3.3-70b-instruct-fp8-fast'), true);
-  assert.equal(isAuthorizedAiModelId('gemini-3.1-flash-lite'), true);
-  assert.equal(isAuthorizedAiModelId('gemini-4-hydrogen'), true);
-  assert.equal(isAuthorizedAiModelId('gemma-3-12b-it'), true);
+
+  // Active 2026 Workers AI & Gemini/Gemma server models
+  const activeIds = [
+    '@cf/meta/llama-3.1-8b-instruct-fast',
+    '@cf/ibm-granite/granite-4.0-h-micro',
+    '@cf/meta/llama-4-scout-17b-16e-instruct',
+    '@cf/google/gemma-4-26b-a4b-it',
+    '@cf/mistralai/mistral-small-3.1-24b-instruct',
+    '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
+    '@cf/openai/gpt-oss-20b',
+    '@cf/deepseek-ai/deepseek-v4.1-flash-1017',
+    '@cf/qwen/qwen3.8-27b',
+    '@cf/openai/gpt-oss-120b',
+    '@cf/zai-org/glm-5.3',
+    'gemini-3.1-flash-lite',
+    'gemini-2.5-flash-lite',
+    'gemini-4-hydrogen',
+    'gemma-3-12b-it',
+  ];
+  assert.equal(AI_REASONING_MODELS.length, 15);
+  for (const id of activeIds) {
+    assert.equal(isAuthorizedAiModelId(id), true, `Expected ${id} to be authorized`);
+  }
+
+  // Deprecated Cloudflare Workers AI models must NOT remain in active allowlist
+  const deprecatedIds = [
+    '@cf/deepseek-ai/deepseek-r1-distill-qwen-32b',
+    '@cf/qwen/qwq-32b',
+    '@cf/meta/llama-3.2-3b-instruct',
+    '@cf/google/gemma-7b-it-lora',
+    '@cf/google/gemma-3-12b-it',
+    '@cf/mistral/mistral-7b-instruct-v0.2',
+    '@cf/qwen/qwen1.5-7b-chat-awq',
+  ];
+  for (const depId of deprecatedIds) {
+    assert.equal(isAuthorizedAiModelId(depId), false, `Expected deprecated ${depId} to be excluded`);
+  }
   assert.equal(isAuthorizedAiModelId('gpt-5-expensive'), false);
-  assert.equal(AI_REASONING_MODELS.length, 13);
+
+  // Transparent migration for every deprecated model ID to an active successor
+  assert.equal(
+    resolveAuthorizedAiModel('@cf/deepseek-ai/deepseek-r1-distill-qwen-32b').id,
+    '@cf/deepseek-ai/deepseek-v4.1-flash-1017'
+  );
+  assert.equal(resolveAuthorizedAiModel('@cf/qwen/qwq-32b').id, '@cf/qwen/qwen3.8-27b');
+  assert.equal(resolveAuthorizedAiModel('@cf/google/gemma-3-12b-it').id, '@cf/google/gemma-4-26b-a4b-it');
+  assert.equal(resolveAuthorizedAiModel('@cf/meta/llama-3.2-3b-instruct').id, '@cf/ibm-granite/granite-4.0-h-micro');
+  for (const [legacyId, targetId] of Object.entries(DEPRECATED_AI_MODEL_MIGRATIONS)) {
+    assert.equal(isAuthorizedAiModelId(targetId), true, `Migration target ${targetId} for ${legacyId} must be active`);
+    assert.equal(resolveAuthorizedAiModel(legacyId).id, targetId);
+  }
+});
+
+test('buildWorkersAiRunPayload supports Chat Completions, reasoning_effort, and OpenAI Responses API for GPT-OSS 20B/120B', () => {
+  const llamaFast = resolveAuthorizedAiModel('@cf/meta/llama-3.1-8b-instruct-fast');
+  const deepseekV41 = resolveAuthorizedAiModel('@cf/deepseek-ai/deepseek-v4.1-flash-1017');
+  const gptOss20b = resolveAuthorizedAiModel('@cf/openai/gpt-oss-20b');
+  const gptOss120b = resolveAuthorizedAiModel('@cf/openai/gpt-oss-120b');
+
+  assert.equal(resolveWorkersAiReasoningEffort('fast'), 'low');
+  assert.equal(resolveWorkersAiReasoningEffort('editorial'), 'low');
+  assert.equal(resolveWorkersAiReasoningEffort('audit'), 'medium');
+  assert.equal(resolveWorkersAiReasoningEffort('deep'), 'high');
+
+  const chatPayload = buildWorkersAiRunPayload({
+    model: llamaFast,
+    reasoningMode: 'fast',
+    systemInstruction: 'Sistem VZ Desk',
+    historyMessages: [{ role: 'user', content: 'Halo' }],
+    userPrompt: 'Ringkas dokumen ini',
+  });
+  assert.ok(Array.isArray(chatPayload.messages));
+  assert.equal(chatPayload.max_tokens, 900);
+  assert.equal(chatPayload.reasoning_effort, undefined);
+  assert.equal(chatPayload.input, undefined);
+
+  const deepseekPayload = buildWorkersAiRunPayload({
+    model: deepseekV41,
+    reasoningMode: 'deep',
+    systemInstruction: 'Sistem VZ Desk',
+    historyMessages: [],
+    userPrompt: 'Audit laporan Q4',
+  });
+  assert.ok(Array.isArray(deepseekPayload.messages));
+  assert.equal(deepseekPayload.max_tokens, 2200);
+  assert.equal(deepseekPayload.reasoning_effort, 'high');
+
+  const responses20b = buildWorkersAiRunPayload({
+    model: gptOss20b,
+    reasoningMode: 'audit',
+    systemInstruction: 'Sistem VZ Desk',
+    historyMessages: [
+      { role: 'user', content: 'Data awal Q3' },
+      { role: 'assistant', content: 'Pendapatan Q3 100 juta' },
+    ],
+    userPrompt: 'Bandingkan dengan Q4',
+  });
+  assert.equal(responses20b.instructions, 'Sistem VZ Desk');
+  assert.ok(Array.isArray(responses20b.input));
+  const inputTurns = responses20b.input as Array<{ role: string; content: string }>;
+  assert.equal(inputTurns.length, 3);
+  assert.equal(inputTurns[0].content, 'Data awal Q3');
+  assert.equal(inputTurns[2].content, 'Bandingkan dengan Q4');
+  assert.deepEqual(responses20b.reasoning, { effort: 'medium' });
+  assert.equal(responses20b.max_output_tokens, 1500);
+  assert.equal(responses20b.messages, undefined);
+
+  const responses120b = buildWorkersAiRunPayload({
+    model: gptOss120b,
+    reasoningMode: 'deep',
+    systemInstruction: 'Sistem VZ Desk',
+    historyMessages: [],
+    userPrompt: 'Analisis strategis',
+  });
+  assert.deepEqual(responses120b.reasoning, { effort: 'high' });
+  assert.equal(responses120b.max_output_tokens, 2200);
 });
 
 test('Gemini thinkingLevel mapping respects per-model SDK constraints', () => {
@@ -117,14 +228,14 @@ test('cache key generation is deterministic, history-aware, and uses 10-minute T
   assert.ok(k1.startsWith('ai_think:v3:'));
 });
 
-test('extractReasoningTrace separates <think> blocks cleanly from DeepSeek R1 / QwQ output', () => {
+test('extractReasoningTrace separates <think> blocks cleanly from DeepSeek / Qwen output', () => {
   const raw = `<think>Langkah 1: Cek nilai X dan Y.\nLangkah 2: Hitung rasio 20/4 = 5.</think>\n\n**Hasil Audit:** Rasio pertumbuhan adalah **5x**.`;
   const parsed = extractReasoningTrace(raw);
   assert.equal(parsed.reasoningTrace, 'Langkah 1: Cek nilai X dan Y.\nLangkah 2: Hitung rasio 20/4 = 5.');
   assert.equal(parsed.answer, '**Hasil Audit:** Rasio pertumbuhan adalah **5x**.');
 });
 
-test('extractWorkersAiResponseText handles standard, REST envelope, and OpenAI choices payloads', () => {
+test('extractWorkersAiResponseText handles standard, REST envelope, OpenAI choices, and OpenAI Responses API output payloads', () => {
   assert.equal(extractWorkersAiResponseText({ response: 'Halo VZ Desk' }).rawText, 'Halo VZ Desk');
   assert.equal(
     extractWorkersAiResponseText({ result: { response: 'Dari REST' } }).rawText,
@@ -142,6 +253,27 @@ test('extractWorkersAiResponseText handles standard, REST envelope, and OpenAI c
   });
   assert.equal(openaiShape.rawText, 'Jawaban akhir');
   assert.equal(openaiShape.separateReasoning, 'Analisis internal');
+
+  const responsesShape = extractWorkersAiResponseText({
+    output: [
+      {
+        type: 'reasoning',
+        content: [{ type: 'reasoning_text', text: 'Langkah verifikasi GPT-OSS' }],
+      },
+      {
+        type: 'message',
+        role: 'assistant',
+        content: [{ type: 'output_text', text: 'Hasil akhir GPT-OSS 120B' }],
+      },
+    ],
+  });
+  assert.equal(responsesShape.rawText, 'Hasil akhir GPT-OSS 120B');
+  assert.equal(responsesShape.separateReasoning, 'Langkah verifikasi GPT-OSS');
+
+  assert.equal(
+    extractWorkersAiResponseText({ output_text: 'Ringkasan langsung' }).rawText,
+    'Ringkasan langsung'
+  );
 });
 
 test('AES-256 Komunikasi & Tim docs (chat, groups, contacts) and commEncrypted docs are NEVER read, indexed, or linkable by AI', () => {

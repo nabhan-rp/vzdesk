@@ -4747,6 +4747,8 @@ export default function App() {
             <RecycleBinView
               trashedDocs={scopedTrashResult.scoped}
               lang={lang}
+              userId={user?.sub || user?.email || null}
+              bearerToken={bearerToken}
               scopedAppType={scopedTrashResult.scopedDocType}
               scopedAppLabel={scopedServiceIdentity.name}
               scopedDisclaimer={scopedServiceIdentity.trashDisclaimer}
@@ -5114,6 +5116,10 @@ export default function App() {
         onOpenDocument={(targetDoc) => {
           setAiOpen(false);
           handleOpenDocument(targetDoc);
+        }}
+        onOpenRecycleBin={() => {
+          clearSpecialPathIfNeeded();
+          setActiveView('trash');
         }}
       />
 
