@@ -146,6 +146,38 @@ export function Auth0BridgeProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     let active = true;
     const bootstrap = async () => {
+      // One-shot recovery if an older cached Service Worker intercepted /auth/callback
+      // and served index.html instead of forwarding the OIDC callback to the server.
+      if (typeof window !== 'undefined' && window.location.pathname === '/auth/callback') {
+        const params = new URLSearchParams(window.location.search);
+        const hasOidcCallbackParams =
+          params.has('code') || params.has('state') || params.has('error');
+        if (hasOidcCallbackParams) {
+          const marker = `${params.get('state') || ''}:${params.get('code') || params.get('error') || ''}`;
+          let alreadyAttempted = false;
+          try {
+            alreadyAttempted = window.sessionStorage.getItem('vz_sw_callback_recovery') === marker;
+            if (!alreadyAttempted) {
+              window.sessionStorage.setItem('vz_sw_callback_recovery', marker);
+            }
+          } catch {
+            // Ignore restricted storage environments
+          }
+          if (!alreadyAttempted) {
+            try {
+              if ('serviceWorker' in window.navigator) {
+                const regs = await window.navigator.serviceWorker.getRegistrations();
+                await Promise.all(regs.map((reg) => reg.unregister().catch(() => false)));
+              }
+            } catch {
+              // Ignore SW unregister errors
+            }
+            window.location.replace(window.location.href);
+            return;
+          }
+        }
+      }
+
       try {
         const [configRes] = await Promise.all([
           fetch('/api/auth/config', { cache: 'no-store', credentials: 'include' }).catch(() => null),
