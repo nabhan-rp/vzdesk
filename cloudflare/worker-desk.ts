@@ -4221,30 +4221,40 @@ export default {
         code_verifier: pkceState.codeVerifier,
       });
 
+      const tokenReqInit: RequestInit = {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded',
+          Accept: 'application/json',
+        },
+        body: tokenForm.toString(),
+      };
+
       let tokenRes: Response;
       try {
-        tokenRes = env.VZACCOUNTS
-          ? await env.VZACCOUNTS.fetch('https://vzaccounts.internal/oauth/token', {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/x-www-form-urlencoded',
-                Accept: 'application/json',
-              },
-              body: tokenForm.toString(),
-            })
-          : await fetch(`${oidc.issuer}/oauth/token`, {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/x-www-form-urlencoded',
-                Accept: 'application/json',
-              },
-              body: tokenForm.toString(),
-            });
-      } catch {
+        if (env.VZACCOUNTS) {
+          try {
+            tokenRes = await env.VZACCOUNTS.fetch(
+              'https://vzaccounts.internal/oauth/token',
+              tokenReqInit
+            );
+          } catch (bindingErr) {
+            console.error('[vzdesk-oidc] VZACCOUNTS binding fetch failed, retrying HTTPS:', String(bindingErr));
+            tokenRes = await fetch(`${oidc.issuer}/oauth/token`, tokenReqInit);
+          }
+        } else {
+          tokenRes = await fetch(`${oidc.issuer}/oauth/token`, tokenReqInit);
+        }
+      } catch (err) {
+        console.error('[vzdesk-oidc] token endpoint unreachable:', String(err));
         return redirectWithError(returnTarget, 'Gagal menghubungi server Akun VZ.');
       }
 
       if (!tokenRes.ok) {
+        const errBody = await tokenRes.text().catch(() => '');
+        console.error(
+          `[vzdesk-oidc] token exchange failed: status=${tokenRes.status} viaBinding=${Boolean(env.VZACCOUNTS)} body=${errBody.slice(0, 200)}`
+        );
         return redirectWithError(returnTarget, 'Penukaran kode masuk Akun VZ gagal.');
       }
 
@@ -4267,6 +4277,9 @@ export default {
       });
 
       if (!verified.ok || !verified.user) {
+        console.error(
+          `[vzdesk-oidc] JWT verify failed: code=${verified.errorCode ?? 'unknown'} desc=${verified.errorDescription ?? ''}`
+        );
         return redirectWithError(returnTarget, 'Verifikasi tanda tangan Akun VZ gagal.');
       }
 

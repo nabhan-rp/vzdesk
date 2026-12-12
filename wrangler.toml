@@ -2,7 +2,7 @@
 name = "vzdesk"
 main = "cloudflare/worker-desk.ts"
 compatibility_date = "2026-01-01"
-compatibility_flags = ["nodejs_compat"]
+compatibility_flags = ["nodejs_compat", "global_fetch_strictly_public"]
 # Single main environment: test on https://vzdesk.<account-subdomain>.workers.dev first,
 # and serve production subdomains via Cloudflare Zone Routes on zone "vz.gay" (no custom_domain needed!).
 # Specific <app>.vz.gay/* routes automatically take precedence over catch-all *.vz.gay/* on vz-wildcard-proxy.
@@ -93,11 +93,6 @@ BREVO_MODERATION_RECIPIENTS = "abuse@imy.li,legal@vz.gay"
 # npx wrangler secret put INTERNAL_RPC_SECRET
 # npx wrangler secret put GEMINI_API_KEY
 # npx wrangler secret put BREVO_API_KEY
-#
-# Optional Cloudflare Service Binding to `vzaccounts` Worker for zero-latency JWKS/Token/UserInfo:
-# [[services]]
-# binding = "VZACCOUNTS"
-# service = "vzaccounts"
 
 # =============================================================================
 # 1. MODULAR 22-DATABASE CLOUDFLARE D1 TOPOLOGY (22 × 10 GB = 220 GB · Zero-CLI Auto-DDL)
@@ -234,10 +229,14 @@ database_id = "b7115ed0-e36a-46c8-aa27-0fb8f453ec54"
 binding = "LINKS_KV"
 id = "9fb255e46c7b4501922aa6881c806493"
 
-# 3. Worker-to-Worker Service Binding to existing `vzmail` Worker (mail.vz.gay & links.vz.gay)
+# 3. Worker-to-Worker Service Bindings (`vzmail` + `vzaccounts` for zero-latency same-zone RPC)
 [[services]]
 binding = "VZMAIL_SERVICE"
 service = "vzmail"
+
+[[services]]
+binding = "VZACCOUNTS"
+service = "vzaccounts"
 
 # 4. VZ Desk Dedicated Edge Cache KV & R2 Storage
 [[kv_namespaces]]
