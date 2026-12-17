@@ -60,7 +60,7 @@ export function useRealtimeRoom({
           ? await callbacksRef.current.getAuth0AccessToken()
           : null);
       if (disposed) return;
-      if (!token && !shareToken) {
+      if (!user && !shareToken) {
         setStatus('offline');
         return;
       }
@@ -74,6 +74,7 @@ export function useRealtimeRoom({
         if (token) headers.Authorization = `Bearer ${token}`;
         const ticketRes = await fetch(ticketUrl, {
           method: 'POST',
+          credentials: 'include',
           headers,
           body: JSON.stringify(
             shareToken

@@ -635,22 +635,16 @@ export function PublicViewerPage({
       if (!token && getAuth0AccessToken) {
         token = await getAuth0AccessToken(true);
       }
-      if (!token) {
-        throw new Error(
-          isId
-            ? 'Sesi SSO Anda perlu diperbarui. Silakan masuk kembali.'
-            : 'Your SSO session needs refresh. Please sign in again.'
-        );
-      }
       const qs =
         hostContext.mode === 'unlisted' && hostContext.shareToken
           ? `?token=${encodeURIComponent(hostContext.shareToken)}`
           : '';
+      const headers: Record<string, string> = {};
+      if (token) headers.Authorization = `Bearer ${token}`;
       const res = await fetch(`/api/documents/${encodeURIComponent(doc.id)}/${action}${qs}`, {
         method: 'POST',
-        headers: {
-          Authorization: `Bearer ${token}`,
-        },
+        credentials: 'include',
+        headers,
       });
       const data = (await res.json().catch(() => ({}))) as {
         document?: DeskDocument;

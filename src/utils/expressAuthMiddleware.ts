@@ -14,7 +14,7 @@ import {
   type Auth0Jwk,
   type VerifiedDeskUser,
 } from './auth0JwtVerify';
-import { isAllowedVzDeskHost, parseSessionCookie } from './vzOidcAuth';
+import { isAllowedVzDeskHost, parseSessionCookie, sanitizeSessionAccessToken } from './vzOidcAuth';
 
 export interface ExpressAuthOptions {
   domain?: string;
@@ -105,6 +105,8 @@ export async function resolveExpressAuth(
     typeof req.headers.authorization === 'string' ? req.headers.authorization : undefined
   );
 
+  let bearerFailure: ExpressAuthContext | null = null;
+
   if (rawToken) {
     const verified = await verifyAuth0Token(rawToken, {
       domain,
@@ -119,10 +121,10 @@ export async function resolveExpressAuth(
         rawToken,
       };
     }
-    return {
+    bearerFailure = {
       authenticated: false,
       user: null,
-      rawToken,
+      rawToken: null,
       wwwAuthenticate: buildWwwAuthenticateHeader(
         'desk.vz.gay',
         'invalid_token',
@@ -132,7 +134,7 @@ export async function resolveExpressAuth(
     };
   }
 
-  // Fallback to HttpOnly session cookie
+  // Fallback to HttpOnly session cookie (including when a cached Bearer JWT in an active session has expired)
   const cookieHeader = typeof req.headers.cookie === 'string' ? req.headers.cookie : undefined;
   const sessionToken = parseSessionCookie(cookieHeader);
   if (sessionToken && options.resolveSessionCookie) {
@@ -158,9 +160,13 @@ export async function resolveExpressAuth(
           provider: 'vzaccounts',
           authMethod: 'session-cookie',
         },
-        rawToken: resolved.accessToken ?? null,
+        rawToken: sanitizeSessionAccessToken(resolved.accessToken),
       };
     }
+  }
+
+  if (bearerFailure) {
+    return bearerFailure;
   }
 
   if (isStrictLocalhostExpressRequest(req, isProd, strictLocal)) {

@@ -432,6 +432,141 @@ test('Express auth middleware enforces strict production checks and localhost-on
   assert.equal(prodAuthed.user?.sub, 'auth0|express-user');
 });
 
+test('Expired Bearer JWT falls back cleanly to valid HttpOnly session cookie (with CSRF check on mutations) in Worker and Express', async () => {
+  clearAuth0VerifyCaches();
+  const { jwks, signJwt } = await generateTestRsaJwks();
+  const nowSec = Math.floor(Date.now() / 1000);
+
+  const expiredJwt = await signJwt({
+    iss: 'https://accounts.vz.gay/',
+    sub: 'vz_usr_nabhan',
+    email: 'nabhan@vz.gay',
+    exp: nowSec - 86400 * 5, // expired 5 days ago while 14-day cookie session is still active
+  });
+
+  const sessionUser = {
+    sub: 'vz_usr_nabhan',
+    legacyAuth0Sub: 'auth0|legacy-nabhan',
+    email: 'nabhan@vz.gay',
+    vzMail: 'nabhan@imy.li',
+    emailVerified: true,
+    name: 'Nabhan Rafli Pratama',
+    provider: 'vzaccounts' as const,
+    authMethod: 'session-cookie' as const,
+  };
+
+  const sessionResolver = async (token: string) =>
+    token === 'active-14d-session'
+      ? { user: sessionUser, accessToken: expiredJwt }
+      : null;
+
+  // 1. Worker GET with expired Bearer + active HttpOnly session cookie -> authenticated via cookie, expired rawToken stripped
+  const workerGet = await authenticateWorkerRequest(
+    new Request('https://desk.vz.gay/api/documents?includeTrash=true&summary=1', {
+      headers: {
+        Authorization: `Bearer ${expiredJwt}`,
+        Cookie: 'vzdesk_session=active-14d-session',
+      },
+    }),
+    { OIDC_ISSUER: 'https://accounts.vz.gay' },
+    { jwksOverride: jwks, resolveSessionCookie: sessionResolver }
+  );
+  assert.equal(workerGet.authenticated, true);
+  assert.equal(workerGet.user?.sub, 'vz_usr_nabhan');
+  assert.equal(workerGet.user?.authMethod, 'session-cookie');
+  assert.equal(workerGet.rawToken, null);
+
+  // 2. Worker POST with expired Bearer + active cookie from EVIL origin -> CSRF blocked (401)
+  const workerEvilPost = await authenticateWorkerRequest(
+    new Request('https://desk.vz.gay/api/documents', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${expiredJwt}`,
+        Cookie: 'vzdesk_session=active-14d-session',
+        Origin: 'https://evil.example.com',
+      },
+    }),
+    { OIDC_ISSUER: 'https://accounts.vz.gay' },
+    { jwksOverride: jwks, resolveSessionCookie: sessionResolver }
+  );
+  assert.equal(workerEvilPost.authenticated, false);
+
+  // 3. Worker POST with expired Bearer + active cookie from TRUSTED origin -> allowed
+  const workerTrustedPost = await authenticateWorkerRequest(
+    new Request('https://docs.vz.gay/api/documents', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${expiredJwt}`,
+        Cookie: 'vzdesk_session=active-14d-session',
+        Origin: 'https://docs.vz.gay',
+      },
+    }),
+    { OIDC_ISSUER: 'https://accounts.vz.gay' },
+    { jwksOverride: jwks, resolveSessionCookie: sessionResolver }
+  );
+  assert.equal(workerTrustedPost.authenticated, true);
+  assert.equal(workerTrustedPost.user?.authMethod, 'session-cookie');
+
+  // 4. Worker GET with expired Bearer + INVALID/missing cookie -> rejected (401)
+  const workerBadCookie = await authenticateWorkerRequest(
+    new Request('https://desk.vz.gay/api/documents', {
+      headers: {
+        Authorization: `Bearer ${expiredJwt}`,
+        Cookie: 'vzdesk_session=expired-or-bogus',
+      },
+    }),
+    { OIDC_ISSUER: 'https://accounts.vz.gay' },
+    { jwksOverride: jwks, resolveSessionCookie: sessionResolver }
+  );
+  assert.equal(workerBadCookie.authenticated, false);
+
+  // 5. Express GET with expired Bearer + active cookie -> authenticated via cookie, expired rawToken stripped
+  const expressGet = await resolveExpressAuth(
+    {
+      method: 'GET',
+      headers: {
+        host: 'desk.vz.gay',
+        authorization: `Bearer ${expiredJwt}`,
+        cookie: 'vzdesk_session=active-14d-session',
+      },
+      hostname: 'desk.vz.gay',
+      socket: { remoteAddress: '203.0.113.10' },
+    } as unknown as ExpressRequest,
+    {
+      isProduction: true,
+      domain: 'accounts.vz.gay',
+      jwksOverride: jwks,
+      resolveSessionCookie: sessionResolver,
+    }
+  );
+  assert.equal(expressGet.authenticated, true);
+  assert.equal(expressGet.user?.sub, 'vz_usr_nabhan');
+  assert.equal(expressGet.user?.authMethod, 'session-cookie');
+  assert.equal(expressGet.rawToken, null);
+
+  // 6. Express POST with expired Bearer + active cookie from EVIL origin -> CSRF blocked
+  const expressEvilPost = await resolveExpressAuth(
+    {
+      method: 'POST',
+      headers: {
+        host: 'desk.vz.gay',
+        authorization: `Bearer ${expiredJwt}`,
+        cookie: 'vzdesk_session=active-14d-session',
+        origin: 'https://evil.example.com',
+      },
+      hostname: 'desk.vz.gay',
+      socket: { remoteAddress: '203.0.113.10' },
+    } as unknown as ExpressRequest,
+    {
+      isProduction: true,
+      domain: 'accounts.vz.gay',
+      jwksOverride: jwks,
+      resolveSessionCookie: sessionResolver,
+    }
+  );
+  assert.equal(expressEvilPost.authenticated, false);
+});
+
 // ============================================================================
 // 3. VZ Vault PIN PBKDF2-SHA256 Verifier & 5-Attempt Auto-Reset Policy
 // ============================================================================

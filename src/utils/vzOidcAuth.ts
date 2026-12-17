@@ -414,3 +414,58 @@ export function buildDeskSessionCookie(params: {
   const domainFlag = isVzGay ? '; Domain=.vz.gay' : '';
   return `${VZ_DESK_SESSION_COOKIE}=${value}; Path=/; HttpOnly${secureFlag}${domainFlag}; Max-Age=${maxAge}`;
 }
+
+/**
+ * Inspects a 3-segment JWT's `exp` claim locally without verifying its signature.
+ * - Returns `true` when the token is empty, malformed JWT JSON, or within `skewSec` of/past `exp`.
+ * - Returns `false` for non-JWT opaque tokens or JWTs with a future `exp` (server still verifies cryptographically).
+ */
+export function isJwtTokenExpired(
+  token: string | null | undefined,
+  skewSec = 30,
+  nowMs = Date.now()
+): boolean {
+  const clean = typeof token === 'string' ? token.trim() : '';
+  if (!clean) return true;
+  const parts = clean.split('.');
+  if (parts.length !== 3) {
+    // Opaque token: expiry cannot be determined locally; allow server-side verification
+    return false;
+  }
+  if (!parts[0] || !parts[1] || !parts[2]) return true;
+  try {
+    const norm = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    const padded = norm + '='.repeat((4 - (norm.length % 4)) % 4);
+    const jsonStr =
+      typeof Buffer !== 'undefined'
+        ? Buffer.from(padded, 'base64').toString('utf8')
+        : new TextDecoder().decode(
+            Uint8Array.from(atob(padded), (ch) => ch.charCodeAt(0))
+          );
+    const payload = JSON.parse(jsonStr) as { exp?: unknown };
+    if (typeof payload.exp !== 'number' || !Number.isFinite(payload.exp)) {
+      return false;
+    }
+    const nowSec = Math.floor(nowMs / 1000);
+    return nowSec >= payload.exp - Math.max(0, skewSec);
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * Strips empty or expired JWT access tokens before exposing them in `/api/auth/session`
+ * or forwarding them upstream, so long-lived HttpOnly cookie sessions do not keep
+ * sending stale Bearer headers after the short-lived OIDC JWT expires.
+ */
+export function sanitizeSessionAccessToken(
+  token: string | null | undefined,
+  skewSec = 30,
+  nowMs = Date.now()
+): string | null {
+  const clean = typeof token === 'string' ? token.trim() : '';
+  if (!clean) return null;
+  if (isJwtTokenExpired(clean, skewSec, nowMs)) return null;
+  return clean;
+}
+

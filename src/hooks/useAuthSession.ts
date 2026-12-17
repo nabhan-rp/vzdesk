@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useAuth0Bridge } from '../context/Auth0BridgeContext';
 import type { AuthUser } from '../types/desk';
 import { normalizeSsoEmail } from '../utils/hybridRouter';
+import { sanitizeSessionAccessToken } from '../utils/vzOidcAuth';
 
 const COLLAB_COLORS = ['#2563EB', '#059669', '#D97706', '#7C3AED', '#DC2626', '#0891B2'];
 
@@ -83,10 +84,10 @@ export function useAuthSession() {
 
   const getAuth0AccessToken = useCallback(async (): Promise<string | null> => {
     if (!auth0.isAuthenticated) return null;
-    const fresh = await auth0.getAccessToken();
-    if (fresh) setAuth0Token(fresh);
-    return fresh || auth0Token;
-  }, [auth0, auth0Token]);
+    const fresh = sanitizeSessionAccessToken(await auth0.getAccessToken());
+    setAuth0Token(fresh);
+    return fresh;
+  }, [auth0]);
 
   const signOut = useCallback(() => {
     setAuth0Token(null);
@@ -114,7 +115,7 @@ export function useAuthSession() {
 
   return {
     user: activeUser,
-    bearerToken: auth0.isAuthenticated ? auth0Token : null,
+    bearerToken: auth0.isAuthenticated ? sanitizeSessionAccessToken(auth0Token) : null,
     auth0Config: auth0.config,
     isSignedIn: Boolean(activeUser),
     auth0Authenticated: Boolean(activeUser),

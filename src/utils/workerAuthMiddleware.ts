@@ -13,7 +13,7 @@ import {
   type Auth0Jwk,
   type VerifiedDeskUser,
 } from './auth0JwtVerify';
-import { isAllowedVzDeskHost, parseSessionCookie } from './vzOidcAuth';
+import { isAllowedVzDeskHost, parseSessionCookie, sanitizeSessionAccessToken } from './vzOidcAuth';
 
 export interface WorkerAuthEnv {
   OIDC_ISSUER?: string;
@@ -83,6 +83,8 @@ export async function authenticateWorkerRequest(
     .replace(/\/+$/, '');
   const audience = (env.OIDC_AUDIENCE || env.AUTH0_AUDIENCE || '').trim() || undefined;
 
+  let bearerFailure: WorkerAuthResult | null = null;
+
   if (rawToken) {
     const result = await verifyAuth0Token(rawToken, {
       domain,
@@ -98,10 +100,10 @@ export async function authenticateWorkerRequest(
         rawToken,
       };
     }
-    return {
+    bearerFailure = {
       authenticated: false,
       user: null,
-      rawToken,
+      rawToken: null,
       wwwAuthenticate: buildWwwAuthenticateHeader(
         'desk.vz.gay',
         'invalid_token',
@@ -111,7 +113,8 @@ export async function authenticateWorkerRequest(
     };
   }
 
-  // Fallback to cross-subdomain .vz.gay HttpOnly session cookie (with CSRF check on mutations)
+  // Authenticate via cross-subdomain .vz.gay HttpOnly session cookie (also used when a cached Bearer JWT
+  // in an active 14-day cookie session has expired or its signing key rotated; enforces CSRF on mutations)
   const sessionToken = parseSessionCookie(request.headers.get('cookie'));
   if (sessionToken && options.resolveSessionCookie) {
     if (isMutatingMethod(request.method) && !isTrustedCsrfOrigin(request, url)) {
@@ -136,9 +139,15 @@ export async function authenticateWorkerRequest(
           provider: 'vzaccounts',
           authMethod: 'session-cookie',
         },
-        rawToken: resolved.accessToken ?? null,
+        rawToken: sanitizeSessionAccessToken(resolved.accessToken),
       };
     }
+  }
+
+  // If a Bearer token was explicitly supplied and failed without a valid HttpOnly session cookie,
+  // reject immediately (never fall through to localhost dev fallback).
+  if (bearerFailure) {
+    return bearerFailure;
   }
 
   // No Bearer token or valid session cookie -> allow automatic dev fallback ONLY on localhost/127.0.0.1

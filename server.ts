@@ -62,6 +62,7 @@ import {
   normalizeIssuerUrl,
   parseSessionCookie,
   resolveVzOidcRedirectUri,
+  sanitizeSessionAccessToken,
   sanitizeVzDeskReturnTo,
   VZ_ACCOUNTS_ISSUER,
   VZ_DESK_OIDC_CLIENT_ID,
@@ -1775,6 +1776,7 @@ async function startServer() {
   });
 
   app.get('/api/auth/session', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
     const rawCookie = parseSessionCookie(
       typeof req.headers.cookie === 'string' ? req.headers.cookie : undefined
     );
@@ -1793,7 +1795,7 @@ async function startServer() {
             username: resolved.user.username || '',
             picture: resolved.user.picture || '',
           },
-          accessToken: resolved.accessToken || null,
+          accessToken: sanitizeSessionAccessToken(resolved.accessToken),
         });
         return;
       }
@@ -4226,7 +4228,7 @@ async function startServer() {
   // ============================================================================
   // ECOSYSTEM SYNC BRIDGE (VZ Links, VZ Files, VZ Mail) — Hybrid Proxy + Fallback
   // ============================================================================
-  app.get('/api/ecosystem/links', requireDeskAuth({ isProduction: IS_PROD, unauthorizedMessage: 'Auth0 SSO token required to access VZ Links.' }), async (req, res) => {
+  app.get('/api/ecosystem/links', requireDeskAuth({ isProduction: IS_PROD, resolveSessionCookie: resolveLocalExpressSessionCookie, unauthorizedMessage: 'Auth0 SSO token required to access VZ Links.' }), async (req, res) => {
     const caller = await resolveCallerFromRequest(req);
     if (caller.provider !== 'auth0' || !caller.sub) {
       res.status(401).json({ error: 'Auth0 SSO token required to access VZ Links.' });
@@ -4303,7 +4305,7 @@ async function startServer() {
     } satisfies EcosystemSyncResponse<EcosystemShortlink>);
   });
 
-  app.post('/api/ecosystem/links/shorten', requireDeskAuth({ isProduction: IS_PROD, unauthorizedMessage: 'Auth0 SSO token required to shorten links.' }), async (req, res) => {
+  app.post('/api/ecosystem/links/shorten', requireDeskAuth({ isProduction: IS_PROD, resolveSessionCookie: resolveLocalExpressSessionCookie, unauthorizedMessage: 'Auth0 SSO token required to shorten links.' }), async (req, res) => {
     const caller = await resolveCallerFromRequest(req);
     if (caller.provider !== 'auth0' || !caller.sub) {
       res.status(401).json({ error: 'Auth0 SSO token required to shorten links.' });
@@ -4402,7 +4404,7 @@ async function startServer() {
     });
   });
 
-  app.get('/api/ecosystem/files', requireDeskAuth({ isProduction: IS_PROD, unauthorizedMessage: 'Auth0 SSO token required to sync VZ Files.' }), async (req, res) => {
+  app.get('/api/ecosystem/files', requireDeskAuth({ isProduction: IS_PROD, resolveSessionCookie: resolveLocalExpressSessionCookie, unauthorizedMessage: 'Auth0 SSO token required to sync VZ Files.' }), async (req, res) => {
     const caller = await resolveCallerFromRequest(req);
     if (caller.provider !== 'auth0' || !caller.sub) {
       res.status(401).json({ error: 'Auth0 SSO token required to sync VZ Files.' });
@@ -4454,7 +4456,7 @@ async function startServer() {
     } satisfies EcosystemSyncResponse<EcosystemFileRecord>);
   });
 
-  app.get('/api/ecosystem/mail', requireDeskAuth({ isProduction: IS_PROD, unauthorizedMessage: 'Auth0 SSO token required to access VZ Mail.' }), async (req, res) => {
+  app.get('/api/ecosystem/mail', requireDeskAuth({ isProduction: IS_PROD, resolveSessionCookie: resolveLocalExpressSessionCookie, unauthorizedMessage: 'Auth0 SSO token required to access VZ Mail.' }), async (req, res) => {
     const caller = await resolveCallerFromRequest(req);
     if (caller.provider !== 'auth0' || !caller.sub) {
       res.status(401).json({ error: 'Auth0 SSO token required to access VZ Mail.' });
@@ -4474,7 +4476,7 @@ async function startServer() {
     } satisfies EcosystemSyncResponse<EcosystemMailPacket>);
   });
 
-  app.post('/api/ecosystem/mail/send', requireDeskAuth({ isProduction: IS_PROD, unauthorizedMessage: 'Auth0 SSO token required to send VZ Mail.' }), async (req, res) => {
+  app.post('/api/ecosystem/mail/send', requireDeskAuth({ isProduction: IS_PROD, resolveSessionCookie: resolveLocalExpressSessionCookie, unauthorizedMessage: 'Auth0 SSO token required to send VZ Mail.' }), async (req, res) => {
     const caller = await resolveCallerFromRequest(req);
     if (caller.provider !== 'auth0' || !caller.sub) {
       res.status(401).json({ error: 'Auth0 SSO token required to send VZ Mail.' });

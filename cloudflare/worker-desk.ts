@@ -75,6 +75,7 @@ import {
   normalizeIssuerUrl,
   parseSessionCookie,
   resolveVzOidcRedirectUri,
+  sanitizeSessionAccessToken,
   sanitizeVzDeskReturnTo,
   VZ_ACCOUNTS_ISSUER,
   VZ_DESK_OIDC_CLIENT_ID,
@@ -4362,7 +4363,7 @@ export default {
               username: resolved.user.username || '',
               picture: resolved.user.picture || '',
             },
-            accessToken: resolved.accessToken || null,
+            accessToken: sanitizeSessionAccessToken(resolved.accessToken),
           });
         }
       }

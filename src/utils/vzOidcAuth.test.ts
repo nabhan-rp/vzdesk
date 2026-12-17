@@ -9,10 +9,12 @@ import {
   computePkceChallengeS256,
   constantTimeEqual,
   generatePkceCodeVerifier,
+  isJwtTokenExpired,
   matchesDualIdentityEmail,
   matchesDualIdentityOwner,
   parseSessionCookie,
   resolveVzOidcRedirectUri,
+  sanitizeSessionAccessToken,
   sanitizeVzDeskReturnTo,
   VZ_DESK_CANONICAL_CALLBACK_URL,
   VZ_DESK_OIDC_CLIENT_ID,
@@ -191,3 +193,35 @@ test('Cross-subdomain session cookie builder scopes .vz.gay cleanly and parses c
   assert.equal(parseSessionCookie('foo=bar; vzdesk_session=tok_abc123; baz=1'), 'tok_abc123');
   assert.equal(parseSessionCookie('foo=bar'), null);
 });
+
+test('isJwtTokenExpired and sanitizeSessionAccessToken strip expired JWTs while preserving fresh or opaque tokens', () => {
+  const b64u = (obj: unknown) =>
+    Buffer.from(JSON.stringify(obj), 'utf8').toString('base64url');
+  const nowMs = 1_797_500_000_000; // fixed timestamp
+  const nowSec = Math.floor(nowMs / 1000);
+
+  const freshJwt = `${b64u({ alg: 'ES256', typ: 'JWT' })}.${b64u({ sub: 'vz_1', exp: nowSec + 3600 })}.sig`;
+  const expiringSoonJwt = `${b64u({ alg: 'ES256', typ: 'JWT' })}.${b64u({ sub: 'vz_1', exp: nowSec + 10 })}.sig`;
+  const expiredJwt = `${b64u({ alg: 'ES256', typ: 'JWT' })}.${b64u({ sub: 'vz_1', exp: nowSec - 86400 })}.sig`;
+  const malformedJwt = 'not-base64.!!!invalid!!!.sig';
+  const opaqueToken = 'vz_opaque_session_token_abc123';
+
+  assert.equal(isJwtTokenExpired(freshJwt, 30, nowMs), false);
+  assert.equal(sanitizeSessionAccessToken(freshJwt, 30, nowMs), freshJwt);
+
+  assert.equal(isJwtTokenExpired(expiringSoonJwt, 30, nowMs), true);
+  assert.equal(sanitizeSessionAccessToken(expiringSoonJwt, 30, nowMs), null);
+
+  assert.equal(isJwtTokenExpired(expiredJwt, 30, nowMs), true);
+  assert.equal(sanitizeSessionAccessToken(expiredJwt, 30, nowMs), null);
+
+  assert.equal(isJwtTokenExpired(malformedJwt, 30, nowMs), true);
+  assert.equal(sanitizeSessionAccessToken(malformedJwt, 30, nowMs), null);
+
+  assert.equal(isJwtTokenExpired(opaqueToken, 30, nowMs), false);
+  assert.equal(sanitizeSessionAccessToken(opaqueToken, 30, nowMs), opaqueToken);
+
+  assert.equal(isJwtTokenExpired('', 30, nowMs), true);
+  assert.equal(sanitizeSessionAccessToken(null, 30, nowMs), null);
+});
+

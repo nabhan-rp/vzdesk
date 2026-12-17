@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { Auth0PublicConfig } from '../types/desk';
 import {
+  sanitizeSessionAccessToken,
   VZ_ACCOUNTS_ISSUER,
   VZ_DESK_CANONICAL_CALLBACK_URL,
   VZ_DESK_OIDC_CLIENT_ID,
@@ -100,6 +101,7 @@ export function Auth0BridgeProvider({ children }: { children: ReactNode }) {
 
   // Access token kept strictly in React memory (never localStorage/sessionStorage)
   const accessTokenRef = useRef<string | null>(null);
+  const lastHydrateAtRef = useRef<number>(0);
 
   const hydrateSession = useCallback(async (): Promise<string | null> => {
     try {
@@ -109,6 +111,7 @@ export function Auth0BridgeProvider({ children }: { children: ReactNode }) {
         cache: 'no-store',
         headers: { Accept: 'application/json' },
       });
+      lastHydrateAtRef.current = Date.now();
       if (!res.ok) {
         accessTokenRef.current = null;
         setIsAuthenticated(false);
@@ -128,7 +131,7 @@ export function Auth0BridgeProvider({ children }: { children: ReactNode }) {
           email_verified: data.user.emailVerified,
           picture: data.user.picture,
         };
-        const token = typeof data.accessToken === 'string' && data.accessToken.trim() ? data.accessToken.trim() : null;
+        const token = sanitizeSessionAccessToken(data.accessToken);
         accessTokenRef.current = token;
         setUser(mapped);
         setIsAuthenticated(true);
@@ -139,7 +142,7 @@ export function Auth0BridgeProvider({ children }: { children: ReactNode }) {
       setUser(null);
       return null;
     } catch {
-      return accessTokenRef.current;
+      return sanitizeSessionAccessToken(accessTokenRef.current);
     }
   }, []);
 
@@ -286,7 +289,13 @@ export function Auth0BridgeProvider({ children }: { children: ReactNode }) {
 
   const getAccessToken = useCallback(async (): Promise<string | null> => {
     if (!isAuthenticated) return null;
-    if (accessTokenRef.current) return accessTokenRef.current;
+    const validCached = sanitizeSessionAccessToken(accessTokenRef.current);
+    if (validCached) return validCached;
+    accessTokenRef.current = null;
+    // Avoid spamming /api/auth/session when authenticated via HttpOnly session cookie (accessToken: null)
+    if (lastHydrateAtRef.current > 0 && Date.now() - lastHydrateAtRef.current < 15_000) {
+      return null;
+    }
     return hydrateSession();
   }, [hydrateSession, isAuthenticated]);
 

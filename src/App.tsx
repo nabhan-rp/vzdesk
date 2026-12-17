@@ -848,9 +848,13 @@ export default function App() {
     const resolveMe = async () => {
       try {
         const token = bearerToken || (await getAuth0AccessToken());
-        if (!token || !active) return;
+        if (!active) return;
+        const headers: Record<string, string> = {};
+        if (token) headers.Authorization = `Bearer ${token}`;
         const res = await fetch('/api/auth/me', {
-          headers: { Authorization: `Bearer ${token}` },
+          credentials: 'include',
+          cache: 'no-store',
+          headers,
         });
         if (!res.ok || !active) return;
         const data = (await res.json()) as {
@@ -1561,22 +1565,34 @@ export default function App() {
       if (prevUserScopeRef.current !== requestScope) return;
       const headers: Record<string, string> = {};
       if (token) headers.Authorization = `Bearer ${token}`;
-      const bucketsPromise = fetch('/api/buckets', { headers, cache: 'no-store' }).catch(() => null);
+      const bucketsPromise = fetch('/api/buckets', {
+        credentials: 'include',
+        headers,
+        cache: 'no-store',
+      }).catch(() => null);
 
       const retryDelaysMs = [450, 1100, 2000];
       let docsRes: Response | null = null;
+      let strippedStaleBearer = false;
       for (let attempt = 0; attempt <= retryDelaysMs.length; attempt += 1) {
         if (prevUserScopeRef.current !== requestScope) return;
         const allowPartialParam = attempt === retryDelaysMs.length ? '&allowPartial=1' : '';
         try {
           docsRes = await fetch(
             `/api/documents?includeTrash=true&summary=1${allowPartialParam}`,
-            { headers, cache: 'no-store' }
+            { credentials: 'include', headers, cache: 'no-store' }
           );
         } catch {
           docsRes = null;
         }
         if (docsRes && docsRes.ok) break;
+        // Defense-in-depth: if an in-flight Bearer JWT just expired, strip it and retry immediately with HttpOnly session cookie
+        if (docsRes && docsRes.status === 401 && headers.Authorization && !strippedStaleBearer) {
+          strippedStaleBearer = true;
+          delete headers.Authorization;
+          attempt -= 1;
+          continue;
+        }
         const isRetryableStatus =
           !docsRes || docsRes.status === 502 || docsRes.status === 503 || docsRes.status === 504;
         if (!isRetryableStatus || attempt >= retryDelaysMs.length) {
