@@ -2102,6 +2102,152 @@ async function startServer() {
     res.json({ deleted: true, id: existing.id });
   });
 
+  // =========================================================================
+  // VZ Convert Online Proxy (https://convert.vz.gay) — Mode Online Conversion
+  // =========================================================================
+  const VZ_CONVERT_JOB_ID_RE = /^[a-zA-Z0-9_-]{4,64}$/;
+  const VZ_CONVERT_GUEST_COOKIE_RE = /^[a-zA-Z0-9._=%-]{4,256}$/;
+
+  const resolveAllowedVzConvertOrigin = (): string => {
+    const raw = (process.env.VZ_CONVERT_ORIGIN || 'https://convert.vz.gay').trim();
+    try {
+      const parsed = new URL(raw);
+      if (parsed.protocol === 'https:' && parsed.hostname === 'convert.vz.gay') {
+        return parsed.origin;
+      }
+    } catch {
+      // fall through to default
+    }
+    return 'https://convert.vz.gay';
+  };
+
+  const extractVzConvertGuestCookie = (upstreamHeaders: Headers): string => {
+    const getSetCookie = (upstreamHeaders as unknown as { getSetCookie?: () => string[] }).getSetCookie;
+    const rawCookies: string[] =
+      typeof getSetCookie === 'function'
+        ? getSetCookie.call(upstreamHeaders)
+        : upstreamHeaders.get('set-cookie')
+        ? [upstreamHeaders.get('set-cookie') as string]
+        : [];
+    for (const c of rawCookies) {
+      const pair = c.split(';')[0]?.trim() || '';
+      if (/^[a-zA-Z0-9_-]+=/.test(pair) && VZ_CONVERT_GUEST_COOKIE_RE.test(pair)) {
+        return pair;
+      }
+    }
+    return '';
+  };
+
+  const buildVzConvertUpstreamHeaders = (req: express.Request): Record<string, string> => {
+    const headers: Record<string, string> = {
+      'X-VZ-Source-App': 'vz-desk',
+    };
+    const authHeader = req.headers.authorization;
+    if (typeof authHeader === 'string' && authHeader.startsWith('Bearer ')) {
+      headers.Authorization = authHeader;
+    }
+    const guestHeader = req.headers['x-vz-convert-guest'];
+    if (typeof guestHeader === 'string' && VZ_CONVERT_GUEST_COOKIE_RE.test(guestHeader.trim())) {
+      headers.Cookie = guestHeader.trim();
+    }
+    return headers;
+  };
+
+  app.post(
+    '/api/convert/vz-online/jobs',
+    authGuard,
+    express.raw({ type: 'multipart/form-data', limit: '26mb' }),
+    async (req, res) => {
+      try {
+        const contentType = req.headers['content-type'] || '';
+        if (!contentType.toLowerCase().includes('multipart/form-data')) {
+          res.status(400).json({ error: 'Unggahan harus menggunakan multipart/form-data.' });
+          return;
+        }
+        const rawBody = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+        if (rawBody.byteLength === 0) {
+          res.status(400).json({ error: 'Berkas unggahan kosong.' });
+          return;
+        }
+        const origin = resolveAllowedVzConvertOrigin();
+        const headers = buildVzConvertUpstreamHeaders(req);
+        headers['Content-Type'] = contentType;
+        const upstream = await fetch(`${origin}/api/v1/convert/jobs`, {
+          method: 'POST',
+          headers,
+          body: new Uint8Array(rawBody),
+        });
+        const guestCookie = extractVzConvertGuestCookie(upstream.headers);
+        if (guestCookie) {
+          res.setHeader('X-VZ-Convert-Guest', guestCookie);
+        }
+        const text = await upstream.text();
+        res.status(upstream.status);
+        res.setHeader('Content-Type', upstream.headers.get('content-type') || 'application/json');
+        res.send(text);
+      } catch (err) {
+        res.status(502).json({
+          error: `Gagal menghubungi layanan VZ Convert: ${err instanceof Error ? err.message : 'network error'}`,
+        });
+      }
+    }
+  );
+
+  app.get('/api/convert/vz-online/jobs/:id', authGuard, async (req, res) => {
+    const jobId = String(req.params.id || '');
+    if (!VZ_CONVERT_JOB_ID_RE.test(jobId)) {
+      res.status(400).json({ error: 'ID antrean konversi tidak valid.' });
+      return;
+    }
+    try {
+      const origin = resolveAllowedVzConvertOrigin();
+      const upstream = await fetch(`${origin}/api/v1/convert/jobs/${encodeURIComponent(jobId)}`, {
+        method: 'GET',
+        headers: buildVzConvertUpstreamHeaders(req),
+      });
+      const text = await upstream.text();
+      res.status(upstream.status);
+      res.setHeader('Content-Type', upstream.headers.get('content-type') || 'application/json');
+      res.send(text);
+    } catch (err) {
+      res.status(502).json({
+        error: `Gagal memeriksa status VZ Convert: ${err instanceof Error ? err.message : 'network error'}`,
+      });
+    }
+  });
+
+  app.get('/api/convert/vz-online/jobs/:id/download', authGuard, async (req, res) => {
+    const jobId = String(req.params.id || '');
+    if (!VZ_CONVERT_JOB_ID_RE.test(jobId)) {
+      res.status(400).json({ error: 'ID antrean konversi tidak valid.' });
+      return;
+    }
+    try {
+      const origin = resolveAllowedVzConvertOrigin();
+      const upstream = await fetch(
+        `${origin}/api/v1/convert/jobs/${encodeURIComponent(jobId)}/download`,
+        {
+          method: 'GET',
+          headers: buildVzConvertUpstreamHeaders(req),
+        }
+      );
+      if (!upstream.ok) {
+        const text = await upstream.text().catch(() => '');
+        res.status(upstream.status).send(text || JSON.stringify({ error: 'Gagal mengunduh hasil konversi.' }));
+        return;
+      }
+      const arrBuf = await upstream.arrayBuffer();
+      res.status(200);
+      res.setHeader('Content-Type', upstream.headers.get('content-type') || 'application/octet-stream');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.send(Buffer.from(arrBuf));
+    } catch (err) {
+      res.status(502).json({
+        error: `Gagal mengunduh hasil VZ Convert: ${err instanceof Error ? err.message : 'network error'}`,
+      });
+    }
+  });
+
   // Document listing (authenticated & ACL-filtered + 14-day auto-purge)
   app.get('/api/documents', authGuard, async (req, res) => {
     const caller = await resolveCallerFromRequest(req);

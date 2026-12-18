@@ -347,6 +347,7 @@ export interface DeskWorkerEnv extends DeskMultiD1Bindings {
   // Existing Ecosystem Service Bindings
   VZACCOUNTS?: Fetcher;
   VZMAIL_SERVICE?: Fetcher;
+  VZ_CONVERT_SERVICE?: Fetcher;
   LINKS_DB?: D1Database;
   LINKS_KV?: KVNamespace;
   FILES_DB?: D1Database;
@@ -366,6 +367,7 @@ export interface DeskWorkerEnv extends DeskMultiD1Bindings {
   MAIL_ORIGIN?: string;
   LINKS_ORIGIN?: string;
   FILES_ORIGIN?: string;
+  VZ_CONVERT_ORIGIN?: string;
   GEMINI_API_KEY?: string;
   GEMINI_MODEL?: string;
   CLOUDFLARE_ACCOUNT_ID?: string;
@@ -4668,6 +4670,175 @@ export default {
         await deleteSharedBucketById(env, bucketId);
         return jsonRes({ deleted: true, id: bucketId });
       }
+    }
+
+    // 3b. VZ Convert Online Proxy (https://convert.vz.gay or optional VZ_CONVERT_SERVICE binding)
+    if (pathname.startsWith('/api/convert/vz-online/')) {
+      const auth = await verifyAuth0Bearer(request, env);
+      if (!auth.authenticated || !auth.user) {
+        return buildWorkerUnauthorizedResponse(auth);
+      }
+
+      const VZ_CONVERT_JOB_ID_RE = /^[a-zA-Z0-9_-]{4,64}$/;
+      const VZ_CONVERT_GUEST_COOKIE_RE = /^[a-zA-Z0-9._=%-]{4,256}$/;
+
+      const resolveAllowedConvertOrigin = (): string => {
+        const raw = (env.VZ_CONVERT_ORIGIN || 'https://convert.vz.gay').trim();
+        try {
+          const parsed = new URL(raw);
+          if (parsed.protocol === 'https:' && parsed.hostname === 'convert.vz.gay') {
+            return parsed.origin;
+          }
+        } catch {
+          // ignore
+        }
+        return 'https://convert.vz.gay';
+      };
+
+      const fetchVzConvert = (pathAndQuery: string, init: RequestInit): Promise<Response> => {
+        const origin = resolveAllowedConvertOrigin();
+        const targetUrl = `${origin}${pathAndQuery}`;
+        if (env.VZ_CONVERT_SERVICE) {
+          return env.VZ_CONVERT_SERVICE.fetch(new Request(targetUrl, init));
+        }
+        return fetch(targetUrl, init);
+      };
+
+      const upstreamHeaders = new Headers();
+      upstreamHeaders.set('X-VZ-Source-App', 'vz-desk');
+      const authHeader = request.headers.get('Authorization');
+      if (authHeader && authHeader.startsWith('Bearer ')) {
+        upstreamHeaders.set('Authorization', authHeader);
+      }
+      const guestToken = (request.headers.get('X-VZ-Convert-Guest') || '').trim();
+      if (guestToken && VZ_CONVERT_GUEST_COOKIE_RE.test(guestToken)) {
+        upstreamHeaders.set('Cookie', guestToken);
+      }
+
+      if (pathname === '/api/convert/vz-online/jobs' && request.method === 'POST') {
+        const contentType = request.headers.get('Content-Type') || '';
+        if (!contentType.toLowerCase().includes('multipart/form-data')) {
+          return jsonRes({ error: 'Unggahan harus menggunakan multipart/form-data.' }, 400);
+        }
+        const contentLen = Number(request.headers.get('Content-Length') || 0);
+        if (contentLen > 26 * 1024 * 1024) {
+          return jsonRes({ error: 'Ukuran berkas melebihi batas 25 MB untuk Mode Online.' }, 413);
+        }
+        upstreamHeaders.set('Content-Type', contentType);
+        try {
+          const bodyBuf = await request.arrayBuffer();
+          if (bodyBuf.byteLength === 0) {
+            return jsonRes({ error: 'Berkas unggahan kosong.' }, 400);
+          }
+          if (bodyBuf.byteLength > 26 * 1024 * 1024) {
+            return jsonRes({ error: 'Ukuran berkas melebihi batas 25 MB untuk Mode Online.' }, 413);
+          }
+          const upstream = await fetchVzConvert('/api/v1/convert/jobs', {
+            method: 'POST',
+            headers: upstreamHeaders,
+            body: bodyBuf,
+          });
+          const resHeaders = new Headers({
+            'Content-Type': upstream.headers.get('Content-Type') || 'application/json',
+            'X-Content-Type-Options': 'nosniff',
+            'X-Robots-Tag': 'noindex, nofollow, noarchive',
+          });
+          const setCookie = upstream.headers.get('Set-Cookie') || '';
+          const firstPair = setCookie.split(';')[0]?.trim() || '';
+          if (/^[a-zA-Z0-9_-]+=/.test(firstPair) && VZ_CONVERT_GUEST_COOKIE_RE.test(firstPair)) {
+            resHeaders.set('X-VZ-Convert-Guest', firstPair);
+          }
+          return new Response(await upstream.text(), {
+            status: upstream.status,
+            headers: resHeaders,
+          });
+        } catch (err) {
+          return jsonRes(
+            {
+              error: `Gagal menghubungi layanan VZ Convert: ${
+                err instanceof Error ? err.message : 'network error'
+              }`,
+            },
+            502
+          );
+        }
+      }
+
+      const jobDownloadMatch = /^\/api\/convert\/vz-online\/jobs\/([^/]+)\/download$/.exec(pathname);
+      if (jobDownloadMatch && request.method === 'GET') {
+        const jobId = decodeURIComponent(jobDownloadMatch[1] || '');
+        if (!VZ_CONVERT_JOB_ID_RE.test(jobId)) {
+          return jsonRes({ error: 'ID antrean konversi tidak valid.' }, 400);
+        }
+        try {
+          const upstream = await fetchVzConvert(
+            `/api/v1/convert/jobs/${encodeURIComponent(jobId)}/download`,
+            {
+              method: 'GET',
+              headers: upstreamHeaders,
+            }
+          );
+          if (!upstream.ok) {
+            return new Response(await upstream.text(), {
+              status: upstream.status,
+              headers: {
+                'Content-Type': upstream.headers.get('Content-Type') || 'application/json',
+                'X-Content-Type-Options': 'nosniff',
+              },
+            });
+          }
+          return new Response(upstream.body, {
+            status: 200,
+            headers: {
+              'Content-Type': upstream.headers.get('Content-Type') || 'application/octet-stream',
+              'X-Content-Type-Options': 'nosniff',
+              'X-Robots-Tag': 'noindex, nofollow, noarchive',
+            },
+          });
+        } catch (err) {
+          return jsonRes(
+            {
+              error: `Gagal mengunduh hasil VZ Convert: ${
+                err instanceof Error ? err.message : 'network error'
+              }`,
+            },
+            502
+          );
+        }
+      }
+
+      const jobStatusMatch = /^\/api\/convert\/vz-online\/jobs\/([^/]+)$/.exec(pathname);
+      if (jobStatusMatch && request.method === 'GET') {
+        const jobId = decodeURIComponent(jobStatusMatch[1] || '');
+        if (!VZ_CONVERT_JOB_ID_RE.test(jobId)) {
+          return jsonRes({ error: 'ID antrean konversi tidak valid.' }, 400);
+        }
+        try {
+          const upstream = await fetchVzConvert(`/api/v1/convert/jobs/${encodeURIComponent(jobId)}`, {
+            method: 'GET',
+            headers: upstreamHeaders,
+          });
+          return new Response(await upstream.text(), {
+            status: upstream.status,
+            headers: {
+              'Content-Type': upstream.headers.get('Content-Type') || 'application/json',
+              'X-Content-Type-Options': 'nosniff',
+              'X-Robots-Tag': 'noindex, nofollow, noarchive',
+            },
+          });
+        } catch (err) {
+          return jsonRes(
+            {
+              error: `Gagal memeriksa status VZ Convert: ${
+                err instanceof Error ? err.message : 'network error'
+              }`,
+            },
+            502
+          );
+        }
+      }
+
+      return jsonRes({ error: 'Endpoint konversi tidak ditemukan.' }, 404);
     }
 
     // 4. Core 17-App Document CRUD, Snapshots, Sharing, Copy/Shortcut, Recycle Bin & Forms

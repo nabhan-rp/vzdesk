@@ -147,9 +147,10 @@ import {
   UGC_CANONICAL_HOST,
 } from './utils/hybridRouter';
 import {
-  convertOfficeOrLibreFileToVzDesk,
-  OFFICE_AUTO_CONVERT_ACCEPT,
-} from './utils/officeConverter';
+  convertFileWithDualMode,
+  getSavedConversionMode,
+  OFFICE_ONLINE_CONVERT_ACCEPT,
+} from './utils/vzConvertBridge';
 import { createDefaultDashboardWidgets } from './utils/metricsDashboardLayout';
 import { WORKSPACE_LIVE_SOURCE_ID } from './utils/workspaceAnalytics';
 import { downloadDocumentAsPdf, type PrintExportOptions } from './utils/pdfPrintEngine';
@@ -2229,13 +2230,26 @@ export default function App() {
           ...extraPayload,
         }),
       });
-      if (!res.ok) return;
+      if (!res.ok) {
+        const errPayload = (await res.json().catch(() => ({}))) as { error?: string };
+        showActionToast(
+          errPayload.error ||
+            (res.status === 413
+              ? lang === 'id'
+                ? 'Ukuran dokumen terlalu besar untuk disimpan. Coba aktifkan Mode Online agar gambar tersimpan di awan.'
+                : 'Document is too large to save. Try Online Mode to store embedded media in cloud storage.'
+              : lang === 'id'
+              ? `Gagal menyimpan dokumen baru (HTTP ${res.status}).`
+              : `Failed to save new document (HTTP ${res.status}).`)
+        );
+        return;
+      }
       const data = (await res.json()) as { document: DeskDocument };
       setDocuments((prev) => [data.document, ...prev]);
       setActiveDocId(data.document.id);
       setActiveView('editor');
     },
-    [bearerToken, getAuth0AccessToken, lang, user]
+    [bearerToken, getAuth0AccessToken, lang, showActionToast, user]
   );
 
   const handleCreateDocumentWithProfile = useCallback(
@@ -2861,9 +2875,27 @@ export default function App() {
     async (file: File | null) => {
       if (!file) return;
       try {
-        const converted = await convertOfficeOrLibreFileToVzDesk(file);
+        const mode = getSavedConversionMode();
+        const token = bearerToken || (await getAuth0AccessToken());
+        const result = await convertFileWithDualMode(file, {
+          mode,
+          bearerToken: token,
+        });
+        if (!result.ok || !result.converted) {
+          showActionToast(
+            (lang === 'id' ? result.errorId : result.errorEn) ||
+              (lang === 'id'
+                ? 'Gagal mengonversi berkas Office/LibreOffice.'
+                : 'Failed to convert Office/LibreOffice file.')
+          );
+          return;
+        }
         clearSpecialPathIfNeeded();
-        await handleCreateDocument(converted.targetType, converted.title, converted.payload);
+        showActionToast(result.converted.conversionSummary[lang]);
+        await handleCreateDocument(result.converted.targetType, result.converted.title, {
+          folder: `Konversi ${result.converted.sourceFormatLabel}`,
+          ...result.converted.payload,
+        });
       } catch (err) {
         showActionToast(
           err instanceof Error
@@ -2874,7 +2906,7 @@ export default function App() {
         );
       }
     },
-    [clearSpecialPathIfNeeded, handleCreateDocument, lang, showActionToast]
+    [bearerToken, clearSpecialPathIfNeeded, getAuth0AccessToken, handleCreateDocument, lang, showActionToast]
   );
 
   const handleToggleStar = async (doc: DeskDocument) => {
@@ -5232,7 +5264,7 @@ export default function App() {
       <input
         ref={officeImportInputRef}
         type="file"
-        accept={OFFICE_AUTO_CONVERT_ACCEPT}
+        accept={OFFICE_ONLINE_CONVERT_ACCEPT}
         className="hidden"
         onChange={(e) => {
           const file = e.target.files?.[0] || null;

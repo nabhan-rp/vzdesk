@@ -6,6 +6,7 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  Cloud,
   Copy,
   EyeOff,
   FileUp,
@@ -33,6 +34,7 @@ import {
   Type,
   Users,
   X,
+  Zap,
 } from 'lucide-react';
 import { DESK_COPY } from '../data/i18n';
 import { VZ_DESK_SUITE_APPS } from '../data/suiteApps';
@@ -53,10 +55,14 @@ import {
   formatInTextCitation,
   generateBibliographyMarkdown,
 } from '../utils/citationEngine';
+import { OFFICE_AUTO_CONVERT_ACCEPT } from '../utils/officeConverter';
 import {
-  convertOfficeOrLibreFileToVzDesk,
-  OFFICE_AUTO_CONVERT_ACCEPT,
-} from '../utils/officeConverter';
+  convertFileWithDualMode,
+  getSavedConversionMode,
+  OFFICE_ONLINE_CONVERT_ACCEPT,
+  saveConversionMode,
+  type ConversionMode,
+} from '../utils/vzConvertBridge';
 import { summarizeContactBook, summarizeGroupDirectory } from '../utils/commChannelAccess';
 import { isEmailBlocked } from '../utils/safetyPolicy';
 import {
@@ -188,9 +194,16 @@ export function WorkspaceHome({
     DEFAULT_DOC_RICH_SETTINGS.citations.items
   );
   const [convertingOffice, setConvertingOffice] = useState(false);
+  const [convertMode, setConvertMode] = useState<ConversionMode>(() => getSavedConversionMode());
+  const [convertOcrEnabled, setConvertOcrEnabled] = useState(false);
+  const [conversionProgress, setConversionProgress] = useState<{
+    percent: number;
+    message: string;
+  } | null>(null);
   const [conversionFeedback, setConversionFeedback] = useState<{
     ok: boolean;
     message: string;
+    suggestOnlineFile?: File | null;
   } | null>(null);
   const officeFileInputRef = useRef<HTMLInputElement | null>(null);
   const vzEcosystemInputRef = useRef<HTMLInputElement | null>(null);
@@ -384,24 +397,62 @@ export function WorkspaceHome({
   const publishedCount = documents.filter((d) => d.sharing.visibility === 'published').length;
   const launchApps = VZ_DESK_SUITE_APPS.filter((a) => a.group === launchCategory);
 
-  const handleOpenAndConvertOfficeFile = async (file: File) => {
+  const handleSelectConvertMode = (nextMode: ConversionMode) => {
+    setConvertMode(nextMode);
+    saveConversionMode(nextMode);
+  };
+
+  const handleOpenAndConvertOfficeFile = async (file: File, forcedMode?: ConversionMode) => {
+    const activeMode = forcedMode || convertMode;
     setConvertingOffice(true);
     setConversionFeedback(null);
+    setConversionProgress({
+      percent: 10,
+      message:
+        lang === 'id'
+          ? activeMode === 'online'
+            ? 'Menyiapkan konversi Online (VZ Convert)...'
+            : 'Menyiapkan konversi Offline/Cepat...'
+          : activeMode === 'online'
+          ? 'Preparing Online conversion (VZ Convert)...'
+          : 'Preparing Offline/Fast conversion...',
+    });
     try {
-      const res = await convertOfficeOrLibreFileToVzDesk(file);
-      if (!res.ok) {
-        setConversionFeedback({ ok: false, message: res.conversionSummary[lang] });
+      const res = await convertFileWithDualMode(file, {
+        mode: activeMode,
+        ocrEnabled: activeMode === 'online' && convertOcrEnabled,
+        ocrLanguage: lang === 'id' ? 'ind+eng' : 'eng+ind',
+        onProgress: (stage) => {
+          setConversionProgress({
+            percent: stage.percent,
+            message: lang === 'id' ? stage.messageId : stage.messageEn,
+          });
+        },
+      });
+      if (!res.ok || !res.converted) {
+        setConversionFeedback({
+          ok: false,
+          message:
+            (lang === 'id' ? res.errorId : res.errorEn) ||
+            (lang === 'id' ? 'Gagal mengonversi berkas.' : 'Failed to convert file.'),
+          suggestOnlineFile: res.suggestOnlineMode ? file : null,
+        });
         return;
       }
-      setConversionFeedback({ ok: true, message: res.conversionSummary[lang] });
+      const converted = res.converted;
+      setConversionFeedback({
+        ok: true,
+        message: converted.conversionSummary[lang],
+      });
       if (onCreateFromTemplate) {
-        onCreateFromTemplate(res.targetDocType, res.title, {
-          folder: `Konversi ${res.sourceFormatLabel}`,
-          ...res.payload,
+        onCreateFromTemplate(converted.targetDocType, converted.title, {
+          folder: `Konversi ${converted.sourceFormatLabel}`,
+          ...converted.payload,
         });
       }
     } finally {
       setConvertingOffice(false);
+      setConversionProgress(null);
     }
   };
 
@@ -1103,7 +1154,7 @@ export function WorkspaceHome({
       <input
         ref={officeFileInputRef}
         type="file"
-        accept={OFFICE_AUTO_CONVERT_ACCEPT}
+        accept={convertMode === 'online' ? OFFICE_ONLINE_CONVERT_ACCEPT : OFFICE_AUTO_CONVERT_ACCEPT}
         className="hidden"
         onChange={(e) => {
           const file = e.target.files?.[0];
@@ -1151,7 +1202,10 @@ export function WorkspaceHome({
               </span>
             </button>
 
-            <div className="p-4 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] hover:border-emerald-500 transition-colors flex flex-col justify-between gap-2">
+            <div
+              data-testid="office-convert-card"
+              className="p-4 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732] hover:border-emerald-500 transition-colors flex flex-col justify-between gap-2.5"
+            >
               <button
                 type="button"
                 disabled={convertingOffice}
@@ -1161,32 +1215,95 @@ export function WorkspaceHome({
               >
                 <div className="space-y-1 min-w-0">
                   <div className="inline-flex items-center gap-1.5 font-mono text-[11px] text-emerald-600 dark:text-emerald-400 font-semibold">
-                    <FileUp className="w-3.5 h-3.5" />
-                    <span>
+                    <FileUp className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">
                       {lang === 'id'
-                        ? 'Buka & Konversi Otomatis File Office / LibreOffice'
-                        : 'Open & Auto-Convert MS Office / LibreOffice File'}
+                        ? 'Konversi Otomatis Office & Dokumen'
+                        : 'Auto-Convert Office & Documents'}
                     </span>
                   </div>
                   <div className="font-display text-sm font-bold text-slate-900 dark:text-white">
                     {convertingOffice
+                      ? conversionProgress?.message ||
+                        (lang === 'id'
+                          ? 'Mengonversi ke Ekosistem VZ Desk...'
+                          : 'Converting to VZ Desk Ecosystem...')
+                      : convertMode === 'online'
                       ? lang === 'id'
-                        ? 'Mengonversi ke Ekosistem VZ Desk...'
-                        : 'Converting to VZ Desk Ecosystem...'
+                        ? 'Buka .docx, .doc, .odt, .pdf, .xls, .ppt, .epub'
+                        : 'Open .docx, .doc, .odt, .pdf, .xls, .ppt, .epub'
                       : lang === 'id'
-                      ? 'Buka Berkas .docx, .odt, .xlsx, .ods, .pptx, .odp'
-                      : 'Open .docx, .odt, .xlsx, .ods, .pptx, .odp File'}
+                      ? 'Buka .docx, .odt, .xlsx, .ods, .pptx, .odp'
+                      : 'Open .docx, .odt, .xlsx, .ods, .pptx, .odp'}
                   </div>
                   <p className="text-xs text-slate-500 dark:text-slate-400 line-clamp-2">
-                    {lang === 'id'
-                      ? 'Otomatis dikonversi ke format native VZ Desk (Docs, Sheets, Presentations, Draw, Contacts) seperti Google Workspace.'
-                      : 'Automatically converted into native VZ Desk format and opened directly in the editor.'}
+                    {convertMode === 'online'
+                      ? lang === 'id'
+                        ? 'Terhubung dengan VZ Convert (convert.vz.gay) untuk PDF + OCR, Office lama, eBook & optimasi media awan.'
+                        : 'Powered by VZ Convert (convert.vz.gay) for PDF + OCR, legacy Office, eBooks & cloud media optimization.'
+                      : lang === 'id'
+                      ? 'Cepat & lokal di perangkat (tanpa unggah). Menjaga judul, tabel, tautan, catatan & gambar.'
+                      : 'Fast local conversion on your device (zero upload). Preserves headings, tables, links & images.'}
                   </p>
                 </div>
                 <span className="px-2 py-1 rounded-md bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 font-mono text-[10px] font-semibold shrink-0">
-                  Auto
+                  {convertMode === 'online' ? 'Online' : lang === 'id' ? 'Cepat' : 'Fast'}
                 </span>
               </button>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-[#1E2330]">
+                <div
+                  role="radiogroup"
+                  aria-label={lang === 'id' ? 'Mode Konversi Office' : 'Office Conversion Mode'}
+                  className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-[#1A1F2B] border border-slate-200/80 dark:border-[#2A3040]"
+                >
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={convertMode === 'offline'}
+                    data-testid="convert-mode-offline"
+                    disabled={convertingOffice}
+                    onClick={() => handleSelectConvertMode('offline')}
+                    className={`px-2 py-1 rounded-md text-[11px] font-medium inline-flex items-center gap-1 transition-colors cursor-pointer ${
+                      convertMode === 'offline'
+                        ? 'bg-white dark:bg-[#252B3B] text-emerald-700 dark:text-emerald-300 shadow-xs'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                    }`}
+                  >
+                    <Zap className="w-3 h-3" />
+                    <span>{lang === 'id' ? 'Offline / Cepat' : 'Offline / Fast'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={convertMode === 'online'}
+                    data-testid="convert-mode-online"
+                    disabled={convertingOffice}
+                    onClick={() => handleSelectConvertMode('online')}
+                    className={`px-2 py-1 rounded-md text-[11px] font-medium inline-flex items-center gap-1 transition-colors cursor-pointer ${
+                      convertMode === 'online'
+                        ? 'bg-white dark:bg-[#252B3B] text-blue-700 dark:text-blue-300 shadow-xs'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                    }`}
+                  >
+                    <Cloud className="w-3 h-3" />
+                    <span>{lang === 'id' ? 'Online · VZ Convert' : 'Online · VZ Convert'}</span>
+                  </button>
+                </div>
+
+                {convertMode === 'online' && (
+                  <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-600 dark:text-slate-300 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={convertOcrEnabled}
+                      onChange={(e) => setConvertOcrEnabled(e.target.checked)}
+                      data-testid="convert-ocr-toggle"
+                      className="rounded border-slate-300 dark:border-slate-600 text-blue-600 focus:ring-blue-500"
+                    />
+                    <span>{lang === 'id' ? 'OCR PDF' : 'PDF OCR'}</span>
+                  </label>
+                )}
+              </div>
             </div>
 
             <button
@@ -1221,20 +1338,41 @@ export function WorkspaceHome({
           {conversionFeedback && (
             <div
               role="status"
-              className={`p-3.5 rounded-xl border text-xs flex items-center justify-between gap-3 ${
+              data-testid="office-conversion-feedback"
+              className={`p-3.5 rounded-xl border text-xs flex flex-wrap items-center justify-between gap-3 ${
                 conversionFeedback.ok
                   ? 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-500/30 text-emerald-800 dark:text-emerald-200'
                   : 'bg-rose-50 dark:bg-rose-950/30 border-rose-200 dark:border-rose-500/30 text-rose-800 dark:text-rose-200'
               }`}
             >
               <span className="font-medium">{conversionFeedback.message}</span>
-              <button
-                type="button"
-                onClick={() => setConversionFeedback(null)}
-                className="underline font-mono cursor-pointer shrink-0"
-              >
-                {lang === 'id' ? 'Tutup' : 'Dismiss'}
-              </button>
+              <div className="flex items-center gap-3 shrink-0">
+                {conversionFeedback.suggestOnlineFile && (
+                  <button
+                    type="button"
+                    data-testid="retry-convert-online-btn"
+                    onClick={() => {
+                      const retryFile = conversionFeedback.suggestOnlineFile;
+                      if (!retryFile) return;
+                      handleSelectConvertMode('online');
+                      void handleOpenAndConvertOfficeFile(retryFile, 'online');
+                    }}
+                    className="px-2.5 py-1 rounded-md bg-blue-600 hover:bg-blue-700 text-white font-medium cursor-pointer transition-colors inline-flex items-center gap-1"
+                  >
+                    <Cloud className="w-3 h-3" />
+                    <span>
+                      {lang === 'id' ? 'Konversi via Mode Online' : 'Convert with Online Mode'}
+                    </span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setConversionFeedback(null)}
+                  className="underline font-mono cursor-pointer shrink-0"
+                >
+                  {lang === 'id' ? 'Tutup' : 'Dismiss'}
+                </button>
+              </div>
             </div>
           )}
 
