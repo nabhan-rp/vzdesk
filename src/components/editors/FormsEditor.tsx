@@ -132,6 +132,7 @@ interface FormsEditorProps {
   onOpenResponsesInSheets: () => void;
   onRefreshResponses?: () => Promise<number | null>;
   onEnablePublicFormLink?: () => Promise<string>;
+  onShortenUrl?: (targetUrl: string, title: string) => Promise<string>;
   onOpenPrintPreview?: (doc: DeskDocument, overrides?: Partial<PrintExportOptions>) => void;
 }
 
@@ -170,6 +171,7 @@ export function FormsEditor({
   onOpenResponsesInSheets,
   onRefreshResponses,
   onEnablePublicFormLink,
+  onShortenUrl,
   onOpenPrintPreview,
 }: FormsEditorProps) {
   const t = DESK_COPY[lang].editors.forms;
@@ -213,6 +215,10 @@ export function FormsEditor({
   const [localPrintPreviewOverrides, setLocalPrintPreviewOverrides] = useState<Partial<PrintExportOptions> | null>(null);
   const [copiedFormLink, setCopiedFormLink] = useState(false);
   const [activatingLink, setActivatingLink] = useState(false);
+  const [shorteningFormLink, setShorteningFormLink] = useState(false);
+  const [formShortlinkUrl, setFormShortlinkUrl] = useState<string | null>(null);
+  const [copiedShortlink, setCopiedShortlink] = useState(false);
+  const [shortlinkError, setShortlinkError] = useState<string | null>(null);
   const [templatesModalOpen, setTemplatesModalOpen] = useState(false);
   const [presentModalOpen, setPresentModalOpen] = useState(false);
   const [assetPickerTarget, setAssetPickerTarget] = useState<FormAssetPickerTarget>(null);
@@ -386,6 +392,7 @@ export function FormsEditor({
       settings: {
         ...settings,
         collectEmail: accountPreferences.defaultCollectEmail,
+        allowSaveDraft: accountPreferences.defaultAllowSaveDraft,
         visualizationMode: accountPreferences.defaultVisualizationMode,
         chatTypingDelayMode: accountPreferences.defaultChatTypingDelayMode,
         chatTypingDelayMs: accountPreferences.defaultChatTypingDelayMs,
@@ -463,6 +470,36 @@ export function FormsEditor({
     await copyTextToClipboard(urlToCopy);
     setCopiedFormLink(true);
     window.setTimeout(() => setCopiedFormLink(false), 1800);
+  };
+
+  const shortenFormSubdomainUrl = async () => {
+    if (!onShortenUrl || shorteningFormLink) return;
+    setShortlinkError(null);
+    setShorteningFormLink(true);
+    try {
+      let targetUrl = formSubdomainShareUrl;
+      if (!isPublicFormActive && onEnablePublicFormLink) {
+        const activeToken = await onEnablePublicFormLink();
+        if (activeToken) {
+          targetUrl = buildUnlistedShareUrl('forms', activeToken);
+        }
+      }
+      const shortUrl = await onShortenUrl(targetUrl, doc.title);
+      setFormShortlinkUrl(shortUrl);
+      await copyTextToClipboard(shortUrl);
+      setCopiedShortlink(true);
+      window.setTimeout(() => setCopiedShortlink(false), 2200);
+    } catch (err) {
+      setShortlinkError(
+        err instanceof Error
+          ? err.message
+          : lang === 'id'
+            ? 'Gagal membuat tautan pendek imy.li.'
+            : 'Failed to create imy.li shortlink.'
+      );
+    } finally {
+      setShorteningFormLink(false);
+    }
   };
 
   const addFieldOfType = (type: FormFieldType = 'radio') => {
@@ -979,6 +1016,33 @@ export function FormsEditor({
                             : 'Enable & Copy forms.vz.gay'}
                   </span>
                 </button>
+                {onShortenUrl && (
+                  <button
+                    type="button"
+                    disabled={shorteningFormLink || activatingLink}
+                    onClick={() => void shortenFormSubdomainUrl()}
+                    data-testid="forms-ribbon-shortlink-btn"
+                    title={formShortlinkUrl || 'Shortlink imy.li'}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-indigo-200 dark:border-indigo-500/30 bg-indigo-50/70 dark:bg-indigo-500/10 text-xs font-medium text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-500/20 cursor-pointer whitespace-nowrap disabled:opacity-60"
+                  >
+                    {copiedShortlink ? (
+                      <Check className="w-3.5 h-3.5 text-emerald-600" />
+                    ) : (
+                      <Link2 className="w-3.5 h-3.5" />
+                    )}
+                    <span>
+                      {shorteningFormLink
+                        ? lang === 'id'
+                          ? 'Membuat imy.li...'
+                          : 'Creating imy.li...'
+                        : copiedShortlink
+                          ? lang === 'id'
+                            ? 'imy.li Disalin!'
+                            : 'imy.li Copied!'
+                          : 'Shortlink imy.li'}
+                    </span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => setPresentModalOpen(true)}
@@ -1017,35 +1081,90 @@ export function FormsEditor({
         {tab === 'builder' && (
           <div className="max-w-3xl mx-auto p-4 sm:p-8 space-y-4">
             {/* Public Link Bar */}
-            <div className="p-4 rounded-xl bg-blue-50/70 dark:bg-blue-500/10 border border-blue-200 dark:border-blue-500/30 flex flex-wrap items-center justify-between gap-2 text-xs">
-              <div className="space-y-0.5 min-w-0">
-                <div className="font-semibold text-blue-900 dark:text-blue-200">
-                  {lang === 'id'
-                    ? 'Tautan Responden Subdomain Khusus VZ Forms'
-                    : 'Dedicated VZ Forms Subdomain Respondent Link'}
+            <div className="p-4 rounded-xl bg-blue-50/70 dark:bg-blue-500/10 border border-blue-200 dark:border-blue-500/30 space-y-2.5 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="space-y-0.5 min-w-0">
+                  <div className="font-semibold text-blue-900 dark:text-blue-200">
+                    {lang === 'id'
+                      ? 'Tautan Responden Subdomain Khusus VZ Forms'
+                      : 'Dedicated VZ Forms Subdomain Respondent Link'}
+                  </div>
+                  <div className="font-mono text-blue-700 dark:text-blue-300 truncate">
+                    {formSubdomainShareUrl}
+                  </div>
                 </div>
-                <div className="font-mono text-blue-700 dark:text-blue-300 truncate">
-                  {formSubdomainShareUrl}
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setTab('preview')}
+                    className="px-3 py-1.5 rounded-lg border border-blue-200 dark:border-blue-500/40 bg-white dark:bg-[#13161C] text-blue-700 dark:text-blue-300 font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Eye className="w-3.5 h-3.5" />
+                    <span>{lang === 'id' ? 'Pratinjau' : 'Preview'}</span>
+                  </button>
+                  {onShortenUrl && (
+                    <button
+                      type="button"
+                      disabled={shorteningFormLink || activatingLink}
+                      onClick={() => void shortenFormSubdomainUrl()}
+                      data-testid="forms-builder-shortlink-btn"
+                      className="px-3 py-1.5 rounded-lg border border-indigo-200 dark:border-indigo-500/40 bg-indigo-50 dark:bg-indigo-500/15 hover:bg-indigo-100 dark:hover:bg-indigo-500/25 text-indigo-700 dark:text-indigo-200 font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                    >
+                      {copiedShortlink ? (
+                        <Check className="w-3.5 h-3.5 text-emerald-600" />
+                      ) : (
+                        <Link2 className="w-3.5 h-3.5" />
+                      )}
+                      <span>
+                        {shorteningFormLink
+                          ? lang === 'id'
+                            ? 'Membuat...'
+                            : 'Shortening...'
+                          : copiedShortlink
+                            ? lang === 'id'
+                              ? 'imy.li Disalin!'
+                              : 'imy.li Copied!'
+                            : 'Shortlink imy.li'}
+                      </span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={copyFormSubdomainUrl}
+                    className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Copy className="w-3.5 h-3.5" />
+                    <span>{lang === 'id' ? 'Salin Tautan' : 'Copy Link'}</span>
+                  </button>
                 </div>
               </div>
-              <div className="flex items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => setTab('preview')}
-                  className="px-3 py-1.5 rounded-lg border border-blue-200 dark:border-blue-500/40 bg-white dark:bg-[#13161C] text-blue-700 dark:text-blue-300 font-medium inline-flex items-center gap-1.5 cursor-pointer"
-                >
-                  <Eye className="w-3.5 h-3.5" />
-                  <span>{lang === 'id' ? 'Pratinjau' : 'Preview'}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={copyFormSubdomainUrl}
-                  className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-medium inline-flex items-center gap-1.5 cursor-pointer"
-                >
-                  <Copy className="w-3.5 h-3.5" />
-                  <span>{lang === 'id' ? 'Salin Tautan' : 'Copy Link'}</span>
-                </button>
-              </div>
+              {formShortlinkUrl && (
+                <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg bg-white/90 dark:bg-[#13161C] border border-indigo-200 dark:border-indigo-500/30">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="text-[11px] font-semibold text-indigo-700 dark:text-indigo-300 shrink-0">
+                      imy.li:
+                    </span>
+                    <span className="font-mono text-xs text-slate-800 dark:text-slate-100 truncate">
+                      {formShortlinkUrl}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void copyTextToClipboard(formShortlinkUrl);
+                      setCopiedShortlink(true);
+                      window.setTimeout(() => setCopiedShortlink(false), 1800);
+                    }}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-medium cursor-pointer shrink-0"
+                  >
+                    <Copy className="w-3 h-3" />
+                    <span>{lang === 'id' ? 'Salin' : 'Copy'}</span>
+                  </button>
+                </div>
+              )}
+              {shortlinkError && (
+                <div className="text-[11px] text-rose-600 dark:text-rose-400">{shortlinkError}</div>
+              )}
             </div>
 
             {/* Active Mode Quick Status Line (Zero-Pill Clean Typography) */}
@@ -1054,15 +1173,30 @@ export function FormsEditor({
                 <span>
                   {lang === 'id' ? 'Tampilan:' : 'Layout:'}{' '}
                   <strong className="text-slate-700 dark:text-slate-200">
-                    {settings.visualizationMode === 'one_by_one'
-                      ? '1:1 Typeform'
-                      : settings.visualizationMode === 'paged'
-                        ? lang === 'id'
-                          ? 'Multi-Halaman'
-                          : 'Multi-Page'
-                        : lang === 'id'
-                          ? 'Satu Halaman'
-                          : 'One Page'}
+                    {settings.visualizationMode === 'chat_bubble'
+                      ? 'Bubble Chat'
+                      : settings.visualizationMode === 'one_by_one'
+                        ? '1:1 Typeform'
+                        : settings.visualizationMode === 'paged'
+                          ? lang === 'id'
+                            ? 'Multi-Halaman'
+                            : 'Multi-Page'
+                          : lang === 'id'
+                            ? 'Satu Halaman'
+                            : 'One Page'}
+                  </strong>
+                </span>
+                <span>·</span>
+                <span>
+                  {lang === 'id' ? 'Auto-Save Draf:' : 'Auto-Save Draft:'}{' '}
+                  <strong className="text-slate-700 dark:text-slate-200">
+                    {settings.allowSaveDraft
+                      ? lang === 'id'
+                        ? 'Aktif'
+                        : 'On'
+                      : lang === 'id'
+                        ? 'Nonaktif'
+                        : 'Off'}
                   </strong>
                 </span>
                 <span>·</span>
@@ -1734,6 +1868,37 @@ export function FormsEditor({
                               </label>
                             )}
 
+                            {answerable && (
+                              <label
+                                title={
+                                  settings.allowSaveDraft
+                                    ? lang === 'id'
+                                      ? 'Simpan otomatis draf jawaban untuk pertanyaan ini'
+                                      : 'Auto-save respondent draft for this question'
+                                    : lang === 'id'
+                                      ? 'Aktifkan Auto-Save di tab Setelan terlebih dahulu'
+                                      : 'Enable Auto-Save in Settings tab first'
+                                }
+                                className={`inline-flex items-center gap-2 text-xs ${
+                                  settings.allowSaveDraft
+                                    ? 'text-slate-600 dark:text-slate-300 cursor-pointer'
+                                    : 'text-slate-400 dark:text-slate-500 cursor-not-allowed'
+                                }`}
+                              >
+                                <input
+                                  type="checkbox"
+                                  data-testid={`field-autosave-toggle-${field.id}`}
+                                  disabled={!settings.allowSaveDraft}
+                                  checked={settings.allowSaveDraft && field.allowAutoSave !== false}
+                                  onChange={(e) =>
+                                    updateField(field.id, { allowAutoSave: e.target.checked })
+                                  }
+                                  className="rounded border-slate-300 text-blue-600 focus:ring-blue-600 disabled:opacity-50"
+                                />
+                                <span>{lang === 'id' ? 'Auto-simpan' : 'Auto-save'}</span>
+                              </label>
+                            )}
+
                             {field.type !== 'section_text' && (
                               <button
                                 type="button"
@@ -1832,6 +1997,7 @@ export function FormsEditor({
 
         {tab === 'preview' && (
           <FormRespondentView
+            docId={doc.id}
             title={doc.title}
             form={form}
             lang={lang}

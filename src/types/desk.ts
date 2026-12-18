@@ -663,6 +663,8 @@ export interface FormField {
   correctAnswer?: string;
   correctAnswers?: string[];
   answerFeedback?: string;
+  // Per-question respondent draft auto-save override (undefined/true = inherit form setting, false = never auto-save)
+  allowAutoSave?: boolean;
 }
 
 export interface FormAttachedFilePayload {
@@ -788,6 +790,7 @@ export interface FormPreferencesConfig {
   defaultVisualizationMode: FormVisualizationMode;
   defaultChatTypingDelayMode: FormChatTypingDelayMode;
   defaultChatTypingDelayMs: number;
+  defaultAllowSaveDraft: boolean;
 }
 
 export interface FormDataModel {

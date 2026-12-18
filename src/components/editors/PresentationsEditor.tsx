@@ -158,6 +158,16 @@ import {
   type InspectorTabId,
 } from './PresentationInspectorPanel';
 import { PresentationProStage } from './PresentationProStage';
+import {
+  MobileSlideModeSwitch,
+  ScaledSlideViewport,
+  SlideStageContent,
+} from './ScaledSlideViewport';
+import {
+  getSavedMobileSlideMode,
+  saveMobileSlideMode,
+  type MobileSlideDisplayMode,
+} from '../../utils/presentationCastEngine';
 import { UniversalRichTextField } from './UniversalRichTextField';
 
 interface PresentationsEditorProps {
@@ -342,6 +352,12 @@ export function PresentationsEditor({
   const [presenting, setPresenting] = useState(false);
   const [presentWithPresenterView, setPresentWithPresenterView] = useState(false);
   const [slideStageMode, setSlideStageMode] = useState<'canvas' | 'preview'>('canvas');
+  const [mobileSlideMode, setMobileSlideMode] = useState<MobileSlideDisplayMode>(() =>
+    getSavedMobileSlideMode()
+  );
+  const [isMobilePortrait, setIsMobilePortrait] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth < 768 && window.innerHeight >= window.innerWidth : false
+  );
   const [leftPanelTab, setLeftPanelTab] = useState<'slides' | 'elements'>('slides');
   const [inspectorOpen, setInspectorOpen] = useState(
     () => typeof window !== 'undefined' && window.innerWidth >= 1200
@@ -385,6 +401,25 @@ export function PresentationsEditor({
     const sync = () => setCustomFonts(loadUserCustomFonts());
     window.addEventListener('vz:custom-fonts-updated', sync);
     return () => window.removeEventListener('vz:custom-fonts-updated', sync);
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const syncOrientation = () => {
+      setIsMobilePortrait(window.innerWidth < 768 && window.innerHeight >= window.innerWidth);
+    };
+    syncOrientation();
+    window.addEventListener('resize', syncOrientation);
+    window.addEventListener('orientationchange', syncOrientation);
+    return () => {
+      window.removeEventListener('resize', syncOrientation);
+      window.removeEventListener('orientationchange', syncOrientation);
+    };
+  }, []);
+
+  const handleMobileSlideModeChange = useCallback((next: MobileSlideDisplayMode) => {
+    setMobileSlideMode(next);
+    saveMobileSlideMode(next);
   }, []);
 
   useEffect(() => {
@@ -1906,8 +1941,6 @@ export function PresentationsEditor({
             <div className="flex-1 min-h-0 p-2 sm:p-2.5 flex lg:flex-col gap-2 overflow-x-auto no-scrollbar lg:overflow-y-auto">
               {slides.map((slide, idx) => {
                 const sMeta = data.slideMeta?.[idx];
-                const sBg = resolveSlideBackgroundStyle(sMeta?.background, themeSpec, data.bgColor);
-                const sDark = sBg.hasCustomBackground ? sBg.isDarkSurface : themeSpec.inverted;
                 const sElems = sMeta?.elements || [];
                 const animCount = sElems.filter((e) => e.animation && e.animation.phase !== 'none').length;
                 const hasCustomTrans = Boolean(sMeta?.transition && sMeta.transition !== 'none');
@@ -1929,46 +1962,20 @@ export function PresentationsEditor({
                       }}
                       className="w-full text-left cursor-pointer"
                     >
-                      {/* Visual 16:9 Mini Thumbnail */}
-                      <div
-                        style={sBg.style}
-                        className={`relative aspect-video w-full rounded-md border border-slate-200/80 dark:border-white/10 overflow-hidden p-2 flex flex-col justify-center ${
-                          sBg.hasCustomBackground
-                            ? sDark
-                              ? 'text-white'
-                              : 'text-slate-900'
-                            : themeSpec.stageClass
-                        }`}
-                      >
-                        {sBg.safeImageUrl && (
-                          <img
-                            src={sBg.safeImageUrl}
-                            alt=""
-                            referrerPolicy="no-referrer"
-                            className="absolute inset-0 w-full h-full object-cover opacity-75 pointer-events-none"
+                      {/* Visual 16:9 Proportional Mini Thumbnail (zero clipping) */}
+                      <div className="w-full rounded-md border border-slate-200/80 dark:border-white/10 overflow-hidden pointer-events-none">
+                        <ScaledSlideViewport testId={`editor-slide-thumb-${idx}`}>
+                          <SlideStageContent
+                            title={doc.title}
+                            markdown={slide.markdown}
+                            slideIndex={idx}
+                            totalSlides={slides.length}
+                            data={data}
+                            meta={sMeta}
+                            showSlideNumbers={false}
+                            showFooter={false}
                           />
-                        )}
-                        {!isCanvasOnlySlideMarkdown(slide.markdown) && (
-                          <div className="relative z-10 text-[9px] font-semibold leading-tight line-clamp-2">
-                            {slide.title}
-                          </div>
-                        )}
-                        <div className="absolute inset-0 pointer-events-none">
-                          {sElems.slice(0, 6).map((el) => (
-                            <div
-                              key={el.id}
-                              style={{
-                                left: `${el.x}%`,
-                                top: `${el.y}%`,
-                                width: `${el.w}%`,
-                                height: `${el.h}%`,
-                              }}
-                              className="absolute"
-                            >
-                              <PresentationElementRenderer element={el} scaleFactor={0.22} />
-                            </div>
-                          ))}
-                        </div>
+                        </ScaledSlideViewport>
                       </div>
 
                       <div className="mt-1.5 flex items-center justify-between gap-1 text-[11px]">
@@ -2253,6 +2260,13 @@ export function PresentationsEditor({
               </div>
 
               <div className="flex flex-wrap items-center gap-1.5">
+                {isMobilePortrait && (
+                  <MobileSlideModeSwitch
+                    mode={mobileSlideMode}
+                    onChange={handleMobileSlideModeChange}
+                    lang={lang}
+                  />
+                )}
                 <button
                   type="button"
                   onClick={handlePreviewTransition}
@@ -2464,40 +2478,53 @@ export function PresentationsEditor({
               </div>
             )}
 
-            {/* Interactive 16:9 Slide Stage with Transition Playback + Free Canvas Objects + Hybrid Markdown */}
-            <div
-              style={{ perspective: '1200px' }}
-              className="relative w-full aspect-video rounded-xl overflow-hidden shadow-sm border border-slate-200 dark:border-[#232732]"
+            {/* Interactive 16:9 Slide Stage with Proportional 960x540 Scaling (Option 1) or Portrait Reading Card (Option 3) */}
+            <ScaledSlideViewport
+              readingCardMode={isMobilePortrait && mobileSlideMode === 'reading_card' && slideStageMode === 'preview'}
+              testId="editor-slide-stage-viewport"
+              className="rounded-xl shadow-sm border border-slate-200 dark:border-[#232732]"
             >
-              <AnimatePresence mode="wait" initial={false}>
-                <motion.div
-                  key={`editor-stage-${safeIndex}-${transitionPreviewNonce}`}
-                  ref={stageRef}
-                  data-testid="presentation-slide-stage"
-                  initial={stageTransitionMotion.initial}
-                  animate={stageTransitionMotion.animate}
-                  exit={stageTransitionMotion.exit}
-                  transition={stageTransitionMotion.transition}
-                  onPointerDown={(e) => {
-                    if (e.target === e.currentTarget) {
-                      setSelectedElementId(null);
-                      setEditingElementId(null);
-                    }
-                  }}
-                  style={{
-                    ...bgInfo.style,
-                    ...(data.textColor ? { color: data.textColor } : {}),
-                    ...(data.accentColor ? { borderColor: data.accentColor } : {}),
-                    ...(data.fontFamily ? { fontFamily: resolveFontFamilyCss(data.fontFamily) } : {}),
-                  }}
-                  className={`absolute inset-0 p-6 sm:p-10 flex flex-col justify-between overflow-hidden ${
-                    bgInfo.hasCustomBackground
-                      ? effectiveInverted
-                        ? 'text-white'
-                        : 'text-slate-900'
-                      : themeSpec.stageClass
-                  }`}
-                >
+              <div
+                style={{ perspective: '1200px' }}
+                className={
+                  isMobilePortrait && mobileSlideMode === 'reading_card' && slideStageMode === 'preview'
+                    ? 'relative w-full'
+                    : 'relative w-full h-full'
+                }
+              >
+                <AnimatePresence mode="wait" initial={false}>
+                  <motion.div
+                    key={`editor-stage-${safeIndex}-${transitionPreviewNonce}`}
+                    ref={stageRef}
+                    data-testid="presentation-slide-stage"
+                    initial={stageTransitionMotion.initial}
+                    animate={stageTransitionMotion.animate}
+                    exit={stageTransitionMotion.exit}
+                    transition={stageTransitionMotion.transition}
+                    onPointerDown={(e) => {
+                      if (e.target === e.currentTarget) {
+                        setSelectedElementId(null);
+                        setEditingElementId(null);
+                      }
+                    }}
+                    style={{
+                      ...bgInfo.style,
+                      ...(data.textColor ? { color: data.textColor } : {}),
+                      ...(data.accentColor ? { borderColor: data.accentColor } : {}),
+                      ...(data.fontFamily ? { fontFamily: resolveFontFamilyCss(data.fontFamily) } : {}),
+                    }}
+                    className={`${
+                      isMobilePortrait && mobileSlideMode === 'reading_card' && slideStageMode === 'preview'
+                        ? 'relative min-h-[260px] p-5 flex flex-col gap-4'
+                        : 'absolute inset-0 px-12 py-10 flex flex-col justify-between overflow-hidden'
+                    } ${
+                      bgInfo.hasCustomBackground
+                        ? effectiveInverted
+                          ? 'text-white'
+                          : 'text-slate-900'
+                        : themeSpec.stageClass
+                    }`}
+                  >
                   {/* Custom Background Image + Scrim */}
                   {bgInfo.safeImageUrl && (
                     <>
@@ -2738,9 +2765,10 @@ export function PresentationsEditor({
                       </span>
                     )}
                   </div>
-                </motion.div>
-              </AnimatePresence>
-            </div>
+                  </motion.div>
+                </AnimatePresence>
+              </div>
+            </ScaledSlideViewport>
           </div>
 
           {/* Collapsible Hybrid Markdown Source & Presenter Speaker Notes Drawer */}

@@ -82,10 +82,18 @@ import {
 import { ChatMentionAutocompletePopover } from './editors/ChatModals';
 import { FormRespondentView, type FormSubmitPayload, type FormSubmitResult } from './editors/FormRespondentView';
 import { MarkdownRenderer } from './editors/MarkdownRenderer';
-import { PresentationElementRenderer } from './editors/PresentationElementRenderer';
 import { PresentationProStage } from './editors/PresentationProStage';
 import {
-  isCanvasOnlySlideMarkdown,
+  MobileSlideModeSwitch,
+  ScaledSlideViewport,
+  SlideStageContent,
+} from './editors/ScaledSlideViewport';
+import {
+  getSavedMobileSlideMode,
+  saveMobileSlideMode,
+  type MobileSlideDisplayMode,
+} from '../utils/presentationCastEngine';
+import {
   resolvePresentationTheme,
   resolveSlideBackgroundStyle,
 } from '../utils/presentationEngine';
@@ -166,6 +174,31 @@ export function PublicViewerPage({
   // Fullscreen & F5 Presentation Mode for unlisted / public VZ Presentations links
   const [presentingPublicSlides, setPresentingPublicSlides] = useState(false);
   const [publicSlideIndex, setPublicSlideIndex] = useState(0);
+  const [mobileSlideMode, setMobileSlideMode] = useState<MobileSlideDisplayMode>(() =>
+    getSavedMobileSlideMode()
+  );
+  const [isMobilePortrait, setIsMobilePortrait] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth < 768 && window.innerHeight >= window.innerWidth : false
+  );
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const syncOrientation = () => {
+      setIsMobilePortrait(window.innerWidth < 768 && window.innerHeight >= window.innerWidth);
+    };
+    syncOrientation();
+    window.addEventListener('resize', syncOrientation);
+    window.addEventListener('orientationchange', syncOrientation);
+    return () => {
+      window.removeEventListener('resize', syncOrientation);
+      window.removeEventListener('orientationchange', syncOrientation);
+    };
+  }, []);
+
+  const handleMobileSlideModeChange = useCallback((next: MobileSlideDisplayMode) => {
+    setMobileSlideMode(next);
+    saveMobileSlideMode(next);
+  }, []);
 
   const publicPresentationSlides = useMemo(() => {
     if (doc?.type !== 'presentations' || !doc.presentationData) return [];
@@ -918,23 +951,36 @@ export function PublicViewerPage({
       const themeSpec = resolvePresentationTheme(pres.theme);
       const safePresentIdx = Math.min(publicSlideIndex, Math.max(0, slides.length - 1));
 
+      const useReadingCardMode = isMobilePortrait && mobileSlideMode === 'reading_card';
+
       return (
         <div className="space-y-5">
-          {/* Share Bar: Launch Pro F5 Presentation Mode & Fullscreen without Edit Access */}
+          {/* Share Bar: Launch Pro F5 Presentation Mode & Fullscreen + Mobile View Switch */}
           <div className="flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-xl bg-white dark:bg-[#13161C] border border-slate-200 dark:border-[#232732]">
             <div className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
               <span className="font-mono font-semibold text-slate-900 dark:text-white tabular-nums">
                 {slides.length} {isId ? 'Slide' : 'Slides'}
               </span>
-              <span aria-hidden="true">·</span>
-              <span>{isId ? 'Tekan F5 untuk presentasi layar penuh dengan transisi & animasi' : 'Press F5 for fullscreen presentation with transitions & animations'}</span>
+              <span aria-hidden="true" className="hidden sm:inline">·</span>
+              <span className="hidden sm:inline">
+                {isId
+                  ? 'Tekan F5 untuk presentasi layar penuh dengan transisi & animasi'
+                  : 'Press F5 for fullscreen presentation with transitions & animations'}
+              </span>
             </div>
             <div className="flex flex-wrap items-center gap-2">
+              {isMobilePortrait && (
+                <MobileSlideModeSwitch
+                  mode={mobileSlideMode}
+                  onChange={handleMobileSlideModeChange}
+                  lang={lang}
+                />
+              )}
               <button
                 type="button"
                 data-testid="public-presentation-f5-btn"
                 onClick={() => enterPublicPresentation(0, true)}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold shadow-xs transition-colors cursor-pointer whitespace-nowrap"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold shadow-xs transition-colors cursor-pointer whitespace-nowrap min-h-[38px]"
               >
                 <Play className="w-3.5 h-3.5 fill-current" />
                 <span>{isId ? 'Mode Presentasi (F5)' : 'Present Mode (F5)'}</span>
@@ -943,7 +989,7 @@ export function PublicViewerPage({
                 type="button"
                 data-testid="public-presentation-fullscreen-btn"
                 onClick={() => enterPublicPresentation(0, true)}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 dark:border-[#232732] bg-slate-50 dark:bg-[#191E28] hover:bg-slate-100 dark:hover:bg-[#222836] text-slate-700 dark:text-slate-200 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap"
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 dark:border-[#232732] bg-slate-50 dark:bg-[#191E28] hover:bg-slate-100 dark:hover:bg-[#222836] text-slate-700 dark:text-slate-200 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap min-h-[38px]"
               >
                 <Maximize2 className="w-3.5 h-3.5" />
                 <span>{isId ? 'Layar Penuh' : 'Fullscreen'}</span>
@@ -951,91 +997,58 @@ export function PublicViewerPage({
             </div>
           </div>
 
-          {/* Slide Deck Overview Cards (16:9 hybrid rendering with backgrounds + free-canvas elements) */}
+          {/* Slide Deck Overview Cards — Proportional 16:9 (Default) or Mobile Reading Card (Switchable) */}
           <div className="space-y-5">
             {slides.map((s, idx) => {
               const sMeta = pres.slideMeta?.[idx];
               const sBg = resolveSlideBackgroundStyle(sMeta?.background, themeSpec, pres.bgColor);
               const sDark = sBg.hasCustomBackground ? sBg.isDarkSurface : themeSpec.inverted;
-              const sElements = [...(sMeta?.elements || [])].sort((a, b) => a.zIndex - b.zIndex);
 
               return (
                 <section
                   key={idx}
-                  style={{
-                    ...sBg.style,
-                    ...(pres.textColor ? { color: pres.textColor } : {}),
-                    ...(pres.accentColor ? { borderColor: pres.accentColor } : {}),
-                    ...(pres.fontFamily ? { fontFamily: resolveFontFamilyCss(pres.fontFamily) } : {}),
-                  }}
-                  className={`relative aspect-video p-6 sm:p-10 rounded-2xl border shadow-xs overflow-hidden flex flex-col justify-between ${
-                    sBg.hasCustomBackground
-                      ? sDark
-                        ? 'text-white border-white/15'
-                        : 'text-slate-900 border-slate-200'
-                      : themeSpec.stageClass
-                  }`}
+                  data-testid={`public-slide-card-${idx}`}
+                  className="rounded-2xl border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] shadow-xs overflow-hidden"
                 >
-                  {sBg.safeImageUrl && (
-                    <>
-                      <img
-                        src={sBg.safeImageUrl}
-                        alt=""
-                        referrerPolicy="no-referrer"
-                        className="absolute inset-0 w-full h-full object-cover pointer-events-none"
-                      />
-                      <div
-                        style={{ opacity: sBg.overlayOpacity }}
-                        className="absolute inset-0 bg-black pointer-events-none"
-                      />
-                    </>
-                  )}
-
-                  <div className="relative z-30 flex items-center justify-between gap-2 mb-2">
-                    <span className={`font-mono text-xs tabular-nums ${sDark ? 'text-white/65' : 'text-slate-400'}`}>
+                  {/* Crisp Card Top Bar outside the scaled 16:9 canvas so controls stay crisp & tappable on mobile */}
+                  <div className="flex items-center justify-between gap-2 px-3.5 py-2 border-b border-slate-100 dark:border-[#1E222D] bg-slate-50/80 dark:bg-[#161A23]">
+                    <span className="font-mono text-xs font-medium tabular-nums text-slate-500 dark:text-slate-400">
                       Slide {idx + 1} / {slides.length}
                     </span>
                     <button
                       type="button"
                       onClick={() => enterPublicPresentation(idx, true)}
-                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer ${
-                        sDark
-                          ? 'bg-white/15 hover:bg-white/25 text-white'
-                          : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
-                      }`}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium bg-white dark:bg-[#1E2432] border border-slate-200 dark:border-[#2B3142] text-slate-700 dark:text-slate-200 hover:bg-blue-50 hover:text-blue-600 dark:hover:bg-blue-500/15 dark:hover:text-blue-400 transition-colors cursor-pointer min-h-[32px]"
                     >
                       <Play className="w-3 h-3" />
                       <span>{isId ? 'Presentasikan dari sini' : 'Present from here'}</span>
                     </button>
                   </div>
 
-                  {!isCanvasOnlySlideMarkdown(s.markdown) && (
-                    <div className="relative z-10 my-auto">
-                      <MarkdownRenderer markdown={s.markdown} inverted={sDark} />
-                    </div>
-                  )}
-
-                  {sElements.length > 0 && (
-                    <div className="absolute inset-0 z-20 pointer-events-none">
-                      {sElements.map((el) => (
-                        <div
-                          key={el.id}
-                          style={{
-                            left: `${el.x}%`,
-                            top: `${el.y}%`,
-                            width: `${el.w}%`,
-                            height: `${el.h}%`,
-                            zIndex: el.zIndex,
-                            transform: el.rotation ? `rotate(${el.rotation}deg)` : undefined,
-                            opacity: el.opacity ?? 1,
-                          }}
-                          className="absolute"
-                        >
-                          <PresentationElementRenderer element={el} scaleFactor={0.9} />
-                        </div>
-                      ))}
-                    </div>
-                  )}
+                  {/* Proportional 960x540 Scaled 16:9 Stage (Option 1 default) or Reading Card (Option 3) */}
+                  <ScaledSlideViewport
+                    readingCardMode={useReadingCardMode}
+                    testId={`public-slide-viewport-${idx}`}
+                    className={
+                      sBg.hasCustomBackground
+                        ? sDark
+                          ? 'bg-slate-950'
+                          : 'bg-white'
+                        : ''
+                    }
+                  >
+                    <SlideStageContent
+                      title={item.title}
+                      markdown={s.markdown}
+                      slideIndex={idx}
+                      totalSlides={slides.length}
+                      data={pres}
+                      meta={sMeta}
+                      showSlideNumbers={pres.showSlideNumbers ?? true}
+                      showFooter={!useReadingCardMode}
+                      readingCardMode={useReadingCardMode}
+                    />
+                  </ScaledSlideViewport>
                 </section>
               );
             })}
@@ -1527,12 +1540,15 @@ export function PublicViewerPage({
           className="rounded-2xl overflow-hidden border border-slate-200 dark:border-[#232732] shadow-xs"
         >
           <FormRespondentView
+            docId={item.id}
             title={item.sharing.publish?.seoTitle || item.title}
             form={item.formData}
             lang={lang}
             publicUrl={formUrl}
             personalKey={personalFormKey}
             isAuthenticated={Boolean(authUser)}
+            bearerToken={bearerToken}
+            getAuth0AccessToken={getAuth0AccessToken}
             isPubliclyPublished={
               item.sharing.visibility === 'unlisted' || item.sharing.visibility === 'published'
             }

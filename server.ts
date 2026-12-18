@@ -257,6 +257,7 @@ const VAULT_BACKUPS_FILE = path.join(DATA_DIR, 'vault-backups.store');
 const WORKSPACE_ASSETS_META_FILE = path.join(DATA_DIR, 'workspace-assets.store');
 const WORKSPACE_FONTS_META_FILE = path.join(DATA_DIR, 'workspace-fonts.store');
 const USER_FORM_PREFERENCES_FILE = path.join(DATA_DIR, 'user-form-preferences.store');
+const USER_FORM_DRAFTS_FILE = path.join(DATA_DIR, 'user-form-drafts.store');
 // Isolated local mirror of 23rd D1 database (`vzdesk_ai_db` · `DB_AI`) — completely separate from workspace.store
 const AI_THREADS_FILE = path.join(DATA_DIR, 'vzdesk-ai-threads.store');
 const R2_ASSETS_DIR = path.resolve(DATA_DIR, 'r2-assets');
@@ -642,6 +643,89 @@ function resolveUserFormPreferencesKey(caller: { sub?: string; email?: string })
   return sub ? `sub:${sub}` : 'anonymous';
 }
 
+interface StoredCloudFormDraft {
+  values: Record<string, string>;
+  otherInputs: Record<string, string>;
+  respondentEmail: string;
+  pageIdx: number;
+  chatDraftText?: string;
+  updatedAt: number;
+}
+
+function loadUserFormDraftsStore(): Record<string, StoredCloudFormDraft> {
+  try {
+    if (fs.existsSync(USER_FORM_DRAFTS_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(USER_FORM_DRAFTS_FILE, 'utf8'));
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parsed as Record<string, StoredCloudFormDraft>;
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return {};
+}
+
+function saveUserFormDraftsStore(store: Record<string, StoredCloudFormDraft>): void {
+  try {
+    if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
+    fs.writeFileSync(USER_FORM_DRAFTS_FILE, JSON.stringify(store), 'utf8');
+  } catch {
+    // ignore
+  }
+}
+
+function sanitizeCloudFormDraft(
+  raw: unknown,
+  targetDoc?: DeskDocument
+): StoredCloudFormDraft | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  const formData = targetDoc?.type === 'forms' ? targetDoc.formData : undefined;
+  const fSettings = formData ? normalizeFormSettings(formData) : null;
+  if (fSettings && !fSettings.allowSaveDraft) return null;
+
+  const disallowedFieldIds = new Set<string>();
+  if (formData?.fields) {
+    for (const f of formData.fields) {
+      if (f.allowAutoSave === false) disallowedFieldIds.add(f.id);
+    }
+  }
+
+  const cleanRecord = (src: unknown, maxLen: number): Record<string, string> => {
+    const out: Record<string, string> = {};
+    if (!src || typeof src !== 'object' || Array.isArray(src)) return out;
+    let count = 0;
+    for (const [k, v] of Object.entries(src as Record<string, unknown>)) {
+      if (count >= 250) break;
+      if (typeof k !== 'string' || k.length === 0 || k.length > 80) continue;
+      if (disallowedFieldIds.has(k)) continue;
+      if (typeof v === 'string' && v.length > 0) {
+        out[k] = v.slice(0, maxLen);
+        count += 1;
+      }
+    }
+    return out;
+  };
+
+  return {
+    values: cleanRecord(obj.values, 20_000),
+    otherInputs: cleanRecord(obj.otherInputs, 1_000),
+    respondentEmail:
+      typeof obj.respondentEmail === 'string' ? obj.respondentEmail.slice(0, 254) : '',
+    pageIdx:
+      typeof obj.pageIdx === 'number' && Number.isFinite(obj.pageIdx)
+        ? Math.max(0, Math.min(500, Math.floor(obj.pageIdx)))
+        : 0,
+    chatDraftText:
+      typeof obj.chatDraftText === 'string' ? obj.chatDraftText.slice(0, 4_000) : '',
+    updatedAt:
+      typeof obj.updatedAt === 'number' && Number.isFinite(obj.updatedAt)
+        ? obj.updatedAt
+        : Date.now(),
+  };
+}
+
 const documentsStore = loadDocumentsFromStore();
 const r2AssetsStore = loadStoredR2Assets();
 const r2FontsStore = loadStoredR2Fonts();
@@ -656,6 +740,7 @@ let sharedBucketsStore = loadSharedBuckets();
 let userBlocksStore: UserBlockRecord[] = loadUserBlocks();
 let platformBansStore: PlatformBanRecord[] = loadPlatformBans();
 const userFormPreferencesStore: Record<string, FormPreferencesConfig> = loadUserFormPreferencesStore();
+const userFormDraftsStore: Record<string, StoredCloudFormDraft> = loadUserFormDraftsStore();
 const unifiedLogStore = new LocalUnifiedLogStore(DATA_DIR);
 const abuseRateWindow = new Map<string, number[]>();
 const formRateWindow = new Map<string, number[]>();
@@ -2538,6 +2623,91 @@ async function startServer() {
     userFormPreferencesStore[key] = nextPrefs;
     saveUserFormPreferencesStore(userFormPreferencesStore);
     res.json({ preferences: nextPrefs, savedAt: new Date().toISOString() });
+  });
+
+  // Cloud-synced respondent auto-save drafts for logged-in users (across devices)
+  app.get('/api/forms/:docId/draft', authGuard, async (req, res) => {
+    const { docId } = req.params;
+    if (!ID_PATTERN.test(docId)) {
+      res.status(400).json({ error: 'Invalid form document ID.' });
+      return;
+    }
+    const caller = await resolveCallerFromRequest(req);
+    if (caller.provider !== 'auth0' || !caller.sub) {
+      res.status(401).json({ error: 'Auth0 SSO sign-in required.' });
+      return;
+    }
+    const targetDoc = documentsStore.get(docId);
+    if (targetDoc?.type === 'forms' && targetDoc.formData) {
+      const fSettings = normalizeFormSettings(targetDoc.formData);
+      if (!fSettings.allowSaveDraft) {
+        res.json({ draft: null });
+        return;
+      }
+    }
+    const draftKey = `${resolveUserFormPreferencesKey(caller)}::${docId}`;
+    const stored = userFormDraftsStore[draftKey] || null;
+    res.json({ draft: stored });
+  });
+
+  app.put('/api/forms/:docId/draft', authGuard, async (req, res) => {
+    const { docId } = req.params;
+    if (!ID_PATTERN.test(docId)) {
+      res.status(400).json({ error: 'Invalid form document ID.' });
+      return;
+    }
+    const caller = await resolveCallerFromRequest(req);
+    if (caller.provider !== 'auth0' || !caller.sub) {
+      res.status(401).json({ error: 'Auth0 SSO sign-in required.' });
+      return;
+    }
+    const activeBan = getActiveBanForCaller(caller);
+    if (activeBan) {
+      res.status(403).json({ error: `Akun Anda dibatasi oleh tim moderasi VZ Desk: ${activeBan.reason}` });
+      return;
+    }
+    const body = (req.body || {}) as { draft?: unknown };
+    const serialized = JSON.stringify(body.draft ?? {});
+    if (serialized.length > 131_072) {
+      res.status(413).json({ error: 'Draft payload exceeds maximum size (128 KB).' });
+      return;
+    }
+    const targetDoc = documentsStore.get(docId);
+    if (targetDoc?.type === 'forms' && targetDoc.formData) {
+      const fSettings = normalizeFormSettings(targetDoc.formData);
+      if (!fSettings.allowSaveDraft) {
+        res.status(403).json({ error: 'Auto-save draft is disabled by the form creator.' });
+        return;
+      }
+    }
+    const cleanDraft = sanitizeCloudFormDraft(body.draft, targetDoc);
+    if (!cleanDraft) {
+      res.status(400).json({ error: 'Invalid draft payload.' });
+      return;
+    }
+    const draftKey = `${resolveUserFormPreferencesKey(caller)}::${docId}`;
+    userFormDraftsStore[draftKey] = cleanDraft;
+    saveUserFormDraftsStore(userFormDraftsStore);
+    res.json({ ok: true, draft: cleanDraft });
+  });
+
+  app.delete('/api/forms/:docId/draft', authGuard, async (req, res) => {
+    const { docId } = req.params;
+    if (!ID_PATTERN.test(docId)) {
+      res.status(400).json({ error: 'Invalid form document ID.' });
+      return;
+    }
+    const caller = await resolveCallerFromRequest(req);
+    if (caller.provider !== 'auth0' || !caller.sub) {
+      res.status(401).json({ error: 'Auth0 SSO sign-in required.' });
+      return;
+    }
+    const draftKey = `${resolveUserFormPreferencesKey(caller)}::${docId}`;
+    if (draftKey in userFormDraftsStore) {
+      delete userFormDraftsStore[draftKey];
+      saveUserFormDraftsStore(userFormDraftsStore);
+    }
+    res.json({ ok: true });
   });
 
   app.put('/api/documents/:id', authGuard, async (req, res) => {
@@ -6975,13 +7145,333 @@ async function startServer() {
     }
   });
 
-  // HTTP server & WebSocket Server for real-time collaboration + VZ Chat
+  // ── Presentation Dual-Screen Cast & Mobile Remote Control (PIN Registry + /ws/present-cast) ──
+  interface CastPinRecord {
+    sessionId: string;
+    pinCode: string;
+    presenterToken: string;
+    title: string;
+    expiresAt: number;
+  }
+  interface CastPeerSocket {
+    ws: WebSocket;
+    role: 'presenter' | 'audience' | 'remote';
+    clientId: string;
+  }
+  interface CastRoomRecord {
+    presenterToken: string;
+    deckSnapshot: Record<string, unknown> | null;
+    castState: Record<string, unknown> | null;
+    peers: Map<string, CastPeerSocket>;
+    expiresAt: number;
+  }
+
+  const CAST_SESSION_ID_RE = /^[a-zA-Z0-9_-]{8,64}$/;
+  const CAST_PIN_RE = /^\d{6}$/;
+  const CAST_TOKEN_RE = /^[a-f0-9]{24,96}$/i;
+  const CAST_TTL_MS = 4 * 60 * 60 * 1000;
+  const presentCastPins = new Map<string, CastPinRecord>();
+  const presentCastRooms = new Map<string, CastRoomRecord>();
+
+  const pruneExpiredCastSessions = () => {
+    const now = Date.now();
+    for (const [pin, rec] of presentCastPins.entries()) {
+      if (rec.expiresAt <= now) presentCastPins.delete(pin);
+    }
+    for (const [sid, room] of presentCastRooms.entries()) {
+      if (room.expiresAt <= now && room.peers.size === 0) presentCastRooms.delete(sid);
+    }
+  };
+
+  const broadcastCastPresence = (sessionId: string) => {
+    const room = presentCastRooms.get(sessionId);
+    if (!room) return;
+    let audienceCount = 0;
+    let remoteCount = 0;
+    let presenterCount = 0;
+    for (const peer of room.peers.values()) {
+      if (peer.role === 'audience') audienceCount += 1;
+      else if (peer.role === 'remote') remoteCount += 1;
+      else presenterCount += 1;
+    }
+    const frame = JSON.stringify({
+      type: 'cast:presence',
+      presence: { audienceCount, remoteCount, presenterCount },
+    });
+    for (const peer of room.peers.values()) {
+      if (peer.ws.readyState === WebSocket.OPEN) {
+        try {
+          peer.ws.send(frame);
+        } catch {
+          // Ignore closing socket
+        }
+      }
+    }
+  };
+
+  app.post('/api/present-cast/sessions', (req, res) => {
+    pruneExpiredCastSessions();
+    const body = (req.body || {}) as {
+      sessionId?: unknown;
+      pinCode?: unknown;
+      presenterToken?: unknown;
+      title?: unknown;
+    };
+    const sessionId = typeof body.sessionId === 'string' ? body.sessionId.trim() : '';
+    let pinCode = typeof body.pinCode === 'string' ? body.pinCode.replace(/\D/g, '') : '';
+    const presenterToken = typeof body.presenterToken === 'string' ? body.presenterToken.trim() : '';
+    const title = typeof body.title === 'string' ? body.title.trim().slice(0, 120) : '';
+
+    if (!CAST_SESSION_ID_RE.test(sessionId) || !CAST_TOKEN_RE.test(presenterToken)) {
+      res.status(400).json({ error: 'Invalid presentation cast session payload.' });
+      return;
+    }
+    if (!CAST_PIN_RE.test(pinCode)) {
+      pinCode = String(100000 + crypto.randomInt(900000));
+    }
+
+    // Avoid colliding with another active session's PIN
+    const existingPin = presentCastPins.get(pinCode);
+    if (existingPin && existingPin.sessionId !== sessionId && existingPin.expiresAt > Date.now()) {
+      for (let attempt = 0; attempt < 8; attempt += 1) {
+        const candidate = String(100000 + crypto.randomInt(900000));
+        if (!presentCastPins.has(candidate)) {
+          pinCode = candidate;
+          break;
+        }
+      }
+    }
+
+    // Protect existing room token from overwrite by unauthorized caller
+    const existingRoom = presentCastRooms.get(sessionId);
+    if (existingRoom && existingRoom.presenterToken !== presenterToken) {
+      res.status(403).json({ error: 'Session ID already owned by another presenter.' });
+      return;
+    }
+
+    const expiresAt = Date.now() + CAST_TTL_MS;
+    if (presentCastPins.size > 2000) {
+      const oldestKey = presentCastPins.keys().next().value;
+      if (oldestKey) presentCastPins.delete(oldestKey);
+    }
+    presentCastPins.set(pinCode, { sessionId, pinCode, presenterToken, title, expiresAt });
+    if (!existingRoom) {
+      presentCastRooms.set(sessionId, {
+        presenterToken,
+        deckSnapshot: null,
+        castState: null,
+        peers: new Map(),
+        expiresAt,
+      });
+    } else {
+      existingRoom.expiresAt = expiresAt;
+    }
+
+    res.json({ ok: true, sessionId, pinCode, expiresAt });
+  });
+
+  app.get('/api/present-cast/sessions/:pin', (req, res) => {
+    pruneExpiredCastSessions();
+    const pin = String(req.params.pin || '').replace(/\D/g, '');
+    if (!CAST_PIN_RE.test(pin)) {
+      res.status(400).json({ error: 'PIN harus berupa 6 digit angka.' });
+      return;
+    }
+    const rec = presentCastPins.get(pin);
+    if (!rec || rec.expiresAt <= Date.now()) {
+      res.status(404).json({ error: 'Sesi presentasi tidak ditemukan atau sudah berakhir.' });
+      return;
+    }
+    // Strictly omit presenterToken so audience PIN lookup remains read-only
+    res.json({ ok: true, sessionId: rec.sessionId, title: rec.title });
+  });
+
+  // HTTP server & WebSocket Server for real-time collaboration + VZ Chat + Presentation Cast
   const httpServer = http.createServer(app);
   const wss = new WebSocketServer({ noServer: true });
+  const castWss = new WebSocketServer({ noServer: true });
+
+  castWss.on(
+    'connection',
+    (
+      ws: WebSocket,
+      _request: http.IncomingMessage,
+      castMeta: { sessionId: string; role: 'presenter' | 'audience' | 'remote'; clientId: string; presenterToken: string }
+    ) => {
+      const { sessionId, role, clientId, presenterToken } = castMeta;
+      let room = presentCastRooms.get(sessionId);
+      if (!room) {
+        room = {
+          presenterToken,
+          deckSnapshot: null,
+          castState: null,
+          peers: new Map(),
+          expiresAt: Date.now() + CAST_TTL_MS,
+        };
+        presentCastRooms.set(sessionId, room);
+      }
+      room.expiresAt = Date.now() + CAST_TTL_MS;
+
+      const prevPeer = room.peers.get(clientId);
+      if (prevPeer && prevPeer.ws !== ws) {
+        try {
+          prevPeer.ws.close(1000, 'Replaced by fresh cast connection');
+        } catch {
+          // Ignore
+        }
+      }
+      room.peers.set(clientId, { ws, role, clientId });
+
+      // Hydrate newly joined screen or reconnected remote immediately
+      if (room.deckSnapshot && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: 'deck:snapshot', deck: room.deckSnapshot }));
+      }
+      if (room.castState && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: 'state:full', state: room.castState }));
+      }
+      broadcastCastPresence(sessionId);
+
+      ws.on('message', (raw) => {
+        const text = String(raw);
+        if (text.length > 512 * 1024) return;
+        // Audience peers are strictly read-only
+        if (role === 'audience') return;
+
+        let msg: Record<string, unknown>;
+        try {
+          msg = JSON.parse(text) as Record<string, unknown>;
+        } catch {
+          return;
+        }
+        const msgType = typeof msg.type === 'string' ? msg.type : '';
+        const allowedControlTypes = new Set([
+          'deck:snapshot',
+          'state:full',
+          'slide:change',
+          'overlay:change',
+          'laser:move',
+          'ink:upsert',
+          'ink:clear',
+          'timer:sync',
+          'cast:end',
+        ]);
+        if (!allowedControlTypes.has(msgType)) return;
+
+        const activeRoom = presentCastRooms.get(sessionId);
+        if (!activeRoom) return;
+        activeRoom.expiresAt = Date.now() + CAST_TTL_MS;
+
+        if (msgType === 'deck:snapshot' && msg.deck && typeof msg.deck === 'object') {
+          activeRoom.deckSnapshot = msg.deck as Record<string, unknown>;
+        } else if (msgType === 'state:full' && msg.state && typeof msg.state === 'object') {
+          activeRoom.castState = msg.state as Record<string, unknown>;
+        } else if (activeRoom.castState) {
+          if (msgType === 'slide:change') {
+            activeRoom.castState = {
+              ...activeRoom.castState,
+              slideIndex: typeof msg.slideIndex === 'number' ? Math.max(0, Math.floor(msg.slideIndex)) : activeRoom.castState.slideIndex,
+              direction: msg.direction === -1 ? -1 : 1,
+              animStep: typeof msg.animStep === 'number' ? Math.max(0, Math.floor(msg.animStep)) : 0,
+            };
+          } else if (msgType === 'overlay:change') {
+            activeRoom.castState = {
+              ...activeRoom.castState,
+              screenOverlay: msg.screenOverlay === 'black' || msg.screenOverlay === 'white' ? msg.screenOverlay : 'none',
+            };
+          } else if (msgType === 'laser:move') {
+            activeRoom.castState = {
+              ...activeRoom.castState,
+              laserPos: msg.pos ?? null,
+            };
+          } else if (msgType === 'timer:sync') {
+            activeRoom.castState = {
+              ...activeRoom.castState,
+              timerSec: typeof msg.timerSec === 'number' ? Math.max(0, Math.floor(msg.timerSec)) : activeRoom.castState.timerSec,
+              timerRunning: typeof msg.timerRunning === 'boolean' ? msg.timerRunning : activeRoom.castState.timerRunning,
+            };
+          }
+        }
+
+        const relay = JSON.stringify({ ...msg, senderId: clientId });
+        for (const peer of activeRoom.peers.values()) {
+          if (peer.clientId === clientId) continue;
+          if (peer.ws.readyState === WebSocket.OPEN) {
+            try {
+              peer.ws.send(relay);
+            } catch {
+              // Ignore closing socket
+            }
+          }
+        }
+      });
+
+      const cleanupCastPeer = () => {
+        const activeRoom = presentCastRooms.get(sessionId);
+        if (!activeRoom) return;
+        const current = activeRoom.peers.get(clientId);
+        if (current && current.ws === ws) {
+          activeRoom.peers.delete(clientId);
+          broadcastCastPresence(sessionId);
+        }
+      };
+
+      ws.on('close', cleanupCastPeer);
+      ws.on('error', cleanupCastPeer);
+    }
+  );
 
   httpServer.on('upgrade', (request, socket, head) => {
     const reqHost = request.headers.host || 'localhost';
     const reqUrl = new URL(request.url || '/', `http://${reqHost}`);
+
+    if (reqUrl.pathname === '/ws/present-cast') {
+      if (!isAllowedWsOrigin(request.headers.origin, reqHost)) {
+        socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+        socket.destroy();
+        return;
+      }
+      const sessionId = (reqUrl.searchParams.get('sessionId') || '').trim();
+      const rawRole = (reqUrl.searchParams.get('role') || 'audience').trim();
+      const role: 'presenter' | 'audience' | 'remote' =
+        rawRole === 'presenter' || rawRole === 'remote' ? rawRole : 'audience';
+      const token = (reqUrl.searchParams.get('token') || '').trim();
+
+      if (!CAST_SESSION_ID_RE.test(sessionId)) {
+        socket.write('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n');
+        socket.destroy();
+        return;
+      }
+
+      const existingRoom = presentCastRooms.get(sessionId);
+      if (role === 'presenter' || role === 'remote') {
+        if (!CAST_TOKEN_RE.test(token)) {
+          socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
+          socket.destroy();
+          return;
+        }
+        if (existingRoom && existingRoom.presenterToken && existingRoom.presenterToken !== token) {
+          socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
+          socket.destroy();
+          return;
+        }
+      }
+
+      const rawClientId = reqUrl.searchParams.get('clientId') || '';
+      const verifiedClientId = ID_PATTERN.test(rawClientId)
+        ? rawClientId
+        : `cp_${crypto.randomUUID().slice(0, 8)}`;
+
+      castWss.handleUpgrade(request, socket, head, (ws) => {
+        castWss.emit('connection', ws, request, {
+          sessionId,
+          role,
+          clientId: verifiedClientId,
+          presenterToken: role === 'audience' ? existingRoom?.presenterToken || '' : token,
+        });
+      });
+      return;
+    }
+
     if (reqUrl.pathname !== '/ws') {
       socket.destroy();
       return;

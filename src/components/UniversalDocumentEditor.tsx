@@ -84,6 +84,7 @@ export interface UniversalDocumentEditorProps {
   onOpenFormResponsesInSheets?: () => void;
   onRefreshFormResponses?: () => Promise<number | null>;
   onEnablePublicFormLink?: () => Promise<string>;
+  onShortenUrl?: (targetUrl: string, title: string) => Promise<string>;
   onOpenAnfExport?: () => void;
   onOpenChatShare?: (scope: 'room' | 'channel', channelId?: string) => void;
   onOpenDocument?: (targetDoc: DeskDocument) => void;
@@ -122,6 +123,7 @@ export function UniversalDocumentEditor({
   onOpenFormResponsesInSheets,
   onRefreshFormResponses,
   onEnablePublicFormLink,
+  onShortenUrl,
   onOpenAnfExport,
   onOpenChatShare,
   onOpenDocument,
@@ -292,6 +294,7 @@ export function UniversalDocumentEditor({
           onEnablePublicFormLink={
             onEnablePublicFormLink ?? (async () => doc.sharing.unlistedToken || '')
           }
+          onShortenUrl={onShortenUrl}
           onOpenPrintPreview={fallbackPrint}
         />
       )}

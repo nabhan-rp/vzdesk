@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowDown,
@@ -10,9 +10,11 @@ import {
   Check,
   CheckCircle2,
   Clock,
+  Cloud,
   Copy,
   Edit3,
   ExternalLink,
+  HardDrive,
   Paperclip,
   RotateCcw,
   Send,
@@ -28,6 +30,17 @@ import type {
 } from '../../types/desk';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { FormChatBubbleRespondent } from './FormChatBubbleRespondent';
+import {
+  clearFormDraftCloud,
+  clearFormDraftLocal,
+  fetchFormDraftCloud,
+  filterAutoSavableDraftPayload,
+  hasMeaningfulFormDraft,
+  loadFormDraftLocal,
+  mergeFormDraftSnapshots,
+  saveFormDraftCloud,
+  saveFormDraftLocal,
+} from '../../utils/formDraftEngine';
 import {
   computeFormResponseAnalytics,
   evaluateFormAcceptanceGate,
@@ -57,6 +70,7 @@ export interface FormSubmitResult {
 }
 
 interface FormRespondentViewProps {
+  docId?: string;
   title: string;
   form: FormDataModel;
   lang: 'id' | 'en';
@@ -64,6 +78,8 @@ interface FormRespondentViewProps {
   personalKey?: string | null;
   isPreview?: boolean;
   isAuthenticated?: boolean;
+  bearerToken?: string | null;
+  getAuth0AccessToken?: (forceRefresh?: boolean) => Promise<string | null>;
   isPubliclyPublished?: boolean;
   onSubmit: (payload: FormSubmitPayload) => Promise<FormSubmitResult | void>;
   onUpdateResponse?: (
@@ -93,6 +109,7 @@ function safeParseJsonObject(raw: string | undefined): Record<string, string | s
 }
 
 export const FormRespondentView: React.FC<FormRespondentViewProps> = ({
+  docId,
   title,
   form,
   lang,
@@ -100,6 +117,8 @@ export const FormRespondentView: React.FC<FormRespondentViewProps> = ({
   personalKey,
   isPreview = false,
   isAuthenticated = false,
+  bearerToken = null,
+  getAuth0AccessToken,
   isPubliclyPublished = true,
   onSubmit,
   onUpdateResponse,
@@ -172,6 +191,238 @@ export const FormRespondentView: React.FC<FormRespondentViewProps> = ({
   const [localQuizSummary, setLocalQuizSummary] = useState<QuizGradeSummary | null>(null);
   const [copiedShare, setCopiedShare] = useState(false);
   const [hasSubmittedSession, setHasSubmittedSession] = useState(false);
+
+  // Auto-save respondent draft state (Cloud Sync for logged-in users + durable localStorage/IndexedDB for guests)
+  const draftStorageKey = useMemo(() => {
+    const base = docId || publicUrl || title || 'default';
+    return base.replace(/[^a-zA-Z0-9:_-]/g, '_').slice(0, 120);
+  }, [docId, publicUrl, title]);
+  const [draftHydrated, setDraftHydrated] = useState(false);
+  const [draftHydrationVersion, setDraftHydrationVersion] = useState(0);
+  const [hasRestoredDraft, setHasRestoredDraft] = useState(false);
+  const [chatDraftText, setChatDraftText] = useState('');
+  const [draftSaveState, setDraftSaveState] = useState<'idle' | 'saving' | 'saved_cloud' | 'saved_local'>('idle');
+  const [draftLastSavedLabel, setDraftLastSavedLabel] = useState<string | null>(null);
+
+  const resolveBearerToken = useCallback(async (): Promise<string | null> => {
+    if (bearerToken) return bearerToken;
+    if (getAuth0AccessToken) {
+      try {
+        return await getAuth0AccessToken(false);
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  }, [bearerToken, getAuth0AccessToken]);
+
+  const latestDraftInputRef = useRef({
+    values,
+    otherInputs,
+    respondentEmail,
+    pageIdx,
+    chatDraftText,
+    orderedFields,
+    settings,
+    isAuthenticated,
+    docId,
+    draftStorageKey,
+    isPreview,
+    submittedRecord,
+    isEditingSubmitted,
+  });
+  latestDraftInputRef.current = {
+    values,
+    otherInputs,
+    respondentEmail,
+    pageIdx,
+    chatDraftText,
+    orderedFields,
+    settings,
+    isAuthenticated,
+    docId,
+    draftStorageKey,
+    isPreview,
+    submittedRecord,
+    isEditingSubmitted,
+  };
+
+  // Hydrate saved draft once per form/auth state when auto-save is enabled
+  useEffect(() => {
+    if (isPreview || !settings.allowSaveDraft) {
+      setDraftHydrated(true);
+      setDraftSaveState('idle');
+      return;
+    }
+    let cancelled = false;
+    setDraftHydrated(false);
+
+    const hydrate = async () => {
+      const localDraft = await loadFormDraftLocal(draftStorageKey);
+      let cloudDraft = null;
+      if (isAuthenticated && docId) {
+        const token = await resolveBearerToken();
+        if (token) {
+          cloudDraft = await fetchFormDraftCloud(docId, token);
+        }
+      }
+      if (cancelled) return;
+
+      const merged = mergeFormDraftSnapshots(localDraft, cloudDraft);
+      if (merged.draft) {
+        const filtered = filterAutoSavableDraftPayload(orderedFields, settings, merged.draft);
+        if (hasMeaningfulFormDraft(filtered)) {
+          setValues(filtered.values);
+          setOtherInputs(filtered.otherInputs);
+          if (settings.collectEmail && filtered.respondentEmail) {
+            setRespondentEmail(filtered.respondentEmail);
+          }
+          setPageIdx(Math.min(Math.max(0, pages.length - 1), filtered.pageIdx || 0));
+          setChatDraftText(filtered.chatDraftText || '');
+          setHasRestoredDraft(true);
+          setDraftHydrationVersion((v) => v + 1);
+          setDraftSaveState(merged.source === 'cloud' || isAuthenticated ? 'saved_cloud' : 'saved_local');
+          const ts = new Date(filtered.updatedAt || Date.now());
+          setDraftLastSavedLabel(
+            ts.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+          );
+          // Mirror cloud draft locally so offline reloads stay in sync too
+          if (merged.source === 'cloud') {
+            void saveFormDraftLocal(draftStorageKey, filtered);
+          }
+        }
+      }
+      setDraftHydrated(true);
+    };
+
+    void hydrate();
+    return () => {
+      cancelled = true;
+    };
+  }, [draftStorageKey, docId, isAuthenticated, isPreview, settings.allowSaveDraft, resolveBearerToken]);
+
+  const persistCurrentDraftNow = useCallback(async () => {
+    const snap = latestDraftInputRef.current;
+    if (
+      snap.isPreview ||
+      !snap.settings.allowSaveDraft ||
+      snap.submittedRecord ||
+      snap.isEditingSubmitted
+    ) {
+      return;
+    }
+    const filtered = filterAutoSavableDraftPayload(snap.orderedFields, snap.settings, {
+      values: snap.values,
+      otherInputs: snap.otherInputs,
+      respondentEmail: snap.respondentEmail,
+      pageIdx: snap.pageIdx,
+      chatDraftText: snap.chatDraftText,
+      updatedAt: Date.now(),
+    });
+    if (!hasMeaningfulFormDraft(filtered)) {
+      await clearFormDraftLocal(snap.draftStorageKey);
+      if (snap.isAuthenticated && snap.docId) {
+        const token = await resolveBearerToken();
+        if (token) {
+          void clearFormDraftCloud(snap.docId, token);
+        }
+      }
+      setDraftSaveState('idle');
+      setDraftLastSavedLabel(null);
+      return;
+    }
+
+    setDraftSaveState('saving');
+    await saveFormDraftLocal(snap.draftStorageKey, filtered);
+    let syncedCloud = false;
+    if (snap.isAuthenticated && snap.docId) {
+      const token = await resolveBearerToken();
+      if (token) {
+        syncedCloud = await saveFormDraftCloud(snap.docId, filtered, token);
+      }
+    }
+    setDraftSaveState(syncedCloud ? 'saved_cloud' : 'saved_local');
+    setDraftLastSavedLabel(
+      new Date(filtered.updatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+    );
+  }, [resolveBearerToken]);
+
+  // Debounced auto-save on any respondent answer/progress change (covers all 4 form styles)
+  useEffect(() => {
+    if (!draftHydrated || isPreview || !settings.allowSaveDraft || submittedRecord || isEditingSubmitted) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      void persistCurrentDraftNow();
+    }, 550);
+    return () => window.clearTimeout(timer);
+  }, [
+    draftHydrated,
+    isPreview,
+    settings.allowSaveDraft,
+    submittedRecord,
+    isEditingSubmitted,
+    values,
+    otherInputs,
+    respondentEmail,
+    pageIdx,
+    chatDraftText,
+    persistCurrentDraftNow,
+  ]);
+
+  // Flush immediately to localStorage/IndexedDB before page unload or tab switch (survives Ctrl+Shift+R)
+  useEffect(() => {
+    if (!draftHydrated || isPreview || !settings.allowSaveDraft) return;
+    const flushSyncLocal = () => {
+      const snap = latestDraftInputRef.current;
+      if (snap.isPreview || !snap.settings.allowSaveDraft || snap.submittedRecord || snap.isEditingSubmitted) {
+        return;
+      }
+      const filtered = filterAutoSavableDraftPayload(snap.orderedFields, snap.settings, {
+        values: snap.values,
+        otherInputs: snap.otherInputs,
+        respondentEmail: snap.respondentEmail,
+        pageIdx: snap.pageIdx,
+        chatDraftText: snap.chatDraftText,
+        updatedAt: Date.now(),
+      });
+      if (hasMeaningfulFormDraft(filtered)) {
+        void saveFormDraftLocal(snap.draftStorageKey, filtered);
+      }
+    };
+    const onVisChange = () => {
+      if (document.visibilityState === 'hidden') {
+        flushSyncLocal();
+      }
+    };
+    window.addEventListener('pagehide', flushSyncLocal);
+    document.addEventListener('visibilitychange', onVisChange);
+    return () => {
+      window.removeEventListener('pagehide', flushSyncLocal);
+      document.removeEventListener('visibilitychange', onVisChange);
+    };
+  }, [draftHydrated, isPreview, settings.allowSaveDraft]);
+
+  const handleClearSavedDraft = useCallback(async () => {
+    setValues({});
+    setOtherInputs({});
+    setAttachments({});
+    setRespondentEmail('');
+    setPageIdx(0);
+    setChatDraftText('');
+    setHasRestoredDraft(false);
+    setDraftSaveState('idle');
+    setDraftLastSavedLabel(null);
+    setErrorMsg(null);
+    setDraftHydrationVersion((v) => v + 1);
+    await clearFormDraftLocal(draftStorageKey);
+    if (isAuthenticated && docId) {
+      const token = await resolveBearerToken();
+      if (token) {
+        await clearFormDraftCloud(docId, token);
+      }
+    }
+  }, [draftStorageKey, isAuthenticated, docId, resolveBearerToken]);
 
   // Reset page index if pages shrink
   useEffect(() => {
@@ -445,6 +696,20 @@ export const FormRespondentView: React.FC<FormRespondentViewProps> = ({
       setLocalQuizSummary(result?.quizSummary || computedGrade);
       setIsEditingSubmitted(false);
       setHasSubmittedSession(true);
+
+      // Clear saved draft once form response is successfully submitted
+      if (!isPreview) {
+        setChatDraftText('');
+        setHasRestoredDraft(false);
+        setDraftSaveState('idle');
+        setDraftLastSavedLabel(null);
+        void clearFormDraftLocal(draftStorageKey);
+        if (isAuthenticated && docId) {
+          void resolveBearerToken().then((token) => {
+            if (token) void clearFormDraftCloud(docId, token);
+          });
+        }
+      }
     } catch (err) {
       setErrorMsg(
         err instanceof Error
@@ -1310,12 +1575,60 @@ export const FormRespondentView: React.FC<FormRespondentViewProps> = ({
                 )}
               </div>
             )}
+            {/* Subtle Auto-Save Draft Status Strip */}
+            {settings.allowSaveDraft && !isPreview && !isEditingSubmitted && (
+              <div
+                data-testid="form-autosave-status-bar"
+                className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500"
+              >
+                <div className="inline-flex items-center gap-1.5">
+                  {isAuthenticated ? (
+                    <Cloud className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                  ) : (
+                    <HardDrive className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                  )}
+                  <span>
+                    {draftSaveState === 'saving'
+                      ? lang === 'id'
+                        ? 'Menyimpan draf...'
+                        : 'Saving draft...'
+                      : draftSaveState === 'saved_cloud'
+                        ? lang === 'id'
+                          ? `Draf tersimpan ke akun${draftLastSavedLabel ? ` · ${draftLastSavedLabel}` : ''}`
+                          : `Draft saved to account${draftLastSavedLabel ? ` · ${draftLastSavedLabel}` : ''}`
+                        : draftSaveState === 'saved_local'
+                          ? lang === 'id'
+                            ? `Draf tersimpan di perangkat ini${draftLastSavedLabel ? ` · ${draftLastSavedLabel}` : ''}`
+                            : `Draft saved on this device${draftLastSavedLabel ? ` · ${draftLastSavedLabel}` : ''}`
+                          : isAuthenticated
+                            ? lang === 'id'
+                              ? 'Simpan otomatis aktif (sinkron antar perangkat)'
+                              : 'Auto-save active (synced across devices)'
+                            : lang === 'id'
+                              ? 'Simpan otomatis aktif di perangkat ini'
+                              : 'Auto-save active on this device'}
+                  </span>
+                </div>
+                {(answeredCount > 0 || respondentEmail.trim().length > 0 || chatDraftText.trim().length > 0) && (
+                  <button
+                    type="button"
+                    data-testid="form-clear-draft-btn"
+                    onClick={() => void handleClearSavedDraft()}
+                    className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 hover:text-rose-600 transition-colors cursor-pointer"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    <span>{lang === 'id' ? 'Bersihkan draf' : 'Clear draft'}</span>
+                  </button>
+                )}
+              </div>
+            )}
           </div>
         </div>
 
         {/* Form Body — Interactive Chat Bubble Mode vs Classic/Paged/Typeform */}
         {settings.visualizationMode === 'chat_bubble' ? (
           <FormChatBubbleRespondent
+            key={`chat-${draftHydrationVersion}`}
             title={title}
             form={form}
             orderedFields={orderedFields}
@@ -1335,6 +1648,9 @@ export const FormRespondentView: React.FC<FormRespondentViewProps> = ({
             errorMsg={errorMsg}
             setErrorMsg={setErrorMsg}
             onTriggerFinalSubmit={() => void submitCurrentForm()}
+            hasRestoredDraft={hasRestoredDraft}
+            initialChatDraftText={chatDraftText}
+            onChatDraftTextChange={setChatDraftText}
           />
         ) : (
         <form onSubmit={handleFormSubmit} className="space-y-4">

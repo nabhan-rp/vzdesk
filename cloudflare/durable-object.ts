@@ -39,6 +39,7 @@ export interface CfDurableObjectState {
 }
 
 interface AttachedPeer {
+  kind?: 'collab' | 'cast';
   clientId: string;
   sub: string;
   name: string;
@@ -46,6 +47,7 @@ interface AttachedPeer {
   color: string;
   canWrite: boolean;
   role?: CollaboratorPresence['role'];
+  castRole?: 'presenter' | 'audience' | 'remote';
   connectedAt?: number;
   lastSeen?: number;
   isGuest?: boolean;
@@ -54,6 +56,14 @@ interface AttachedPeer {
   activeCell?: string;
   activeSlide?: number;
   activeNodeId?: string;
+}
+
+interface StoredCastPinEntry {
+  sessionId: string;
+  pinCode: string;
+  presenterToken: string;
+  title: string;
+  expiresAt: number;
 }
 
 interface PendingRoomTicket {
@@ -332,9 +342,24 @@ export class DeskRoomDO {
       return this.handleInternalStoreRequest(request, url);
     }
 
+    // Strictly internal Worker-to-DO Presentation Cast PIN registry & token registration
+    if (url.pathname.startsWith('/__cast/')) {
+      return this.handleInternalCastRequest(request, url);
+    }
+
+    // Strictly internal Worker-to-DO per-user Form Auto-Save Draft store
+    if (url.pathname.startsWith('/__formdraft/')) {
+      return this.handleInternalFormDraftRequest(request, url);
+    }
+
     // Strictly internal Worker-to-DO ticket issuance & authoritative D1 room sync
     if (url.pathname.startsWith('/__room/')) {
       return this.handleInternalRoomRequest(request, url);
+    }
+
+    // Presentation Dual-Screen Cast & Remote HP WebSocket upgrade (Hibernation API — 0 idle cost)
+    if (url.pathname === '/ws/present-cast') {
+      return this.handleCastWebSocketUpgrade(request, url);
     }
 
     if (request.headers.get('Upgrade')?.toLowerCase() !== 'websocket') {
@@ -446,7 +471,17 @@ export class DeskRoomDO {
     }
 
     const peer = ws.deserializeAttachment() as AttachedPeer | null;
-    if (!peer || !peer.sub) {
+    if (!peer) {
+      ws.close(4001, 'Unauthorized peer');
+      return;
+    }
+
+    if (peer.kind === 'cast') {
+      await this.handleCastWebSocketMessage(ws, peer, parsed);
+      return;
+    }
+
+    if (!peer.sub) {
       ws.close(4001, 'Unauthorized peer');
       return;
     }
@@ -552,16 +587,296 @@ export class DeskRoomDO {
   }
 
   webSocketClose(ws: CfWebSocket): void {
+    const peer = ws.deserializeAttachment() as AttachedPeer | null;
+    if (peer?.kind === 'cast') {
+      this.broadcastCastPresence(ws);
+      return;
+    }
     this.broadcastPeers(ws);
   }
 
   webSocketError(ws: CfWebSocket): void {
+    const peer = ws.deserializeAttachment() as AttachedPeer | null;
     try {
       ws.close(1011, 'Socket error');
     } catch {
       // Ignore already closed socket
     }
+    if (peer?.kind === 'cast') {
+      this.broadcastCastPresence(ws);
+      return;
+    }
     this.broadcastPeers(ws);
+  }
+
+  private async handleInternalCastRequest(request: Request, url: URL): Promise<Response> {
+    if (url.pathname === '/__cast/pin' && request.method === 'POST') {
+      const body = (await request.json()) as {
+        sessionId?: string;
+        pinCode?: string;
+        presenterToken?: string;
+        title?: string;
+      };
+      const sessionId = typeof body.sessionId === 'string' ? body.sessionId.trim() : '';
+      let pinCode = typeof body.pinCode === 'string' ? body.pinCode.replace(/\D/g, '') : '';
+      const presenterToken = typeof body.presenterToken === 'string' ? body.presenterToken.trim() : '';
+      const title = typeof body.title === 'string' ? body.title.trim().slice(0, 120) : '';
+      if (!/^[a-zA-Z0-9_-]{8,64}$/.test(sessionId) || !/^[a-f0-9]{24,96}$/i.test(presenterToken)) {
+        return doJson({ error: 'Invalid cast session payload.' }, 400);
+      }
+      if (!/^\d{6}$/.test(pinCode)) {
+        const arr = new Uint32Array(1);
+        crypto.getRandomValues(arr);
+        pinCode = String(100000 + (arr[0] % 900000));
+      }
+      const now = Date.now();
+      const existing = await this.state.storage.get<StoredCastPinEntry>(`castpin:${pinCode}`);
+      if (existing && existing.sessionId !== sessionId && existing.expiresAt > now) {
+        const arr = new Uint32Array(1);
+        crypto.getRandomValues(arr);
+        pinCode = String(100000 + (arr[0] % 900000));
+      }
+      const expiresAt = now + 4 * 60 * 60 * 1000;
+      await this.state.storage.put(`castpin:${pinCode}`, {
+        sessionId,
+        pinCode,
+        presenterToken,
+        title,
+        expiresAt,
+      });
+      return doJson({ ok: true, sessionId, pinCode, expiresAt });
+    }
+
+    if (url.pathname.startsWith('/__cast/pin/') && request.method === 'GET') {
+      const pin = decodeURIComponent(url.pathname.slice('/__cast/pin/'.length)).replace(/\D/g, '');
+      if (!/^\d{6}$/.test(pin)) {
+        return doJson({ error: 'PIN harus berupa 6 digit angka.' }, 400);
+      }
+      const entry = await this.state.storage.get<StoredCastPinEntry>(`castpin:${pin}`);
+      if (!entry || entry.expiresAt <= Date.now()) {
+        if (entry) await this.state.storage.delete(`castpin:${pin}`);
+        return doJson({ error: 'Sesi presentasi tidak ditemukan atau sudah berakhir.' }, 404);
+      }
+      return doJson({ ok: true, sessionId: entry.sessionId, title: entry.title });
+    }
+
+    if (url.pathname === '/__cast/register' && request.method === 'POST') {
+      const body = (await request.json()) as { presenterToken?: string };
+      const presenterToken = typeof body.presenterToken === 'string' ? body.presenterToken.trim() : '';
+      if (!/^[a-f0-9]{24,96}$/i.test(presenterToken)) {
+        return doJson({ error: 'Invalid presenter token.' }, 400);
+      }
+      const existingToken = await this.state.storage.get<string>('cast_presenter_token');
+      if (existingToken && existingToken !== presenterToken) {
+        return doJson({ error: 'Session ID already owned by another presenter.' }, 403);
+      }
+      await this.state.storage.put('cast_presenter_token', presenterToken);
+      return doJson({ ok: true });
+    }
+
+    return doJson({ error: 'Internal cast route not found.' }, 404);
+  }
+
+  private async handleInternalFormDraftRequest(request: Request, url: URL): Promise<Response> {
+    const docId = decodeURIComponent(url.pathname.slice('/__formdraft/'.length)).trim();
+    if (!/^[a-zA-Z0-9_-]{1,64}$/.test(docId)) {
+      return doJson({ error: 'Invalid form document ID.' }, 400);
+    }
+    const storageKey = `formdraft:${docId}`;
+
+    if (request.method === 'GET') {
+      const draft = (await this.state.storage.get<Record<string, unknown>>(storageKey)) || null;
+      return doJson({ draft });
+    }
+
+    if (request.method === 'PUT') {
+      const rawText = await request.text();
+      if (rawText.length > 131_072) {
+        return doJson({ error: 'Draft payload exceeds 128 KB limit.' }, 413);
+      }
+      try {
+        const parsed = JSON.parse(rawText) as { draft?: Record<string, unknown> };
+        if (!parsed.draft || typeof parsed.draft !== 'object' || Array.isArray(parsed.draft)) {
+          return doJson({ error: 'Invalid draft payload.' }, 400);
+        }
+        await this.state.storage.put(storageKey, parsed.draft);
+        return doJson({ ok: true, draft: parsed.draft });
+      } catch {
+        return doJson({ error: 'Invalid JSON payload.' }, 400);
+      }
+    }
+
+    if (request.method === 'DELETE') {
+      await this.state.storage.delete(storageKey);
+      return doJson({ ok: true });
+    }
+
+    return doJson({ error: 'Method not allowed.' }, 405);
+  }
+
+  private async handleCastWebSocketUpgrade(request: Request, url: URL): Promise<Response> {
+    if (request.headers.get('Upgrade')?.toLowerCase() !== 'websocket') {
+      return new Response('Expected WebSocket upgrade', { status: 426 });
+    }
+    const rawRole = (url.searchParams.get('role') || 'audience').trim();
+    const castRole: 'presenter' | 'audience' | 'remote' =
+      rawRole === 'presenter' || rawRole === 'remote' ? rawRole : 'audience';
+    const token = (url.searchParams.get('token') || '').trim();
+
+    const storedToken = await this.state.storage.get<string>('cast_presenter_token');
+    if (castRole === 'presenter' || castRole === 'remote') {
+      if (!/^[a-f0-9]{24,96}$/i.test(token)) {
+        return doJson({ error: 'Valid presenter token is required.' }, 401);
+      }
+      if (storedToken && storedToken !== token) {
+        return doJson({ error: 'Unauthorized presenter token.' }, 401);
+      }
+      if (!storedToken) {
+        await this.state.storage.put('cast_presenter_token', token);
+      }
+    }
+
+    const pairCtor = (
+      globalThis as unknown as { WebSocketPair: new () => { 0: CfWebSocket; 1: CfWebSocket } }
+    ).WebSocketPair;
+    const pair = new pairCtor();
+    const clientSocket = pair[0];
+    const serverSocket = pair[1];
+
+    const rawClientId = url.searchParams.get('clientId') || '';
+    const clientId = /^[a-zA-Z0-9_-]{4,48}$/.test(rawClientId)
+      ? rawClientId
+      : `cp_${crypto.randomUUID().slice(0, 8)}`;
+
+    for (const oldSock of this.state.getWebSockets(clientId)) {
+      if (oldSock !== serverSocket) {
+        try {
+          oldSock.close(1000, 'Replaced by fresh cast connection');
+        } catch {
+          // Ignore
+        }
+      }
+    }
+
+    this.state.acceptWebSocket(serverSocket, [clientId]);
+    const attachment: AttachedPeer = {
+      kind: 'cast',
+      clientId,
+      sub: `cast:${clientId}`,
+      name: castRole,
+      email: '',
+      color: '#2563EB',
+      canWrite: castRole !== 'audience',
+      castRole,
+      connectedAt: Date.now(),
+      lastSeen: Date.now(),
+    };
+    serverSocket.serializeAttachment(attachment);
+
+    const deckSnapshot = await this.state.storage.get<Record<string, unknown>>('cast_deck_snapshot');
+    const castState = await this.state.storage.get<Record<string, unknown>>('cast_state');
+    if (deckSnapshot) {
+      serverSocket.send(JSON.stringify({ type: 'deck:snapshot', deck: deckSnapshot }));
+    }
+    if (castState) {
+      serverSocket.send(JSON.stringify({ type: 'state:full', state: castState }));
+    }
+    this.broadcastCastPresence();
+
+    return new Response(null, {
+      status: 101,
+      // @ts-expect-error Cloudflare Workers ResponseInit webSocket field
+      webSocket: clientSocket,
+    });
+  }
+
+  private async handleCastWebSocketMessage(
+    ws: CfWebSocket,
+    peer: AttachedPeer,
+    parsed: Record<string, unknown>
+  ): Promise<void> {
+    // Audience peers are strictly read-only
+    if (peer.castRole === 'audience' || !peer.canWrite) return;
+
+    const msgType = typeof parsed.type === 'string' ? parsed.type : '';
+    const allowedControlTypes = new Set([
+      'deck:snapshot',
+      'state:full',
+      'slide:change',
+      'overlay:change',
+      'laser:move',
+      'ink:upsert',
+      'ink:clear',
+      'timer:sync',
+      'cast:end',
+    ]);
+    if (!allowedControlTypes.has(msgType)) return;
+
+    if (msgType === 'deck:snapshot' && parsed.deck && typeof parsed.deck === 'object') {
+      await this.state.storage.put('cast_deck_snapshot', parsed.deck);
+    } else if (msgType === 'state:full' && parsed.state && typeof parsed.state === 'object') {
+      await this.state.storage.put('cast_state', parsed.state);
+    } else if (msgType === 'slide:change' || msgType === 'overlay:change' || msgType === 'timer:sync') {
+      const existing = (await this.state.storage.get<Record<string, unknown>>('cast_state')) || {};
+      if (msgType === 'slide:change') {
+        await this.state.storage.put('cast_state', {
+          ...existing,
+          slideIndex: typeof parsed.slideIndex === 'number' ? Math.max(0, Math.floor(parsed.slideIndex)) : existing.slideIndex ?? 0,
+          direction: parsed.direction === -1 ? -1 : 1,
+          animStep: typeof parsed.animStep === 'number' ? Math.max(0, Math.floor(parsed.animStep)) : 0,
+        });
+      } else if (msgType === 'overlay:change') {
+        await this.state.storage.put('cast_state', {
+          ...existing,
+          screenOverlay:
+            parsed.screenOverlay === 'black' || parsed.screenOverlay === 'white'
+              ? parsed.screenOverlay
+              : 'none',
+        });
+      } else if (msgType === 'timer:sync') {
+        await this.state.storage.put('cast_state', {
+          ...existing,
+          timerSec: typeof parsed.timerSec === 'number' ? Math.max(0, Math.floor(parsed.timerSec)) : existing.timerSec ?? 0,
+          timerRunning: typeof parsed.timerRunning === 'boolean' ? parsed.timerRunning : existing.timerRunning ?? true,
+        });
+      }
+    }
+
+    const relay = JSON.stringify({ ...parsed, senderId: peer.clientId });
+    for (const sock of this.state.getWebSockets()) {
+      if (sock === ws) continue;
+      try {
+        sock.send(relay);
+      } catch {
+        // Ignore closing socket
+      }
+    }
+  }
+
+  private broadcastCastPresence(exclude?: CfWebSocket): void {
+    let audienceCount = 0;
+    let remoteCount = 0;
+    let presenterCount = 0;
+    for (const sock of this.state.getWebSockets()) {
+      if (exclude && sock === exclude) continue;
+      const peer = sock.deserializeAttachment() as AttachedPeer | null;
+      if (!peer || peer.kind !== 'cast') continue;
+      if (peer.castRole === 'audience') audienceCount += 1;
+      else if (peer.castRole === 'remote') remoteCount += 1;
+      else presenterCount += 1;
+    }
+    const frame = JSON.stringify({
+      type: 'cast:presence',
+      presence: { audienceCount, remoteCount, presenterCount },
+    });
+    for (const sock of this.state.getWebSockets()) {
+      if (exclude && sock === exclude) continue;
+      try {
+        sock.send(frame);
+      } catch {
+        // Ignore closing socket
+      }
+    }
   }
 
   private collectPeers(exclude?: CfWebSocket): CollaboratorPresence[] {

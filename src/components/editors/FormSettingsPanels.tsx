@@ -237,6 +237,21 @@ export const FormSettingsPanel: React.FC<FormSettingsPanelProps> = ({
               />
 
               <ToggleRow
+                label={
+                  lang === 'id'
+                    ? 'Simpan otomatis draf jawaban responden (Auto-Save)'
+                    : 'Auto-save respondent answer drafts'
+                }
+                description={
+                  lang === 'id'
+                    ? 'Responden yang login otomatis tersinkronisasi lintas perangkat di cloud; responden tamu tersimpan aman di perangkat (tahan refresh). Berlaku untuk semua gaya tampilan (1 halaman, multi-halaman, 1:1, dan chat bubble).'
+                    : 'Signed-in respondents auto-sync drafts across devices in the cloud; guest respondents are saved durably in browser storage across refreshes. Applies to all layouts (one page, multi-page, 1:1, and chat bubbles).'
+                }
+                checked={settings.allowSaveDraft}
+                onChange={(v) => onUpdateSettings({ allowSaveDraft: v })}
+              />
+
+              <ToggleRow
                 label={lang === 'id' ? 'Perlu login SSO vz.gay' : 'Require login'}
                 description={
                   lang === 'id'
@@ -1028,6 +1043,21 @@ export const FormPreferencesPanel: React.FC<FormPreferencesPanelProps> = ({
             }
             checked={prefs.defaultShowQuestionDescription}
             onChange={(v) => onUpdatePreferences({ defaultShowQuestionDescription: v })}
+          />
+
+          <ToggleRow
+            label={
+              lang === 'id'
+                ? 'Aktifkan simpan otomatis draf jawaban secara default (semua formulir baru)'
+                : 'Enable auto-save respondent drafts by default (all new forms)'
+            }
+            description={
+              lang === 'id'
+                ? 'Menyimpan jawaban responden yang login di cloud lintas perangkat & responden tamu di perangkat lokal secara default. Tetap bisa diatur on/off per formulir maupun per pertanyaan.'
+                : 'Auto-saves signed-in respondent answers in cloud sync and guest answers locally by default. Can still be toggled per form or per question.'
+            }
+            checked={prefs.defaultAllowSaveDraft}
+            onChange={(v) => onUpdatePreferences({ defaultAllowSaveDraft: v })}
           />
         </div>
 

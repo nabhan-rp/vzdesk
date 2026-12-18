@@ -131,9 +131,16 @@ export function SharePublishModal({
 
   const cleanSlug = sanitizeSlug(slug) || doc.id;
   const appSubdomain = APP_SUBDOMAIN_MAP[doc.type] || 'desk.vz.gay';
+  const workspaceDocUrl = `https://desk.vz.gay/?doc=${encodeURIComponent(doc.id)}`;
   const unlistedFullUrl = buildUnlistedShareUrl(doc.type, unlistedToken);
   const canonicalUgcUrl = `https://${UGC_CANONICAL_HOST}/${cleanSlug}`;
   const aliasUgcUrl = `https://${UGC_ALIAS_HOST}/${cleanSlug}`;
+  const activeShareTargetUrl =
+    visibility === 'published'
+      ? canonicalUgcUrl
+      : visibility === 'unlisted'
+      ? unlistedFullUrl
+      : workspaceDocUrl;
 
   const copyText = (key: string, value: string) => {
     void copyTextToClipboard(value).then((ok) => {
@@ -233,10 +240,16 @@ export function SharePublishModal({
   const handleShorten = async (target: string) => {
     setShortening(true);
     setError(null);
+    setNotice(null);
     try {
       const short = await onShortenUrl(target, doc.title);
       setShortlinkUrl(short);
       copyText('shortlink', short);
+      setNotice(
+        lang === 'id'
+          ? `Shortlink imy.li siap & disalin: ${short}`
+          : `imy.li shortlink ready & copied: ${short}`
+      );
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to shorten URL');
     } finally {
@@ -548,14 +561,42 @@ export function SharePublishModal({
                 </button>
                 <button
                   type="button"
+                  data-testid="share-shorten-imyli-unlisted"
                   disabled={shortening}
                   onClick={() => void handleShorten(unlistedFullUrl)}
-                  className="px-3 py-1.5 rounded-lg border border-blue-200 dark:border-blue-500/30 text-blue-600 dark:text-blue-400 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                  className="px-3 py-1.5 rounded-lg border border-blue-200 dark:border-blue-500/30 bg-blue-50/70 dark:bg-blue-500/10 text-blue-600 dark:text-blue-400 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
                 >
                   <Link2 className="w-3.5 h-3.5" />
-                  <span>{t.shortenViaLinks}</span>
+                  <span>
+                    {shortening
+                      ? lang === 'id'
+                        ? 'Membuat imy.li...'
+                        : 'Shortening...'
+                      : lang === 'id'
+                      ? 'Shortlink imy.li'
+                      : 'Shortlink imy.li'}
+                  </span>
                 </button>
               </div>
+              {shortlinkUrl && (
+                <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50/70 dark:bg-emerald-500/10 text-xs">
+                  <span className="font-mono text-emerald-700 dark:text-emerald-300 truncate">
+                    {shortlinkUrl}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => copyText('shortlink', shortlinkUrl)}
+                    className="px-2 py-1 rounded-md bg-white dark:bg-[#13161C] border border-emerald-200 dark:border-emerald-500/30 text-emerald-700 dark:text-emerald-300 font-medium inline-flex items-center gap-1 cursor-pointer shrink-0"
+                  >
+                    {copiedKey === 'shortlink' ? (
+                      <Check className="w-3 h-3" />
+                    ) : (
+                      <Copy className="w-3 h-3" />
+                    )}
+                    <span>{lang === 'id' ? 'Salin' : 'Copy'}</span>
+                  </button>
+                </div>
+              )}
             </div>
           )}
 
@@ -658,14 +699,89 @@ export function SharePublishModal({
                 </button>
                 <button
                   type="button"
+                  data-testid="share-shorten-imyli-published"
                   disabled={shortening}
                   onClick={() => void handleShorten(canonicalUgcUrl)}
-                  className="px-3 py-1.5 rounded-lg border border-blue-200 dark:border-blue-500/30 text-blue-600 dark:text-blue-400 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                  className="px-3 py-1.5 rounded-lg border border-blue-200 dark:border-blue-500/30 bg-blue-50/70 dark:bg-blue-500/10 text-blue-600 dark:text-blue-400 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
                 >
                   <Link2 className="w-3.5 h-3.5" />
-                  <span>{t.shortenViaLinks}</span>
+                  <span>
+                    {shortening
+                      ? lang === 'id'
+                        ? 'Membuat imy.li...'
+                        : 'Shortening...'
+                      : 'Shortlink imy.li'}
+                  </span>
                 </button>
               </div>
+            </div>
+          )}
+
+          {/* Universal imy.li Shortlink Shortcut for Private & Restricted Tiers (All Options Covered) */}
+          {(visibility === 'private' || visibility === 'restricted') && (
+            <div
+              data-testid="share-imyli-quick-shortcut"
+              className="p-3.5 rounded-xl bg-[#FAFAFA] dark:bg-[#0B0D11] border border-slate-200 dark:border-[#232732] space-y-2.5"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="min-w-0">
+                  <div className="font-semibold text-slate-800 dark:text-slate-100">
+                    {lang === 'id' ? 'Pintasan Shortlink imy.li' : 'imy.li Shortlink Shortcut'}
+                  </div>
+                  <div className="font-mono text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                    {activeShareTargetUrl}
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => copyText('direct', activeShareTargetUrl)}
+                    className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] text-slate-700 dark:text-slate-200 text-xs font-medium inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    {copiedKey === 'direct' ? (
+                      <Check className="w-3.5 h-3.5 text-emerald-600" />
+                    ) : (
+                      <Copy className="w-3.5 h-3.5" />
+                    )}
+                    <span>{lang === 'id' ? 'Salin' : 'Copy'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="share-shorten-imyli-direct"
+                    disabled={shortening}
+                    onClick={() => void handleShorten(activeShareTargetUrl)}
+                    className="px-3 py-1.5 rounded-lg border border-blue-200 dark:border-blue-500/30 bg-blue-50/70 dark:bg-blue-500/10 text-blue-600 dark:text-blue-400 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                  >
+                    <Link2 className="w-3.5 h-3.5" />
+                    <span>
+                      {shortening
+                        ? lang === 'id'
+                          ? 'Membuat imy.li...'
+                          : 'Shortening...'
+                        : 'Shortlink imy.li'}
+                    </span>
+                  </button>
+                </div>
+              </div>
+              {shortlinkUrl && (
+                <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50/70 dark:bg-emerald-500/10 text-xs">
+                  <span className="font-mono text-emerald-700 dark:text-emerald-300 truncate">
+                    {shortlinkUrl}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => copyText('shortlink', shortlinkUrl)}
+                    className="px-2 py-1 rounded-md bg-white dark:bg-[#13161C] border border-emerald-200 dark:border-emerald-500/30 text-emerald-700 dark:text-emerald-300 font-medium inline-flex items-center gap-1 cursor-pointer shrink-0"
+                  >
+                    {copiedKey === 'shortlink' ? (
+                      <Check className="w-3 h-3" />
+                    ) : (
+                      <Copy className="w-3 h-3" />
+                    )}
+                    <span>{lang === 'id' ? 'Salin' : 'Copy'}</span>
+                  </button>
+                </div>
+              )}
             </div>
           )}
 

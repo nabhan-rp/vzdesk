@@ -86,6 +86,9 @@ interface FormChatBubbleRespondentProps {
   errorMsg: string | null;
   setErrorMsg: React.Dispatch<React.SetStateAction<string | null>>;
   onTriggerFinalSubmit: () => void;
+  hasRestoredDraft?: boolean;
+  initialChatDraftText?: string;
+  onChatDraftTextChange?: (text: string) => void;
 }
 
 function formatNowTime(): string {
@@ -132,6 +135,9 @@ export const FormChatBubbleRespondent: React.FC<FormChatBubbleRespondentProps> =
   errorMsg,
   setErrorMsg,
   onTriggerFinalSubmit,
+  hasRestoredDraft = false,
+  initialChatDraftText = '',
+  onChatDraftTextChange,
 }) => {
   // Build linear chat steps: optional email step first, then each answerable field paired with preceding context blocks
   const steps = useMemo<ChatStepItem[]>(() => {
@@ -169,30 +175,35 @@ export const FormChatBubbleRespondent: React.FC<FormChatBubbleRespondentProps> =
   // they were revealed or sent, so earlier Quote Replies never float below newer questions.
   const [timelineEntries, setTimelineEntries] = useState<ChatTimelineEntry[]>(() => {
     if (steps.length === 0) return [];
-    if (!isEditingSubmitted) {
+    if (!isEditingSubmitted && !hasRestoredDraft) {
       return [{ id: `q_${steps[0].key}`, kind: 'question', stepKey: steps[0].key }];
     }
     const initial: ChatTimelineEntry[] = [];
     const nowTime = formatNowTime();
     for (const s of steps) {
       initial.push({ id: `q_${s.key}`, kind: 'question', stepKey: s.key });
-      if (s.kind === 'email' && respondentEmail.trim()) {
-        initial.push({
-          id: `bub_init_email`,
-          kind: 'answer',
-          bubble: {
+      if (s.kind === 'email') {
+        const emailVal = respondentEmail.trim();
+        if (emailVal) {
+          initial.push({
             id: `bub_init_email`,
-            stepKey: EMAIL_STEP_ID,
-            value: respondentEmail.trim(),
-            displayText: respondentEmail.trim(),
-            timestamp: nowTime,
-          },
-        });
+            kind: 'answer',
+            bubble: {
+              id: `bub_init_email`,
+              stepKey: EMAIL_STEP_ID,
+              value: emailVal,
+              displayText: emailVal,
+              timestamp: nowTime,
+            },
+          });
+        } else if (!isEditingSubmitted) {
+          // Stop at first unanswered step when hydrating a saved draft
+          break;
+        }
       } else if (s.kind === 'field' && s.field) {
         const val = values[s.field.id] || '';
         const att = attachments[s.field.id];
-        const isSkippedOptional = !val && !att && !s.field.required;
-        if (val || att || isSkippedOptional) {
+        if (val || att) {
           initial.push({
             id: `bub_init_${s.field.id}`,
             kind: 'answer',
@@ -203,10 +214,27 @@ export const FormChatBubbleRespondent: React.FC<FormChatBubbleRespondentProps> =
               value: val,
               displayText: formatChatBubbleAnswerDisplay(s.field, val, att, lang),
               attachment: att,
-              skipped: isSkippedOptional,
+              skipped: false,
               timestamp: nowTime,
             },
           });
+        } else if (isEditingSubmitted && !s.field.required) {
+          initial.push({
+            id: `bub_init_${s.field.id}`,
+            kind: 'answer',
+            bubble: {
+              id: `bub_init_${s.field.id}`,
+              stepKey: s.key,
+              fieldId: s.field.id,
+              value: '',
+              displayText: formatChatBubbleAnswerDisplay(s.field, '', undefined, lang),
+              skipped: true,
+              timestamp: nowTime,
+            },
+          });
+        } else if (!isEditingSubmitted) {
+          // Stop at first unanswered question so user resumes right here
+          break;
         }
       }
     }
@@ -215,10 +243,11 @@ export const FormChatBubbleRespondent: React.FC<FormChatBubbleRespondentProps> =
 
   const [isTypingNext, setIsTypingNext] = useState(false);
   const [composerMode, setComposerMode] = useState<ComposerMode>({ kind: 'active' });
-  const [draftValue, setDraftValue] = useState('');
+  const [draftValue, setDraftValue] = useState(() => (hasRestoredDraft ? initialChatDraftText : ''));
   const [draftOtherText, setDraftOtherText] = useState('');
   const [draftAttachment, setDraftAttachment] = useState<FormAttachedFilePayload | undefined>(undefined);
   const [localError, setLocalError] = useState<string | null>(null);
+  const initialDraftConsumedRef = useRef(false);
 
   const typingTimerRef = useRef<number | null>(null);
   const chatBottomRef = useRef<HTMLDivElement>(null);
@@ -296,13 +325,34 @@ export const FormChatBubbleRespondent: React.FC<FormChatBubbleRespondentProps> =
     setLocalError(null);
     setDraftOtherText('');
     setDraftAttachment(undefined);
-    if (targetStep?.kind === 'field' && targetStep.field?.type === 'ranking') {
+    if (!initialDraftConsumedRef.current && hasRestoredDraft && initialChatDraftText) {
+      initialDraftConsumedRef.current = true;
+      setDraftValue(initialChatDraftText);
+      return;
+    }
+    initialDraftConsumedRef.current = true;
+    const prefilledVal =
+      targetStep?.kind === 'field' && targetStep.field ? values[targetStep.field.id] || '' : '';
+    if (prefilledVal) {
+      setDraftValue(prefilledVal);
+    } else if (targetStep?.kind === 'field' && targetStep.field?.type === 'ranking') {
       const opts = targetStep.field.options || [];
       setDraftValue(opts.join(' > '));
     } else {
       setDraftValue('');
     }
   }, [targetStep?.key, composerMode.kind]);
+
+  // Report live active composer text back to parent so unsent chat text is auto-saved too
+  useEffect(() => {
+    if (!onChatDraftTextChange) return;
+    if (composerMode.kind !== 'active') return;
+    if (targetStep?.kind === 'field' && targetStep.field?.allowAutoSave === false) {
+      onChatDraftTextChange('');
+      return;
+    }
+    onChatDraftTextChange(draftValue);
+  }, [draftValue, composerMode.kind, targetStep?.key, targetStep?.field?.allowAutoSave, onChatDraftTextChange]);
 
   // Auto-scroll smoothly when new bubbles or typing indicator appear
   useEffect(() => {

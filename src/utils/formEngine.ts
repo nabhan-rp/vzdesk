@@ -28,6 +28,7 @@ export const DEFAULT_FORM_PREFERENCES: FormPreferencesConfig = {
   defaultVisualizationMode: 'single_page',
   defaultChatTypingDelayMode: 'auto',
   defaultChatTypingDelayMs: 1200,
+  defaultAllowSaveDraft: true,
 };
 
 export const DEFAULT_FORM_SETTINGS: FormSettingsConfig = {
@@ -167,6 +168,10 @@ export function normalizeFormPreferences(
       raw.defaultChatTypingDelayMs,
       DEFAULT_FORM_PREFERENCES.defaultChatTypingDelayMs
     ),
+    defaultAllowSaveDraft:
+      typeof raw.defaultAllowSaveDraft === 'boolean'
+        ? raw.defaultAllowSaveDraft
+        : DEFAULT_FORM_PREFERENCES.defaultAllowSaveDraft,
   };
 }
 
@@ -184,6 +189,7 @@ export function applyUserFormPreferencesToNewForm(
       visualizationMode: prefs.defaultVisualizationMode,
       chatTypingDelayMode: prefs.defaultChatTypingDelayMode,
       chatTypingDelayMs: prefs.defaultChatTypingDelayMs,
+      allowSaveDraft: prefs.defaultAllowSaveDraft,
     },
   };
 }
@@ -214,7 +220,7 @@ export function normalizeFormSettings(form?: Partial<FormDataModel> | null): For
     showQuizScoreImmediately:
       typeof raw.showQuizScoreImmediately === 'boolean' ? raw.showQuizScoreImmediately : true,
     allowSaveDraft:
-      typeof raw.allowSaveDraft === 'boolean' ? raw.allowSaveDraft : true,
+      typeof raw.allowSaveDraft === 'boolean' ? raw.allowSaveDraft : prefs.defaultAllowSaveDraft,
     showShareSectionAfterSubmit:
       typeof raw.showShareSectionAfterSubmit === 'boolean'
         ? raw.showShareSectionAfterSubmit

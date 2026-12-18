@@ -34,6 +34,8 @@ import { MobileBottomNav } from './components/MobileBottomNav';
 import { NewDocumentModal } from './components/NewDocumentModal';
 import { PrintPreviewModal } from './components/PrintPreviewModal';
 import { PublicViewerPage } from './components/PublicViewerPage';
+import { PresentationAudienceStage } from './components/editors/PresentationAudienceStage';
+import { PresentationRemoteConsole } from './components/editors/PresentationRemoteConsole';
 import { RecycleBinView } from './components/RecycleBinView';
 import { ReportContentModal, type ReportContentTarget } from './components/ReportContentModal';
 import { SharePublishModal } from './components/SharePublishModal';
@@ -4416,6 +4418,30 @@ export default function App() {
     },
   });
 
+  // Dedicated standalone Presentation Dual-Screen Audience Stage (/present-stage, /cast) & Mobile Remote (/present-remote)
+  if (typeof window !== 'undefined') {
+    const cleanPath = window.location.pathname.replace(/\/+$/, '') || '/';
+    if (cleanPath === '/present-stage' || cleanPath === '/cast') {
+      const qs = new URLSearchParams(window.location.search);
+      return (
+        <PresentationAudienceStage
+          initialSessionId={qs.get('cast') || qs.get('session')}
+          lang={lang}
+        />
+      );
+    }
+    if (cleanPath === '/present-remote') {
+      const qs = new URLSearchParams(window.location.search);
+      return (
+        <PresentationRemoteConsole
+          sessionId={qs.get('cast') || qs.get('session')}
+          presenterToken={qs.get('token')}
+          lang={lang}
+        />
+      );
+    }
+  }
+
   // Dedicated public viewer for view.vz.gay, pub.vz.gay (SEO indexable) and /s/:token (noindex)
   if (
     (hostContext.mode === 'ugc' || hostContext.mode === 'unlisted') &&
@@ -5076,6 +5102,7 @@ export default function App() {
                   });
                   return updated.sharing.unlistedToken;
                 }}
+                onShortenUrl={handleShortenViaLinks}
                 onOpenAnfExport={() => setVaultState({ open: true, tab: 'encrypt' })}
                 onOpenChatShare={(scope, channelId) => {
                   setChatShareContext({ tab: scope, channelId });

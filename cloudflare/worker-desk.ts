@@ -4017,6 +4017,77 @@ export default {
       return stub.fetch(request);
     }
 
+    // 1b. Presentation Dual-Screen Cast & Remote HP WebSocket -> Dedicated Cast Durable Object room (0 D1 writes)
+    if (pathname === '/ws/present-cast' && request.headers.get('upgrade')?.toLowerCase() === 'websocket') {
+      if (!env.DESK_ROOMS) {
+        return jsonRes({ error: 'Presentation cast service temporarily unavailable.' }, 503);
+      }
+      if (!isAllowedWsOrigin(request.headers.get('origin'), hostname)) {
+        return jsonRes({ error: 'Forbidden WebSocket origin.' }, 403);
+      }
+      const sessionId = (url.searchParams.get('sessionId') || '').trim();
+      if (!/^[a-zA-Z0-9_-]{8,64}$/.test(sessionId)) {
+        return jsonRes({ error: 'Valid cast sessionId is required.' }, 400);
+      }
+      const stub = env.DESK_ROOMS.get(env.DESK_ROOMS.idFromName(`cast_${sessionId}`));
+      return stub.fetch(request);
+    }
+
+    // 1c. Presentation Cast 6-digit PIN Registry (Ephemeral Durable Object storage, zero D1 writes)
+    if (pathname === '/api/present-cast/sessions' && request.method === 'POST') {
+      if (!env.DESK_ROOMS) {
+        return jsonRes({ error: 'Presentation cast service temporarily unavailable.' }, 503);
+      }
+      const body = (await request.json().catch(() => ({}))) as {
+        sessionId?: string;
+        pinCode?: string;
+        presenterToken?: string;
+        title?: string;
+      };
+      const sessionId = typeof body.sessionId === 'string' ? body.sessionId.trim() : '';
+      const presenterToken = typeof body.presenterToken === 'string' ? body.presenterToken.trim() : '';
+      if (!/^[a-zA-Z0-9_-]{8,64}$/.test(sessionId) || !/^[a-f0-9]{24,96}$/i.test(presenterToken)) {
+        return jsonRes({ error: 'Invalid cast session payload.' }, 400);
+      }
+      // Bind presenterToken on the cast room DO first
+      const roomStub = env.DESK_ROOMS.get(env.DESK_ROOMS.idFromName(`cast_${sessionId}`));
+      const regRes = await roomStub.fetch(
+        new Request('https://do.internal/__cast/register', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ presenterToken }),
+        })
+      );
+      if (!regRes.ok) {
+        return jsonRes({ error: 'Session ID already owned by another presenter.' }, 403);
+      }
+      // Store 6-digit PIN lookup on singleton registry DO
+      const pinStub = env.DESK_ROOMS.get(env.DESK_ROOMS.idFromName('__vz_present_cast_pins__'));
+      const pinRes = await pinStub.fetch(
+        new Request('https://do.internal/__cast/pin', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        })
+      );
+      const pinPayload = await pinRes.json().catch(() => ({ ok: false }));
+      return jsonRes(pinPayload, pinRes.status);
+    }
+
+    if (pathname.startsWith('/api/present-cast/sessions/') && request.method === 'GET') {
+      if (!env.DESK_ROOMS) {
+        return jsonRes({ error: 'Presentation cast service temporarily unavailable.' }, 503);
+      }
+      const pin = decodeURIComponent(pathname.slice('/api/present-cast/sessions/'.length)).replace(/\D/g, '');
+      if (!/^\d{6}$/.test(pin)) {
+        return jsonRes({ error: 'PIN harus berupa 6 digit angka.' }, 400);
+      }
+      const pinStub = env.DESK_ROOMS.get(env.DESK_ROOMS.idFromName('__vz_present_cast_pins__'));
+      const pinRes = await pinStub.fetch(new Request(`https://do.internal/__cast/pin/${pin}`, { method: 'GET' }));
+      const pinPayload = await pinRes.json().catch(() => ({ error: 'Not found' }));
+      return jsonRes(pinPayload, pinRes.status);
+    }
+
     // 2. Dynamic robots.txt, sitemap.xml, and AI/Search discovery endpoints (/llms.txt, /llvm.txt)
     if (pathname === '/robots.txt') {
       const sitemaps = new Set<string>([
@@ -5088,6 +5159,128 @@ export default {
       const nextPrefs = normalizeFormPreferences({ ...existing, ...patch });
       await saveUserFormPreferencesD1(env, user, nextPrefs);
       return jsonRes({ preferences: nextPrefs, savedAt: new Date().toISOString() });
+    }
+
+    // Cloud-synced respondent auto-save drafts for logged-in users (per-user Durable Object SQLite)
+    const formDraftMatch = pathname.match(/^\/api\/forms\/([a-zA-Z0-9_-]{1,64})\/draft$/);
+    if (
+      formDraftMatch &&
+      (request.method === 'GET' || request.method === 'PUT' || request.method === 'DELETE')
+    ) {
+      const docId = formDraftMatch[1];
+      const auth = await verifyAuth0Bearer(request, env);
+      const user = auth.user;
+      if (!auth.authenticated || !user) {
+        return buildWorkerUnauthorizedResponse(auth);
+      }
+      if (!env.DESK_ROOMS) {
+        return jsonRes({ draft: null, ok: true });
+      }
+      const userIdentity = (getTrustedAuthEmail(user) || user.sub || '').trim().toLowerCase();
+      const userHash = (await sha256Hex(`formdraft:${userIdentity}`)).slice(0, 32);
+      const draftStub = env.DESK_ROOMS.get(env.DESK_ROOMS.idFromName(`formdraft_user_${userHash}`));
+
+      if (request.method === 'GET') {
+        const targetDoc = await loadDocumentById(env, docId);
+        if (targetDoc?.type === 'forms' && targetDoc.formData) {
+          const fSettings = normalizeFormSettings(targetDoc.formData);
+          if (!fSettings.allowSaveDraft) {
+            return jsonRes({ draft: null });
+          }
+        }
+        const doRes = await draftStub.fetch(
+          new Request(`https://do.internal/__formdraft/${encodeURIComponent(docId)}`, {
+            method: 'GET',
+          })
+        );
+        const data = (await doRes.json()) as { draft?: unknown };
+        return jsonRes({ draft: data.draft ?? null });
+      }
+
+      if (request.method === 'DELETE') {
+        await draftStub.fetch(
+          new Request(`https://do.internal/__formdraft/${encodeURIComponent(docId)}`, {
+            method: 'DELETE',
+          })
+        );
+        return jsonRes({ ok: true });
+      }
+
+      // PUT
+      const activeBan = await getActiveBanForWorkerUser(env, user);
+      if (activeBan) {
+        return jsonRes(
+          { error: `Akun Anda dibatasi oleh tim moderasi VZ Desk: ${activeBan.reason}` },
+          403
+        );
+      }
+      const parsedBody = await readBoundedJson<{ draft?: Record<string, unknown> }>(
+        request,
+        131_072
+      );
+      if (!parsedBody.ok) {
+        return jsonRes({ error: parsedBody.error }, parsedBody.status);
+      }
+      const rawDraft = parsedBody.data.draft;
+      if (!rawDraft || typeof rawDraft !== 'object' || Array.isArray(rawDraft)) {
+        return jsonRes({ error: 'Invalid draft payload.' }, 400);
+      }
+
+      const targetDoc = await loadDocumentById(env, docId);
+      const disallowedFieldIds = new Set<string>();
+      if (targetDoc?.type === 'forms' && targetDoc.formData) {
+        const fSettings = normalizeFormSettings(targetDoc.formData);
+        if (!fSettings.allowSaveDraft) {
+          return jsonRes({ error: 'Auto-save draft is disabled by the form creator.' }, 403);
+        }
+        for (const f of targetDoc.formData.fields || []) {
+          if (f.allowAutoSave === false) disallowedFieldIds.add(f.id);
+        }
+      }
+
+      const cleanRec = (src: unknown, maxLen: number): Record<string, string> => {
+        const out: Record<string, string> = {};
+        if (!src || typeof src !== 'object' || Array.isArray(src)) return out;
+        let count = 0;
+        for (const [k, v] of Object.entries(src as Record<string, unknown>)) {
+          if (count >= 250) break;
+          if (typeof k !== 'string' || k.length === 0 || k.length > 80) continue;
+          if (disallowedFieldIds.has(k)) continue;
+          if (typeof v === 'string' && v.length > 0) {
+            out[k] = v.slice(0, maxLen);
+            count += 1;
+          }
+        }
+        return out;
+      };
+
+      const sanitizedDraft = {
+        values: cleanRec(rawDraft.values, 20_000),
+        otherInputs: cleanRec(rawDraft.otherInputs, 1_000),
+        respondentEmail:
+          typeof rawDraft.respondentEmail === 'string'
+            ? rawDraft.respondentEmail.slice(0, 254)
+            : '',
+        pageIdx:
+          typeof rawDraft.pageIdx === 'number' && Number.isFinite(rawDraft.pageIdx)
+            ? Math.max(0, Math.min(500, Math.floor(rawDraft.pageIdx)))
+            : 0,
+        chatDraftText:
+          typeof rawDraft.chatDraftText === 'string' ? rawDraft.chatDraftText.slice(0, 4_000) : '',
+        updatedAt:
+          typeof rawDraft.updatedAt === 'number' && Number.isFinite(rawDraft.updatedAt)
+            ? rawDraft.updatedAt
+            : Date.now(),
+      };
+
+      await draftStub.fetch(
+        new Request(`https://do.internal/__formdraft/${encodeURIComponent(docId)}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ draft: sanitizedDraft }),
+        })
+      );
+      return jsonRes({ ok: true, draft: sanitizedDraft });
     }
 
     // PUT /api/documents/:id/responses/:responseId (respondent edit-after-submit)
