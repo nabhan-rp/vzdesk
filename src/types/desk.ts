@@ -380,13 +380,175 @@ export interface SheetData {
   showPrintPageBreaks?: boolean;
 }
 
-export type SlideTheme = 'editorial' | 'slate' | 'blueprint';
+export type SlideTheme =
+  | 'editorial'
+  | 'slate'
+  | 'blueprint'
+  | 'nordic'
+  | 'midnight'
+  | 'warm-sand'
+  | 'emerald'
+  | 'sunset';
+
+export type SlideTransitionType =
+  | 'none'
+  | 'fade'
+  | 'slide'
+  | 'slide-left'
+  | 'slide-up'
+  | 'push'
+  | 'zoom'
+  | 'flip'
+  | 'cube'
+  | 'wipe';
+
+export type SlideLayoutPreset =
+  | 'title'
+  | 'title-content'
+  | 'two-column'
+  | 'comparison'
+  | 'section'
+  | 'big-metric'
+  | 'media-caption'
+  | 'blank';
+
+export interface SlideBackgroundConfig {
+  mode: 'theme' | 'solid' | 'gradient' | 'image';
+  color?: string;
+  gradient?: string;
+  imageUrl?: string;
+  overlayOpacity?: number; // 0..0.85 scrim for text legibility over images
+}
+
+export type SlideShapeKind =
+  | 'rect'
+  | 'rounded-rect'
+  | 'circle'
+  | 'triangle'
+  | 'diamond'
+  | 'star'
+  | 'hexagon'
+  | 'callout'
+  | 'pill'
+  | 'line'
+  | 'dashed-line'
+  | 'arrow-right'
+  | 'arrow-both';
+
+export type SlideIconName =
+  | 'sparkles'
+  | 'check'
+  | 'target'
+  | 'rocket'
+  | 'lightbulb'
+  | 'shield'
+  | 'trending'
+  | 'users'
+  | 'award'
+  | 'globe'
+  | 'heart'
+  | 'zap'
+  | 'clock'
+  | 'layers'
+  | 'compass'
+  | 'flag';
+
+export type SlideChartType = 'bar' | 'line' | 'pie' | 'donut';
+
+export type SlideImageFrame = 'none' | 'rounded' | 'circle' | 'polaroid' | 'tilted';
+
+export type SlideAnimPhase = 'none' | 'entrance' | 'emphasis' | 'exit';
+
+export type SlideAnimEffect =
+  | 'none'
+  | 'appear'
+  | 'fade'
+  | 'fly-left'
+  | 'fly-right'
+  | 'fly-up'
+  | 'fly-down'
+  | 'zoom'
+  | 'bounce'
+  | 'flip'
+  | 'pulse'
+  | 'shake'
+  | 'float';
+
+export type SlideAnimTrigger = 'on-click' | 'with-previous' | 'after-previous';
+
+export interface SlideElementAnimation {
+  phase: SlideAnimPhase;
+  effect: SlideAnimEffect;
+  trigger: SlideAnimTrigger;
+  order: number;
+  durationMs: number;
+  delayMs: number;
+}
+
+export interface SlideChartDatum {
+  label: string;
+  value: number;
+  color?: string;
+}
+
+export interface SlideCanvasElement {
+  id: string;
+  kind: 'text' | 'shape' | 'icon' | 'image' | 'chart';
+  x: number; // percentage 0..100
+  y: number; // percentage 0..100
+  w: number; // percentage 4..100
+  h: number; // percentage 4..100
+  rotation?: number; // degrees -180..180
+  zIndex: number;
+  opacity?: number; // 0.1..1
+  locked?: boolean;
+  // Text & label typography
+  text?: string;
+  fontFamily?: string;
+  fontSize?: number; // px at 960px reference width (scales smoothly)
+  fontWeight?: 'normal' | 'semibold' | 'bold';
+  italic?: boolean;
+  underline?: boolean;
+  textAlign?: 'left' | 'center' | 'right';
+  textColor?: string;
+  // Shape & box appearance
+  shapeKind?: SlideShapeKind;
+  fillColor?: string;
+  strokeColor?: string;
+  strokeWidth?: number;
+  borderRadius?: number;
+  shadow?: 'none' | 'sm' | 'md' | 'lg';
+  // Icon
+  iconName?: SlideIconName;
+  // Image
+  imageUrl?: string;
+  imageAlt?: string;
+  imageFrame?: SlideImageFrame;
+  imageFit?: 'cover' | 'contain';
+  // Chart
+  chartType?: SlideChartType;
+  chartTitle?: string;
+  chartData?: SlideChartDatum[];
+  // Object animation
+  animation?: SlideElementAnimation;
+}
+
+export interface SlideMeta {
+  layout?: SlideLayoutPreset;
+  background?: SlideBackgroundConfig;
+  transition?: SlideTransitionType;
+  transitionDurationMs?: number;
+  elements?: SlideCanvasElement[];
+}
 
 export interface PresentationData {
   markdown: string;
   theme: SlideTheme;
-  transition?: 'none' | 'fade' | 'slide' | 'zoom';
+  transition?: SlideTransitionType;
+  transitionDurationMs?: number;
   speakerNotes?: Record<number, string>;
+  slideMeta?: Record<number, SlideMeta>;
+  showSlideNumbers?: boolean;
   backgroundColor?: string;
   bgColor?: string;
   textColor?: string;

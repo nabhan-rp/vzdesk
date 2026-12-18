@@ -4,7 +4,7 @@
  * without executing scripts or rendering raw HTML.
  */
 import type { BuiltInTemplate } from '../data/templatesGallery';
-import type { DeskDocType, Language } from '../types/desk';
+import type { DeskDocType, Language, SlideTheme } from '../types/desk';
 
 export interface PreviewOutlineItem {
   primary: string;
@@ -28,7 +28,7 @@ export type TemplatePreviewVisual =
     }
   | {
       kind: 'slides';
-      theme: 'editorial' | 'slate' | 'blueprint';
+      theme: SlideTheme;
       accentColor?: string;
       slides: { index: number; title: string; subtitle?: string }[];
     }
