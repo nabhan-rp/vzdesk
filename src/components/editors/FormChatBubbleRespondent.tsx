@@ -849,12 +849,15 @@ export const FormChatBubbleRespondent: React.FC<FormChatBubbleRespondentProps> =
         <div className="space-y-2">
           <div className="flex items-end gap-2">
             <textarea
-              rows={2}
+              rows={3}
               data-testid="chat-composer-text-input"
               value={draftValue}
               onChange={(e) => {
                 setDraftValue(e.target.value);
                 if (localError) setLocalError(null);
+                const el = e.currentTarget;
+                el.style.height = 'auto';
+                el.style.height = `${Math.min(200, Math.max(76, el.scrollHeight + 2))}px`;
               }}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
@@ -872,8 +875,11 @@ export const FormChatBubbleRespondent: React.FC<FormChatBubbleRespondentProps> =
                     ? 'Tulis jawaban Anda di sini...'
                     : 'Write your answer here...')
               }
-              className="flex-1 min-w-0 px-3.5 py-2 rounded-xl border border-slate-300 bg-white text-slate-900 text-sm resize-y focus:outline-none focus:ring-2"
-              style={{ ['--tw-ring-color' as string]: theme.accentColor }}
+              className="block flex-1 min-w-0 min-h-[76px] px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white text-slate-900 text-base sm:text-sm leading-relaxed appearance-none resize-y overflow-y-auto focus:outline-none focus:ring-2"
+              style={{
+                minHeight: '76px',
+                ['--tw-ring-color' as string]: theme.accentColor,
+              }}
             />
             {skipButton}
             <button

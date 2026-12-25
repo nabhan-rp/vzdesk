@@ -108,6 +108,54 @@ function safeParseJsonObject(raw: string | undefined): Record<string, string | s
   }
 }
 
+const PARAGRAPH_MIN_HEIGHT_PX = 120;
+const PARAGRAPH_MAX_AUTO_HEIGHT_PX = 420;
+
+interface FormParagraphTextareaProps {
+  fieldId: string;
+  value: string;
+  placeholder: string;
+  accentColor: string;
+  onChange: (nextValue: string) => void;
+}
+
+const FormParagraphTextarea: React.FC<FormParagraphTextareaProps> = ({
+  fieldId,
+  value,
+  placeholder,
+  accentColor,
+  onChange,
+}) => {
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    const nextHeight = Math.min(
+      PARAGRAPH_MAX_AUTO_HEIGHT_PX,
+      Math.max(PARAGRAPH_MIN_HEIGHT_PX, el.scrollHeight + 2)
+    );
+    el.style.height = `${nextHeight}px`;
+  }, [value, fieldId]);
+
+  return (
+    <textarea
+      ref={textareaRef}
+      rows={4}
+      data-testid={`form-textarea-${fieldId}`}
+      value={value}
+      onChange={(e) => onChange(e.target.value)}
+      placeholder={placeholder}
+      className="block w-full min-h-[120px] px-3.5 py-2.5 rounded-lg border border-slate-300 bg-white text-slate-900 text-base sm:text-sm leading-relaxed appearance-none resize-y overflow-y-auto focus:outline-none focus:ring-2"
+      style={{
+        minHeight: `${PARAGRAPH_MIN_HEIGHT_PX}px`,
+        ['--tw-ring-color' as string]: accentColor,
+      }}
+    />
+  );
+};
+
 export const FormRespondentView: React.FC<FormRespondentViewProps> = ({
   docId,
   title,
@@ -790,15 +838,15 @@ export const FormRespondentView: React.FC<FormRespondentViewProps> = ({
 
     if (field.type === 'textarea') {
       return (
-        <textarea
-          rows={4}
+        <FormParagraphTextarea
+          key={field.id}
+          fieldId={field.id}
           value={val}
-          onChange={(e) => setVal(e.target.value)}
+          onChange={setVal}
           placeholder={
             field.placeholder || (lang === 'id' ? 'Tulis jawaban lengkap Anda...' : 'Type your answer...')
           }
-          className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 bg-white text-slate-900 text-sm focus:outline-none focus:ring-2"
-          style={{ ['--tw-ring-color' as string]: theme.accentColor }}
+          accentColor={theme.accentColor}
         />
       );
     }
