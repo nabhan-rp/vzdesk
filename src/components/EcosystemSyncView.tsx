@@ -17,6 +17,7 @@ import type {
   EcosystemTab,
   Language,
 } from '../types/desk';
+import { copyTextToClipboard } from '../utils/browserCompat';
 
 interface EcosystemSyncViewProps {
   lang: Language;
@@ -113,13 +114,26 @@ export function EcosystemSyncView({
         headers,
         body: JSON.stringify({ targetUrl, customSlug, title: 'Created from VZ Desk' }),
       });
-      const data = (await res.json()) as { shortlink?: EcosystemShortlink; error?: string };
+      const data = (await res.json()) as {
+        shortlink?: EcosystemShortlink;
+        deduplicated?: boolean;
+        error?: string;
+      };
       if (!res.ok || !data.shortlink) {
         setFeedback(data.error || 'Gagal membuat tautan pendek.');
         return;
       }
       setCustomSlug('');
-      setFeedback(`Shortlink aktif (khusus akun Anda): ${data.shortlink.shortUrl}`);
+      void copyTextToClipboard(data.shortlink.shortUrl);
+      setFeedback(
+        data.deduplicated
+          ? lang === 'id'
+            ? `Shortlink imy.li sudah ada & langsung disalin: ${data.shortlink.shortUrl}`
+            : `Existing imy.li shortlink reused & copied: ${data.shortlink.shortUrl}`
+          : lang === 'id'
+            ? `Shortlink baru dibuat & disalin: ${data.shortlink.shortUrl}`
+            : `New shortlink created & copied: ${data.shortlink.shortUrl}`
+      );
       await fetchTab('links');
     } finally {
       setShortenBusy(false);

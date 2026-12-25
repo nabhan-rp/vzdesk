@@ -157,6 +157,10 @@ import { createDefaultDashboardWidgets } from './utils/metricsDashboardLayout';
 import { WORKSPACE_LIVE_SOURCE_ID } from './utils/workspaceAnalytics';
 import { downloadDocumentAsPdf, type PrintExportOptions } from './utils/pdfPrintEngine';
 import {
+  extractTokCanonicalKey,
+  type ShortenUrlDetailedResult,
+} from './utils/shortlinkDedup';
+import {
   applyOwnershipTransfer,
   buildCitationSharePayload,
   sanitizeDocumentTags,
@@ -407,6 +411,7 @@ export default function App() {
   const [vzShortcutPrompt, setVzShortcutPrompt] = useState<VzCloudShortcutEnvelope | null>(null);
   const vzDragDepthRef = useRef(0);
   const handledDocQueryRef = useRef(false);
+  const inFlightShortenRef = useRef<Map<string, Promise<ShortenUrlDetailedResult>>>(new Map());
 
   useEffect(() => {
     activeDocIdRef.current = activeDocId;
@@ -3926,20 +3931,46 @@ export default function App() {
     ]
   );
 
-  const handleShortenViaLinks = async (targetUrl: string, title: string): Promise<string> => {
-    const token = bearerToken || (await getAuth0AccessToken());
-    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-    if (token) headers.Authorization = `Bearer ${token}`;
-    const res = await fetch('/api/ecosystem/links/shorten', {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({ targetUrl, title }),
-    });
-    const data = (await res.json()) as { shortlink?: { shortUrl: string }; error?: string };
-    if (!res.ok || !data.shortlink) {
-      throw new Error(data.error || 'Gagal mempersingkat tautan.');
+  const handleShortenViaLinks = async (
+    targetUrl: string,
+    title: string
+  ): Promise<ShortenUrlDetailedResult> => {
+    const dedupKey = extractTokCanonicalKey(targetUrl) || `url:${targetUrl.trim()}`;
+    const existingInFlight = inFlightShortenRef.current.get(dedupKey);
+    if (existingInFlight) {
+      return existingInFlight;
     }
-    return data.shortlink.shortUrl;
+
+    const requestPromise = (async (): Promise<ShortenUrlDetailedResult> => {
+      const token = bearerToken || (await getAuth0AccessToken());
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (token) headers.Authorization = `Bearer ${token}`;
+      const res = await fetch('/api/ecosystem/links/shorten', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ targetUrl, title }),
+      });
+      const data = (await res.json()) as {
+        shortlink?: { shortUrl: string; slug?: string };
+        deduplicated?: boolean;
+        error?: string;
+      };
+      if (!res.ok || !data.shortlink) {
+        throw new Error(data.error || 'Gagal mempersingkat tautan.');
+      }
+      return {
+        shortUrl: data.shortlink.shortUrl,
+        slug: data.shortlink.slug,
+        deduplicated: Boolean(data.deduplicated),
+      };
+    })();
+
+    inFlightShortenRef.current.set(dedupKey, requestPromise);
+    try {
+      return await requestPromise;
+    } finally {
+      inFlightShortenRef.current.delete(dedupKey);
+    }
   };
 
   const handleImportVzFileToDocs = async (file: EcosystemFileRecord) => {

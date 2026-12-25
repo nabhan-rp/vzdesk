@@ -47,6 +47,10 @@ import type {
 } from '../../types/desk';
 import { copyTextToClipboard } from '../../utils/browserCompat';
 import {
+  normalizeShortenUrlReturn,
+  type ShortenUrlReturn,
+} from '../../utils/shortlinkDedup';
+import {
   BUILTIN_DESK_FONTS,
   loadUserCustomFonts,
 } from '../../utils/customFonts';
@@ -132,7 +136,7 @@ interface FormsEditorProps {
   onOpenResponsesInSheets: () => void;
   onRefreshResponses?: () => Promise<number | null>;
   onEnablePublicFormLink?: () => Promise<string>;
-  onShortenUrl?: (targetUrl: string, title: string) => Promise<string>;
+  onShortenUrl?: (targetUrl: string, title: string) => Promise<ShortenUrlReturn>;
   onOpenPrintPreview?: (doc: DeskDocument, overrides?: Partial<PrintExportOptions>) => void;
 }
 
@@ -192,6 +196,9 @@ export function FormsEditor({
 
   useEffect(() => {
     let cancelled = false;
+    setFormShortlinkUrl(null);
+    setFormShortlinkReused(false);
+    setShortlinkError(null);
     setPrefsSyncState('loading');
     void fetchUserFormPreferencesFromServer().then((serverPrefs) => {
       if (cancelled) return;
@@ -217,6 +224,7 @@ export function FormsEditor({
   const [activatingLink, setActivatingLink] = useState(false);
   const [shorteningFormLink, setShorteningFormLink] = useState(false);
   const [formShortlinkUrl, setFormShortlinkUrl] = useState<string | null>(null);
+  const [formShortlinkReused, setFormShortlinkReused] = useState(false);
   const [copiedShortlink, setCopiedShortlink] = useState(false);
   const [shortlinkError, setShortlinkError] = useState<string | null>(null);
   const [templatesModalOpen, setTemplatesModalOpen] = useState(false);
@@ -484,8 +492,10 @@ export function FormsEditor({
           targetUrl = buildUnlistedShareUrl('forms', activeToken);
         }
       }
-      const shortUrl = await onShortenUrl(targetUrl, doc.title);
+      const rawResult = await onShortenUrl(targetUrl, doc.title);
+      const { shortUrl, deduplicated } = normalizeShortenUrlReturn(rawResult);
       setFormShortlinkUrl(shortUrl);
+      setFormShortlinkReused(deduplicated);
       await copyTextToClipboard(shortUrl);
       setCopiedShortlink(true);
       window.setTimeout(() => setCopiedShortlink(false), 2200);
@@ -1036,9 +1046,13 @@ export function FormsEditor({
                           ? 'Membuat imy.li...'
                           : 'Creating imy.li...'
                         : copiedShortlink
-                          ? lang === 'id'
-                            ? 'imy.li Disalin!'
-                            : 'imy.li Copied!'
+                          ? formShortlinkReused
+                            ? lang === 'id'
+                              ? 'imy.li Sudah Ada & Disalin!'
+                              : 'Existing imy.li Copied!'
+                            : lang === 'id'
+                              ? 'imy.li Disalin!'
+                              : 'imy.li Copied!'
                           : 'Shortlink imy.li'}
                     </span>
                   </button>
@@ -1121,9 +1135,13 @@ export function FormsEditor({
                             ? 'Membuat...'
                             : 'Shortening...'
                           : copiedShortlink
-                            ? lang === 'id'
-                              ? 'imy.li Disalin!'
-                              : 'imy.li Copied!'
+                            ? formShortlinkReused
+                              ? lang === 'id'
+                                ? 'Sudah Ada · Disalin!'
+                                : 'Reused · Copied!'
+                              : lang === 'id'
+                                ? 'imy.li Disalin!'
+                                : 'imy.li Copied!'
                             : 'Shortlink imy.li'}
                       </span>
                     </button>
@@ -1147,6 +1165,11 @@ export function FormsEditor({
                     <span className="font-mono text-xs text-slate-800 dark:text-slate-100 truncate">
                       {formShortlinkUrl}
                     </span>
+                    {formShortlinkReused && (
+                      <span className="text-[11px] text-emerald-700 dark:text-emerald-400 shrink-0">
+                        · {lang === 'id' ? 'tautan sudah ada' : 'existing link reused'}
+                      </span>
+                    )}
                   </div>
                   <button
                     type="button"

@@ -88,6 +88,12 @@ import {
   pickOwnerColumnFromPragma,
 } from '../src/utils/ecosystemOwnership';
 import {
+  extractTokCanonicalInfo,
+  findExistingShortlinkForTokUrl,
+  resolveCandidateShortUrl,
+  resolveCandidateTargetUrl,
+} from '../src/utils/shortlinkDedup';
+import {
   applyOwnershipTransfer,
   sanitizeDocumentTags,
   validateOwnershipTransfer,
@@ -7317,8 +7323,219 @@ export default {
         return jsonRes({ error: 'URL tujuan tidak valid atau menunjuk jaringan privat.' }, 400);
       }
       const parsedUrl = new URL(targetUrl);
+      const normalizedTargetUrl = parsedUrl.toString();
+      const explicitCustomSlug = sanitizeSlug(typeof body.customSlug === 'string' ? body.customSlug : '');
+      const tokInfo = extractTokCanonicalInfo(normalizedTargetUrl);
 
-      let slug = sanitizeSlug(typeof body.customSlug === 'string' ? body.customSlug : '') || `vz-${randomHex(3)}`;
+      type WorkerShortlinkItem = {
+        slug: string;
+        targetUrl: string;
+        title?: string;
+        clicks: number;
+        createdAt: string;
+        shortUrl: string;
+      };
+
+      let tokIndexKvKey: string | null = null;
+      if (tokInfo) {
+        const tokHash = (await sha256Hex(`${callerSub}::${tokInfo.key}`)).slice(0, 32);
+        tokIndexKvKey = `user_link_tok:${tokHash}`;
+      }
+
+      const persistTokIndex = async (item: WorkerShortlinkItem) => {
+        if (!env.DESK_KV || !tokIndexKvKey) return;
+        try {
+          await env.DESK_KV.put(tokIndexKvKey, JSON.stringify(item));
+        } catch {
+          // Non-fatal KV index cache write
+        }
+      };
+
+      // Prevent duplicate imy.li shortlinks per account for identical canonical tok_* (+ ?pk=) links
+      if (tokInfo) {
+        // 0a. Fast O(1) per-user KV tok index lookup
+        if (env.DESK_KV && tokIndexKvKey) {
+          try {
+            const rawIndexed = await env.DESK_KV.get(tokIndexKvKey, 'text');
+            if (typeof rawIndexed === 'string' && rawIndexed) {
+              const indexedItem = JSON.parse(rawIndexed) as WorkerShortlinkItem;
+              const matched = findExistingShortlinkForTokUrl(
+                [indexedItem],
+                normalizedTargetUrl,
+                explicitCustomSlug
+              );
+              if (matched) {
+                return jsonRes(
+                  {
+                    shortlink: {
+                      ...matched,
+                      shortUrl: resolveCandidateShortUrl(matched),
+                    },
+                    source: 'kv-dedup',
+                    deduplicated: true,
+                  },
+                  200
+                );
+              }
+            }
+          } catch {
+            // Ignore malformed KV entry
+          }
+        }
+
+        // 0b. Per-user DESK_KV list scan
+        if (env.DESK_KV) {
+          try {
+            const rawList = await env.DESK_KV.get(`user_links:${callerSub}`, 'text');
+            if (typeof rawList === 'string' && rawList) {
+              const parsedList = JSON.parse(rawList) as WorkerShortlinkItem[];
+              if (Array.isArray(parsedList)) {
+                const matched = findExistingShortlinkForTokUrl(
+                  parsedList,
+                  normalizedTargetUrl,
+                  explicitCustomSlug
+                );
+                if (matched) {
+                  const cleanMatch: WorkerShortlinkItem = {
+                    ...matched,
+                    shortUrl: resolveCandidateShortUrl(matched),
+                  };
+                  if (!explicitCustomSlug) await persistTokIndex(cleanMatch);
+                  return jsonRes(
+                    { shortlink: cleanMatch, source: 'kv-dedup', deduplicated: true },
+                    200
+                  );
+                }
+              }
+            }
+          } catch {
+            // Ignore KV list read failure
+          }
+        }
+
+        // 0c. Parameterized per-owner LINKS_DB D1 lookup
+        if (env.LINKS_DB) {
+          try {
+            const pragma = await env.LINKS_DB.prepare(`PRAGMA table_info(shortlinks)`).all<{
+              name: string;
+            }>();
+            const colNames = new Set((pragma.results || []).map((c) => c.name.toLowerCase()));
+            const ownerCol = pickOwnerColumnFromPragma(pragma.results || []);
+            if (ownerCol && colNames.has('slug') && colNames.has('target_url')) {
+              const ownerVal = ownerCol.matchBy === 'sub' ? callerSub : callerEmail;
+              if (ownerVal) {
+                const selectCols = [
+                  'slug',
+                  'target_url',
+                  colNames.has('title') ? 'title' : "'' AS title",
+                  colNames.has('clicks') ? 'clicks' : '0 AS clicks',
+                  colNames.has('created_at') ? 'created_at' : "'' AS created_at",
+                ].join(', ');
+                const orderClause = colNames.has('created_at') ? 'ORDER BY created_at DESC' : '';
+                const rows = await env.LINKS_DB.prepare(
+                  `SELECT ${selectCols}
+                   FROM shortlinks
+                   WHERE LOWER(${ownerCol.column}) = LOWER(?)
+                     AND target_url LIKE ?
+                   ${orderClause} LIMIT 25`
+                )
+                  .bind(ownerVal, `%/s/${tokInfo.token}%`)
+                  .all<{
+                    slug: string;
+                    target_url: string;
+                    title?: string;
+                    clicks?: number;
+                    created_at?: string;
+                  }>();
+                const d1Candidates: WorkerShortlinkItem[] = (rows.results || []).map((r) => ({
+                  slug: r.slug,
+                  targetUrl: r.target_url,
+                  title: r.title || parsedUrl.hostname,
+                  clicks: Number(r.clicks || 0),
+                  createdAt: r.created_at || new Date().toISOString(),
+                  shortUrl: `https://imy.li/s/${r.slug}`,
+                }));
+                const matched = findExistingShortlinkForTokUrl(
+                  d1Candidates,
+                  normalizedTargetUrl,
+                  explicitCustomSlug
+                );
+                if (matched) {
+                  if (!explicitCustomSlug) await persistTokIndex(matched);
+                  return jsonRes(
+                    { shortlink: matched, source: 'd1-binding', deduplicated: true },
+                    200
+                  );
+                }
+              }
+            }
+          } catch {
+            // Non-fatal D1 lookup error
+          }
+        }
+
+        // 0d. Upstream VZMAIL_SERVICE lookup (strictly filtered to caller) when no explicit customSlug
+        if (!explicitCustomSlug && env.VZMAIL_SERVICE) {
+          try {
+            const lookupHeaders = new Headers(buildForwardedServiceHeaders(request));
+            lookupHeaders.set('Accept', 'application/json');
+            lookupHeaders.set('Origin', 'https://desk.vz.gay');
+            lookupHeaders.set('Referer', 'https://desk.vz.gay/');
+            lookupHeaders.set('X-VZ-SSO-Sub', callerSub);
+            if (callerEmail) {
+              lookupHeaders.set('X-VZ-SSO-Email', callerEmail);
+              lookupHeaders.set('X-VZ-Actor-Email', callerEmail);
+            }
+            if (auth.rawToken) {
+              lookupHeaders.set('Authorization', `Bearer ${auth.rawToken}`);
+            }
+            const upstreamList = await env.VZMAIL_SERVICE.fetch(
+              new Request('https://links.vz.gay/api/links/shortlinks', { headers: lookupHeaders })
+            );
+            if (upstreamList.ok) {
+              const data = (await upstreamList.json()) as {
+                shortlinks?: Array<Record<string, unknown>>;
+              };
+              const owned = filterShortlinksForUser(
+                (Array.isArray(data.shortlinks) ? data.shortlinks : []) as Array<
+                  { slug: string } & Record<string, unknown>
+                >,
+                { sub: callerSub, email: callerEmail || '' }
+              );
+              const matched = findExistingShortlinkForTokUrl(
+                owned,
+                normalizedTargetUrl,
+                explicitCustomSlug
+              );
+              if (matched) {
+                const matchedSlug = String(matched.slug || '');
+                const cleanMatch: WorkerShortlinkItem = {
+                  slug: matchedSlug,
+                  targetUrl: resolveCandidateTargetUrl(matched) || normalizedTargetUrl,
+                  title:
+                    typeof matched.title === 'string' && matched.title.trim()
+                      ? matched.title
+                      : parsedUrl.hostname,
+                  clicks: Number(matched.clicks || 0),
+                  createdAt: String(
+                    matched.createdAt || matched.created_at || new Date().toISOString()
+                  ),
+                  shortUrl: resolveCandidateShortUrl(matched),
+                };
+                await persistTokIndex(cleanMatch);
+                return jsonRes(
+                  { shortlink: cleanMatch, source: 'service-binding', deduplicated: true },
+                  200
+                );
+              }
+            }
+          } catch {
+            // Proceed to mint if upstream lookup unavailable
+          }
+        }
+      }
+
+      let slug = explicitCustomSlug || `vz-${randomHex(3)}`;
       const title = typeof body.title === 'string' ? body.title.trim().slice(0, 120) : parsedUrl.hostname;
       const nowIso = new Date().toISOString();
       let shortUrl = `https://imy.li/s/${slug}`;
@@ -7345,8 +7562,8 @@ export default {
               method: 'POST',
               headers: svcHeaders,
               body: JSON.stringify({
-                url: parsedUrl.toString(),
-                targetUrl: parsedUrl.toString(),
+                url: normalizedTargetUrl,
+                targetUrl: normalizedTargetUrl,
                 slug,
                 customSlug: slug,
                 title,
@@ -7385,7 +7602,7 @@ export default {
       // 2. Always ensure redirect works on imy.li/s/:slug via LINKS_KV and record ownership in LINKS_DB if supported
       if (source !== 'service-binding' && env.LINKS_KV) {
         try {
-          await env.LINKS_KV.put(slug, parsedUrl.toString());
+          await env.LINKS_KV.put(slug, normalizedTargetUrl);
           source = 'd1-binding';
         } catch {
           // Ignore KV write failure
@@ -7404,14 +7621,14 @@ export default {
                 `INSERT OR REPLACE INTO shortlinks (slug, target_url, title, clicks, created_at, ${ownerCol.column})
                  VALUES (?, ?, ?, 0, ?, ?)`
               )
-                .bind(slug, parsedUrl.toString(), title, nowIso, ownerVal)
+                .bind(slug, normalizedTargetUrl, title, nowIso, ownerVal)
                 .run();
             } else {
               await env.LINKS_DB.prepare(
                 `INSERT OR REPLACE INTO shortlinks (slug, target_url, ${ownerCol.column})
                  VALUES (?, ?, ?)`
               )
-                .bind(slug, parsedUrl.toString(), ownerVal)
+                .bind(slug, normalizedTargetUrl, ownerVal)
                 .run();
             }
           }
@@ -7420,9 +7637,9 @@ export default {
         }
       }
 
-      const createdItem = {
+      const createdItem: WorkerShortlinkItem = {
         slug,
-        targetUrl: parsedUrl.toString(),
+        targetUrl: normalizedTargetUrl,
         title,
         clicks: 0,
         createdAt: nowIso,
@@ -7436,16 +7653,20 @@ export default {
           const existingRaw = await env.DESK_KV.get(kvKey, 'text');
           const existingList =
             typeof existingRaw === 'string' && existingRaw
-              ? (JSON.parse(existingRaw) as Array<typeof createdItem>)
+              ? (JSON.parse(existingRaw) as WorkerShortlinkItem[])
               : [];
           const nextList = [createdItem, ...existingList.filter((i) => i.slug !== slug)].slice(0, 100);
           await env.DESK_KV.put(kvKey, JSON.stringify(nextList));
         } catch {
           // Ignore KV index error
         }
+        // Populate O(1) tok_* dedup index when no explicit customSlug (or if index not yet set)
+        if (tokIndexKvKey && (!explicitCustomSlug || !(await env.DESK_KV.get(tokIndexKvKey, 'text')))) {
+          await persistTokIndex(createdItem);
+        }
       }
 
-      return jsonRes({ shortlink: createdItem, source }, 201);
+      return jsonRes({ shortlink: createdItem, source, deduplicated: false }, 201);
     }
 
     if (pathname === '/api/ecosystem/files' && request.method === 'GET') {

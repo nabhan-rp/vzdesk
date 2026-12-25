@@ -73,6 +73,12 @@ import {
   filterShortlinksForUser,
 } from './src/utils/ecosystemOwnership';
 import {
+  extractTokCanonicalInfo,
+  findExistingShortlinkForTokUrl,
+  resolveCandidateShortUrl,
+  resolveCandidateTargetUrl,
+} from './src/utils/shortlinkDedup';
+import {
   ANF_CLOUD_BACKUP_MAX_BYTES,
   ANF_CLOUD_BACKUP_MAX_ITEMS,
   ANF_CLOUD_BACKUP_MAX_TOTAL_BYTES,
@@ -4634,10 +4640,109 @@ async function startServer() {
       return;
     }
     const parsedUrl = new URL(targetUrl);
+    const normalizedTargetUrl = parsedUrl.toString();
+    const explicitCustomSlug = sanitizeSlug(typeof body.customSlug === 'string' ? body.customSlug : '');
+    const tokInfo = extractTokCanonicalInfo(normalizedTargetUrl);
 
-    let slug =
-      sanitizeSlug(typeof body.customSlug === 'string' ? body.customSlug : '') ||
-      `vz-${crypto.randomBytes(3).toString('hex')}`;
+    // Prevent duplicate imy.li shortlinks per account for the same canonical tok_* (+ ?pk=) link
+    if (tokInfo) {
+      const callerOwnedLocal = filterShortlinksForUser(localShortlinksStore, {
+        sub: caller.sub,
+        email: caller.email || '',
+      });
+      const localMatch = findExistingShortlinkForTokUrl(
+        callerOwnedLocal,
+        normalizedTargetUrl,
+        explicitCustomSlug
+      );
+      if (localMatch) {
+        const { ownerSub: _s, ownerEmail: _e, ...publicMatch } = localMatch;
+        res.status(200).json({
+          shortlink: {
+            ...publicMatch,
+            shortUrl: resolveCandidateShortUrl(localMatch),
+          },
+          source: 'local-dedup',
+          deduplicated: true,
+        });
+        return;
+      }
+
+      // Also check upstream links.vz.gay (strictly filtered to caller identity) when no customSlug is forced
+      if (!explicitCustomSlug) {
+        try {
+          const lookupHeaders: Record<string, string> = {
+            Accept: 'application/json',
+            Origin: 'https://desk.vz.gay',
+            Referer: 'https://desk.vz.gay/',
+            'X-VZ-SSO-Sub': caller.sub,
+          };
+          if (caller.email) {
+            lookupHeaders['X-VZ-SSO-Email'] = caller.email;
+            lookupHeaders['X-VZ-Actor-Email'] = caller.email;
+          }
+          if (caller.rawBearer) lookupHeaders.Authorization = `Bearer ${caller.rawBearer}`;
+          if (process.env.VZ_ECOSYSTEM_SERVICE_KEY) {
+            lookupHeaders['X-VZ-Ecosystem-Key'] = process.env.VZ_ECOSYSTEM_SERVICE_KEY;
+          }
+          const upstreamList = await fetch(`${ECOSYSTEM_HOSTS.links}/api/links/shortlinks`, {
+            headers: lookupHeaders,
+            signal: AbortSignal.timeout(3000),
+          });
+          if (upstreamList.ok) {
+            const payload = (await upstreamList.json()) as {
+              shortlinks?: Array<Record<string, unknown>>;
+            };
+            if (Array.isArray(payload.shortlinks) && payload.shortlinks.length > 0) {
+              const ownedRemote = filterShortlinksForUser(
+                payload.shortlinks as Array<{ slug: string } & Record<string, unknown>>,
+                { sub: caller.sub, email: caller.email || '' }
+              );
+              const remoteMatch = findExistingShortlinkForTokUrl(
+                ownedRemote,
+                normalizedTargetUrl,
+                explicitCustomSlug
+              );
+              if (remoteMatch) {
+                const matchedSlug = String(remoteMatch.slug || '');
+                const matchedShortUrl = resolveCandidateShortUrl(remoteMatch);
+                const matchedRecord: OwnedShortlinkRecord = {
+                  slug: matchedSlug,
+                  targetUrl: resolveCandidateTargetUrl(remoteMatch) || normalizedTargetUrl,
+                  title:
+                    typeof remoteMatch.title === 'string' && remoteMatch.title.trim()
+                      ? remoteMatch.title
+                      : parsedUrl.hostname,
+                  clicks: Number(remoteMatch.clicks || 0),
+                  createdAt: String(
+                    remoteMatch.createdAt || remoteMatch.created_at || new Date().toISOString()
+                  ),
+                  shortUrl: matchedShortUrl,
+                  ownerSub: caller.sub,
+                  ownerEmail: caller.email || '',
+                };
+                localShortlinksStore = [
+                  matchedRecord,
+                  ...localShortlinksStore.filter((l) => l.slug !== matchedSlug),
+                ];
+                saveLocalShortlinks(localShortlinksStore);
+                const { ownerSub: _s, ownerEmail: _e, ...publicMatch } = matchedRecord;
+                res.status(200).json({
+                  shortlink: publicMatch,
+                  source: 'api-proxy',
+                  deduplicated: true,
+                });
+                return;
+              }
+            }
+          }
+        } catch {
+          // Proceed to mint if upstream lookup is unavailable
+        }
+      }
+    }
+
+    let slug = explicitCustomSlug || `vz-${crypto.randomBytes(3).toString('hex')}`;
     const title = typeof body.title === 'string' ? body.title.trim().slice(0, 120) : undefined;
     let shortUrl = `https://imy.li/s/${slug}`;
 
@@ -4663,8 +4768,8 @@ async function startServer() {
         method: 'POST',
         headers,
         body: JSON.stringify({
-          url: parsedUrl.toString(),
-          targetUrl: parsedUrl.toString(),
+          url: normalizedTargetUrl,
+          targetUrl: normalizedTargetUrl,
           slug,
           customSlug: slug,
           title,
@@ -4701,7 +4806,7 @@ async function startServer() {
 
     const createdRecord: OwnedShortlinkRecord = {
       slug,
-      targetUrl: parsedUrl.toString(),
+      targetUrl: normalizedTargetUrl,
       title: title || parsedUrl.hostname,
       clicks: 0,
       createdAt: new Date().toISOString(),
@@ -4717,6 +4822,7 @@ async function startServer() {
     res.status(201).json({
       shortlink: publicShortlink,
       source: syncedRemote ? 'api-proxy' : 'local-preview',
+      deduplicated: false,
     });
   });
 

@@ -23,6 +23,7 @@ import type {
   SheetData,
 } from '../types/desk';
 import type { PrintExportOptions } from '../utils/pdfPrintEngine';
+import type { ShortenUrlReturn } from '../utils/shortlinkDedup';
 import {
   EditorContextMenu,
   type ActiveEditorContextMenuState,
@@ -84,7 +85,7 @@ export interface UniversalDocumentEditorProps {
   onOpenFormResponsesInSheets?: () => void;
   onRefreshFormResponses?: () => Promise<number | null>;
   onEnablePublicFormLink?: () => Promise<string>;
-  onShortenUrl?: (targetUrl: string, title: string) => Promise<string>;
+  onShortenUrl?: (targetUrl: string, title: string) => Promise<ShortenUrlReturn>;
   onOpenAnfExport?: () => void;
   onOpenChatShare?: (scope: 'room' | 'channel', channelId?: string) => void;
   onOpenDocument?: (targetDoc: DeskDocument) => void;

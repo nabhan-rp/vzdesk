@@ -43,6 +43,10 @@ import {
 } from '../utils/hybridRouter';
 import { resolveUnlistedRole } from '../utils/commChannelAccess';
 import { describeSavedSharingSummary } from '../utils/unlistedCollabPolicy';
+import {
+  normalizeShortenUrlReturn,
+  type ShortenUrlReturn,
+} from '../utils/shortlinkDedup';
 import { TransferOwnershipPanel } from './TransferOwnershipPanel';
 
 interface SharePublishModalProps {
@@ -59,7 +63,7 @@ interface SharePublishModalProps {
     docId: string,
     payload: TransferOwnershipPayload
   ) => Promise<DeskDocument>;
-  onShortenUrl: (targetUrl: string, title: string) => Promise<string>;
+  onShortenUrl: (targetUrl: string, title: string) => Promise<ShortenUrlReturn>;
   onPreviewUnlisted: (token: string) => void;
   onPreviewUgc: (slug: string, asAlias?: boolean) => void;
   onSavedNotice?: (message: string) => void;
@@ -242,13 +246,18 @@ export function SharePublishModal({
     setError(null);
     setNotice(null);
     try {
-      const short = await onShortenUrl(target, doc.title);
+      const rawResult = await onShortenUrl(target, doc.title);
+      const { shortUrl: short, deduplicated } = normalizeShortenUrlReturn(rawResult);
       setShortlinkUrl(short);
       copyText('shortlink', short);
       setNotice(
-        lang === 'id'
-          ? `Shortlink imy.li siap & disalin: ${short}`
-          : `imy.li shortlink ready & copied: ${short}`
+        deduplicated
+          ? lang === 'id'
+            ? `Shortlink imy.li sudah ada & langsung disalin: ${short}`
+            : `Existing imy.li shortlink reused & copied: ${short}`
+          : lang === 'id'
+            ? `Shortlink imy.li siap & disalin: ${short}`
+            : `imy.li shortlink ready & copied: ${short}`
       );
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to shorten URL');
